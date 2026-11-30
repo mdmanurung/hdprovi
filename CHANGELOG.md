@@ -27,6 +27,7 @@
   without `w` and `z_p` (EXPERIMENTAL, G210). Native is `r * y * S / (A + N + S)` (`split="excess"`) or `r * y`
   (`"whole"`), with `r` the foreground responsibility of the NB mixture; `background="lognormal_mean"` raises
   `ValueError` there. Derivation in the user guide. Defaults, fitted values and state dicts are unchanged.
+
 - `protein_noise_model="ambient_isotype"` now works with the protein latents `w` (`n_latent_protein_residual > 0`) and
   `z_p` (`n_latent_protein_only > 0`) (EXPERIMENTAL, G197). The heads named by `protein_residual_heads` or
   `protein_latent_heads` read the latent (foreground and mixing; with `"all"` also the background head). Under

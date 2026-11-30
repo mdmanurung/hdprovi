@@ -397,7 +397,7 @@ package default; they are open choices to compare (`split` `"excess"` or `"whole
 `"lognormal_mean"`). The readout is the plain mean over the posterior draws of `z`.
 
 The decoder readout predicts protein from the latent, so it blends neighbouring cells. The posterior readout
-rescales each cell's own count `y`, as dsb does, so it cannot give a cell a protein it did not measure.
+rescales each cell’s own count `y`, as dsb does, so it cannot give a cell a protein it did not measure.
 
 Derivation under `"ambient_isotype"`. The mixture has a background component with mean `m1 = eff (A + N)` and a
 foreground component with mean `m2 = m1 + eff S`. Here `A = exp(log_c) a` is the ambient term, `N = softplus(eta + h
@@ -416,7 +416,7 @@ dispersion, and `pi = sigmoid(mixing)` is the background weight. Only `S` is nat
 With `f = m2 / m1` this is the totalVI form `r * y * (f-1)/f`. Each draw uses its own sampled `z`, `c` and `h` (and
 `w` or `z_p`), and the readout is the plain mean over draws. `background="lognormal_mean"` has no counterpart
 here (the background `A + N` has no lognormal rate) and raises `ValueError`. The readout is a point estimate of the
-native count and carries no uncertainty beyond the draws. It inherits the model's identification: where `S`
+native count and carries no uncertainty beyond the draws. It inherits the model’s identification: where `S`
 and `N` are not separated by the fit, the share is not either.
 
 ## Ambient protein noise: isotype outputs
