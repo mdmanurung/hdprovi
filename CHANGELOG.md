@@ -2,6 +2,15 @@
 
 ## 1.0.0
 
+### Changed
+
+- `get_sample_divergence(dens="GMM")` default output changes against `main` (carried in from the per-pair-draw
+  change, PR #26, which this branch includes). Draws are made per sample pair and direction, not once per sample.
+  Draw counts per component follow hard-classification proportions (`best.hard_weights_`), not the mixture
+  weights. The seed offset of each sample's fit is its rank in the sorted labels, not its position in `samples`.
+  On a 3-sample test input, the KL values moved from [0.93716, 1.09041, 1.22945] (`main`) to
+  [0.90898, 0.98138, 1.30789].
+
 ### Added
 
 - `get_sample_divergence(gmm_model="vve")`: opt-in clean-room VVE Gaussian mixture (varying volume and shape, one
@@ -9,8 +18,10 @@
   Scrucca et al. (2016) with numpy and scipy only; no mclust source, no GPL code. EM starts from a clean-room model-based
   VVV agglomerative clustering (SVD, 2000-cell subset) and has no iteration cap (as mclust 6.1.4). It does not
   reproduce R mclust: on Mulè it picks G=15 in 81 of 100 fits and G=10 in 19 (R: G=5/10/15/20 in 34/46/16/4), reaches a
-  higher log-likelihood in 96 of 100, and its divergence correlates with R at Pearson 0.76 (R against R: 0.93). The default `gmm_model="full"` is byte-identical to before.
-  Both keep per-pair draws and hard-classification proportions.
+  higher log-likelihood in 96 of 100, and its divergence correlates with R at Pearson 0.76 (R against R: 0.93). The default `gmm_model="full"` is unchanged relative to the per-pair-draw change (PR #26), which this branch
+  includes; against `main` the default GMM output does change (see Changed). A sample with no usable VVE fit gets
+  NaN divergences and a warning; component counts that fail to fit are listed in a warning per sample, and the BIC
+  choice excludes them. Both models keep per-pair draws and hard-classification proportions.
 
 - `n_latent_protein_residual` and `protein_residual_heads` (EXPERIMENTAL, default `0`, which is off and leaves every
   output byte-identical): a saved protein residual latent `w` next to `z`. `q(w | y)` reads the protein counts only

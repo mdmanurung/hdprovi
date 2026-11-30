@@ -311,7 +311,7 @@ def _gmm_vve(x: np.ndarray, num_components: tuple[int, ...], random_state: int |
     n, d = x.shape
     candidates = sorted({min(g, n - 1) for g in num_components})
     inits = _vve_init(x, candidates, np.random.default_rng(random_state))
-    fits = []
+    fits = {}
     for g in candidates:
         if g not in inits:
             continue
@@ -319,11 +319,13 @@ def _gmm_vve(x: np.ndarray, num_components: tuple[int, ...], random_state: int |
             fit = _vve_fit(x, inits[g])
         except (_VVEError, np.linalg.LinAlgError):
             continue
-        fits.append((_vve_bic(fit["loglik"], n, g, d), fit))
+        fits[g] = (_vve_bic(fit["loglik"], n, g, d), fit)
     if not fits:
-        raise RuntimeError(f"No VVE fit succeeded for any component count in {candidates}; try gmm_model='full'.")
-    bic, fit = max(fits, key=lambda t: t[0])
-    return _VVEMixture(fit, bic)
+        raise RuntimeError(f"No VVE fit succeeded for component counts {candidates}.")
+    bic, fit = max(fits.values(), key=lambda t: t[0])
+    model = _VVEMixture(fit, bic)
+    model.skipped_ = [g for g in candidates if g not in fits]  # counts that never entered the BIC choice
+    return model
 
 
 def _gmm(x: np.ndarray, num_components: tuple[int, ...], random_state: int | None, gmm_model: str = "full"):
@@ -427,7 +429,9 @@ def sample_divergence(
         Covariance model of the GMM. ``"full"``: scikit-learn full covariances (mclust ``VVV``).
         ``"vve"``: varying volume and shape with a shared orientation (mclust ``VVE``,
         GloScope's model), by a clean-room implementation that does not reproduce R mclust.
-        Both keep per-pair draws and hard-classification proportions.
+        Both keep per-pair draws and hard-classification proportions. A sample for which no VVE fit
+        succeeds gets NaN divergences with a warning. A warning also lists, per sample, the component
+        counts whose fit failed; the BIC choice excludes them.
     random_state
         Seed of the GMM fits and the Monte Carlo draws. ``None`` uses
         :attr:`scvi.settings.seed`. Each (pair, direction) draw has its own stream derived
@@ -471,10 +475,31 @@ def sample_divergence(
     if dens == "GMM":
         # Rank in the sorted labels, not the position in ``samples``, keys every random stream.
         rank = {s: i for i, s in enumerate(sorted(set(ids.tolist())))}
-        models = {}
+        models, no_fit, skipped = {}, [], {}
         for s in samples:
-            if usable[s]:
+            if not usable[s]:
+                continue
+            try:
                 models[s] = _gmm(groups[s], num_components, None if seed is None else seed + rank[s], gmm_model)
+            except RuntimeError:  # only the VVE fit raises this: no component count gave a usable fit
+                no_fit.append(s)
+                usable[s] = False
+            else:
+                if getattr(models[s], "skipped_", None):
+                    skipped[s] = models[s].skipped_
+        if no_fit:
+            warnings.warn(
+                f"No VVE fit succeeded for samples {no_fit}; they get NaN divergences. Try gmm_model='full'.",
+                UserWarning,
+                stacklevel=2,
+            )
+        if skipped:
+            detail = "; ".join(f"{s}: {g}" for s, g in skipped.items())
+            warnings.warn(
+                f"VVE skipped component counts that failed to fit, so the BIC choice excludes them ({detail}).",
+                UserWarning,
+                stacklevel=2,
+            )
         root = np.random.SeedSequence(seed)
 
     n = len(samples)

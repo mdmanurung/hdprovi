@@ -222,7 +222,7 @@ def test_gmm_draw_counts_follow_hard_classification():
 
 
 def test_gmm_full_output_unchanged_at_pr26_head():
-    # Values from PR #26 head (fix/gloscope-gmm-per-pair-draws); gmm_model="full" must stay byte-identical.
+    # Values from PR #26 head (fix/gloscope-gmm-per-pair-draws); gmm_model="full" must match PR #26 (this differs from main).
     rng = np.random.default_rng(1)
     x = np.vstack([rng.normal(size=(300, 3)), rng.normal(size=(300, 3)) + 0.5, rng.normal(size=(300, 3)) * 1.5])
     ids = np.repeat(["a", "b", "c"], 300)
@@ -452,3 +452,63 @@ def test_gmm_vve_skips_a_singular_component_count():
     x = np.vstack([np.column_stack([rng.normal(size=300), np.full(300, 4.0)]), rng.normal(size=(300, 2)) * 2 - 5])
     with pytest.raises(RuntimeError, match="No VVE fit succeeded"):
         _gmm_vve(x, (2,), 0)
+
+
+def test_gmm_vve_error_lists_the_component_counts_tried():
+    from mrtotalvi._gloscope import _gmm_vve
+
+    rng = np.random.default_rng(2)
+    x = np.vstack([np.column_stack([rng.normal(size=300), np.full(300, 4.0)]), rng.normal(size=(300, 2)) * 2 - 5])
+    with pytest.raises(RuntimeError, match=r"component counts \[2\]"):
+        _gmm_vve(x, (2,), 0)
+
+
+def test_gmm_vve_records_the_component_counts_it_skipped(monkeypatch):
+    import mrtotalvi._gloscope as g
+
+    real = g._vve_fit
+
+    def fail_at_three(x, z0, *a, **k):
+        if z0.shape[1] == 3:
+            raise g._VVEError("forced")
+        return real(x, z0, *a, **k)
+
+    monkeypatch.setattr(g, "_vve_fit", fail_at_three)
+    x, _ = _three_samples()
+    model = g._gmm_vve(x[:300], (1, 2, 3), 0)
+    assert model.skipped_ == [3]
+
+
+def test_sample_divergence_vve_gives_nan_and_warns_for_a_failing_sample(monkeypatch):
+    import mrtotalvi._gloscope as g
+
+    real = g._gmm_vve
+
+    def fail_for_flat(x, num_components, random_state):
+        if x.shape[0] == 200:
+            raise RuntimeError("No VVE fit succeeded")
+        return real(x, num_components, random_state)
+
+    monkeypatch.setattr(g, "_gmm_vve", fail_for_flat)
+    x, ids = _three_samples()
+    keep = np.r_[np.flatnonzero(ids != "c"), np.flatnonzero(ids == "c")[:200]]
+    with pytest.warns(UserWarning, match=r"\['c'\]"):
+        d, _ = sample_divergence(x[keep], ids[keep], num_components=(1,), r=50, random_state=0, gmm_model="vve")
+    assert np.isnan(d[2]).all() and np.isnan(d[:, 2]).all()
+    assert np.isfinite(d[0, 1])
+
+
+def test_sample_divergence_vve_warns_with_skipped_counts_per_sample(monkeypatch):
+    import mrtotalvi._gloscope as g
+
+    real = g._vve_fit
+
+    def fail_at_two(x, z0, *a, **k):
+        if z0.shape[1] == 2:
+            raise g._VVEError("forced")
+        return real(x, z0, *a, **k)
+
+    monkeypatch.setattr(g, "_vve_fit", fail_at_two)
+    x, ids = _three_samples()
+    with pytest.warns(UserWarning, match=r"skipped component counts.*a: \[2\]"):
+        sample_divergence(x, ids, num_components=(1, 2), r=50, random_state=0, gmm_model="vve")
