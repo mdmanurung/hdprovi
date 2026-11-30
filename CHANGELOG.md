@@ -2,7 +2,24 @@
 
 ## 1.0.0
 
+### Fixed
+
+- Protein-only latent consistency KL (`protein_latent_consistency_weight > 0`) no longer enters `kl_local` or the ELBO: it
+  stays in the annealed training loss and is logged as `kl_zp_consistency`, so `elbo_validation` and early stopping do not
+  change when it is enabled. The estimand is the conditional KL averaged over `u`.
+- `protein_latent_encoder_input="precomputed"` now reaches both inference calls of the private LFC path
+  (`_infer_lfc_aux`, `compute_h_from_x_eps`); before, the legacy DE/LFC path raised. Docs no longer name the public
+  `differential_expression` (it raises) for these decodes.
+- `get_protein_noise_decomposition(readout="posterior", size_factor="total_adt")` raised `KeyError('ambient')`; only
+  returned count components are scaled.
+
 ### Changed
+
+- With `protein_latent_prior="mog"` the logged KL is `kl_zp_mc_estimate`, a Monte-Carlo estimate. New
+  `protein_latent_mog_kl_draws` (default 64, G190) sets how many draws per cell are averaged, always (also with free
+  bits 0), before the free-bits floor clamps the estimate. MoG fits therefore differ from main (one draw), and the
+  MoG metric is renamed `kl_zp_mc_estimate`; the default-off state-dict hash tests are unaffected (no golden test
+  covers MoG).
 
 - `get_sample_divergence(dens="GMM")` default output changes against `main` (carried in from the per-pair-draw
   change, PR #26, which this branch includes). Draws are made per sample pair and direction, not once per sample.
@@ -13,7 +30,34 @@
 
 ### Added
 
-- `get_sample_divergence(gmm_model="vve")`: opt-in clean-room VVE Gaussian mixture (varying volume and shape, one
+- `protein_noise_model="ambient_isotype"` now works with the protein latents `w` (`n_latent_protein_residual > 0`) and
+  `z_p` (`n_latent_protein_only > 0`) (EXPERIMENTAL, G197). The heads named by `protein_residual_heads` or
+  `protein_latent_heads` read the latent (foreground and mixing; with `"all"` also the background head). Under
+  `"ambient_isotype"` that head sets the scale of the native signal, `S = exp(alpha) f`, and no prior regularises it
+  (the totalVI background prior is off), so it is not the totalVI background rate. The encoders `q(w | y)` and
+  `q(z_p | y)` read every protein column, isotype controls and the total included, while the `h` encoder reads isotypes only;
+  the `c` and `h` encoders do not read the latent. `get_protein_noise_decomposition` and
+  `get_normalized_expression` decode each cell's own `w` or `z_p`. `"ambient"` still raises `NotImplementedError`, as do
+  `protein_background_source="z_base"` or `protein_encoder_input="ambient_zscore"` with `w`. The counterfactual decode
+  and the posterior readout stay unimplemented for the ambient modes. Defaults and the default-off hashes are unchanged.
+
+- `n_latent_protein_only` (EXPERIMENTAL, default `0`, which is off and leaves every output byte-identical): a saved
+  protein-only latent `z_p` with its own encoder `q(z_p | y)` that reads the protein counts only (no RNA, batch or
+  covariate). Twelve saved `protein_latent_*` options set the combination (`"replace"`: the protein heads read `z_p`
+  only; `"concat"`: `[z, z_p]`), the heads that read it (`"fore_mixing"` or `"all"`; `"replace"` needs `"all"` and raises `ValueError` otherwise), the prior (`N(0, I)` or the
+  package's MoG with 20 components), the encoder input (`log1p(y)`, the DSB z-score, which needs `ambient_profile`, or a `"precomputed"` per-cell matrix such as full dsb, registered with `setup_anndata(protein_latent_input_obsm_key=...)`, validated for names, order and NaN, and fed as given without gradient),
+  donor conditioning (blind or the u-encoder's sample-conditioned mechanism), an optional consistency term
+  `KL(q(z | x, y) || q(z_p | y))` with an annealed weight (0 is off; it needs `n_latent_protein_only == n_latent`, `use_map=False`
+  and `hierarchy_mode="legacy"`), the KL weight and a free-bits floor (granularity, statistic and schedule; shared
+  helper `mrtotalvi._kl_free_bits`), and whether factual readouts decode a draw or the posterior mean of `z_p`.
+  Only the KL weight has a package default (1.0). The RNA heads read `z` only. Counterfactual and DE decodes use each cell's own `z_p` at
+  its posterior mean, so in `"replace"` mode a donor change does not move a protein head that reads only `z_p`.
+  `protein_background_source="z_base"` works when the background head does not read `z_p` (`"concat"` with `"fore_mixing"`). The loss
+  gains `kl_div_zp`, and each epoch logs `kl_zp`, `protein_latent_active_units` and `kl_zp_dim_<d>` (the
+  per-dimension KL, `N(0, I)` prior only). Only `protein_noise_model="totalvi"` is supported; the options cannot be
+  combined with `n_latent_protein_residual` or `u_invariance_weight` (both raise `NotImplementedError`).
+
+- `get_sample_divergence(gmm_model="vve")` (EXPERIMENTAL; fails its parity gate, see below): opt-in clean-room VVE Gaussian mixture (varying volume and shape, one
   shared orientation), GloScope's model. Written from Browne and McNicholas (2014), Fraley and Raftery (2002) and
   Scrucca et al. (2016) with numpy and scipy only; no mclust source, no GPL code. EM starts from a clean-room model-based
   VVV agglomerative clustering (SVD, 2000-cell subset) and has no iteration cap (as mclust 6.1.4). It does not
@@ -30,6 +74,7 @@
   NaN divergences and a warning; component counts that fail to fit are listed in a warning per sample, and the BIC
   choice excludes them. Both models keep per-pair draws and hard-classification proportions.
 
+
 - `n_latent_protein_residual` and `protein_residual_heads` (EXPERIMENTAL, default `0`, which is off and leaves every
   output byte-identical): a saved protein residual latent `w` next to `z`. `q(w | y)` reads the protein counts only
   (`log1p`, no batch or covariate input; sample-blind by default), `p(w) = N(0, I)` with KL weight 1 annealed with `kl_weight` like
@@ -41,6 +86,24 @@
   argument, `protein_residual_encoder_input` (`"protein"` default, or `"protein_sample"`), also feeds the real donor
   to `q(w | y)` by the u-encoder's sample-conditioned mechanism; no package default, P2.5 tests both. Under
   `gene_likelihood="zinb"` `w` reaches the RNA dropout through the shared mixing trunk; the RNA scale is unchanged.
+
+- `protein_residual_kl_weight`, `protein_residual_free_bits`, `protein_residual_free_bits_granularity`, `protein_residual_free_bits_schedule` and
+  `protein_residual_free_bits_statistic` (EXPERIMENTAL, defaults `1.0`, `0.0`, `"per_dim"`, `"constant"`, `"batch_mean"`, which
+  leave training byte-identical): saved KL knobs on the protein residual latent `w`. They need
+  `n_latent_protein_residual > 0` and raise `ValueError` otherwise. `protein_residual_kl_weight` (`beta_w`) multiplies the
+  annealed `kl_weight` on `KL(q(w | y) || N(0, I))`. `protein_residual_free_bits` is a free-bits floor in nats (Kingma et al.
+  2016, appendix C.8): the term is `sum_g max(lambda, stat(KL_g))`, with groups per dimension or all dimensions
+  together, and `stat` the minibatch mean (a clamped group adds the constant `lambda` to every cell and has zero
+  gradient) or each cell's own KL. `"after_warmup"` floors only once `kl_weight` reaches the plan's `max_kl_weight` (default `1.0`, read
+  from `plan_kwargs` in `train()`, so caps below or above 1 work). Under `scale_observations` the `batch_mean`
+  threshold uses the donor-weighted batch mean, the weights the loss applies, so the loss has no jump at the floor
+  (an unweighted threshold let a rising KL lower the weighted cost). The shared helper
+  `_kl_free_bits.kl_with_free_bits` carries both changes, so they apply to `protein_latent_free_bits*` (`z_p`)
+  too: their behaviour changes with `scale_observations=True` or a `max_kl_weight` other than 1. Defaults
+  (`free_bits=0`) are unchanged. Logged `kl_w` stays the true KL, and each epoch now also logs
+  `kl_w_dim_<i>`, the true per-dimension KL. With `beta_w != 1` or a floor the objective is no longer an ELBO;
+  `elbo_validation` stays the true ELBO. The groups and schedule defaults are placeholders: the P2.5 search tests
+  both values of each.
 
 - `protein_likelihood_weight` (EXPERIMENTAL, default `1.0`, which leaves training unchanged): a saved
   constructor argument that multiplies the protein reconstruction term and the protein background terms

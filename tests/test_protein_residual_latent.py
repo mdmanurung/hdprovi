@@ -278,10 +278,10 @@ def test_invalid_heads_raises():
         _model(protein_residual_heads="background")
 
 
-@pytest.mark.parametrize("mode", ["ambient", "ambient_isotype"])
-def test_ambient_modes_raise_not_implemented(mode):
+def test_ambient_mode_raises_not_implemented():
+    # 'ambient_isotype' is supported since G197 (tests/test_ambient_isotype_protein_latents.py).
     with pytest.raises(NotImplementedError, match="protein_noise_model='totalvi'"):
-        _model(protein_noise_model=mode)
+        _model(protein_noise_model="ambient")
 
 
 def test_z_base_background_source_raises_not_implemented():

@@ -597,13 +597,77 @@ differently. Two defaults act on the `u`/`eps` hierarchy, and
   u-encoder's sample-conditioned mechanism), the prior is `N(0, I)` with weight 1, annealed with `kl_weight` like `kl_z`, and `w` is
   sampled in training. `protein_residual_heads="fore_mixing"` lets the foreground and mixing heads read
   `[z, w]`; `"all"` adds the background head. There is no package default for the heads: `"fore_mixing"` only
-  makes the signature valid. The RNA scale never reads `w`. Counterfactual and DE decodes set `w = 0`;
+  makes the signature valid. The RNA scale never reads `w`. Counterfactual and private legacy DE/LFC decodes set `w = 0` (public `differential_expression` raises);
   `get_protein_noise_decomposition` (both readouts) and `get_normalized_expression` use each cell's own
   draws. Each epoch logs `kl_w` and `protein_residual_active_units` (`<name>_train` and `<name>_validation`):
   a `kl_w` near 0 with no active units means `w` collapsed, a large `kl_w` means it absorbs the protein
-  signal. Only `protein_noise_model="totalvi"` is supported. With `gene_likelihood="zinb"` the RNA dropout
+  signal. Only `protein_noise_model` `"totalvi"` and `"ambient_isotype"` are supported (`"ambient"` raises
+  `NotImplementedError`). With `"ambient_isotype"` the heads named by `protein_residual_heads` read `[z, w]`: the
+  foreground head, the mixing head and, with `"all"`, the background head `alpha`. Here `alpha` is the scale of the
+  native signal, `S = exp(alpha) f`, and nothing regularises it (the totalVI background prior is off), so with `"all"`
+  `w` can set the scale of the whole native component; on the totalVI path `alpha` is a background rate with a prior.
+  `q(w | y)` reads every protein column, isotype controls and the total included, whereas the `h` encoder reads
+  isotypes only. The nuisance encoders for the ambient burden `c` and the isotype term `h` do not read `w`. `get_protein_noise_decomposition` and `get_normalized_expression` decode each cell's own draw of `w`; the
+  counterfactual decode and the posterior readout stay unimplemented for `"ambient_isotype"`, with or without `w`.
+  With `gene_likelihood="zinb"` the RNA dropout
   head shares `sigmoid_decoder` with the protein mixing head, so `w` reaches the dropout; this is documented,
   not blocked, and `"nb"` is unaffected.
+- **`protein_residual_kl_weight` and `protein_residual_free_bits*` (EXPERIMENTAL).** Saved constructor arguments that act on `w`
+  and need `n_latent_protein_residual > 0`. Defaults reproduce the current objective exactly.
+  `protein_residual_kl_weight` (`beta_w`, default `1.0`) multiplies the annealed `kl_weight` on the KL of `w`.
+  `protein_residual_free_bits` (`lambda` nats, default `0.0`, off) clamps the KL of each group from below (Kingma et al.
+  2016, appendix C.8), so the term is `sum_g max(lambda, stat(KL_g))`. Below the floor the gradient of that group is
+  zero: the floor removes the penalty and does not force `w` to be used. `protein_residual_free_bits_granularity` sets the
+  groups (`"per_dim"`, or `"group"` for one group of the summed KL). `protein_residual_free_bits_statistic` sets `stat`:
+  `"batch_mean"` clamps a group when its minibatch-mean KL is below `lambda`, and each cell then carries the
+  constant `lambda` for that group (the clamped total spread equally over cells); `"per_cell"` clamps each cell's
+  own group KL. `protein_residual_free_bits_schedule="after_warmup"` applies the floor only once `kl_weight` has reached
+  the plan's `max_kl_weight` (default `1.0`; set from `plan_kwargs` in `train()`). Under `scale_observations` the
+  clamp uses the batch mean weighted by the donor weights, so the loss stays continuous at the floor. Logged `kl_w` and
+  `kl_w_dim_<i>` (per-dimension KL) stay the true KL. `elbo_validation` stays the true ELBO, so early stopping
+  tracks it while training optimises the floored objective. The `per_dim`, `always` and `batch_mean`
+  defaults of groups, schedule and statistic are placeholders; the P2.5 search tests both values of each.
+- **`n_latent_protein_only` and the `protein_latent_*` options (EXPERIMENTAL).** Saved constructor arguments.
+  The default `n_latent_protein_only=0` is off and changes nothing. A value `n > 0` adds a protein-only latent
+  `z_p` of `n` dimensions (the P2.5 comparison uses 10 and 30) with its own encoder `q(z_p | y)`, which sees the
+  protein counts only: no RNA, no batch, no covariate. The RNA heads read `z` only, so the RNA scale never depends
+  on `z_p`. `protein_latent_combination="replace"` makes the protein heads read `z_p` instead of `z`, so the
+  protein decode has no path from the RNA; `"concat"` gives them `[z, z_p]`. `protein_latent_heads` picks the
+  heads that read `z_p` (`"fore_mixing"` or `"all"`). `protein_latent_prior` is `"standard"` (`N(0, I)`) or `"mog"`
+  (the package's learned 20-component mixture, Monte-Carlo KL). `protein_latent_encoder_input` is `"log1p"` or
+  `"ambient_zscore"` (DSB z-score, needs `ambient_profile`; `q(u)` keeps its own `protein_encoder_input`) or `"precomputed"` (a per-cell matrix you compute, for example full dsb with both steps, passed as `setup_anndata(protein_latent_input_obsm_key=...)`: a DataFrame with the counts' protein names in the same order and no NaN; the package feeds it per minibatch as given, with no gradient, and never computes dsb).
+  `protein_latent_conditioning="donor"` adds the real donor to `q(z_p | y)` by the u-encoder's mechanism.
+  `protein_background_source="z_base"` is allowed when the background head ignores `z_p`
+  (`"concat"` with `protein_latent_heads="fore_mixing"`). Only the KL weight has a package default (1.0, scvi's `max_kl_weight`); for the rest the signature
+  defaults only make it valid, and the P2.5 comparison names the values it tests.
+  The KL of `z_p` is weighted by `protein_latent_kl_weight` times the annealed `kl_weight`. A free-bits floor
+  (`protein_latent_free_bits`, in nats; 0 is off) makes a dimension, or all dimensions as one group, cost
+  `max(floor, KL)`; `..._granularity` is `"per_dim"` or `"group"`, `..._statistic` is the minibatch mean or the
+  per-cell clamp, and `..._schedule` is `"constant"` or `"after_warmup"` (once `kl_weight` reaches the plan's `max_kl_weight`). The logged
+  `kl_div_zp` stays the true KL. With the MoG prior only `"group"` is defined. `protein_latent_consistency_weight > 0`
+  adds that weight times `KL(q(z | x, y) || q(z_p | y))`: closed form, conditional on the draw of `u`, annealed
+  with `kl_weight` like the other KL terms. It is a training penalty only: it is not in `kl_local`, so `elbo_validation` and early stopping do not change, and it is logged as `kl_zp_consistency`. Averaging the conditional KL over `u` adds the conditional mutual information between `z` and `u` to the marginal KL. It needs `n_latent_protein_only == n_latent` (no projection between different sizes is
+  defined), `use_map=False` and `hierarchy_mode="legacy"`.
+  Counterfactual and private legacy DE/LFC decodes decode each cell's own `z_p` at its posterior mean (own batch and donor, never a
+  counterfactual one), so in `"replace"` mode a donor change leaves every protein output unchanged (up to float32
+  rounding). `"replace"` needs `protein_latent_heads="all"` (the background head reads `z_p` too) and raises
+  `ValueError` otherwise; `"concat"` keeps both head options. The posterior mean is used for CF/DE whatever
+  `protein_latent_decode_draw` says.
+  `protein_latent_decode_draw` sets what factual readouts (`get_normalized_expression`, the protein noise
+  decomposition, the posterior readout) decode: one draw of `z_p` per draw of `z` (`"draw"`, scvi's behaviour) or
+  its posterior mean (`"mean"`). Training and validation losses always draw. With the MoG prior the KL is a Monte-Carlo estimate, logged as `kl_zp_mc_estimate`; `protein_latent_mog_kl_draws` (default 64) draws per cell are averaged, always, before any free-bits floor clamps it. Each epoch logs `kl_zp`,
+  `protein_latent_active_units` and, with the `N(0, I)` prior, `kl_zp_dim_<d>` (`<name>_train` and
+  `<name>_validation`): a `kl_zp` near 0 with no active units means `z_p` collapsed, a large `kl_zp` means it
+  absorbs the protein signal. Only `protein_noise_model` `"totalvi"` and `"ambient_isotype"` are supported (`"ambient"`
+  raises `NotImplementedError`). With `"ambient_isotype"` the heads named by `protein_latent_heads` read `z_p`. With `"all"` the
+  background head `alpha` is the unregularised scale of the native signal, `S = exp(alpha) f`, not the totalVI background
+  rate. `q(z_p | y)` reads every protein column, isotype controls included, and the nuisance encoders for `c` and `h`
+  do not read `z_p`. `get_protein_noise_decomposition` and
+  `get_normalized_expression` decode each cell's own `z_p`; the counterfactual decode and the posterior readout stay
+  unimplemented for `"ambient_isotype"`, with or without `z_p`. The options cannot be combined
+  with `n_latent_protein_residual` or `u_invariance_weight > 0` (both raise `NotImplementedError`). Under
+  `gene_likelihood="zinb"` the RNA dropout head shares `sigmoid_decoder` with the protein mixing head, so `z_p`
+  reaches the dropout; this is documented, not blocked, and `"nb"` is unaffected.
 
 Protein scale in inherited methods. The loss fits protein counts with means
 `per_batch_efficiency * rate_{back,fore}`. `posterior_predictive_sample` now applies that
