@@ -74,7 +74,6 @@
   NaN divergences and a warning; component counts that fail to fit are listed in a warning per sample, and the BIC
   choice excludes them. Both models keep per-pair draws and hard-classification proportions.
 
-
 - `n_latent_protein_residual` and `protein_residual_heads` (EXPERIMENTAL, default `0`, which is off and leaves every
   output byte-identical): a saved protein residual latent `w` next to `z`. `q(w | y)` reads the protein counts only
   (`log1p`, no batch or covariate input; sample-blind by default), `p(w) = N(0, I)` with KL weight 1 annealed with `kl_weight` like
