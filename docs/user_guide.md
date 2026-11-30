@@ -389,11 +389,38 @@ These are results from simulations and three real data sets, not validated defau
 ## Posterior native readout (experimental)
 
 `model.get_protein_noise_decomposition(readout="posterior", split=..., background=...)` returns
-`native` as the posterior expected native count given the observed counts, `E[native | y, z]`. It works only with
-`protein_noise_model="totalvi"` and is **EXPERIMENTAL**: the options and outputs can change. The default
+`native` as the posterior expected native count given the observed counts, `E[native | y, z]`. It works with
+`protein_noise_model="totalvi"` and `"ambient_isotype"` (with or without `w` and `z_p`) and is **EXPERIMENTAL**: the
+options and outputs can change. `"ambient"` raises `NotImplementedError`. The default
 `readout="decoder"` is unchanged. The readout never exceeds the observed count. The two settings have no
 package default; they are open choices to compare (`split` `"excess"` or `"whole"`, `background` `"sampled"` or
 `"lognormal_mean"`). The readout is the plain mean over the posterior draws of `z`.
+
+The decoder readout predicts protein from the latent, so it blends neighbouring cells. The posterior readout
+rescales each cell’s own count `y`, as dsb does, so it cannot give a cell a protein it did not measure.
+
+Derivation under `"ambient_isotype"`. The mixture has a background component with mean `m1 = eff (A + N)` and a
+foreground component with mean `m2 = m1 + eff S`. Here `A = exp(log_c) a` is the ambient term, `N = softplus(eta + h
+lambda)` the isotype nuisance and `S` the native signal (zero for isotype controls). Both components share the NB
+dispersion, and `pi = sigmoid(mixing)` is the background weight. Only `S` is native.
+
+1. The foreground responsibility is `r = (1-pi) NB(y; m2) / [pi NB(y; m1) + (1-pi) NB(y; m2)]`. A background
+   cell has no native count.
+2. Given a foreground cell with count `y`, view the NB as a gamma-Poisson with mean `m2`. The count is a sum of
+   independent Poisson parts from `S` and from `A + N`. Conditioned on the sum `y`, the native part is binomial
+   with probability `S / (A + N + S)`, whatever the gamma rate. So `E[native | y, foreground] = y S / (A + N + S)`. This is exact for the fitted NB
+   marginal under that reading (one gamma factor scales the whole foreground mean). If only the native part were
+   overdispersed, the share would differ (2.25 instead of 2.8 for `A + N = 3`, `S = 7`, `theta = 5`, `y = 4`).
+3. `split="excess"` returns `r * y * S / (A + N + S)`. `split="whole"` returns `r * y` on target columns (0 on
+   isotype controls), which counts the ambient and nuisance part of a foreground cell as native, as `"whole"` does
+   under `"totalvi"` (`share = 1`). Use `"excess"` for a dsb comparison; `"whole"` is not comparable. The
+   efficiency cancels in the share.
+
+With `f = m2 / m1` this is the totalVI form `r * y * (f-1)/f`. Each draw uses its own sampled `z`, `c` and `h` (and
+`w` or `z_p`), and the readout is the plain mean over draws. `background="lognormal_mean"` has no counterpart
+here (the background `A + N` has no lognormal rate) and raises `ValueError`. The readout is a point estimate of the
+native count and carries no uncertainty beyond the draws. It inherits the model’s identification: where `S`
+and `N` are not separated by the fit, the share is not either.
 
 ## Ambient protein noise: isotype outputs
 
@@ -609,7 +636,7 @@ differently. Two defaults act on the `u`/`eps` hierarchy, and
   `w` can set the scale of the whole native component; on the totalVI path `alpha` is a background rate with a prior.
   `q(w | y)` reads every protein column, isotype controls and the total included, whereas the `h` encoder reads
   isotypes only. The nuisance encoders for the ambient burden `c` and the isotype term `h` do not read `w`. `get_protein_noise_decomposition` and `get_normalized_expression` decode each cell's own draw of `w`; the
-  counterfactual decode and the posterior readout stay unimplemented for `"ambient_isotype"`, with or without `w`.
+  counterfactual decode stays unimplemented for `"ambient_isotype"`, with or without `w`; the posterior readout decodes each cell's own draw of `w`.
   With `gene_likelihood="zinb"` the RNA dropout
   head shares `sigmoid_decoder` with the protein mixing head, so `w` reaches the dropout; this is documented,
   not blocked, and `"nb"` is unaffected.
@@ -664,8 +691,8 @@ differently. Two defaults act on the `u`/`eps` hierarchy, and
   background head `alpha` is the unregularised scale of the native signal, `S = exp(alpha) f`, not the totalVI background
   rate. `q(z_p | y)` reads every protein column, isotype controls included, and the nuisance encoders for `c` and `h`
   do not read `z_p`. `get_protein_noise_decomposition` and
-  `get_normalized_expression` decode each cell's own `z_p`; the counterfactual decode and the posterior readout stay
-  unimplemented for `"ambient_isotype"`, with or without `z_p`. The options cannot be combined
+  `get_normalized_expression` decode each cell's own `z_p`; the counterfactual decode stays
+  unimplemented for `"ambient_isotype"`, with or without `z_p`; the posterior readout decodes each cell's own `z_p`. The options cannot be combined
   with `n_latent_protein_residual` or `u_invariance_weight > 0` (both raise `NotImplementedError`). Under
   `gene_likelihood="zinb"` the RNA dropout head shares `sigmoid_decoder` with the protein mixing head, so `z_p`
   reaches the dropout; this is documented, not blocked, and `"nb"` is unaffected.

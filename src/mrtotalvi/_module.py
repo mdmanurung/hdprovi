@@ -80,6 +80,21 @@ def _check_posterior_options(split, background) -> None:
             raise ValueError(f"{name} must be one of {allowed}; got {value!r}.")
 
 
+def _mixture_responsibility(y, m1, m2, theta, mixing):
+    """Foreground responsibility ``r`` and mixture log-likelihood of the two-component NB mixture.
+
+    ``m1`` and ``m2`` are the background and foreground means, ``theta`` the shared NB inverse
+    dispersion and ``mixing`` the logit of ``pi = P(background)``.
+    ``r = (1-pi) NB(y; m2) / [pi NB(y; m1) + (1-pi) NB(y; m2)]``.
+    """
+    log_nb1 = log_nb_positive(y, m1, theta)
+    log_nb2 = log_nb_positive(y, m2, theta)
+    log_bg = F.logsigmoid(mixing) + log_nb1
+    log_fg = F.logsigmoid(-mixing) + log_nb2
+    log_lik = torch.logaddexp(log_bg, log_fg)
+    return torch.exp(log_fg - log_lik), log_lik
+
+
 def _posterior_native(y, m1, fore_scale, theta, mixing, split):
     """Per-draw ``r * y * share``, the foreground responsibility ``r`` and the mixture log-likelihood.
 
@@ -89,13 +104,31 @@ def _posterior_native(y, m1, fore_scale, theta, mixing, split):
     ``share`` is ``(f-1)/f`` for ``split="excess"`` (binomial thinning of the foreground
     count) and 1 for ``"whole"``.
     """
-    log_nb1 = log_nb_positive(y, m1, theta)
-    log_nb2 = log_nb_positive(y, m1 * fore_scale, theta)
-    log_bg = F.logsigmoid(mixing) + log_nb1
-    log_fg = F.logsigmoid(-mixing) + log_nb2
-    log_lik = torch.logaddexp(log_bg, log_fg)
-    resp = torch.exp(log_fg - log_lik)
+    resp, log_lik = _mixture_responsibility(y, m1, m1 * fore_scale, theta, mixing)
     share = (fore_scale - 1.0) / fore_scale if split == "excess" else torch.ones_like(fore_scale)
+    return resp * y * share, resp, log_lik
+
+
+def _posterior_native_additive(y, m_back, m_native, theta, mixing, split):
+    """``_posterior_native`` for the additive ``ambient_isotype`` means: ``r * y * share``, ``r`` and the log-likelihood.
+
+    ``m_back = eff (A + N)`` is the background-component mean (ambient ``A`` plus isotype
+    nuisance ``N``) and ``m_native = eff S`` the native mean, so the foreground mean is
+    ``m2 = m_back + m_native``. ``share`` is ``m_native / m2`` for ``split="excess"``: given the
+    count ``y`` of a foreground cell, the native part is a binomial thinning with that
+    probability, so ``E[y_native | y] = y m_native / m2``. ``"whole"`` uses ``share = 1`` on
+    columns with native signal and ``0`` where ``m_native = 0`` (isotype controls carry no native
+    signal; the totalVI helper has no such columns). This is the totalVI form with
+    ``f = m2 / m1``, ``share = (f-1)/f``.
+
+    The share is exact for the fitted NB marginal under the gamma-Poisson construction, where one
+    gamma factor scales the whole foreground mean. A model with only native overdispersion (ambient
+    plain Poisson) would give a different share, for example 2.25 instead of 2.8 for ``A+N=3``,
+    ``S=7``, ``theta=5``, ``y=4``.
+    """
+    m2 = m_back + m_native
+    resp, log_lik = _mixture_responsibility(y, m_back, m2, theta, mixing)
+    share = m_native / m2 if split == "excess" else (m_native > 0).to(m2.dtype)
     return resp * y * share, resp, log_lik
 
 
@@ -2255,16 +2288,39 @@ class MrTotalVAE(EmbeddingModuleMixin, TOTALVAE):
     ):
         """EXPERIMENTAL. Posterior expected native protein count given ``y``, ``E[native | y, z]``.
 
-        Only for ``protein_noise_model="totalvi"``. See
-        :meth:`MrTotalVI.get_protein_noise_decomposition` for the options. Returns
-        ``(cells, proteins)``, the plain mean over the ``n_samples`` draws. With
+        For ``protein_noise_model="totalvi"`` and ``"ambient_isotype"``. See
+        :meth:`MrTotalVI.get_protein_noise_decomposition` for the options and the derivation.
+        Returns ``(cells, proteins)``, the plain mean over the ``n_samples`` draws. With
         ``n_latent_protein_residual > 0`` each draw decodes the cell's own draw of ``q(w)``.
+
+        Under ``"ambient_isotype"`` the background component has mean ``m1 = eff (A + N)`` and the
+        foreground component ``m2 = m1 + eff S``, where ``A = exp(log_c) a`` is the ambient term,
+        ``N = softplus(eta + h lambda)`` the isotype nuisance and ``S`` the native signal
+        (``exp(alpha) f``, or ``exp(alpha)(f-1)`` with ``native_form="excess"``, times
+        ``target_mask``). Only ``S`` is native. The background component carries no native
+        signal. The posterior foreground responsibility is
+        ``r = (1-pi) NB(y; m2) / [pi NB(y; m1) + (1-pi) NB(y; m2)]``. Given a foreground count
+        ``y``, ``y`` splits into a native and a non-native Poisson part in proportion ``S : (A+N)``,
+        so ``E[native | y] = y S / (A+N+S)`` (``split="excess"``). The readout per draw of
+        ``(z, c, h, w, z_p)`` is ``r * y * S / (A+N+S)``; ``split="whole"`` uses ``r * y`` on
+        target columns and ``0`` on isotype controls. ``"whole"`` counts the ambient part ``A`` of a
+        foreground cell as native, so use ``"excess"`` to compare with dsb. The share is exact for
+        the fitted NB marginal under the gamma-Poisson reading (one gamma factor scales the whole
+        foreground mean); with native-only overdispersion it would differ (2.25 instead of 2.8 for
+        ``A+N=3``, ``S=7``, ``theta=5``, ``y=4``).
         """
         _check_posterior_options(split, background)
-        if self.protein_noise_model != "totalvi":
+        mode = self.protein_noise_model
+        if mode not in ("totalvi", "ambient_isotype"):
             raise NotImplementedError(
-                "The posterior protein readout is only implemented for protein_noise_model='totalvi'; "
-                f"got {self.protein_noise_model!r}."
+                "The posterior protein readout is only implemented for protein_noise_model='totalvi' "
+                f"and 'ambient_isotype'; got {mode!r}."
+            )
+        if mode == "ambient_isotype" and background != "sampled":
+            raise ValueError(
+                "background='lognormal_mean' applies to protein_noise_model='totalvi' only: under "
+                "'ambient_isotype' the background A + N has no lognormal rate to average, only the "
+                "draws of c and h. Use background='sampled'."
             )
         tensors = {k: v.to(self.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()}
         with self._zp_mean_decode_if_set():
@@ -2272,6 +2328,12 @@ class MrTotalVAE(EmbeddingModuleMixin, TOTALVAE):
         gen_out = self.generative(**self._get_generative_input(tensors, inf_out))
         py_, eff = gen_out["py_"], gen_out["per_batch_efficiency"]
         y = tensors[REGISTRY_KEYS.PROTEIN_EXP_KEY]
+        if mode == "ambient_isotype":
+            # rate_back = A + N and native_mean = S, both before the efficiency.
+            res, _, _ = _posterior_native_additive(
+                y, eff * py_["rate_back"], eff * py_["native_mean"], py_["r"], py_["mixing"], split
+            )
+            return res.mean(dim=0) if res.ndim == 3 else res
         if background == "sampled":
             rate_back = py_["rate_back"]
         else:

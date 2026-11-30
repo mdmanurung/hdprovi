@@ -310,15 +310,17 @@ def test_loss_counts_each_term_once(sim, case):
 
 
 @pytest.mark.parametrize("case", ["w_fore_mixing", "zp_replace_standard"])
-def test_counterfactual_and_posterior_readouts_stay_closed(sim, case):
+def test_counterfactual_stays_closed_posterior_readout_opens(sim, case):
     model = _model(sim, **CASES[case])
     model.is_trained_ = True
     with pytest.raises(NotImplementedError, match="ADR-0011"):
         model.module._deterministic_decoder_parameters(
             torch.zeros(2, N_LAT), torch.ones(2, 1), torch.zeros(2, 1, dtype=torch.long)
         )
-    with pytest.raises(NotImplementedError, match="totalvi"):
-        model.get_protein_noise_decomposition(readout="posterior")
+    # G210: the posterior readout is open under "ambient_isotype", with w and z_p.
+    native = model.get_protein_noise_decomposition(readout="posterior", n_samples=2)["native"]
+    assert native.shape[0] == model.adata.n_obs
+    assert np.isfinite(native.to_numpy()).all()
 
 
 @pytest.mark.parametrize("case", ["w_all", "zp_replace_mog"])
