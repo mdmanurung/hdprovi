@@ -591,7 +591,15 @@ differently. Two defaults act on the `u`/`eps` hierarchy, and
   `get_protein_noise_decomposition` (both readouts) and `get_normalized_expression` use each cell's own
   draws. Each epoch logs `kl_w` and `protein_residual_active_units` (`<name>_train` and `<name>_validation`):
   a `kl_w` near 0 with no active units means `w` collapsed, a large `kl_w` means it absorbs the protein
-  signal. Only `protein_noise_model="totalvi"` is supported. With `gene_likelihood="zinb"` the RNA dropout
+  signal. Only `protein_noise_model` `"totalvi"` and `"ambient_isotype"` are supported (`"ambient"` raises
+  `NotImplementedError`). With `"ambient_isotype"` the heads named by `protein_residual_heads` read `[z, w]`: the
+  foreground head, the mixing head and, with `"all"`, the background head `alpha`. Here `alpha` is the scale of the
+  native signal, `S = exp(alpha) f`, and nothing regularises it (the totalVI background prior is off), so with `"all"`
+  `w` can set the scale of the whole native component; on the totalVI path `alpha` is a background rate with a prior.
+  `q(w | y)` reads every protein column, isotype controls and the total included, whereas the `h` encoder reads
+  isotypes only. The nuisance encoders for the ambient burden `c` and the isotype term `h` do not read `w`. `get_protein_noise_decomposition` and `get_normalized_expression` decode each cell's own draw of `w`; the
+  counterfactual decode and the posterior readout stay unimplemented for `"ambient_isotype"`, with or without `w`.
+  With `gene_likelihood="zinb"` the RNA dropout
   head shares `sigmoid_decoder` with the protein mixing head, so `w` reaches the dropout; this is documented,
   not blocked, and `"nb"` is unaffected.
 - **`protein_residual_kl_weight` and `protein_residual_free_bits*` (EXPERIMENTAL).** Saved constructor arguments that act on `w`
@@ -640,7 +648,13 @@ differently. Two defaults act on the `u`/`eps` hierarchy, and
   its posterior mean (`"mean"`). Training and validation losses always draw. With the MoG prior the KL is a Monte-Carlo estimate, logged as `kl_zp_mc_estimate`; `protein_latent_mog_kl_draws` (default 64) draws per cell are averaged, always, before any free-bits floor clamps it. Each epoch logs `kl_zp`,
   `protein_latent_active_units` and, with the `N(0, I)` prior, `kl_zp_dim_<d>` (`<name>_train` and
   `<name>_validation`): a `kl_zp` near 0 with no active units means `z_p` collapsed, a large `kl_zp` means it
-  absorbs the protein signal. Only `protein_noise_model="totalvi"` is supported. The options cannot be combined
+  absorbs the protein signal. Only `protein_noise_model` `"totalvi"` and `"ambient_isotype"` are supported (`"ambient"`
+  raises `NotImplementedError`). With `"ambient_isotype"` the heads named by `protein_latent_heads` read `z_p`. With `"all"` the
+  background head `alpha` is the unregularised scale of the native signal, `S = exp(alpha) f`, not the totalVI background
+  rate. `q(z_p | y)` reads every protein column, isotype controls included, and the nuisance encoders for `c` and `h`
+  do not read `z_p`. `get_protein_noise_decomposition` and
+  `get_normalized_expression` decode each cell's own `z_p`; the counterfactual decode and the posterior readout stay
+  unimplemented for `"ambient_isotype"`, with or without `z_p`. The options cannot be combined
   with `n_latent_protein_residual` or `u_invariance_weight > 0` (both raise `NotImplementedError`). Under
   `gene_likelihood="zinb"` the RNA dropout head shares `sigmoid_decoder` with the protein mixing head, so `z_p`
   reaches the dropout; this is documented, not blocked, and `"nb"` is unaffected.

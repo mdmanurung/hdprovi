@@ -738,10 +738,10 @@ def test_mog_free_bits_average_draws_before_clamping():
     assert mean_cost(64) == pytest.approx(max(0.125, 0.02), abs=0.01)
 
 
-@pytest.mark.parametrize("mode", ["ambient", "ambient_isotype"])
-def test_ambient_modes_raise_not_implemented(mode):
+def test_ambient_mode_raises_not_implemented():
+    # 'ambient_isotype' is supported since G197 (tests/test_ambient_isotype_protein_latents.py).
     with pytest.raises(NotImplementedError, match="protein_noise_model='totalvi'"):
-        _model(protein_noise_model=mode)
+        _model(protein_noise_model="ambient")
 
 
 def test_residual_latent_w_is_not_combined_with_z_p():

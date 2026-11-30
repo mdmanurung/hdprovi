@@ -23,6 +23,17 @@
 
 ### Added
 
+- `protein_noise_model="ambient_isotype"` now works with the protein latents `w` (`n_latent_protein_residual > 0`) and
+  `z_p` (`n_latent_protein_only > 0`) (EXPERIMENTAL, G197). The heads named by `protein_residual_heads` or
+  `protein_latent_heads` read the latent (foreground and mixing; with `"all"` also the background head). Under
+  `"ambient_isotype"` that head sets the scale of the native signal, `S = exp(alpha) f`, and no prior regularises it
+  (the totalVI background prior is off), so it is not the totalVI background rate. The encoders `q(w | y)` and
+  `q(z_p | y)` read every protein column, isotype controls and the total included, while the `h` encoder reads isotypes only;
+  the `c` and `h` encoders do not read the latent. `get_protein_noise_decomposition` and
+  `get_normalized_expression` decode each cell's own `w` or `z_p`. `"ambient"` still raises `NotImplementedError`, as do
+  `protein_background_source="z_base"` or `protein_encoder_input="ambient_zscore"` with `w`. The counterfactual decode
+  and the posterior readout stay unimplemented for the ambient modes. Defaults and the default-off hashes are unchanged.
+
 - `n_latent_protein_only` (EXPERIMENTAL, default `0`, which is off and leaves every output byte-identical): a saved
   protein-only latent `z_p` with its own encoder `q(z_p | y)` that reads the protein counts only (no RNA, batch or
   covariate). Twelve saved `protein_latent_*` options set the combination (`"replace"`: the protein heads read `z_p`
