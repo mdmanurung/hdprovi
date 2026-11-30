@@ -24,6 +24,8 @@ CASES = {
         "protein_latent_heads": "fore_mixing",
         "protein_latent_prior": "standard",
     },
+    "excess_form": {"native_form": "excess"},
+    "z_base": {"protein_background_source": "z_base"},
 }
 
 
@@ -48,6 +50,7 @@ def test_hand_built_share_matches_scipy():
     resp = (1 - pi) * fg / (pi * bg + (1 - pi) * fg)
     for split, share in (("whole", 1.0), ("excess", 7.0 / 10.0)):
         res, r, _ = _hand(4, 1.0, 2.0, 7.0, 0.4, split)
+        assert res.item() < 4.0  # the share is below 1, so native sits below the count
         assert r.item() == pytest.approx(resp, abs=1e-6)
         assert res.item() == pytest.approx(resp * 4 * share, abs=1e-5)
 
@@ -59,7 +62,8 @@ def test_hand_built_matches_totalvi_form_when_nuisance_scales():
 
 
 def test_hand_built_limits():
-    assert _hand(5, 1.0, 1.0, 0.0, 0.0, "excess")[0].item() == 0.0  # no native signal (an isotype column)
+    for split in ("excess", "whole"):  # no native signal (an isotype column), for both splits
+        assert _hand(5, 1.0, 1.0, 0.0, 0.0, split)[0].item() == 0.0
     assert _hand(0, 1.0, 1.0, 5.0, 0.0, "excess")[0].item() == 0.0  # a zero count has no native part
     res = _hand(30, 0.1, 0.1, 1000.0, -5.0, "excess")[0].item()
     assert res == pytest.approx(30.0, rel=0.02)  # foreground-dominated, native-dominated: nearly all of y
@@ -125,16 +129,27 @@ def test_whole_is_at_least_excess(fitted):
     assert (whole >= excess - 1e-5).all()
 
 
-def test_isotype_columns_are_nan_when_kept(fitted):
+@pytest.mark.parametrize("split", ["excess", "whole"])
+def test_isotype_columns_are_nan_when_kept(fitted, split):
     model, adata = fitted
     kept = model._protein_decomposition(
-        adata, None, 2, 64, drop_isotypes=False, posterior={"split": "excess", "background": "sampled"}
+        adata, None, 2, 64, drop_isotypes=False, posterior={"split": split, "background": "sampled"}
     )["native"]
     assert set(ISOTYPES) <= set(kept.columns)
-    assert (kept[list(ISOTYPES)].to_numpy() == 0).all()  # target_mask zeroes the native signal of a control
+    # target_mask zeroes S for a control, and both splits carry no native signal there
+    assert (kept[list(ISOTYPES)].to_numpy() == 0).all()
     blanked = model._isotype_nan(kept, None)
     assert blanked[list(ISOTYPES)].isna().all().all()
     assert blanked.drop(columns=list(ISOTYPES)).notna().all().all()
+
+
+def test_excess_is_below_the_count_where_signal_is_mixed(fitted):
+    # A readout that returned y unchanged would pass the bounds check; excess must sit strictly below y.
+    model, adata = fitted
+    native = _read(model, adata, readout="posterior", split="excess")["native"]
+    names = list(model.protein_state_registry.column_names)
+    counts = np.asarray(adata.obsm["protein"], dtype=float)[:, [names.index(c) for c in native.columns]]
+    assert (native.to_numpy() < counts - 1e-3).any()
 
 
 @pytest.mark.parametrize("split", ["excess", "whole"])
@@ -158,7 +173,7 @@ def test_module_readout_equals_scipy_recomputation(fitted, split):
     y = tensors[REGISTRY_KEYS.PROTEIN_EXP_KEY].double().numpy()
     bg, fg = pi * _nb_pmf(y, m1, theta), (1 - pi) * _nb_pmf(y, m2, theta)
     resp = fg / (bg + fg)
-    share = (m2 - m1) / m2 if split == "excess" else 1.0
+    share = (m2 - m1) / m2 if split == "excess" else (m2 > m1).astype(float)  # whole: 0 on isotype controls
     expected = np.squeeze(resp * y * share)
     assert (expected > 0.1).any()  # the comparison is not vacuous
     np.testing.assert_allclose(got, expected, rtol=2e-3, atol=2e-4)

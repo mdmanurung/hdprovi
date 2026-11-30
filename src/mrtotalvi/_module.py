@@ -116,12 +116,19 @@ def _posterior_native_additive(y, m_back, m_native, theta, mixing, split):
     nuisance ``N``) and ``m_native = eff S`` the native mean, so the foreground mean is
     ``m2 = m_back + m_native``. ``share`` is ``m_native / m2`` for ``split="excess"``: given the
     count ``y`` of a foreground cell, the native part is a binomial thinning with that
-    probability, so ``E[y_native | y] = y m_native / m2``. ``"whole"`` uses ``share = 1``. This is
-    the totalVI form with ``f = m2 / m1``, ``share = (f-1)/f``.
+    probability, so ``E[y_native | y] = y m_native / m2``. ``"whole"`` uses ``share = 1`` on
+    columns with native signal and ``0`` where ``m_native = 0`` (isotype controls carry no native
+    signal; the totalVI helper has no such columns). This is the totalVI form with
+    ``f = m2 / m1``, ``share = (f-1)/f``.
+
+    The share is exact for the fitted NB marginal under the gamma-Poisson construction, where one
+    gamma factor scales the whole foreground mean. A model with only native overdispersion (ambient
+    plain Poisson) would give a different share, for example 2.25 instead of 2.8 for ``A+N=3``,
+    ``S=7``, ``theta=5``, ``y=4``.
     """
     m2 = m_back + m_native
     resp, log_lik = _mixture_responsibility(y, m_back, m2, theta, mixing)
-    share = m_native / m2 if split == "excess" else torch.ones_like(m2)
+    share = m_native / m2 if split == "excess" else (m_native > 0).to(m2.dtype)
     return resp * y * share, resp, log_lik
 
 
@@ -2295,7 +2302,12 @@ class MrTotalVAE(EmbeddingModuleMixin, TOTALVAE):
         ``r = (1-pi) NB(y; m2) / [pi NB(y; m1) + (1-pi) NB(y; m2)]``. Given a foreground count
         ``y``, ``y`` splits into a native and a non-native Poisson part in proportion ``S : (A+N)``,
         so ``E[native | y] = y S / (A+N+S)`` (``split="excess"``). The readout per draw of
-        ``(z, c, h, w, z_p)`` is ``r * y * S / (A+N+S)``; ``split="whole"`` uses ``r * y``.
+        ``(z, c, h, w, z_p)`` is ``r * y * S / (A+N+S)``; ``split="whole"`` uses ``r * y`` on
+        target columns and ``0`` on isotype controls. ``"whole"`` counts the ambient part ``A`` of a
+        foreground cell as native, so use ``"excess"`` to compare with dsb. The share is exact for
+        the fitted NB marginal under the gamma-Poisson reading (one gamma factor scales the whole
+        foreground mean); with native-only overdispersion it would differ (2.25 instead of 2.8 for
+        ``A+N=3``, ``S=7``, ``theta=5``, ``y=4``).
         """
         _check_posterior_options(split, background)
         mode = self.protein_noise_model

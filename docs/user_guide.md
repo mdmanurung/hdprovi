@@ -408,9 +408,12 @@ dispersion, and `pi = sigmoid(mixing)` is the background weight. Only `S` is nat
    cell has no native count.
 2. Given a foreground cell with count `y`, view the NB as a gamma-Poisson with mean `m2`. The count is a sum of
    independent Poisson parts from `S` and from `A + N`. Conditioned on the sum `y`, the native part is binomial
-   with probability `S / (A + N + S)`, whatever the gamma rate. So `E[native | y, foreground] = y S / (A + N + S)`.
-3. `split="excess"` returns `r * y * S / (A + N + S)`. `split="whole"` returns `r * y`, which counts the ambient
-   and nuisance part of a foreground cell as native, as `"whole"` does under `"totalvi"` (`share = 1`). The
+   with probability `S / (A + N + S)`, whatever the gamma rate. So `E[native | y, foreground] = y S / (A + N + S)`. This is exact for the fitted NB
+   marginal under that reading (one gamma factor scales the whole foreground mean). If only the native part were
+   overdispersed, the share would differ (2.25 instead of 2.8 for `A + N = 3`, `S = 7`, `theta = 5`, `y = 4`).
+3. `split="excess"` returns `r * y * S / (A + N + S)`. `split="whole"` returns `r * y` on target columns (0 on
+   isotype controls), which counts the ambient and nuisance part of a foreground cell as native, as `"whole"` does
+   under `"totalvi"` (`share = 1`). Use `"excess"` for a dsb comparison; `"whole"` is not comparable. The
    efficiency cancels in the share.
 
 With `f = m2 / m1` this is the totalVI form `r * y * (f-1)/f`. Each draw uses its own sampled `z`, `c` and `h` (and
