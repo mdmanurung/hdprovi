@@ -3238,8 +3238,9 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
         gmm_model
             Covariance model of the GMM. ``"full"`` (default): full covariances. ``"vve"``: varying
             volume and shape with one shared orientation, as GloScope's VVE, by a clean-room
-            implementation. On Mule it picks larger component counts than R mclust and its
-            divergences correlate with R at Pearson about 0.70.
+            implementation. EXPERIMENTAL: it fails its parity gate against R mclust. On Mule (bench v4) it
+            picks G=20 in 100 of 100 fits and its divergences correlate with R at Pearson 0.852
+            (R against R: 0.897-0.952).
 
         Returns
         -------

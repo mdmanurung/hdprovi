@@ -212,12 +212,13 @@ default mixture (`gmm_model="full"`) is scikit-learn full covariance (mclust `VV
 R, the Monte Carlo component counts follow the hard-classification shares of the sample’s cells, and the `r=10000` draws are made fresh for every sample pair and
 direction. Each draw has its own random stream derived from `random_state` and the sorted sample labels, so
 results do not depend on sample order.
-`gmm_model="vve"` fits the GloScope model (varying volume and shape, one shared orientation) with a clean-room
+`gmm_model="vve"` (EXPERIMENTAL) fits the GloScope model (varying volume and shape, one shared orientation) with a clean-room
 numpy and scipy implementation, written from the papers and the mclust help pages (no mclust source, no GPL code).
-It does **not** reproduce R mclust. EM starts from a clean-room model-based agglomerative clustering with
-unconstrained covariances on a seeded 2000-cell subset, and has no iteration cap. On Mulè it picks G=15 in 81 of 100
-fits and G=10 in 19 (R picks 5, 10, 15 or 20 in 34, 46, 16 and 4), and reaches a higher log-likelihood in 96 of 100.
-Its divergences correlate with R at Pearson 0.76 (R against R: 0.93). Draws per pair and the
+It does **not** reproduce R mclust and **fails its parity gate**. EM starts from a clean-room model-based agglomerative
+clustering on a seeded 2000-cell subset (spherical trace criterion, inferred from R `hc` as a black box) and has no iteration cap.
+On Mulè (bench v4, 5 seeds) it picks G=20 in 100 of 100 fits (R picks 5, 10, 15 or 20 in 34, 46, 16 and 4).
+Its divergences correlate with R at Pearson 0.852 (R against R: 0.897-0.952), and chosen-G agreement is 1 of 20 (R against R: median 11.5).
+From the same start on one sample (d234), R `me(VVE)` ends at a lower log-likelihood than this port, with the same density. The cause is not known. Draws per pair and the
 hard-classification proportions are the same as for `"full"`.
 GloScope warns below 500 cells per sample; so does this method.
 

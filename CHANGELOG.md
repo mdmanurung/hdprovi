@@ -21,13 +21,6 @@
   MoG metric is renamed `kl_zp_mc_estimate`; the default-off state-dict hash tests are unaffected (no golden test
   covers MoG).
 
-- `get_sample_divergence(dens="GMM")` default output changes against `main` (carried in from the per-pair-draw
-  change, PR #26, which this branch includes). Draws are made per sample pair and direction, not once per sample.
-  Draw counts per component follow hard-classification proportions (`best.hard_weights_`), not the mixture
-  weights. The seed offset of each sample's fit is its rank in the sorted labels, not its position in `samples`.
-  On a 3-sample test input, the KL values moved from [0.93716, 1.09041, 1.22945] (`main`) to
-  [0.90898, 0.98138, 1.30789].
-
 ### Added
 
 - `protein_noise_model="ambient_isotype"` now works with the protein latents `w` (`n_latent_protein_residual > 0`) and
@@ -69,8 +62,7 @@
   Bench v4 (5 seeds) still fails the gate: on Mulè the
   port picks G=20 in 100 of 100 fits (R: G=5/10/15/20 in 34/46/16/4) and its divergence correlates with R at Pearson 0.85
   (v3: 0.76; R against R: 0.90-0.95); chosen-G agreement is 1 of 20 (R against R: median 11.5). From the same z0 on Mulè sample d234 (G=5/10/15/20), R `me(VVE)` ends
-  at a log-likelihood 5.8-8.7 thousand below the port's, with the same density (R's parameters give R's value under the port's density); the gap is in the EM stage, not in hc or the density (bench `figures/vve_fixed_g_loglik_v4.png`, one sample). The default `gmm_model="full"` is unchanged relative to the per-pair-draw change (PR #26), which this branch
-  includes; against `main` the default GMM output does change (see Changed). A sample with no usable VVE fit gets
+  at a log-likelihood 5.8-8.7 thousand below the port's, with the same density (R's parameters give R's value under the port's density); the gap is in the EM stage, not in hc or the density (bench `figures/vve_fixed_g_loglik_v4.png`, one sample). The default `gmm_model="full"` output is unchanged from `main` (checked by a golden test at rel 1e-12). A sample with no usable VVE fit gets
   NaN divergences and a warning; component counts that fail to fit are listed in a warning per sample, and the BIC
   choice excludes them. Both models keep per-pair draws and hard-classification proportions.
 
