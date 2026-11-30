@@ -284,8 +284,8 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
         (the foreground head ``f``, the mixing head and, with ``"all"``, the background head ``alpha``). There ``alpha``
         is the scale of the native signal, ``S = exp(alpha) f``, with no prior on it (the totalVI background prior is
         off), unlike the totalVI background rate. ``q(w | y)`` reads every protein column, isotype controls included,
-        and the nuisance encoders for ``c`` and ``h`` do not read ``w``. Its counterfactual decode and
-        posterior readout stay unimplemented, as without ``w``. Under
+        and the nuisance encoders for ``c`` and ``h`` do not read ``w``. Its counterfactual decode
+        stays unimplemented, as without ``w``; the posterior readout decodes each cell's own draw of ``w``. Under
         ``gene_likelihood="zinb"`` ``w`` reaches the RNA dropout through ``sigmoid_decoder``, which the
         protein mixing head shares with that dropout head. The RNA scale never depends on ``w``, and ``"nb"``
         ignores the dropout. The leak is documented, not blocked. ``w`` can collapse (``kl_w`` near 0, no active
@@ -1713,8 +1713,17 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
             ``n_samples`` draws of ``r * y * share``. Here ``r`` is the foreground
             responsibility ``(1-pi) NB(y; m2) / [pi NB(y; m1) + (1-pi) NB(y; m2)]`` with
             ``m1`` the background mean (efficiency included), ``m2 = m1 * f`` and
-            ``pi = sigmoid(mixing)``. The readout is at most ``y``. Only for
-            ``protein_noise_model="totalvi"``; other modes raise ``NotImplementedError``.
+            ``pi = sigmoid(mixing)``. The readout is at most ``y``. For
+            ``protein_noise_model="totalvi"`` and ``"ambient_isotype"``; ``"ambient"`` raises
+            ``NotImplementedError``. Under ``"ambient_isotype"`` the background mean is
+            ``m1 = eff (A + N)`` (ambient ``A = exp(log_c) a`` plus isotype nuisance
+            ``N = softplus(eta + h lambda)``), the foreground mean is ``m2 = m1 + eff S`` with ``S``
+            the native signal (zero for isotype controls), and only ``S`` is native. The readout per
+            draw is ``r * y * S / (A + N + S)`` (``split="excess"``) or ``r * y`` (``"whole"``):
+            ``y`` of a foreground cell splits into native and non-native Poisson parts in
+            proportion ``S : (A + N)``, so ``E[native | y] = y S / (A + N + S)``, and the
+            background component has no native part. The draws of ``c``, ``h`` and ``z`` (with
+            ``w`` or ``z_p`` when present) come from the inference pass, one per draw.
         split, background
             Used only with ``readout="posterior"``, but always validated. No package default
             exists for them: the defaults here only make the signature valid, and the P2.5
@@ -1722,7 +1731,9 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
             ``share = (f-1)/f``, the package ``native`` definition; ``"whole"`` uses
             ``share = 1`` (totalVI ``include_protein_background=False``). ``background``:
             ``"sampled"`` uses the sampled background rate of each draw; ``"lognormal_mean"``
-            uses ``exp(alpha + beta^2/2)``, as ``protein_components`` does. The readout is the
+            uses ``exp(alpha + beta^2/2)``, as ``protein_components`` does; it applies to
+            ``"totalvi"`` only and raises ``ValueError`` under ``"ambient_isotype"``, whose background
+            ``A + N`` has no lognormal rate (``"sampled"`` uses each draw of ``c`` and ``h``). The readout is the
             plain mean over the ``n_samples`` draws of ``q(z)``. With ``use_map=True`` (the
             default) ``eps`` is a point estimate, so the draws vary ``z`` only through ``u``.
         """
@@ -1736,10 +1747,16 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
         _check_posterior_options(split, background)
         posterior = None
         if readout == "posterior":
-            if self.module.protein_noise_model != "totalvi":
+            mode = self.module.protein_noise_model
+            if mode not in ("totalvi", "ambient_isotype"):
                 raise NotImplementedError(
-                    "readout='posterior' is only implemented for protein_noise_model='totalvi'; "
-                    f"got {self.module.protein_noise_model!r}."
+                    "readout='posterior' is only implemented for protein_noise_model='totalvi' "
+                    f"and 'ambient_isotype'; got {mode!r}."
+                )
+            if mode == "ambient_isotype" and background != "sampled":
+                raise ValueError(
+                    "background='lognormal_mean' applies to protein_noise_model='totalvi' only; "
+                    "use background='sampled' with 'ambient_isotype'."
                 )
             posterior = {"split": split, "background": background}
         return self._protein_decomposition(
