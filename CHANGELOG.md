@@ -25,7 +25,7 @@
   Bench v4 (5 seeds) still fails the gate: on Mulè the
   port picks G=20 in 100 of 100 fits (R: G=5/10/15/20 in 34/46/16/4) and its divergence correlates with R at Pearson 0.85
   (v3: 0.76; R against R: 0.90-0.95); chosen-G agreement is 1 of 20 (R against R: median 11.5). From the same z0 on Mulè sample d234 (G=5/10/15/20), R `me(VVE)` ends
-  at a log-likelihood 6.2-8.7 thousand below the port's, with the same density (R's parameters give R's value under the port's density); the gap is in the EM stage, not in hc or the density (bench `figures/vve_fixed_g_loglik_v4.png`, one sample). The default `gmm_model="full"` is unchanged relative to the per-pair-draw change (PR #26), which this branch
+  at a log-likelihood 5.8-8.7 thousand below the port's, with the same density (R's parameters give R's value under the port's density); the gap is in the EM stage, not in hc or the density (bench `figures/vve_fixed_g_loglik_v4.png`, one sample). The default `gmm_model="full"` is unchanged relative to the per-pair-draw change (PR #26), which this branch
   includes; against `main` the default GMM output does change (see Changed). A sample with no usable VVE fit gets
   NaN divergences and a warning; component counts that fail to fit are listed in a warning per sample, and the BIC
   choice excludes them. Both models keep per-pair draws and hard-classification proportions.
