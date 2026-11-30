@@ -56,6 +56,11 @@ overall mean variance; mclust documents ``alpha = beta = 1`` as defaults, but no
 EM has no iteration cap, as in mclust 6.1.4 (``emControl()$itmax`` is 2147483647), with
 relative tolerance 1e-5.
 
+A fit for a component count fails, as mclust returns an NA BIC for it, when any component covariance has reciprocal
+condition number below ``emControl()$eps`` (2.220446e-16), the tolerance that the mclust help page documents for stopping
+"due to computational singularity in covariances" (G198; see ``_vve_singular``). The port tests every parameter set
+that EM evaluates. It also fails a count when a component keeps under 1e-3 of an observation in total responsibility.
+
 This is a clean-room implementation. It does NOT reproduce R mclust. The merge tree differs
 from R's: on Mule sample d233 the partitions agree with R's ``hclass`` at an adjusted Rand
 index of 0.45 to 0.68 for 5 to 20 groups. On Mule (20 samples, 5 seeds) the port picks G=15 in
@@ -83,11 +88,29 @@ MIN_CELLS = 500  # GloScope warns below this many cells per sample
 
 _VVE_SUBSET = 2000  # hc subset size for the initial partition when a sample has more cells (mclust default)
 _VVE_TOL = 1e-5  # relative log-likelihood tolerance of EM (mclust emControl default)
-_VVE_EPS = np.finfo(float).eps  # a variance below eps * the largest one counts as singular
+_VVE_EPS = np.finfo(float).eps  # mclust emControl()$eps = 2.220446e-16: reciprocal condition number floor (G198)
 
 
 class _VVEError(Exception):
     """EM hit a singular or empty component; this component count is skipped."""
+
+
+def _vve_singular(omega: np.ndarray) -> bool:
+    """True when a component covariance is singular as mclust 6.1.4 defines it (G198).
+
+    The mclust help page for ``emControl`` documents ``eps`` (default ``.Machine$double.eps``, 2.220446e-16) as the
+    tolerance for stopping "due to computational singularity in covariances", and the help page for ``mclustBIC``
+    documents that a model that cannot be fitted for a G gets an NA BIC. A component covariance is
+    ``rot diag(omega_k) rot'`` with ``rot`` orthogonal, so its eigenvalues are ``omega_k`` and its reciprocal condition
+    number is ``min(omega_k) / max(omega_k)``. A fit fails when that is below ``eps`` for any component, or when a
+    variance is not finite or not positive. The ratio is taken within each component; components of different
+    scale do not make a fit singular. Where in the mclust Fortran loop the check runs is not documented, so the port
+    applies it to every parameter set that EM evaluates, from the first E-step to the converged fit.
+    """
+    omega = np.asarray(omega)
+    if not np.isfinite(omega).all() or (omega.min(1) <= 0).any():
+        return True
+    return bool((omega.min(1) < _VVE_EPS * omega.max(1)).any())
 
 
 def _vve_n_params(g: int, d: int) -> int:
@@ -173,7 +196,7 @@ def _vve_fit(x, z0, tol=_VVE_TOL, max_iter=None):
     while max_iter is None or it < max_iter:
         it += 1
         z, ll = _vve_estep(x, pro, mean, rot, omega)
-        if not np.isfinite(ll) or z.sum(0).min() < 1e-3 or omega.min() <= _VVE_EPS * omega.max():
+        if not np.isfinite(ll) or z.sum(0).min() < 1e-3 or _vve_singular(omega):
             raise _VVEError("singular or empty component")
         trace.append(ll)
         if abs(ll - ll_old) <= tol * (1 + abs(ll)):

@@ -401,3 +401,54 @@ def test_vve_em_has_no_iteration_cap_by_default():
 
     assert inspect.signature(_gloscope._vve_fit).parameters["max_iter"].default is None
     assert not hasattr(_gloscope, "_VVE_MAX_ITER")
+
+
+# --- mclust 6.1.4 singularity guard (G198) -----------------------------------------------------------------------
+
+
+def test_vve_singular_is_per_component_reciprocal_condition_number_below_eps():
+    # mclust emControl()$eps = 2.220446e-16: a component fails when min(omega_k) / max(omega_k) < eps.
+    # Components of very different scale are fine; only the spread inside one covariance counts.
+    from mrtotalvi._gloscope import _vve_singular
+
+    eps = np.finfo(float).eps
+    assert not _vve_singular(np.array([[1.0, 1.0], [1e-20, 1e-20]]))  # global ratio 1e-20, per-component 1
+    assert not _vve_singular(np.array([[1.0, eps], [1.0, 1.0]]))  # rcond exactly eps is not below eps
+    assert _vve_singular(np.array([[1.0, 0.5 * eps], [1.0, 1.0]]))
+    assert _vve_singular(np.array([[1.0, 1.0], [2.0, 0.0]]))  # exact zero variance
+    assert _vve_singular(np.array([[1.0, 1.0], [2.0, -1e-3]]))
+    assert _vve_singular(np.array([[1.0, np.nan], [1.0, 1.0]]))
+
+
+def test_vve_fit_accepts_components_of_very_different_scale():
+    # The old guard compared the smallest and largest variance over all components and rejected this fit.
+    from mrtotalvi._gloscope import _vve_fit
+
+    rng = np.random.default_rng(0)
+    big = rng.normal(size=(300, 2)) * 1e4
+    small = rng.normal(size=(300, 2)) * 1e-4 + [2e4, 0.0]
+    x = np.vstack([big, small])
+    z0 = np.repeat(np.eye(2), 300, axis=0)
+    fit = _vve_fit(x, z0)
+    assert np.isfinite(fit["loglik"])
+
+
+def test_vve_fit_rejects_a_component_with_a_collapsed_dimension():
+    # A component whose points all share one coordinate has covariance rank 1, so rcond is 0 < eps.
+    from mrtotalvi._gloscope import _vve_fit, _VVEError
+
+    rng = np.random.default_rng(1)
+    flat = np.column_stack([rng.normal(size=200), np.full(200, 4.0)])
+    round_ = rng.normal(size=(200, 2)) * 2 - 5
+    z0 = np.repeat(np.eye(2), 200, axis=0)
+    with pytest.raises(_VVEError):
+        _vve_fit(np.vstack([flat, round_]), z0)
+
+
+def test_gmm_vve_skips_a_singular_component_count():
+    from mrtotalvi._gloscope import _gmm_vve
+
+    rng = np.random.default_rng(2)
+    x = np.vstack([np.column_stack([rng.normal(size=300), np.full(300, 4.0)]), rng.normal(size=(300, 2)) * 2 - 5])
+    with pytest.raises(RuntimeError, match="No VVE fit succeeded"):
+        _gmm_vve(x, (2,), 0)
