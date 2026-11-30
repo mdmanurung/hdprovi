@@ -68,7 +68,8 @@ index of 0.45 to 0.68 for 5 to 20 groups. On Mule (20 samples, 5 seeds) the port
 log-likelihood in 96 of 100 fits. Its divergences correlate with R's at Pearson 0.76 (median of 5
 seeds; R against R: 0.93) and Spearman 0.87 (R against R: 0.95); the chosen G agrees with R's
 in 4 of 20 samples (R against R: 11.5). It fails the strict reproducibility gate (bench report
-R098, figure ``vve_port_vs_mclust_v2.png``). The free-parameter count and BIC formula match mclust.
+R098, figure ``vve_port_vs_mclust_v2.png``). The mclust singularity guard (above) left every fit unchanged: all 281 fits of the
+5 seeds have the same log-likelihood as before, and the gate numbers are the same (figure ``vve_port_vs_mclust_v3.png``). The free-parameter count and BIC formula match mclust.
 """
 
 from __future__ import annotations
