@@ -45,14 +45,16 @@ As in R GloScope, Monte Carlo draws split the ``r`` points over components by th
 hard-classification proportions of the sample's cells, while log-densities use the fitted
 mixing weights (G143). This holds for both ``gmm_model`` values.
 
-EM starts from model-based agglomerative clustering with unconstrained covariances (hcModelName
-"VVV", hcUse "SVD", subset 2000 cells; the mclust.options defaults) on the scaled-SVD data
-(Banfield and Raftery 1993). Each step merges the pair of clusters with the smallest increase of
-``sum_k n_k log|Sigma_k|``, the classification-likelihood criterion. The published text of the
-treatment of clusters with fewer points than dimensions (Fraley 1998) was not available, so this
-port makes its own choice: ``Sigma_k = (W_k + s0 I) / (n_k + 1)``, with ``W_k`` the scatter of
-the cluster and ``s0`` the mean variance of the transformed data (one pseudo-observation at the
-overall mean variance; mclust documents ``alpha = beta = 1`` as defaults, but not their role).
+EM starts from model-based agglomerative clustering (hcModelName "VVV", hcUse "SVD", subset 2000
+cells; the mclust.options defaults) on the scaled-SVD data. Each step merges the pair of clusters with
+the smallest increase of ``sum_k n_k log[(tr(W_k) + s0) / n_k]``, with ``s0 = tr(W) / (n d)`` for the
+scatter ``W`` of all cells. This criterion is inferred from R mclust 6.1.4 ``hc`` used as a black box; no
+published equation was read for it (Fraley 1998 was not obtained; see ``_vvv_hc``). It reproduces R's merge
+tree on Mule sample d233 (all 1930 merges, for the R ``alpha`` values 0.1, 1 and 10, which leave R's tree
+unchanged) and R's G = 5/10/15/20 partitions on the 2000-cell subsets of all 20 Mule samples (stored R
+oracle). In those runs R's ``"VVV"`` tree is identical to its ``"VII"`` tree (``d >= 3``), so the criterion has
+no determinant term. The scale of ``s0`` and its place inside the division by ``n_k`` are empirical fits to
+that tree, not a documented ``alpha`` default.
 EM has no iteration cap, as in mclust 6.1.4 (``emControl()$itmax`` is 2147483647), with
 relative tolerance 1e-5.
 
@@ -61,15 +63,10 @@ condition number below ``emControl()$eps`` (2.220446e-16), the tolerance that th
 "due to computational singularity in covariances" (G198; see ``_vve_singular``). The port tests every parameter set
 that EM evaluates. It also fails a count when a component keeps under 1e-3 of an observation in total responsibility.
 
-This is a clean-room implementation. It does NOT reproduce R mclust. The merge tree differs
-from R's: on Mule sample d233 the partitions agree with R's ``hclass`` at an adjusted Rand
-index of 0.45 to 0.68 for 5 to 20 groups. On Mule (20 samples, 5 seeds) the port picks G=15 in
-81 of 100 fits and G=10 in 19, against G=5/10/15/20 in 34/46/16/4 for R, and reaches a higher
-log-likelihood in 96 of 100 fits. Its divergences correlate with R's at Pearson 0.76 (median of 5
-seeds; R against R: 0.93) and Spearman 0.87 (R against R: 0.95); the chosen G agrees with R's
-in 4 of 20 samples (R against R: 11.5). It fails the strict reproducibility gate (bench report
-R098, figure ``vve_port_vs_mclust_v2.png``). The mclust singularity guard (above) left every fit unchanged: all 281 fits of the
-5 seeds have the same log-likelihood as before, and the gate numbers are the same (figure ``vve_port_vs_mclust_v3.png``). The free-parameter count and BIC formula match mclust.
+This is a clean-room implementation. Parity numbers of the whole VVE fit against R mclust 6.1.4 are in the
+bench reports. The numbers of the earlier start, ``Sigma_k = (W_k + s0 I) / (n_k + 1)``, were Pearson 0.76 of
+the divergences (R against R: 0.93) and the chosen G in 4 of 20 samples (R against R: 11.5); that start is
+replaced by the one above. The free-parameter count and BIC formula match mclust.
 """
 
 from __future__ import annotations
@@ -211,28 +208,31 @@ def _vve_fit(x, z0, tol=_VVE_TOL, max_iter=None):
 
 
 def _vvv_hc(t: np.ndarray, gs: list[int]) -> dict[int, np.ndarray]:
-    """Model-based agglomerative clustering with unconstrained covariances; partitions for each count in ``gs``.
+    """Agglomerative clustering that reproduces R mclust ``hc`` (hcModelName "VVV"); partitions for each count in ``gs``.
+
+    The name follows the settled choice (G193, VVV hc start). The criterion is spherical (a trace, no determinant):
+    in R mclust 6.1.4 the ``"VVV"`` merge matrix equals the ``"VII"`` one for ``d >= 3`` (bench ``hc_v4/09``: 32 of 32
+    runs, d = 3, 5, 10, 30; 4 samples, 400 cells, use SVD and VARS). At ``d = 2`` 5 of 8 runs differ in 2 to 6 of 399 merges.
 
     Starts from singletons. Each step merges the pair of clusters with the smallest increase of
-    ``sum_k n_k log|Sigma_k|`` (Banfield and Raftery 1993), where ``Sigma_k = (W_k + s0 I) / (n_k + 1)`` keeps the
-    covariance of small clusters non-singular (this port's own choice; see the module docstring). Returns
-    ``{g: labels}`` with labels ``0..g-1``.
+    ``sum_k n_k log[(tr(W_k) + s0) / n_k]``, with ``s0 = tr(W) / (n d)``, ``W_k`` the scatter of cluster k and ``W`` the
+    scatter of all observations. The form was inferred from R as a black box: it reproduces every merge of R's tree
+    (1930 of 1930 on Mule sample d233) and the G = 5/10/15/20 partitions of the 20 Mule samples, whereas ``s0`` outside
+    the division by ``n_k`` does not (``tests/test_gloscope.py``, R fixture). The scale of ``s0`` and its place are
+    empirical: R's own ``alpha`` argument does not change R's tree, so ``s0`` is not mclust's ``alpha``. No published
+    equation was read. Returns ``{g: labels}`` with labels ``0..g-1``.
     """
     n, d = t.shape
-    s0 = np.trace(np.cov(t.T, bias=True)) / d
+    s0 = ((t - t.mean(0)) ** 2).sum() / (n * d)
     count = np.ones(n)
     mean = t.copy()
-    scatter = np.zeros((n, d, d))
-    logdet = np.full(n, d * np.log(s0 / 2))  # singleton: Sigma = s0 I / 2
+    trace = np.zeros(n)  # tr(W_k)
+    term = np.full(n, np.log(s0))  # n_k log[(tr(W_k) + s0) / n_k] for singletons
 
     def merge_cost(i, js):
         nij = count[i] + count[js]
-        diff = mean[i] - mean[js]
-        wij = (
-            scatter[i] + scatter[js] + (count[i] * count[js] / nij)[:, None, None] * diff[:, :, None] * diff[:, None, :]
-        )
-        sigma = (wij + s0 * np.eye(d)) / (nij + 1)[:, None, None]
-        return nij * np.linalg.slogdet(sigma)[1] - count[i] * logdet[i] - count[js] * logdet[js]
+        tij = trace[i] + trace[js] + count[i] * count[js] / nij * ((mean[i] - mean[js]) ** 2).sum(1)
+        return nij * np.log((tij + s0) / nij) - term[i] - term[js]
 
     cost = np.full((n, n), np.inf)  # upper triangle: cost[i, j] for i < j
     for i in range(n - 1):
@@ -244,11 +244,10 @@ def _vvv_hc(t: np.ndarray, gs: list[int]) -> dict[int, np.ndarray]:
     for k in range(n, min(gs), -1):
         i, j = np.unravel_index(np.argmin(cost), cost.shape)
         nij = count[i] + count[j]
-        diff = mean[i] - mean[j]
-        scatter[i] += scatter[j] + (count[i] * count[j] / nij) * np.outer(diff, diff)
+        trace[i] += trace[j] + count[i] * count[j] / nij * ((mean[i] - mean[j]) ** 2).sum()
         mean[i] = (count[i] * mean[i] + count[j] * mean[j]) / nij
         count[i] = nij
-        logdet[i] = np.linalg.slogdet((scatter[i] + s0 * np.eye(d)) / (nij + 1))[1]
+        term[i] = nij * np.log((trace[i] + s0) / nij)
         alive[j] = False
         label[label == j] = i
         cost[j, :] = np.inf

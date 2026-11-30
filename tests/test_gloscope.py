@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -379,6 +381,58 @@ def test_vvv_hc_matches_r_mclust_hc_on_iris_two_groups():
     mine = _vvv_hc(_svd_transform(load_iris().data), [2])[2]
     assert len(set(mine.tolist())) == 2
     assert (mine == mine[0]).tolist() == (r_labels == r_labels[0]).tolist()
+
+
+def test_vvv_hc_matches_r_mclust_hc_merge_tree_on_a_synthetic_fixture():
+    # tests/data/hc_fixture_x.csv: 40 x 30, three clusters of unequal spread (bench hc_v4/10_make_fixture.py).
+    # hc_fixture_r_labels.csv: R mclust 6.1.4 hclass(hc(x, "VVV", use = "VARS"), G), R as a black box
+    # (bench hc_v4/11_fixture_r_labels.R). With the s0 term outside the division by n_k the partition at
+    # G = 20 differs from R's (ARI 0.60), so this pins the criterion. The earlier start, Sigma_k = (W_k + s0 I) / (n_k + 1), fails it (ARI 0.04 at G = 2).
+    from sklearn.metrics import adjusted_rand_score
+
+    from mrtotalvi._gloscope import _vvv_hc
+
+    here = Path(__file__).parent / "data"
+    x = np.loadtxt(here / "hc_fixture_x.csv", delimiter=",")
+    r = np.genfromtxt(here / "hc_fixture_r_labels.csv", delimiter=",", names=True, dtype=int)
+    gs = [2, 3, 5, 8, 12, 20]
+    mine = _vvv_hc(x, gs)
+    for g in gs:
+        assert adjusted_rand_score(r[f"G{g}"], mine[g]) == 1.0
+
+
+def test_vvv_hc_puts_s0_inside_the_division_by_n():
+    # One dimension, points 0, 1, 4, 9, 10, 20. The first merge is (0, 1) either way. The second merge is
+    # {0, 1} + {4} or {9} + {10}. With w = tr(W_k) and s0 = tr(W) / (n d), "inside" costs n log[(w + s0) / n]
+    # and "outside" costs n log[w / n + s0]; the two placements pick different second merges.
+    from mrtotalvi._gloscope import _vvv_hc
+
+    pts = np.array([0.0, 1.0, 4.0, 9.0, 10.0, 20.0])
+    s0 = ((pts - pts.mean()) ** 2).sum() / len(pts)
+    w01, w01_4, w9_10 = 0.5, 0.5 + 2 / 3 * 3.5**2, 0.5  # scatter traces of {0,1}, {0,1,4}, {9,10}
+
+    def increase(term, w_new, n_new, w_old, n_old):
+        return term(w_new, n_new) - sum(term(w, n) for w, n in zip(w_old, n_old, strict=True))
+
+    inside = lambda w, n: n * np.log((w + s0) / n)
+    outside = lambda w, n: n * np.log(w / n + s0)
+    pick = {}
+    for name, term in {"inside": inside, "outside": outside}.items():
+        join_four = increase(term, w01_4, 3, [w01, 0.0], [2, 1])
+        join_nine = increase(term, w9_10, 2, [0.0, 0.0], [1, 1])
+        pick[name] = "four" if join_four < join_nine else "nine"
+    assert pick == {"inside": "four", "outside": "nine"}
+    out = _vvv_hc(pts[:, None], [4])[4]
+    assert out[0] == out[1] == out[2] and len({out[2], out[3], out[4], out[5]}) == 4 and out[3] != out[4]
+
+
+def test_vvv_hc_is_invariant_to_the_scale_of_its_input():
+    # The criterion is exactly scale invariant, so the divisor of the SVD scaling (n or n - 1) cannot change a merge.
+    from mrtotalvi._gloscope import _vvv_hc
+
+    x = np.random.default_rng(1).normal(size=(60, 4)) * [1.0, 2.0, 3.0, 5.0]
+    a, b = _vvv_hc(x, [3, 7]), _vvv_hc(x * np.sqrt(60 / 59), [3, 7])
+    assert all((a[g] == b[g]).all() for g in a)
 
 
 def test_vve_init_is_seeded_and_returns_responsibilities_per_component_count():

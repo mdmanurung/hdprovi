@@ -17,8 +17,15 @@
   shared orientation), GloScope's model. Written from Browne and McNicholas (2014), Fraley and Raftery (2002) and
   Scrucca et al. (2016) with numpy and scipy only; no mclust source, no GPL code. EM starts from a clean-room model-based
   VVV agglomerative clustering (SVD, 2000-cell subset) and has no iteration cap (as mclust 6.1.4). It does not
-  reproduce R mclust: on Mulè it picks G=15 in 81 of 100 fits and G=10 in 19 (R: G=5/10/15/20 in 34/46/16/4), reaches a
-  higher log-likelihood in 96 of 100, and its divergence correlates with R at Pearson 0.76 (R against R: 0.93). The default `gmm_model="full"` is unchanged relative to the per-pair-draw change (PR #26), which this branch
+  reproduce R mclust. The hc start is a trace criterion, `n_k log[(tr W_k + s0) / n_k]` with `s0 = tr(W) / (n d)`, inferred from R
+  `hc` as a black box; no published equation was read. R's merge tree is reproduced in all 1930 merges on Mulè sample d233
+  (the R `alpha` argument leaves R's tree unchanged, so `s0` is not mclust's `alpha`), and the G=5/10/15/20 partitions match
+  R `hclass` at ARI 1.0 on the stored-oracle 2000-cell subsets of all 20 Mulè samples (on d233 the earlier start gave
+  0.45-0.68). In R 6.1.4 the `"VVV"` tree equals the `"VII"` tree for d >= 3, so the start is spherical in effect.
+  Bench v4 (5 seeds) still fails the gate: on Mulè the
+  port picks G=20 in 100 of 100 fits (R: G=5/10/15/20 in 34/46/16/4) and its divergence correlates with R at Pearson 0.85
+  (v3: 0.76; R against R: 0.90-0.95); chosen-G agreement is 1 of 20 (R against R: median 11.5). The cause of the
+  remaining gap is not established: unsupported, no inspected figure. The default `gmm_model="full"` is unchanged relative to the per-pair-draw change (PR #26), which this branch
   includes; against `main` the default GMM output does change (see Changed). A sample with no usable VVE fit gets
   NaN divergences and a warning; component counts that fail to fit are listed in a warning per sample, and the BIC
   choice excludes them. Both models keep per-pair draws and hard-classification proportions.
