@@ -175,6 +175,140 @@ def test_factual_readout_uses_the_cells_own_latent(sim, case):
     assert np.isnan(protein[:, [i for i, n in enumerate(names) if n in ISOTYPES]]).all()
 
 
+READOUT_CASES = {
+    **CASES,
+    "zp_replace_mean": {**CASES["zp_replace_standard"], "protein_latent_decode_draw": "mean"},
+}
+
+
+def _perturbed(sim, case):
+    """An untrained model whose decoder heads respond to the latent, so a wrong latent shows."""
+    model = _model(sim, **READOUT_CASES[case])
+    scvi.settings.seed = 0
+    with torch.no_grad():
+        for param in model.module.decoder.parameters():
+            param.add_(0.05 * torch.randn_like(param))
+    model.module.eval()
+    model.is_trained_ = True
+    return model
+
+
+def _native(module, tensors, inference, latent):
+    """Native count of the cell, decoded with the given w or z_p (what protein_components returns)."""
+    inputs = module._get_generative_input(tensors, inference)
+    inputs["w" if "w" in inputs else "zp"] = latent
+    with torch.no_grad():
+        out = module.generative(**inputs)
+    py_ = out["py_"]
+    return out["per_batch_efficiency"] * (1.0 - torch.sigmoid(py_["mixing"])) * py_["native_mean"]
+
+
+@pytest.mark.parametrize("case", READOUT_CASES)
+def test_protein_components_decodes_the_cells_own_latent(sim, case):
+    model = _perturbed(sim, case)
+    module = model.module
+    key = "w" if _latent_name(case) == "w" else "zp"
+    tensors = next(iter(model._make_data_loader(adata=model.adata, batch_size=16)))
+    torch.manual_seed(3)
+    got = module.protein_components(tensors, n_samples=1)["native"]
+    torch.manual_seed(3)
+    with module._zp_mean_decode_if_set(), torch.no_grad():
+        inference = module.inference(**module._get_inference_input(tensors), n_samples=1)
+    own = inference[key]
+    assert own.shape == (16, N_EXTRA)
+    if case == "zp_replace_mean":
+        torch.testing.assert_close(own, inference["qzp"].loc)
+    # The readout equals the decode with the cell's own latent ...
+    torch.testing.assert_close(got, _native(module, tensors, inference, own))
+    # ... and differs from a decode with the latent zeroed or shifted.
+    assert not torch.allclose(got, _native(module, tensors, inference, torch.zeros_like(own)))
+    assert not torch.allclose(got, _native(module, tensors, inference, own + 3.0))
+
+
+@pytest.mark.parametrize("case", READOUT_CASES)
+def test_noise_decomposition_reads_the_latent_from_inference(sim, case):
+    """A shift of the latent that inference returns changes the public readout."""
+    model = _perturbed(sim, case)
+    module = model.module
+    key = "w" if _latent_name(case) == "w" else "zp"
+
+    def native():
+        torch.manual_seed(5)
+        return model.get_protein_noise_decomposition(n_samples=1)["native"].to_numpy()
+
+    base = native()
+    original = module.inference
+
+    def shifted(*args, **kwargs):
+        out = original(*args, **kwargs)
+        out[key] = out[key] + 3.0
+        return out
+
+    module.inference = shifted
+    try:
+        moved = native()
+    finally:
+        module.inference = original
+    assert np.isfinite(moved).all()
+    assert not np.allclose(base, moved)
+    np.testing.assert_allclose(base, native())
+
+
+def _loss_pieces(model, kl_weight=0.7):
+    """One minibatch: the module, the loss() call and the per-cell terms the loss is built from."""
+    module = model.module.eval()
+    module._scale_observations = False  # plain per-cell mean, so the sum below is exact
+    tensors = next(iter(model._make_data_loader(adata=model.adata, batch_size=32)))
+    torch.manual_seed(2)
+    with torch.no_grad():
+        inference = module.inference(**module._get_inference_input(tensors))
+        generative = module.generative(**module._get_generative_input(tensors, inference))
+
+    def run():
+        torch.manual_seed(9)  # the MoG KL of z_p is a Monte-Carlo estimate
+        with torch.no_grad():
+            return module.loss(tensors, inference, generative, kl_weight=kl_weight)
+
+    return module, inference, run
+
+
+@pytest.mark.parametrize("case", ["w_fore_mixing", "w_all", "zp_replace_standard", "zp_concat_mog"])
+def test_loss_counts_each_term_once(sim, case):
+    model = _model(sim, **CASES[case])
+    module, inference, run = _loss_pieces(model)
+    close = lambda x, y: torch.testing.assert_close(x, y, rtol=1e-4, atol=1e-3)
+    kl_weight, w_pro = 0.7, module.protein_likelihood_weight
+    out = run()
+    rec, kl = out.reconstruction_loss, out.kl_local
+    latent = "kl_div_w" if _latent_name(case) == "w" else "kl_div_zp"
+    latent_weight = module.protein_residual_kl_weight if latent == "kl_div_w" else module.protein_latent_kl_weight
+    expected = (
+        rec["reconst_loss_gene"]
+        + (kl_weight if module.anneal_protein_likelihood else 1.0) * w_pro * rec["reconst_loss_protein"]
+        + kl_weight * kl["kl_div_z"]
+        + kl["kl_div_l_gene"]
+        + kl_weight * w_pro * kl["kl_div_back_pro"]
+        + kl_weight * latent_weight * kl[latent]
+    ).mean()
+    close(out.loss, expected)
+
+    # Weight 0 removes the latent term; weight 2 doubles it. Both move the loss by exactly that term.
+    attr = "protein_residual_kl_weight" if latent == "kl_div_w" else "protein_latent_kl_weight"
+    unit = (kl_weight * kl[latent]).mean()
+    setattr(module, attr, 0.0)
+    close(run().loss, out.loss - latent_weight * unit)
+    setattr(module, attr, 2.0 * latent_weight)
+    close(run().loss, out.loss + latent_weight * unit)
+    setattr(module, attr, latent_weight)
+
+    # The nuisance KL of c and h enters once, through kl_div_back_pro.
+    module._nuisance_kl = lambda _inference: torch.full((32,), 100.0)
+    shifted = run()
+    delta = shifted.kl_local["kl_div_back_pro"] - kl["kl_div_back_pro"]
+    close(delta, torch.full((32,), 100.0) - module.__class__._nuisance_kl(module, inference))
+    close(shifted.loss - out.loss, kl_weight * w_pro * delta.mean())
+
+
 @pytest.mark.parametrize("case", ["w_fore_mixing", "zp_replace_standard"])
 def test_counterfactual_and_posterior_readouts_stay_closed(sim, case):
     model = _model(sim, **CASES[case])

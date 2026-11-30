@@ -280,9 +280,11 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
         ``get_protein_noise_decomposition``, ``get_normalized_expression`` and the posterior readout decode
         each cell's own draws of ``q(w)``. Only ``protein_noise_model`` ``"totalvi"`` and ``"ambient_isotype"`` with the
         default background source and encoder input are supported; other settings raise ``NotImplementedError``.
-        With ``"ambient_isotype"`` the heads set by ``protein_residual_heads`` read ``[z, w]`` as on the totalVI path
-        (the foreground head ``f``, the mixing head and, with ``"all"``, the background head ``alpha`` that scales the
-        native signal); the nuisance encoders for ``c`` and ``h`` do not read ``w``. Its counterfactual decode and
+        With ``"ambient_isotype"`` the heads set by ``protein_residual_heads`` read ``[z, w]``
+        (the foreground head ``f``, the mixing head and, with ``"all"``, the background head ``alpha``). There ``alpha``
+        is the scale of the native signal, ``S = exp(alpha) f``, with no prior on it (the totalVI background prior is
+        off), unlike the totalVI background rate. ``q(w | y)`` reads every protein column, isotype controls included,
+        and the nuisance encoders for ``c`` and ``h`` do not read ``w``. Its counterfactual decode and
         posterior readout stay unimplemented, as without ``w``. Under
         ``gene_likelihood="zinb"`` ``w`` reaches the RNA dropout through ``sigmoid_decoder``, which the
         protein mixing head shares with that dropout head. The RNA scale never depends on ``w``, and ``"nb"``
@@ -342,8 +344,9 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
         default (1.0, as scvi's ``max_kl_weight``); for the others the signature default only makes the
         signature valid and the P2.5 comparison names the values it tests. Only
         ``protein_noise_model`` ``"totalvi"`` and ``"ambient_isotype"`` are supported (``"ambient"`` raises
-        ``NotImplementedError``; with ``"ambient_isotype"`` the heads set by ``protein_latent_heads`` read ``z_p`` as on
-        the totalVI path and the ``c`` and ``h`` nuisance encoders do not), and
+        ``NotImplementedError``; with ``"ambient_isotype"`` the heads set by ``protein_latent_heads`` read ``z_p``; with
+        ``"all"`` the background head ``alpha`` is the unregularised scale of the native signal, and ``q(z_p | y)``
+        reads every protein column, isotype controls included; the ``c`` and ``h`` nuisance encoders do not read it), and
         ``n_latent_protein_only > 0`` cannot be combined with ``n_latent_protein_residual > 0`` or
         ``u_invariance_weight > 0`` (both raise ``NotImplementedError``). Each epoch logs ``kl_zp`` (``kl_zp_mc_estimate`` with the MoG prior, a Monte-Carlo estimate),
         ``protein_latent_active_units`` and, with the ``N(0, I)`` prior, ``kl_zp_dim_<d>`` (the per-dimension
