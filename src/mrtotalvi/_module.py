@@ -1577,18 +1577,23 @@ class MrTotalVAE(EmbeddingModuleMixin, TOTALVAE):
         non_default = (
             protein_noise_model != "totalvi" or protein_background_source != "z" or protein_encoder_input != "raw"
         )
-        if non_default and self.n_latent_protein_residual > 0:
+        residual_unsupported = (
+            protein_noise_model not in {"totalvi", "ambient_isotype"}
+            or protein_background_source != "z"
+            or protein_encoder_input != "raw"
+        )
+        if residual_unsupported and self.n_latent_protein_residual > 0:
             raise NotImplementedError(
-                "n_latent_protein_residual > 0 is only implemented for protein_noise_model='totalvi' with "
-                "protein_background_source='z' and protein_encoder_input='raw'; got "
+                "n_latent_protein_residual > 0 is only implemented for protein_noise_model='totalvi' or "
+                "'ambient_isotype' with protein_background_source='z' and protein_encoder_input='raw'; got "
                 f"protein_noise_model={protein_noise_model!r}, protein_background_source="
                 f"{protein_background_source!r}, protein_encoder_input={protein_encoder_input!r}."
             )
         if self.n_latent_protein_only > 0:
-            if protein_noise_model != "totalvi":
+            if protein_noise_model not in {"totalvi", "ambient_isotype"}:
                 raise NotImplementedError(
-                    "n_latent_protein_only > 0 is only implemented for protein_noise_model='totalvi'; "
-                    f"got {protein_noise_model!r}."
+                    "n_latent_protein_only > 0 is only implemented for protein_noise_model='totalvi' or "
+                    f"'ambient_isotype'; got {protein_noise_model!r}."
                 )
             if protein_background_source == "z_base" and self.protein_latent_heads == "all":
                 raise ValueError(
