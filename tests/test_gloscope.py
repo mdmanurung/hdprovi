@@ -232,8 +232,9 @@ def test_gmm_full_output_unchanged_at_pr26_head():
     for extra in ({}, {"gmm_model": "full"}):
         kl = sample_divergence(x, ids, dist_metric="KL", **kw, **extra)[0][np.triu_indices(3, 1)]
         js = sample_divergence(x, ids, dist_metric="JS", **kw, **extra)[0][np.triu_indices(3, 1)]
-        assert kl.tolist() == [0.9089759441017774, 0.981376736704729, 1.3078886305991257]
-        assert js.tolist() == [0.08932075493133412, 0.09909814315661541, 0.1135503141409279]
+        # rel=1e-12: pre-release numpy/scipy differ by 1 ulp from the stable stack.
+        assert kl.tolist() == pytest.approx([0.9089759441017774, 0.981376736704729, 1.3078886305991257], rel=1e-12)
+        assert js.tolist() == pytest.approx([0.08932075493133412, 0.09909814315661541, 0.1135503141409279], rel=1e-12)
 
 
 def test_gmm_model_rejects_unknown():
