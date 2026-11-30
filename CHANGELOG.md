@@ -30,6 +30,7 @@
   `get_normalized_expression` decode each cell's own `w` or `z_p`. `"ambient"` still raises `NotImplementedError`, as do
   `protein_background_source="z_base"` or `protein_encoder_input="ambient_zscore"` with `w`. The counterfactual decode
   and the posterior readout stay unimplemented for the ambient modes. Defaults and the default-off hashes are unchanged.
+
 - `n_latent_protein_only` (EXPERIMENTAL, default `0`, which is off and leaves every output byte-identical): a saved
   protein-only latent `z_p` with its own encoder `q(z_p | y)` that reads the protein counts only (no RNA, batch or
   covariate). Twelve saved `protein_latent_*` options set the combination (`"replace"`: the protein heads read `z_p`
