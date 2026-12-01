@@ -696,6 +696,10 @@ def differential_abundance(
     return xr.Dataset(data_vars, coords=coords)
 
 
+# PROVISIONAL (no G-row sets it): level used only to warn that a design has too few splits.
+_DA_TEST_ALPHA = 0.05
+
+
 def _label_permutations(n_a: int, n_total: int, max_exact: int, n_random: int, rng):
     """Group-A index sets: every combination when there are at most ``max_exact``, else random ones."""
     from itertools import combinations
@@ -758,7 +762,7 @@ def differential_abundance_test(
     With ``strata`` (one or more sample-level ``adata.obs`` columns; several columns form their cross,
     for example sex and an age band), labels are permuted only within each stratum, so every split keeps
     the number of group-A samples of every stratum. The exact test then has ``prod(C(n_s, a_s))`` splits.
-    This adjusts for the stratifiers by design; it does not model them. ``None`` permutes over all samples.
+    This is permutation within strata; it fits no covariate and estimates no stratifier effect. ``None`` permutes over all samples.
     """
     from scipy.stats import false_discovery_control
 
@@ -785,6 +789,9 @@ def differential_abundance_test(
         if missing:
             raise KeyError(f"strata columns {missing} are not in adata.obs.")
         per_sample = adata.obs[[sample_key, *strata_keys]].drop_duplicates()
+        with_missing = per_sample[per_sample[strata_keys].isna().any(axis=1)][sample_key].unique().tolist()
+        if with_missing:
+            raise ValueError(f"strata {strata_keys} have missing values (NaN or None) in samples: {with_missing}.")
         not_constant = per_sample[sample_key][per_sample[sample_key].duplicated()].unique().tolist()
         if not_constant:
             raise ValueError(f"strata {strata_keys} are not constant within {sample_key!r}: {not_constant}.")
@@ -828,6 +835,14 @@ def differential_abundance_test(
     for a_idx in splits:
         exceed += np.abs(statistic(a_idx)) >= np.abs(observed) - 1e-12
     pvalue = exceed / len(splits) if exact else (1 + exceed) / (1 + len(splits))
+    n_distinct = len(splits) if exact else len(splits) + 1
+    if 1 / n_distinct > _DA_TEST_ALPHA:
+        warnings.warn(
+            f"differential_abundance_test has {n_distinct} distinct splits, so the smallest p-value is "
+            f"{1 / n_distinct:.3g} and cannot reach alpha={_DA_TEST_ALPHA}.",
+            UserWarning,
+            stacklevel=2,
+        )
     finite = np.isfinite(observed)
     padj = np.full(len(group_names), np.nan)
     padj[finite] = false_discovery_control(pvalue[finite], method="bh")

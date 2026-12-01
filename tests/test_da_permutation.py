@@ -202,7 +202,8 @@ def test_strata_two_columns_form_the_cross(monkeypatch):
     obs, samples = _obs_strata(_BALANCED_SEX)
     obs["band"] = obs["sample"].map({s: ("young" if i % 2 == 0 else "old") for i, s in enumerate(samples)})
     _stub(monkeypatch, {s: (1.0 if i < 4 else 0.0) for i, s in enumerate(samples)})
-    result = _run(obs, samples, strata=["sex", "band"], min_samples_per_group=4)
+    with pytest.warns(UserWarning, match="cannot reach"):
+        result = _run(obs, samples, strata=["sex", "band"], min_samples_per_group=4)
     # sex x band cells hold two samples each, one per level of cond: 2^4 = 16 splits.
     assert (result["n_permutations"] == 16).all()
 
@@ -231,9 +232,10 @@ def test_model_method_strata_end_to_end():
     MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein_expression", sample_key="sample")
     model = MrTotalVI(adata, sample_key="sample", n_latent=3, n_latent_u=2)
     model.train(max_epochs=1, accelerator="cpu", batch_size=40)
-    result = model.differential_abundance_test(
-        "cond", "labels", density_estimator="knn", knn_k=5, min_samples_per_group=2, strata="sex"
-    )
+    with pytest.warns(UserWarning, match="cannot reach"):
+        result = model.differential_abundance_test(
+            "cond", "labels", density_estimator="knn", knn_k=5, min_samples_per_group=2, strata="sex"
+        )
     # Each sex holds one A and one B sample: 2 x 2 = 4 splits.
     assert result["exact"].all() and (result["n_permutations"] == 4).all()
     assert result["pvalue"].between(0, 1).all()
@@ -241,3 +243,52 @@ def test_model_method_strata_end_to_end():
         model.differential_abundance_test(
             "cond", "labels", density_estimator="knn", knn_k=5, min_samples_per_group=2, strata="age"
         )
+
+
+def test_strata_with_missing_values_raise(monkeypatch):
+    obs, samples = _obs_strata(_BALANCED_SEX)
+    _stub(monkeypatch, dict.fromkeys(samples, 0.0))
+    kwargs = {"min_samples_per_group": 4}
+    # NaN in a strata column would form its own stratum; it must fail and name the sample.
+    with_nan = obs.assign(sex=obs["sex"].mask(obs["sample"] == "s01"))
+    with pytest.raises(ValueError, match=r"missing.*s01"):
+        _run(with_nan, samples, strata="sex", **kwargs)
+    with_none = obs.assign(sex=obs["sex"].astype(object).where(obs["sample"] != "s09", None))
+    with pytest.raises(ValueError, match=r"missing.*s09"):
+        _run(with_none, samples, strata=["sex"], **kwargs)
+    categorical = obs.assign(sex=pd.Categorical(obs["sex"].mask(obs["sample"] == "s01")))
+    with pytest.raises(ValueError, match="missing"):
+        _run(categorical, samples, strata="sex", **kwargs)
+    # Only a strata column is checked: NaN elsewhere in obs does not matter.
+    other = obs.assign(extra=np.nan)
+    assert len(_run(other, samples, strata="sex", **kwargs)) == 2
+
+
+def test_warns_when_the_splits_cannot_reach_alpha(monkeypatch):
+    obs, samples = _obs_strata(_BALANCED_SEX)
+    _stub(monkeypatch, {s: (1.0 if i < 4 else 0.0) for i, s in enumerate(samples)})
+    # Exact, strata: C(2,1)^4 = 16 splits, smallest p = 1/16 = 0.0625 > 0.05.
+    obs["band"] = obs["sample"].map({s: ("young" if i % 2 == 0 else "old") for i, s in enumerate(samples)})
+    with pytest.warns(UserWarning, match=r"16 .*cannot reach alpha=0\.05"):
+        _run(obs, samples, strata=["sex", "band"], min_samples_per_group=4)
+    # Exact, no strata: 2 v 2 gives 6 splits.
+    small, small_samples = _obs_strata(_BALANCED_SEX)
+    keep = ["s00", "s01", "s08", "s09"]
+    small = small[small["sample"].isin(keep)]
+    with pytest.warns(UserWarning, match=r"6 .*cannot reach"):
+        _run(small, keep, min_samples_per_group=2)
+    # Random splits: p = (1 + b) / (1 + n) is at least 1 / 11 for 10 splits.
+    with pytest.warns(UserWarning, match=r"11 .*cannot reach"):
+        _run(obs, samples, max_exact=5, n_permutations=10, random_state=0, min_samples_per_group=4)
+
+
+def test_no_warning_when_the_splits_can_reach_alpha(monkeypatch):
+    import warnings
+
+    obs, samples = _obs_strata(_BALANCED_SEX)
+    _stub(monkeypatch, {s: (1.0 if i < 4 else 0.0) for i, s in enumerate(samples)})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _run(obs, samples, min_samples_per_group=4)  # 70 splits
+        _run(obs, samples, strata="sex", min_samples_per_group=4)  # 36 splits
+        _run(obs, samples, max_exact=5, n_permutations=19, random_state=0, min_samples_per_group=4)  # 1/20

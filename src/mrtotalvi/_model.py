@@ -2009,9 +2009,10 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
         strata
             Sample-level ``adata.obs`` column, or list of columns whose cross is used (for example sex and
             an age band), within which the sample labels are permuted. Every split keeps the number of
-            samples of each level in every stratum, so the test is adjusted for the stratifiers by design.
+            samples of each level in every stratum (permutation within strata; no covariate is fitted).
             A stratum with samples of one level only adds no permutation. ``None`` (default) permutes
-            over all samples.
+            over all samples. Missing values in a strata column raise a ``ValueError``. A warning is issued when the
+            number of distinct splits is too small for the smallest p-value to reach 0.05.
 
         Returns
         -------
