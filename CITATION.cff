@@ -9,6 +9,8 @@ repository-code: "https://github.com/mdmanurung/mrtotalvi"
 url: "https://mrtotalvi.readthedocs.io/"
 license: BSD-3-Clause
 version: 1.0.0
+# DATE SLOT: add `date-released: YYYY-MM-DD` here when the tag is cut (the same day as the CHANGELOG date).
+# DOI SLOT: add `doi:` only after Zenodo issues one (Q53b is open).
 references:
   - type: article
     title: "Joint probabilistic modeling of single-cell multi-omic data with totalVI"

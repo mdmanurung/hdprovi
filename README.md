@@ -17,7 +17,13 @@ It builds on [scvi-tools][] (>= 1.5.2).
 
 ## Installation
 
-mrtotalvi needs Python 3.12 or newer. It is not on PyPI yet, so install it from GitHub:
+mrtotalvi needs Python 3.12 or newer. Install the release from PyPI:
+
+```bash
+pip install mrtotalvi
+```
+
+To get the development version, install from GitHub:
 
 ```bash
 pip install git+https://github.com/mdmanurung/mrtotalvi.git

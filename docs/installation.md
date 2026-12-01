@@ -3,9 +3,12 @@
 mrtotalvi needs Python 3.12 or newer.
 We recommend [uv][], which installs Python for you and keeps each project’s dependencies in their own virtual environment.
 
+## Release
+
+Install the release from PyPI with `uv add mrtotalvi` or `pip install mrtotalvi`.
+
 ## Development version
 
-mrtotalvi is not on PyPI yet.
 Install the latest development version from GitHub:
 
 :::::{tab-set}

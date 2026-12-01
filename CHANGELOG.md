@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0
+## 1.0.0 (DATE: set when the tag is cut)
 
 ### Fixed
 
