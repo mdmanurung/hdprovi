@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import warnings
+from collections.abc import Sequence
 from typing import Literal
 
 import numpy as np
@@ -705,6 +706,28 @@ def _label_permutations(n_a: int, n_total: int, max_exact: int, n_random: int, r
     return [np.sort(rng.permutation(n_total)[:n_a]) for _ in range(n_random)], False
 
 
+def _stratified_label_permutations(codes: np.ndarray, is_a: np.ndarray, max_exact: int, n_random: int, rng):
+    """Group-A index sets that keep the number of group-A samples in every stratum of ``codes``.
+
+    Every such split when there are at most ``max_exact`` of them, else ``n_random`` random ones.
+    """
+    from itertools import combinations, product
+    from math import comb, prod
+
+    strata = [np.flatnonzero(codes == c) for c in np.unique(codes)]
+    n_a = [int(is_a[ix].sum()) for ix in strata]
+    if prod(comb(len(ix), a) for ix, a in zip(strata, n_a, strict=True)) <= max_exact:
+        per_stratum = [
+            [ix[list(c)] for c in combinations(range(len(ix)), a)] for ix, a in zip(strata, n_a, strict=True)
+        ]
+        return [np.sort(np.concatenate(parts)) for parts in product(*per_stratum)], True
+    draws = [
+        np.sort(np.concatenate([rng.permutation(ix)[:a] for ix, a in zip(strata, n_a, strict=True)]))
+        for _ in range(n_random)
+    ]
+    return draws, False
+
+
 def differential_abundance_test(
     model,
     *,
@@ -721,6 +744,7 @@ def differential_abundance_test(
     max_exact: int = 10000,
     n_permutations: int = 9999,
     random_state: int | None = None,
+    strata: str | Sequence[str] | None = None,
 ) -> pd.DataFrame:
     """Donor-level permutation test of differential abundance per cell group.
 
@@ -730,6 +754,11 @@ def differential_abundance_test(
     every split when there are at most ``max_exact`` of them (exact test, the observed split
     included), else ``n_permutations`` random splits with ``p = (1 + b) / (1 + n)``. The test
     is two-sided on ``|statistic|``. ``padj`` is Benjamini-Hochberg over the cell groups.
+
+    With ``strata`` (one or more sample-level ``adata.obs`` columns; several columns form their cross,
+    for example sex and an age band), labels are permuted only within each stratum, so every split keeps
+    the number of group-A samples of every stratum. The exact test then has ``prod(C(n_s, a_s))`` splits.
+    This adjusts for the stratifiers by design; it does not model them. ``None`` permutes over all samples.
     """
     from scipy.stats import false_discovery_control
 
@@ -750,6 +779,19 @@ def differential_abundance_test(
         raise ValueError(
             f"Each group needs at least {min_samples_per_group} samples; found {level_a}={n_a}, {level_b}={n_b}."
         )
+    if strata is not None:
+        strata_keys = [strata] if isinstance(strata, str) else list(strata)
+        missing = [key for key in strata_keys if key not in adata.obs]
+        if missing:
+            raise KeyError(f"strata columns {missing} are not in adata.obs.")
+        per_sample = adata.obs[[sample_key, *strata_keys]].drop_duplicates()
+        not_constant = per_sample[sample_key][per_sample[sample_key].duplicated()].unique().tolist()
+        if not_constant:
+            raise ValueError(f"strata {strata_keys} are not constant within {sample_key!r}: {not_constant}.")
+        stratum = pd.MultiIndex.from_frame(per_sample.set_index(sample_key).loc[samples]).factorize()[0]
+        is_a = labels == level_a
+        if all(len(set(is_a[stratum == c])) == 1 for c in np.unique(stratum)):
+            raise ValueError(f"strata {strata_keys} leave no permutation: no stratum holds samples of both levels.")
     _, aggregate = differential_abundance(
         model,
         adata=adata,
@@ -778,7 +820,10 @@ def differential_abundance_test(
 
     observed = statistic(np.flatnonzero(labels == level_a))
     rng = np.random.default_rng(random_state if random_state is not None else settings.seed)
-    splits, exact = _label_permutations(n_a, len(samples), max_exact, n_permutations, rng)
+    if strata is None:
+        splits, exact = _label_permutations(n_a, len(samples), max_exact, n_permutations, rng)
+    else:
+        splits, exact = _stratified_label_permutations(stratum, is_a, max_exact, n_permutations, rng)
     exceed = np.zeros(len(group_names))
     for a_idx in splits:
         exceed += np.abs(statistic(a_idx)) >= np.abs(observed) - 1e-12

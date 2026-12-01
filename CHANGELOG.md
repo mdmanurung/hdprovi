@@ -123,7 +123,9 @@
 - `differential_abundance_test`: a donor-level permutation test of differential abundance per cell group
   (for example cell type). Sample labels are permuted, never cells: exact when there are at most 10,000 splits,
   else 9,999 random splits. BH over cell groups; at least 8 samples per level by default. It refuses the
-  `"posterior"` density estimator, which is not calibrated under a null.
+  `"posterior"` density estimator, which is not calibrated under a null. The optional `strata` argument (a
+  sample-level column or list of columns, for example sex and an age band) permutes labels only within strata,
+  so every split keeps the number of samples per level in each stratum; the default `None` is unchanged.
 
 - `allow_untrained_samples` on the counterfactual and local-sample methods: a target donor with no training
   cells now raises a `ValueError` unless this is `True` (previously a warning and a `train_support` flag).
