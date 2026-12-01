@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (1.1.0)
+
+### Added
+
+- `differential_abundance_test(strata=...)`: permutation within strata. `strata` is a sample-level column or a list
+  of columns (their cross, for example sex and an age band). Labels move only within a stratum, so every split keeps
+  the number of samples per level in each stratum. No covariate is fitted. The default `None` is unchanged.
+  Missing values (NaN or None) in a strata column raise a `ValueError` that names the samples. The test warns when
+  the number of distinct splits is too small for the smallest p-value to reach alpha = 0.05.
+
 ## 1.0.0
 
 ### Fixed
@@ -123,9 +133,7 @@
 - `differential_abundance_test`: a donor-level permutation test of differential abundance per cell group
   (for example cell type). Sample labels are permuted, never cells: exact when there are at most 10,000 splits,
   else 9,999 random splits. BH over cell groups; at least 8 samples per level by default. It refuses the
-  `"posterior"` density estimator, which is not calibrated under a null. The optional `strata` argument (a
-  sample-level column or list of columns, for example sex and an age band) permutes labels only within strata,
-  so every split keeps the number of samples per level in each stratum; the default `None` is unchanged.
+  `"posterior"` density estimator, which is not calibrated under a null.
 
 - `allow_untrained_samples` on the counterfactual and local-sample methods: a target donor with no training
   cells now raises a `ValueError` unless this is `True` (previously a warning and a `train_support` flag).
