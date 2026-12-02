@@ -15,13 +15,13 @@ from scipy.stats import chi2
 from scvi import REGISTRY_KEYS
 from torch.distributions import Normal
 
-import mrtotalvi._counterfactual as cf
-from mrtotalvi import MrTotalVI
-from mrtotalvi._counterfactual import _max_component_log_prob
-from mrtotalvi._stats import _wald_pvalue, get_outlier_cell_sample_pairs
+import hdprovi._counterfactual as cf
+from hdprovi import HDProVI
+from hdprovi._counterfactual import _max_component_log_prob
+from hdprovi._stats import _wald_pvalue, get_outlier_cell_sample_pairs
+from tests.test_hdprovi import MAX_EPOCHS_QUICK, N_LATENT, _make_adata
+from tests.test_hdprovi_v2 import _make_context_v2_model, _make_enrichment_v2_model
 from tests.test_minor_batch import _OutlierStub
-from tests.test_mrtotalvi import MAX_EPOCHS_QUICK, N_LATENT, _make_adata
-from tests.test_mrtotalvi_v2 import _make_context_v2_model, _make_enrichment_v2_model
 
 # Enrichment group and donor summaries ----------------------------------------
 
@@ -93,13 +93,13 @@ def test_da_donor_centering_ignores_one_cell_sample():
     adata = adata[keep].copy()
     adata.obs["condition"] = np.where(adata.obs["sample"].isin(["donor_0", "donor_1"]), "a", "b")
     adata.obs["patient"] = adata.obs["condition"]
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT)
     model.is_trained_ = True
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
@@ -180,13 +180,13 @@ def test_de_pvalue_is_float64_chi2_survival():
     """p-values are chi2.sf of the Wald statistic in float64, df = analysed samples."""
     adata = _make_adata()
     adata.obs["condition"] = np.where(adata.obs["sample"].isin(["donor_0", "donor_1"]), "a", "b")
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
     model.train(max_epochs=MAX_EPOCHS_QUICK, accelerator="cpu")
     de = model._legacy_differential_expression_for_reproducibility(
         sample_cov_keys=["condition"], mc_samples=1, batch_size=32
@@ -261,9 +261,9 @@ BACKED_REQUEST = np.array([7, 2, 5, 0, 6, 1, 3, 4, 2])
 @pytest.mark.parametrize("batch_size", [4, 256])  # 4 crosses minibatch boundaries
 def test_backed_adata_returns_rows_in_request_order(tmp_path, batch_size):
     """scvi sorts backed minibatches; outputs must still follow the requested order."""
-    from mrtotalvi._counterfactual import _collect_observed_context, _encode_u_params
-    from mrtotalvi._stats import collect_u_posterior
-    from tests.test_mrtotalvi_v2 import _make_v2_model
+    from hdprovi._counterfactual import _collect_observed_context, _encode_u_params
+    from hdprovi._stats import collect_u_posterior
+    from tests.test_hdprovi_v2 import _make_v2_model
 
     model, adata = _make_v2_model()
     adata.write_h5ad(tmp_path / "a.h5ad")
@@ -299,7 +299,7 @@ def test_backed_adata_returns_rows_in_request_order(tmp_path, batch_size):
 @pytest.mark.parametrize("batch_size", [4, 256])
 def test_backed_counterfactual_outputs_match_in_memory(tmp_path, batch_size):
     """Backed requests follow the request order, and a repeated cell counts per request."""
-    from tests.test_mrtotalvi_v2 import _make_v2_model
+    from tests.test_hdprovi_v2 import _make_v2_model
 
     model, adata = _make_v2_model()
     adata.obs["group"] = np.where(np.arange(adata.n_obs) % 2 == 0, "even", "odd")
@@ -431,14 +431,14 @@ def _numpy_protein_model():
     adata.obsm["protein_expression"] = np.asarray(adata.obsm["protein_expression"])
     adata.uns["prot_names"] = ["CD3", "CD4", "CD8", "CD19"]
     adata.obs["sample"] = [f"s{i % 3}" for i in range(adata.n_obs)]
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         protein_names_uns_key="prot_names",
         sample_key="sample",
         batch_key="batch",
     )
-    return MrTotalVI(adata, sample_key="sample", n_latent=3, n_latent_u=2), adata
+    return HDProVI(adata, sample_key="sample", n_latent=3, n_latent_u=2), adata
 
 
 def test_reordered_protein_names_are_rejected_on_transfer():
@@ -463,8 +463,8 @@ def test_reordered_protein_names_are_rejected_on_load(tmp_path):
     other.obsm["protein_expression"] = adata.obsm["protein_expression"][:, ::-1].copy()
     other.uns["prot_names"] = ["CD19", "CD8", "CD4", "CD3"]
     with pytest.raises(ValueError, match="registered protein"):
-        MrTotalVI.load(tmp_path / "model", adata=other)
-    MrTotalVI.load(tmp_path / "model", adata=adata.copy())
+        HDProVI.load(tmp_path / "model", adata=other)
+    HDProVI.load(tmp_path / "model", adata=adata.copy())
 
 
 # Inherited TOTALVI methods ----------------------------------------------------
@@ -473,7 +473,7 @@ def test_reordered_protein_names_are_rejected_on_load(tmp_path):
 @pytest.mark.parametrize("transform_batch", [["batch_0", "batch_1"], ["batch_0", "batch_1", "batch_0"]])
 def test_normalized_expression_library_size_scales_once(transform_batch):
     """Scale rows sum to 1, so a batch mean scaled by L sums to L per cell."""
-    from tests.test_mrtotalvi_v2 import _make_v2_model
+    from tests.test_hdprovi_v2 import _make_v2_model
 
     model, _ = _make_v2_model()
     torch.manual_seed(0)
@@ -486,7 +486,7 @@ def test_normalized_expression_library_size_scales_once(transform_batch):
 
 def test_feature_correlation_uses_the_supplied_adata():
     """Correlations come from the passed adata, checked against np.corrcoef by hand."""
-    from tests.test_mrtotalvi_v2 import _make_v2_model
+    from tests.test_hdprovi_v2 import _make_v2_model
 
     model, adata = _make_v2_model()
     other = adata[:6].copy()
@@ -559,7 +559,7 @@ def test_outlier_pairs_need_one_sample_with_two_cells():
 
 def test_knn_warns_for_groups_with_expected_count_below_one():
     """knn_k * n_g / N = 10 * 6 / 406 < 1 for the small group, so a warning names it."""
-    from mrtotalvi._stats import differential_abundance
+    from hdprovi._stats import differential_abundance
     from tests.test_da_density_estimator import StubModel
 
     rng = np.random.default_rng(0)
@@ -588,13 +588,13 @@ def trained_de_model():
     adata = _make_adata()
     adata.obs["condition"] = np.where(adata.obs["sample"].isin(["donor_0", "donor_1"]), "a", "b")
     adata.obs["site"] = np.where(adata.obs["sample"].isin(["donor_0", "donor_2"]), "x", "y")
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
     model.train(max_epochs=MAX_EPOCHS_QUICK, accelerator="cpu")
     return model
 
@@ -631,7 +631,7 @@ def test_stochastic_residual_scale_has_a_floor(log_scale):
     """A very negative log-scale gives scale 1e-3 and a finite KL, not inf or a crash."""
     from torch.distributions import kl_divergence
 
-    from mrtotalvi._components import EncoderUZ
+    from hdprovi._components import EncoderUZ
 
     encoder = EncoderUZ(n_latent=3, n_sample=2, n_latent_u=2, use_map=False)
     raw = torch.cat([torch.zeros(4, 3), torch.full((4, 3), log_scale)], dim=-1)
@@ -665,34 +665,34 @@ def _seed_pair(**attrs):
     ],
 )
 def test_seed_combiner_rejects_different_settings(key, changed):
-    from mrtotalvi import combine_mrtotalvi_seed_results
+    from hdprovi import combine_hdprovi_seed_results
 
     first, second = _seed_pair()
-    result = combine_mrtotalvi_seed_results({0: first, 1: second})
+    result = combine_hdprovi_seed_results({0: first, 1: second})
     # Hand calculation: seed means 2 and 6, so mean 4 and sample variance 8.
     assert result.value_between_seed_mean.item() == 4.0
     assert result.value_between_seed_sd.item() == pytest.approx(8**0.5)
     second.attrs[key] = changed
     with pytest.raises(ValueError, match=key):
-        combine_mrtotalvi_seed_results({0: first, 1: second})
+        combine_hdprovi_seed_results({0: first, 1: second})
 
 
 def test_seed_combiner_warns_for_results_without_setting_attrs():
     import xarray as xr
 
-    from mrtotalvi import combine_mrtotalvi_seed_results
+    from hdprovi import combine_hdprovi_seed_results
 
     old = [
         xr.Dataset({"log_ratio": (("draw",), values)}, attrs={"random_state": seed})
         for seed, values in enumerate(([1.0, 3.0], [5.0, 7.0]))
     ]
     with pytest.warns(UserWarning, match="contrast"):
-        result = combine_mrtotalvi_seed_results({0: old[0], 1: old[1]})
+        result = combine_hdprovi_seed_results({0: old[0], 1: old[1]})
     assert result.log_ratio_between_seed_mean.item() == 4.0
 
 
 def test_enrichment_records_contrast_settings_for_the_combiner():
-    from mrtotalvi import combine_mrtotalvi_seed_results
+    from hdprovi import combine_hdprovi_seed_results
 
     model, adata = _make_enrichment_v2_model()
     request = {
@@ -709,7 +709,7 @@ def test_enrichment_records_contrast_settings_for_the_combiner():
     assert forward.attrs["donor_key"] == "donor"
     reverse = model.local_sample_enrichment(contrast=("denominator", "numerator"), random_state=1, **request)
     with pytest.raises(ValueError, match="contrast"):
-        combine_mrtotalvi_seed_results({0: forward, 1: reverse})
+        combine_hdprovi_seed_results({0: forward, 1: reverse})
 
 
 # centered_v2 residual prior modes and protein annealing ------------------------
@@ -717,7 +717,7 @@ def test_enrichment_records_contrast_settings_for_the_combiner():
 
 def _residual_cost_delta(mode):
     """Residual-prior cost of cell 0 for raw residuals [1, -0.5, -0.5] on one axis."""
-    from tests.test_mrtotalvi_v2 import _make_v2_model
+    from tests.test_hdprovi_v2 import _make_v2_model
 
     model, adata = _make_v2_model()
     module = model.module.eval()
@@ -753,10 +753,10 @@ def test_residual_prior_modes_have_closed_form_costs():
 
 
 def test_factual_residual_prior_needs_centered_v2():
-    from tests.test_mrtotalvi_v2 import _make_adata as _make_v2_adata
+    from tests.test_hdprovi_v2 import _make_adata as _make_v2_adata
 
     with pytest.raises(ValueError, match="requires hierarchy_mode='centered_v2'"):
-        MrTotalVI(_make_v2_adata(n_samples=3), sample_key="sample", residual_prior_mode="factual")
+        HDProVI(_make_v2_adata(n_samples=3), sample_key="sample", residual_prior_mode="factual")
 
 
 @pytest.mark.parametrize("path", ["legacy", "centered_v2", "mc_samples", "scale_observations", "no_hierarchy"])
@@ -766,10 +766,10 @@ def test_protein_likelihood_slope_at_zero_kl_weight(path, anneal):
 
     Each ``path`` reaches a different branch of ``loss`` that applies the protein weight.
     """
-    from tests.test_mrtotalvi_v2 import _make_adata as _make_v2_adata
+    from tests.test_hdprovi_v2 import _make_adata as _make_v2_adata
 
     adata = _make_v2_adata(n_samples=3)
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         n_latent=3,
@@ -800,10 +800,10 @@ def test_protein_likelihood_slope_at_zero_kl_weight(path, anneal):
 
 
 def test_new_model_flags_survive_save_and_load(tmp_path):
-    from tests.test_mrtotalvi_v2 import _make_adata as _make_v2_adata
+    from tests.test_hdprovi_v2 import _make_adata as _make_v2_adata
 
     adata = _make_v2_adata(n_samples=3)
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         n_latent=3,
@@ -814,7 +814,7 @@ def test_new_model_flags_survive_save_and_load(tmp_path):
     )
     model.is_trained_ = True
     model.save(tmp_path / "m", overwrite=True)
-    loaded = MrTotalVI.load(tmp_path / "m", adata=adata)
+    loaded = HDProVI.load(tmp_path / "m", adata=adata)
     assert loaded.module.residual_prior_mode == "factual"
     assert loaded.module.anneal_protein_likelihood is False
 
@@ -823,7 +823,7 @@ def test_new_model_flags_survive_save_and_load(tmp_path):
 
 
 def test_backed_boolean_mask_selects_rows(tmp_path):
-    from tests.test_mrtotalvi_v2 import _make_v2_model
+    from tests.test_hdprovi_v2 import _make_v2_model
 
     model, adata = _make_v2_model()
     adata.write_h5ad(tmp_path / "a.h5ad")
@@ -837,10 +837,10 @@ def test_backed_boolean_mask_selects_rows(tmp_path):
 
 
 def test_legacy_override_of_factual_checkpoint_saves_and_reloads(tmp_path):
-    from tests.test_mrtotalvi_v2 import _make_adata as _make_v2_adata
+    from tests.test_hdprovi_v2 import _make_adata as _make_v2_adata
 
     adata = _make_v2_adata(n_samples=3)
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         n_latent=3,
@@ -851,7 +851,7 @@ def test_legacy_override_of_factual_checkpoint_saves_and_reloads(tmp_path):
     model.is_trained_ = True
     model.save(tmp_path / "f", overwrite=True)
     with pytest.warns(UserWarning, match="resets it to 'raw_mean'"):
-        legacy = MrTotalVI.load(
+        legacy = HDProVI.load(
             tmp_path / "f",
             adata=adata,
             hierarchy_mode_override="legacy",
@@ -859,13 +859,13 @@ def test_legacy_override_of_factual_checkpoint_saves_and_reloads(tmp_path):
         )
     assert legacy.module.residual_prior_mode == "raw_mean"
     legacy.save(tmp_path / "g", overwrite=True)
-    assert MrTotalVI.load(tmp_path / "g", adata=adata).hierarchy_mode == "legacy"
+    assert HDProVI.load(tmp_path / "g", adata=adata).hierarchy_mode == "legacy"
 
 
 def test_seed_combiner_accepts_an_old_and_a_new_result_with_a_warning():
     import xarray as xr
 
-    from mrtotalvi import combine_mrtotalvi_seed_results
+    from hdprovi import combine_hdprovi_seed_results
 
     old = xr.Dataset({"v": (("draw",), [1.0, 3.0])})
     new = xr.Dataset(
@@ -873,13 +873,13 @@ def test_seed_combiner_accepts_an_old_and_a_new_result_with_a_warning():
         attrs={"group_key": "", "contrast": "[]", "donor_key": "", "specified_library_size": ""},
     )
     with pytest.warns(UserWarning, match="cannot be compared"):
-        result = combine_mrtotalvi_seed_results({0: old, 1: new})
+        result = combine_hdprovi_seed_results({0: old, 1: new})
     assert result.v_between_seed_mean.item() == 4.0
 
 
 def test_seed_combiner_rejects_different_technical_context():
-    from mrtotalvi import combine_mrtotalvi_seed_results
-    from tests.test_mrtotalvi_v2 import _make_context_v2_model
+    from hdprovi import combine_hdprovi_seed_results
+    from tests.test_hdprovi_v2 import _make_context_v2_model
 
     model, adata = _make_context_v2_model()
     request = {
@@ -896,7 +896,7 @@ def test_seed_combiner_rejects_different_technical_context():
     large = model.get_counterfactual_expression(specified_library_size=1000.0, random_state=1, **request)
     assert small.attrs["specified_library_size"] != large.attrs["specified_library_size"]
     with pytest.raises(ValueError, match="specified_library_size"):
-        combine_mrtotalvi_seed_results({0: small, 1: large})
+        combine_hdprovi_seed_results({0: small, 1: large})
 
 
 @pytest.mark.parametrize(
@@ -947,13 +947,13 @@ def trained_paired_model():
     adata.obs["patient"] = [f"p{i}" for i in patient]
     adata.obs["time"] = [f"t{i}" for i in time]
     adata.obs["sample"] = [f"p{i}_t{j}" for i, j in zip(patient, time, strict=True)]
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=5)
+    model = HDProVI(adata, sample_key="sample", n_latent=5)
     model.train(max_epochs=2, accelerator="cpu")
     return model
 
@@ -963,10 +963,10 @@ def trained_paired_model():
 
 def test_continued_training_runs_in_train_mode(tmp_path):
     """The first, a second and a post-load train() all compute the loss in train mode."""
-    from tests.test_mrtotalvi_v2 import _make_adata as _make_v2_adata
+    from tests.test_hdprovi_v2 import _make_adata as _make_v2_adata
 
     adata = _make_v2_adata(n_samples=3)
-    model = MrTotalVI(adata, sample_key="sample", n_latent=3, n_latent_u=2)
+    model = HDProVI(adata, sample_key="sample", n_latent=3, n_latent_u=2)
 
     def modes_during(fit_model):
         seen = []
@@ -986,7 +986,7 @@ def test_continued_training_runs_in_train_mode(tmp_path):
     assert True in modes_during(model)
     assert modes_during(model) == {True}  # second call
     model.save(tmp_path / "m", overwrite=True)
-    assert modes_during(MrTotalVI.load(tmp_path / "m", adata=adata)) == {True}
+    assert modes_during(HDProVI.load(tmp_path / "m", adata=adata)) == {True}
 
 
 # Protein availability when the panel is the batch -----------------------------
@@ -1002,7 +1002,7 @@ def _batch_only_context_model():
     protein = np.asarray(adata.obsm["protein_expression"], dtype=np.float32) + 1.0
     protein[adata.obs["batch"].to_numpy() == "batch_0", 0] = 0.0
     adata.obsm["protein_expression"] = protein
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -1010,7 +1010,7 @@ def _batch_only_context_model():
     )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
-        model = MrTotalVI(
+        model = HDProVI(
             adata,
             sample_key="sample",
             n_latent=3,
@@ -1059,7 +1059,7 @@ def test_memory_guard_counts_every_registered_sample():
 
     adata = scvi.data.synthetic_iid(batch_size=300, n_genes=20, n_proteins=3, n_batches=2)
     adata.obs["sample"] = [f"s{i % 300}" for i in range(adata.n_obs)]
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -1067,7 +1067,7 @@ def test_memory_guard_counts_every_registered_sample():
     )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
-        model = MrTotalVI(
+        model = HDProVI(
             adata,
             sample_key="sample",
             n_latent=30,
@@ -1100,7 +1100,7 @@ def test_memory_guard_counts_every_registered_sample():
 
 
 def test_normalized_expression_keeps_request_order_on_backed_data(tmp_path):
-    from tests.test_mrtotalvi_v2 import _make_v2_model
+    from tests.test_hdprovi_v2 import _make_v2_model
 
     model, adata = _make_v2_model()
     adata.write_h5ad(tmp_path / "a.h5ad")
@@ -1117,7 +1117,7 @@ def test_normalized_expression_keeps_request_order_on_backed_data(tmp_path):
 
 
 def test_feature_correlation_log_transform_runs():
-    from tests.test_mrtotalvi_v2 import _make_v2_model
+    from tests.test_hdprovi_v2 import _make_v2_model
 
     model, adata = _make_v2_model()
     corr = model.get_feature_correlation_matrix(adata=adata, n_samples=2, log_transform=True)
@@ -1126,10 +1126,10 @@ def test_feature_correlation_log_transform_runs():
 
 
 def test_learnable_prior_scale_with_map_warns():
-    from tests.test_mrtotalvi_v2 import _make_adata as _make_v2_adata
+    from tests.test_hdprovi_v2 import _make_adata as _make_v2_adata
 
     with pytest.warns(UserWarning, match="removes most of the donor residual"):
-        MrTotalVI(_make_v2_adata(n_samples=3), sample_key="sample", learn_z_u_prior_scale=True)
+        HDProVI(_make_v2_adata(n_samples=3), sample_key="sample", learn_z_u_prior_scale=True)
 
 
 # Step 9 nits --------------------------------------------------------------------
@@ -1171,32 +1171,32 @@ def test_local_sample_distances_reject_missing_group_labels():
 def test_seed_combiner_warns_for_entries_nan_in_some_seeds():
     import xarray as xr
 
-    from mrtotalvi import combine_mrtotalvi_seed_results
+    from hdprovi import combine_hdprovi_seed_results
 
     first = xr.Dataset({"value": (("draw", "cell"), [[1.0, np.nan], [3.0, np.nan]])})
     second = xr.Dataset({"value": (("draw", "cell"), [[5.0, 2.0], [7.0, 4.0]])})
     with pytest.warns(UserWarning, match=r"value \(1\)"):
-        result = combine_mrtotalvi_seed_results({0: first, 1: second})
+        result = combine_hdprovi_seed_results({0: first, 1: second})
     # Cell 0 has both seeds (means 2 and 6); cell 1 only the second seed (mean 3).
     np.testing.assert_allclose(result.value_between_seed_mean.values, [4.0, 3.0])
 
 
 def test_registry_adapter_keeps_pandas_category_order():
-    from mrtotalvi._datamodule import _MrTotalVIRegistryAdapter
+    from hdprovi._datamodule import _HDProVIRegistryAdapter
     from tests.test_datamodule import _make_adata as _make_dm_adata
 
     adata = _make_dm_adata()
     order = sorted(adata.obs["sample"].unique(), reverse=True) + ["unused"]
     adata.obs["sample"] = pd.Categorical(adata.obs["sample"], categories=order)
-    dm = _MrTotalVIRegistryAdapter(
+    dm = _HDProVIRegistryAdapter(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         parallel=False,
     )
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein_expression", sample_key="sample")
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein_expression", sample_key="sample")
     registered = (
-        MrTotalVI(adata, sample_key="sample")
+        HDProVI(adata, sample_key="sample")
         .adata_manager.get_state_registry(REGISTRY_KEYS.SAMPLE_KEY)
         .categorical_mapping
     )
@@ -1210,7 +1210,7 @@ def test_registry_adapter_keeps_pandas_category_order():
 
 def test_expression_records_the_built_context_hash(monkeypatch):
     """The attr is the digest of the scenarios this request built, not a constant."""
-    from tests.test_mrtotalvi_v2 import _make_v2_model
+    from tests.test_hdprovi_v2 import _make_v2_model
 
     model, adata = _make_v2_model()
     built = []
@@ -1261,7 +1261,7 @@ def test_admissibility_rows_align_by_name_not_position():
 
 def test_knn_is_silent_when_every_expected_count_is_above_one():
     """knn_k * n_g / N = 70 * 6 / 406 = 1.03 for the small group: no warning."""
-    from mrtotalvi._stats import differential_abundance
+    from hdprovi._stats import differential_abundance
     from tests.test_da_density_estimator import StubModel
 
     rng = np.random.default_rng(0)
@@ -1287,7 +1287,7 @@ def test_knn_is_silent_when_every_expected_count_is_above_one():
 
 
 def test_de_is_silent_when_no_sample_is_rejected(trained_de_model, monkeypatch):
-    import mrtotalvi._stats as stats
+    import hdprovi._stats as stats
 
     original = stats.get_outlier_cell_sample_pairs
 

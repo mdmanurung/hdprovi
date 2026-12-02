@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 import torch
 
-from mrtotalvi import MrTotalVI
-from mrtotalvi.preprocessing import estimate_adt_ambient
+from hdprovi import HDProVI
+from hdprovi.preprocessing import estimate_adt_ambient
 from tests._simulate_adt import ISOTYPES, simulate_citeseq
 
 COUNT_KEYS = ("native", "ambient", "nonspecific", "observed")
@@ -23,8 +23,8 @@ def fitted():
         empties["feature_names"],
         adt_features=empties["adt_features"],
     )
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
-    model = MrTotalVI(
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+    model = HDProVI(
         adata,
         sample_key="donor",
         ambient_profile=profile,

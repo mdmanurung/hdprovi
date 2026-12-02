@@ -8,18 +8,18 @@ import numpy as np
 import pytest
 import torch
 
-import mrtotalvi
-from mrtotalvi import MrTotalVI
-from mrtotalvi._module import residual_collapse_metrics
+import hdprovi
+from hdprovi import HDProVI
+from hdprovi._module import residual_collapse_metrics
 from tests._simulate_adt import simulate_citeseq
 
-needs_ray = pytest.mark.skipif(importlib.util.find_spec("ray") is None, reason="needs mrtotalvi[autotune]")
+needs_ray = pytest.mark.skipif(importlib.util.find_spec("ray") is None, reason="needs hdprovi[autotune]")
 
 
 @pytest.fixture(scope="module")
 def adata():
     adata, _, _ = simulate_citeseq(seed=0, cells_per_donor=40, n_empty=10)
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
     return adata
 
 
@@ -45,7 +45,7 @@ def test_collapse_metrics_use_the_residual_posterior_mean(adata):
     # With use_map=False, eps is a draw from q(eps); the diagnostics must read q(eps)'s mean
     # (Burda et al. define active units on posterior means), so a collapsed q(eps) = N(0, s)
     # reads as inactive instead of as noise. Codex review, PR #8.
-    model = MrTotalVI(adata, sample_key="donor", n_latent=4, use_map=False)
+    model = HDProVI(adata, sample_key="donor", n_latent=4, use_map=False)
     tensors = next(iter(model._make_data_loader(adata=adata, batch_size=64)))
     inference, _, loss = model.module(tensors)
     mean = inference["eps_dist"].loc
@@ -57,7 +57,7 @@ def test_collapse_metrics_use_the_residual_posterior_mean(adata):
 
 
 def test_training_logs_the_collapse_metrics(adata):
-    model = MrTotalVI(adata, sample_key="donor", n_latent=4)
+    model = HDProVI(adata, sample_key="donor", n_latent=4)
     model.train(max_epochs=2, check_val_every_n_epoch=1, batch_size=64)
     for key in ("residual_active_units", "residual_share"):
         for stage in ("train", "validation"):
@@ -76,7 +76,7 @@ def test_wrapper_fills_sample_key_and_adds_guard_metrics(adata, monkeypatch):
         return "experiment"
 
     monkeypatch.setattr("scvi.autotune.run_autotune", fake)
-    out = mrtotalvi.run_autotune(
+    out = hdprovi.run_autotune(
         adata,
         metrics="elbo_validation",
         mode="min",
@@ -85,7 +85,7 @@ def test_wrapper_fills_sample_key_and_adds_guard_metrics(adata, monkeypatch):
         seed=1,
     )
     assert out == "experiment"
-    assert seen["model_cls"] is MrTotalVI
+    assert seen["model_cls"] is HDProVI
     assert seen["metrics"] == ["elbo_validation", "residual_active_units_validation", "residual_share_validation"]
     assert seen["search_space"]["model_params"] == {"sample_key": "donor", "n_latent": [4, 8]}
     assert seen["kwargs"] == {"seed": 1}
@@ -95,7 +95,7 @@ def test_wrapper_fills_sample_key_and_adds_guard_metrics(adata, monkeypatch):
 def test_wrapper_leaves_scib_metrics_alone(adata, monkeypatch):
     seen = {}
     monkeypatch.setattr("scvi.autotune.run_autotune", lambda *a, **k: seen.update(metrics=a[2]))
-    mrtotalvi.run_autotune(
+    hdprovi.run_autotune(
         adata, metrics="iLISI", mode="max", search_space={"train_params": {"lr": [1e-3]}}, num_samples=1
     )
     assert seen["metrics"] == ["iLISI"]
@@ -104,7 +104,7 @@ def test_wrapper_leaves_scib_metrics_alone(adata, monkeypatch):
 @needs_ray
 def test_wrapper_rejects_a_conflicting_sample_key(adata):
     with pytest.raises(ValueError, match="sample_key"):
-        mrtotalvi.run_autotune(
+        hdprovi.run_autotune(
             adata,
             metrics="elbo_validation",
             mode="min",
@@ -121,7 +121,7 @@ def test_run_autotune_end_to_end(adata, tmp_path):
 
     # A small local Ray instance: run_autotune would otherwise claim every CPU on the node.
     ray.init(num_cpus=2, include_dashboard=False, ignore_reinit_error=True)
-    experiment = mrtotalvi.run_autotune(
+    experiment = hdprovi.run_autotune(
         adata,
         metrics="elbo_validation",
         mode="min",

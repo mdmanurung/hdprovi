@@ -1,4 +1,4 @@
-"""Regression tests for defects fixed while extracting MrTotalVI onto upstream scvi-tools."""
+"""Regression tests for defects fixed while extracting HDProVI onto upstream scvi-tools."""
 
 from __future__ import annotations
 
@@ -8,11 +8,11 @@ import pytest
 import torch
 import xarray as xr
 
-import mrtotalvi
-from mrtotalvi import MrTotalVI, combine_mrtotalvi_seed_results
-from mrtotalvi._stats import _construct_design_matrix, collect_u_posterior
-from tests.test_mrtotalvi import _make_adata, _setup_and_train
-from tests.test_mrtotalvi_v2 import _make_v2_model
+import hdprovi
+from hdprovi import HDProVI, combine_hdprovi_seed_results
+from hdprovi._stats import _construct_design_matrix, collect_u_posterior
+from tests.test_hdprovi import _make_adata, _setup_and_train
+from tests.test_hdprovi_v2 import _make_v2_model
 
 
 @pytest.fixture(scope="module")
@@ -22,7 +22,7 @@ def trained_legacy():
 
 
 def test_package_exposes_version():
-    assert isinstance(mrtotalvi.__version__, str) and mrtotalvi.__version__
+    assert isinstance(hdprovi.__version__, str) and hdprovi.__version__
 
 
 def test_design_matrix_treats_pandas_string_dtype_as_categorical():
@@ -49,8 +49,8 @@ def test_centered_v2_mean_latent_works_on_gpu():
 
 def test_learned_eps_prior_scale_starts_at_requested_value():
     adata = _make_adata()
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein_expression", sample_key="sample")
-    model = MrTotalVI(adata, sample_key="sample", z_u_prior_scale=-2.0, learn_z_u_prior_scale=True)
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein_expression", sample_key="sample")
+    model = HDProVI(adata, sample_key="sample", z_u_prior_scale=-2.0, learn_z_u_prior_scale=True)
     torch.testing.assert_close(model.module.pz_scale.detach(), torch.full_like(model.module.pz_scale, -2.0))
 
 
@@ -112,7 +112,7 @@ def test_seed_combiner_skips_between_seed_summary_for_latent_coordinates():
             coords={"cell_name": ["a", "b", "c"]},
         )
 
-    combined = combine_mrtotalvi_seed_results({0: result(), 1: result()})
+    combined = combine_hdprovi_seed_results({0: result(), 1: result()})
     assert "rna_rate_between_seed_mean" in combined
     assert "z_between_seed_mean" not in combined
     assert "z_within_seed_posterior_mean" in combined

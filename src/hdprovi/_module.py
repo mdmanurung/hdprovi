@@ -1,4 +1,4 @@
-"""MrTotalVAE — TotalVI with MrVI-style hierarchical donor latent space."""
+"""HDProVAE — TotalVI with MrVI-style hierarchical donor latent space."""
 
 from __future__ import annotations
 
@@ -132,7 +132,7 @@ def _posterior_native_additive(y, m_back, m_native, theta, mixing, split):
     return resp * y * share, resp, log_lik
 
 
-class MrTotalVAE(EmbeddingModuleMixin, TOTALVAE):
+class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
     r"""TotalVI VAE with an MrVI-style u→z hierarchical latent space.
 
     Grafts MrVI's hierarchical design onto TotalVI as faithfully as the
@@ -200,18 +200,18 @@ class MrTotalVAE(EmbeddingModuleMixin, TOTALVAE):
         ``batch_representation="embedding"``, e.g. ``{"embedding_dim": 5}``.
     n_latent_protein_residual
         **EXPERIMENTAL.** ``0`` (default) is off and leaves every output unchanged. ``n > 0`` adds an
-        ``n``-dimensional protein residual latent ``w``. See :class:`~mrtotalvi.MrTotalVI`.
+        ``n``-dimensional protein residual latent ``w``. See :class:`~hdprovi.HDProVI`.
     protein_residual_heads
         Which protein heads read ``[z, w]``: ``"fore_mixing"`` or ``"all"``. See
-        :class:`~mrtotalvi.MrTotalVI`.
+        :class:`~hdprovi.HDProVI`.
     protein_residual_encoder_input
-        ``"protein"`` (default) or ``"protein_sample"``. See :class:`~mrtotalvi.MrTotalVI`.
+        ``"protein"`` (default) or ``"protein_sample"``. See :class:`~hdprovi.HDProVI`.
     protein_residual_kl_weight, protein_residual_free_bits, protein_residual_free_bits_granularity, protein_residual_free_bits_schedule, protein_residual_free_bits_statistic
         **EXPERIMENTAL.** KL weight and free-bits floor on ``w``. Valid only with
-        ``n_latent_protein_residual > 0``. See :class:`~mrtotalvi.MrTotalVI`.
+        ``n_latent_protein_residual > 0``. See :class:`~hdprovi.HDProVI`.
     n_latent_protein_only
         **EXPERIMENTAL.** ``0`` (default) is off and leaves every output unchanged. ``n > 0`` adds the
-        protein-only latent ``z_p`` with encoder ``q(z_p | y)``. See :class:`~mrtotalvi.MrTotalVI`, which
+        protein-only latent ``z_p`` with encoder ``q(z_p | y)``. See :class:`~hdprovi.HDProVI`, which
         also documents the ``protein_latent_*`` options.
     **kwargs
         All remaining keyword arguments forwarded verbatim to
@@ -282,7 +282,7 @@ class MrTotalVAE(EmbeddingModuleMixin, TOTALVAE):
     ) -> None:
         if kwargs.get("latent_distribution", "normal") != "normal":
             raise ValueError(
-                "MrTotalVAE requires latent_distribution='normal'. "
+                "HDProVAE requires latent_distribution='normal'. "
                 "Under 'ln' (softmax), u is simplex-constrained and the "
                 "additive residual hierarchy is invalid."
             )
@@ -312,7 +312,7 @@ class MrTotalVAE(EmbeddingModuleMixin, TOTALVAE):
         if bool(u_prior_mixture) != (u_prior != "standard"):
             raise ValueError(
                 "u_prior_mixture contradicts u_prior; pass the resolved prior enum "
-                "through MrTotalVI instead of constructing a contradictory module."
+                "through HDProVI instead of constructing a contradictory module."
             )
         if u_prior_supervision not in {"none", "labels"}:
             raise ValueError("u_prior_supervision must be one of {'none', 'labels'}.")
@@ -338,7 +338,7 @@ class MrTotalVAE(EmbeddingModuleMixin, TOTALVAE):
         self.n_latent_protein_residual = int(n_latent_protein_residual)
         self.protein_residual_heads = protein_residual_heads
         self.protein_residual_encoder_input = protein_residual_encoder_input
-        # The plan's max_kl_weight; MrTotalVI.train() sets it. "after_warmup" floors from this kl_weight.
+        # The plan's max_kl_weight; HDProVI.train() sets it. "after_warmup" floors from this kl_weight.
         self.kl_warmup_target = 1.0
         self.protein_residual_kl_weight = float(protein_residual_kl_weight)
         self.protein_residual_free_bits = float(protein_residual_free_bits)
@@ -590,7 +590,7 @@ class MrTotalVAE(EmbeddingModuleMixin, TOTALVAE):
     ) -> None:
         """Build / replace the u→z hierarchy after the base TOTALVAE is initialised.
 
-        Safe to call from :meth:`~MrTotalVI.__init__` after ``super().__init__``,
+        Safe to call from :meth:`~HDProVI.__init__` after ``super().__init__``,
         e.g. once the registry summary stats are available.
 
         Parameters
@@ -827,9 +827,9 @@ class MrTotalVAE(EmbeddingModuleMixin, TOTALVAE):
         """Extend TotalVI's inference input with the sample index.
 
         The ``SAMPLE_KEY`` tensor is added unconditionally; it is present in
-        every DataLoader batch once :meth:`MrTotalVI.setup_anndata` has
+        every DataLoader batch once :meth:`HDProVI.setup_anndata` has
         registered it.  Minified-mode inference is not supported for
-        MrTotalVAE (the hierarchy requires the full encoder path).
+        HDProVAE (the hierarchy requires the full encoder path).
         """
         base = super()._get_inference_input(tensors)
         base["sample_index"] = tensors[REGISTRY_KEYS.SAMPLE_KEY]
@@ -1232,7 +1232,7 @@ class MrTotalVAE(EmbeddingModuleMixin, TOTALVAE):
         return rna_dist.sample().cpu(), protein_dist.sample().cpu()
 
     def marginal_ll(self, *args, **kwargs):
-        """Not defined for MrTotalVAE.
+        """Not defined for HDProVAE.
 
         The inherited TOTALVAE estimator scores ``z = u + eps`` under N(0, I) and
         evaluates ``q(u | x)`` at ``z``. That ignores the MoG/Vamp prior on ``u``
@@ -1240,7 +1240,7 @@ class MrTotalVAE(EmbeddingModuleMixin, TOTALVAE):
         ``log p(x, y)`` for this model.
         """
         raise NotImplementedError(
-            "MrTotalVI does not implement get_marginal_ll: the inherited TOTALVI "
+            "HDProVI does not implement get_marginal_ll: the inherited TOTALVI "
             "estimator uses a N(0, I) prior on z and omits the u prior and eps "
             "terms, so it is not a valid marginal likelihood for this model. Use "
             "get_elbo or get_reconstruction_error for model comparison."
@@ -1786,7 +1786,7 @@ class MrTotalVAE(EmbeddingModuleMixin, TOTALVAE):
         *,
         u_invariance_weight,
     ) -> None:
-        """Validate and store the ``protein_latent_*`` options (EXPERIMENTAL, see :class:`~mrtotalvi.MrTotalVI`)."""
+        """Validate and store the ``protein_latent_*`` options (EXPERIMENTAL, see :class:`~hdprovi.HDProVI`)."""
         n = n_latent_protein_only
         if isinstance(n, bool) or int(n) != n or n < 0:
             raise ValueError(f"n_latent_protein_only must be a whole number >= 0; got {n!r}.")
@@ -1940,7 +1940,7 @@ class MrTotalVAE(EmbeddingModuleMixin, TOTALVAE):
         """Loss term, ``kl_local`` entries and logged metrics of ``z_p``; ``None`` when it is off.
 
         The term per cell is ``kl_weight * (beta * cost + consistency_weight * KL_consistency)``, where
-        ``cost`` is the KL with the free-bits floor (:func:`~mrtotalvi._kl_free_bits.kl_with_free_bits`).
+        ``cost`` is the KL with the free-bits floor (:func:`~hdprovi._kl_free_bits.kl_with_free_bits`).
         ``kl_div_zp`` keeps the true KL, so logs and ``elbo_validation`` stay comparable. The consistency
         weight is annealed with ``kl_weight`` like the other KL terms (G180). The consistency KL is a
         training penalty, not part of the ELBO: it is returned in the metrics only (``kl_zp_consistency``),
@@ -2028,7 +2028,7 @@ class MrTotalVAE(EmbeddingModuleMixin, TOTALVAE):
     ) -> torch.Tensor:
         """Per-cell KL term for ``w`` before the ``kl_weight * protein_residual_kl_weight`` factor.
 
-        The floor is :func:`~mrtotalvi._kl_free_bits.kl_with_free_bits`, shared with ``z_p``. Off
+        The floor is :func:`~hdprovi._kl_free_bits.kl_with_free_bits`, shared with ``z_p``. Off
         (``protein_residual_free_bits == 0``, or ``"after_warmup"`` before ``kl_weight`` reaches ``max_kl_weight``) the term is the
         true ``kl_w``. With ``batch_mean`` a clamped group adds the constant ``lambda`` to every cell (the
         clamped total spread equally) and an unclamped group keeps each cell's own KL, so the batch mean
@@ -2289,7 +2289,7 @@ class MrTotalVAE(EmbeddingModuleMixin, TOTALVAE):
         """EXPERIMENTAL. Posterior expected native protein count given ``y``, ``E[native | y, z]``.
 
         For ``protein_noise_model="totalvi"`` and ``"ambient_isotype"``. See
-        :meth:`MrTotalVI.get_protein_noise_decomposition` for the options and the derivation.
+        :meth:`HDProVI.get_protein_noise_decomposition` for the options and the derivation.
         Returns ``(cells, proteins)``, the plain mean over the ``n_samples`` draws. With
         ``n_latent_protein_residual > 0`` each draw decodes the cell's own draw of ``q(w)``.
 
@@ -2541,7 +2541,7 @@ class MrTotalVAE(EmbeddingModuleMixin, TOTALVAE):
         """Return ``concat([px_scale, py_scale_det])`` at ``z = z_base + extra_eps``.
 
         This is the decoder hook consumed by the LFC block in
-        :func:`~mrtotalvi._stats.differential_expression` when
+        :func:`~hdprovi._stats.differential_expression` when
         ``store_lfc=True``.  It mirrors MRVI's ``compute_h_from_x_eps`` but
         handles the TotalVI multimodal output (RNA + protein) and uses a
         deterministic protein background reconstruction (D-021) so that the

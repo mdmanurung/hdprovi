@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 import torch
 
-from mrtotalvi import MrTotalVI
-from mrtotalvi.preprocessing import estimate_adt_ambient
+from hdprovi import HDProVI
+from hdprovi.preprocessing import estimate_adt_ambient
 from tests._simulate_adt import simulate_citeseq
 
 
@@ -27,8 +27,8 @@ def sim():
 def _model(sim, **kwargs):
     adata, profile = sim
     adata = adata.copy()
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
-    return MrTotalVI(adata, sample_key="donor", ambient_profile=profile, n_latent=4, **kwargs), adata
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+    return HDProVI(adata, sample_key="donor", ambient_profile=profile, n_latent=4, **kwargs), adata
 
 
 def test_profile_keeps_the_summed_droplet_counts(sim):
@@ -55,9 +55,9 @@ def test_learnable_needs_droplet_counts(sim):
     bare = profile.aligned(profile.feature_names)
     bare.droplet_counts = None
     adata = adata.copy()
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
     with pytest.raises(ValueError, match="droplet_counts"):
-        MrTotalVI(
+        HDProVI(
             adata, sample_key="donor", ambient_profile=bare, protein_noise_model="ambient", learn_ambient_profile=True
         )
 
@@ -91,5 +91,5 @@ def test_learnable_trains_moves_logits_and_round_trips(sim, tmp_path):
     comp = model.get_protein_noise_decomposition(n_samples=3)
     assert np.isfinite(comp["ambient"].values).all() and (comp["ambient"].values > 0).all()
     model.save(tmp_path / "m", overwrite=True)
-    loaded = MrTotalVI.load(tmp_path / "m", adata=adata)
+    loaded = HDProVI.load(tmp_path / "m", adata=adata)
     torch.testing.assert_close(loaded.module.ambient_logits.cpu(), model.module.ambient_logits.cpu())

@@ -1,4 +1,4 @@
-"""Defect-inverting tests for the MrTotalVI 0.2 usage-readiness contract."""
+"""Defect-inverting tests for the HDProVI 0.2 usage-readiness contract."""
 
 from __future__ import annotations
 
@@ -14,8 +14,8 @@ import xarray as xr
 from scipy import sparse
 from scvi.model._totalvi import TOTALVI
 
-from mrtotalvi import MrTotalVI
-from mrtotalvi._contracts import (
+from hdprovi import HDProVI
+from hdprovi._contracts import (
     ordered_indices_sha256,
     validate_count_matrix,
     validate_sample_metadata,
@@ -37,7 +37,7 @@ def _adata(*, labels: bool = False):
 
 
 def _setup(adata, *, labels: bool = False):
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -64,7 +64,7 @@ def test_exact_prior_migration_table(prior, legacy, mixture):
         pytest.warns(DeprecationWarning, match="u_prior_mixture") if legacy is not None else warnings.catch_warnings()
     )
     with context:
-        model = MrTotalVI(
+        model = HDProVI(
             adata,
             sample_key="sample",
             u_prior=prior,
@@ -97,7 +97,7 @@ def test_unknown_and_contradictory_prior_states_refuse_before_module(prior, lega
 
     monkeypatch.setattr(TOTALVI, "__init__", forbidden)
     with pytest.raises((ValueError, TypeError)):
-        MrTotalVI(
+        HDProVI(
             adata,
             sample_key="sample",
             u_prior=prior,
@@ -109,7 +109,7 @@ def test_unknown_and_contradictory_prior_states_refuse_before_module(prior, lega
 def test_registered_labels_alone_leave_prior_unsupervised():
     adata = _adata(labels=True)
     _setup(adata, labels=True)
-    model = MrTotalVI(adata, sample_key="sample", u_prior_mixture_k=7, n_latent_u=4)
+    model = HDProVI(adata, sample_key="sample", u_prior_mixture_k=7, n_latent_u=4)
 
     assert model.u_prior_supervision == "none"
     assert model.u_prior_label_weight == 0.0
@@ -124,7 +124,7 @@ def test_registered_labels_alone_leave_prior_unsupervised():
 def test_explicit_label_supervision_is_opt_in_and_persisted():
     adata = _adata(labels=True)
     _setup(adata, labels=True)
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         n_latent_u=4,
@@ -166,7 +166,7 @@ def test_invalid_supervision_states_fail_before_module(labels, mode, weight, mat
 
     monkeypatch.setattr(TOTALVI, "__init__", forbidden)
     with pytest.raises(ValueError, match=match):
-        MrTotalVI(
+        HDProVI(
             adata,
             sample_key="sample",
             u_prior_supervision=mode,
@@ -178,7 +178,7 @@ def test_invalid_supervision_states_fail_before_module(labels, mode, weight, mat
 def test_checkpoint_supervision_migration_resaves_explicit_metadata(tmp_path):
     adata = _adata(labels=True)
     _setup(adata, labels=True)
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         u_prior_supervision="labels",
@@ -194,7 +194,7 @@ def test_checkpoint_supervision_migration_resaves_explicit_metadata(tmp_path):
     torch.save(payload, old_path / "model.pt")
 
     with pytest.warns(DeprecationWarning, match="Missing u_prior_supervision"):
-        migrated = MrTotalVI.load(old_path, adata=adata)
+        migrated = HDProVI.load(old_path, adata=adata)
     assert migrated.u_prior_supervision == "labels"
     assert migrated.u_prior_label_weight == 10.0
 
@@ -207,7 +207,7 @@ def test_checkpoint_supervision_migration_resaves_explicit_metadata(tmp_path):
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        reloaded = MrTotalVI.load(new_path, adata=adata)
+        reloaded = HDProVI.load(new_path, adata=adata)
     assert reloaded.u_prior_supervision == "labels"
     assert not any(issubclass(item.category, DeprecationWarning) for item in caught)
 
@@ -215,7 +215,7 @@ def test_checkpoint_supervision_migration_resaves_explicit_metadata(tmp_path):
 def test_label_free_checkpoint_migrates_historical_weight_to_unsupervised(tmp_path):
     adata = _adata(labels=False)
     _setup(adata, labels=False)
-    model = MrTotalVI(adata, sample_key="sample")
+    model = HDProVI(adata, sample_key="sample")
     old_path = tmp_path / "old-label-free"
     model.save(old_path)
 
@@ -227,7 +227,7 @@ def test_label_free_checkpoint_migrates_historical_weight_to_unsupervised(tmp_pa
     torch.save(payload, old_path / "model.pt")
 
     with pytest.warns(DeprecationWarning, match="historical effective objective"):
-        migrated = MrTotalVI.load(old_path, adata=adata)
+        migrated = HDProVI.load(old_path, adata=adata)
     assert migrated.u_prior_supervision == "none"
     assert migrated.u_prior_label_weight == 0.0
 
@@ -257,7 +257,7 @@ def test_legacy_checkpoint_prior_label_matrix_preserves_effective_objective(
             u_prior_supervision="labels",
             u_prior_label_weight=10.0,
         )
-    model = MrTotalVI(adata, sample_key="sample", **model_kwargs)
+    model = HDProVI(adata, sample_key="sample", **model_kwargs)
     old_path = tmp_path / f"old-{prior}-{labels}"
     model.save(old_path)
 
@@ -275,7 +275,7 @@ def test_legacy_checkpoint_prior_label_matrix_preserves_effective_objective(
         "explicit label supervision" if expected_supervision == "labels" else "historical effective objective"
     )
     with pytest.warns(DeprecationWarning, match=migration_match):
-        migrated = MrTotalVI.load(old_path, adata=adata)
+        migrated = HDProVI.load(old_path, adata=adata)
     assert migrated.u_prior_supervision == expected_supervision
     assert migrated.u_prior_label_weight == expected_weight
 
@@ -305,7 +305,7 @@ def test_legacy_checkpoint_prior_label_matrix_preserves_effective_objective(
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        reloaded = MrTotalVI.load(first_resave, adata=adata)
+        reloaded = HDProVI.load(first_resave, adata=adata)
     assert not any(issubclass(item.category, DeprecationWarning) for item in caught)
     second_resave = tmp_path / f"resaved-twice-{prior}-{labels}"
     reloaded.save(second_resave)
@@ -324,7 +324,7 @@ def test_legacy_checkpoint_prior_label_matrix_preserves_effective_objective(
 def test_contradictory_historical_checkpoint_refuses(tmp_path):
     adata = _adata()
     _setup(adata)
-    model = MrTotalVI(adata, sample_key="sample")
+    model = HDProVI(adata, sample_key="sample")
     path = tmp_path / "contradictory"
     model.save(path)
     payload = torch.load(path / "model.pt", map_location="cpu", weights_only=False)
@@ -334,7 +334,7 @@ def test_contradictory_historical_checkpoint_refuses(tmp_path):
     torch.save(payload, path / "model.pt")
 
     with pytest.raises(ValueError, match="Contradictory u prior"):
-        MrTotalVI.load(path, adata=adata)
+        HDProVI.load(path, adata=adata)
 
 
 @pytest.mark.parametrize(
@@ -458,8 +458,8 @@ def test_vamp_initialization_uses_only_frozen_training_indices(monkeypatch):
         "freeze_prior_after_init": True,
         "u_prior_init_seed": 19,
     }
-    model_a = MrTotalVI(first, **kwargs)
-    model_b = MrTotalVI(second, **kwargs)
+    model_a = HDProVI(first, **kwargs)
+    model_b = HDProVI(second, **kwargs)
     result_a = model_a.train(
         max_epochs=1,
         accelerator="cpu",
@@ -485,7 +485,7 @@ def test_frozen_vamp_prior_remains_frozen_after_load_and_retrain(tmp_path):
     adata = _adata()
     _setup(adata)
     train = np.arange(adata.n_obs - 20, dtype=np.int64)
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         u_prior="vamp",
@@ -500,7 +500,7 @@ def test_frozen_vamp_prior_remains_frozen_after_load_and_retrain(tmp_path):
 
     path = tmp_path / "frozen-vamp"
     model.save(path)
-    loaded = MrTotalVI.load(path, adata=adata, accelerator="cpu")
+    loaded = HDProVI.load(path, adata=adata, accelerator="cpu")
 
     assert loaded._freeze_prior_after_init is True
     assert loaded.vamp_training_indices_sha256_ == expected_digest
@@ -513,7 +513,7 @@ def test_vamp_reinitialization_with_different_boundary_refuses(monkeypatch):
     adata = _adata()
     _setup(adata)
     monkeypatch.setattr(TOTALVI, "train", lambda self, **kwargs: None)
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         u_prior="vamp",
@@ -607,14 +607,14 @@ def test_da_is_descriptive_and_uses_validated_declared_order(monkeypatch):
         "b",
     )
     _setup(adata)
-    model = MrTotalVI(adata, sample_key="sample")
+    model = HDProVI(adata, sample_key="sample")
     captured = {}
 
     def fake_da(*args, **kwargs):
         captured.update(kwargs)
         return xr.Dataset()
 
-    monkeypatch.setattr("mrtotalvi._model._differential_abundance", fake_da)
+    monkeypatch.setattr("hdprovi._model._differential_abundance", fake_da)
     with pytest.warns(UserWarning, match="descriptive, non-inferential"):
         result = model.differential_abundance(
             sample_cov_keys=["condition"],
@@ -629,7 +629,7 @@ def test_da_is_descriptive_and_uses_validated_declared_order(monkeypatch):
 def test_public_de_refuses_before_legacy_statistics(monkeypatch, hierarchy_mode):
     adata = _adata()
     _setup(adata)
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         hierarchy_mode=hierarchy_mode,
@@ -641,7 +641,7 @@ def test_public_de_refuses_before_legacy_statistics(monkeypatch, hierarchy_mode)
         reached = True
         raise AssertionError("legacy statistics must not run")
 
-    monkeypatch.setattr("mrtotalvi._model._differential_expression", forbidden)
+    monkeypatch.setattr("hdprovi._model._differential_expression", forbidden)
     with pytest.raises(RuntimeError, match="donor-pseudobulk PyDESeq2, edgeR, or dreamlet"):
         model.differential_expression()
     assert not reached
@@ -650,7 +650,7 @@ def test_public_de_refuses_before_legacy_statistics(monkeypatch, hierarchy_mode)
 def test_use_vmap_true_refuses_before_any_statistics(monkeypatch):
     adata = _adata()
     _setup(adata)
-    model = MrTotalVI(adata, sample_key="sample")
+    model = HDProVI(adata, sample_key="sample")
     reached = False
 
     def forbidden(*args, **kwargs):
@@ -658,7 +658,7 @@ def test_use_vmap_true_refuses_before_any_statistics(monkeypatch):
         reached = True
         raise AssertionError("statistics must not run")
 
-    monkeypatch.setattr("mrtotalvi._model._differential_expression", forbidden)
+    monkeypatch.setattr("hdprovi._model._differential_expression", forbidden)
     with pytest.raises(NotImplementedError, match="use_vmap=True"):
         model.differential_expression(use_vmap=True)
     assert not reached
@@ -672,14 +672,14 @@ def test_private_legacy_de_false_loop_path_validates_inputs(monkeypatch):
         "b",
     )
     _setup(adata)
-    model = MrTotalVI(adata, sample_key="sample")
+    model = HDProVI(adata, sample_key="sample")
     captured = {}
 
     def fake_de(*args, **kwargs):
         captured.update(kwargs)
         return xr.Dataset()
 
-    monkeypatch.setattr("mrtotalvi._model._differential_expression", fake_de)
+    monkeypatch.setattr("hdprovi._model._differential_expression", fake_de)
     result = model._legacy_differential_expression_for_reproducibility(
         sample_cov_keys=["condition"],
         sample_subset=["donor_3", "donor_1"],
@@ -697,7 +697,7 @@ def test_private_legacy_de_false_loop_path_validates_inputs(monkeypatch):
 
 
 def test_latent_return_contract_documents_non_isomorphic_shapes():
-    doc = inspect.getdoc(MrTotalVI.get_latent_representation)
+    doc = inspect.getdoc(HDProVI.get_latent_representation)
     assert "(n_obs, n_latent)" in doc
     assert "(n_obs, n_latent_u)" in doc
 
@@ -706,7 +706,7 @@ def test_freeze_is_only_allowed_for_data_initialized_vamp():
     adata = _adata()
     _setup(adata)
     with pytest.raises(ValueError, match="data-initialized u_prior='vamp'"):
-        MrTotalVI(
+        HDProVI(
             adata,
             sample_key="sample",
             u_prior="mog",

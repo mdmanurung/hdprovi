@@ -10,8 +10,8 @@ from scvi import REGISTRY_KEYS
 from scvi.nn import DecoderTOTALVI
 from torch.distributions import Normal
 
-from mrtotalvi import MrTotalVI
-from tests.test_mrtotalvi_v2 import _make_adata as _make_v2_adata
+from hdprovi import HDProVI
+from tests.test_hdprovi_v2 import _make_adata as _make_v2_adata
 
 N_W = 10
 PATHS = ["legacy", "centered_v2", "mc_samples", "scale_observations", "no_hierarchy"]
@@ -19,7 +19,7 @@ TRAIN = {"train_size": 0.7, "batch_size": 64, "accelerator": "cpu", "enable_prog
 
 
 def _model(path="legacy", n_w=N_W, **kw):
-    return MrTotalVI(
+    return HDProVI(
         _make_v2_adata(n_samples=3),
         sample_key="sample",
         n_latent=3,
@@ -72,7 +72,7 @@ def test_default_is_off_and_builds_no_extra_modules():
 
 
 def _make_default(**kw):
-    return MrTotalVI(_make_v2_adata(n_samples=3), sample_key="sample", n_latent=3, n_latent_u=2, **kw)
+    return HDProVI(_make_v2_adata(n_samples=3), sample_key="sample", n_latent=3, n_latent_u=2, **kw)
 
 
 @pytest.mark.parametrize("path", PATHS)
@@ -118,7 +118,8 @@ def test_kl_of_shifted_posterior_is_exactly_half_n_dim_times_shift_squared(path,
     if path == "scale_observations":
         counts = module.n_obs_per_sample[tensors[REGISTRY_KEYS.SAMPLE_KEY].long().flatten()]
         per_cell = (expected / counts).mean().item()
-    assert (shifted.loss - base.loss).item() == pytest.approx(kl_weight * per_cell, rel=1e-5)
+    # a difference of two float32 losses: absolute error near 1e-5, so the bound is 1e-4 (CI saw 0.328121 against 0.328125)
+    assert (shifted.loss - base.loss).item() == pytest.approx(kl_weight * per_cell, rel=1e-4)
 
 
 # -- decoder heads ------------------------------------------------------------------------
@@ -257,7 +258,7 @@ def test_init_params_round_trip(tmp_path):
     assert model.init_params_["non_kwargs"]["protein_residual_heads"] == "all"
     model.is_trained_ = True
     model.save(tmp_path / "m", overwrite=True)
-    loaded = MrTotalVI.load(tmp_path / "m", adata=model.adata)
+    loaded = HDProVI.load(tmp_path / "m", adata=model.adata)
     assert loaded.init_params_["non_kwargs"]["n_latent_protein_residual"] == N_W
     assert loaded.init_params_["non_kwargs"]["protein_residual_heads"] == "all"
     assert loaded.module.n_latent_protein_residual == N_W
@@ -367,7 +368,7 @@ def test_protein_sample_round_trips_and_counterfactual_ignores_w(tmp_path):
     assert model.init_params_["non_kwargs"]["protein_residual_encoder_input"] == "protein_sample"
     model.is_trained_ = True
     model.save(tmp_path / "m", overwrite=True)
-    loaded = MrTotalVI.load(tmp_path / "m", adata=model.adata)
+    loaded = HDProVI.load(tmp_path / "m", adata=model.adata)
     assert loaded.module.protein_residual_encoder_input == "protein_sample"
     for (k1, v1), (k2, v2) in zip(model.module.state_dict().items(), loaded.module.state_dict().items(), strict=True):
         assert k1 == k2

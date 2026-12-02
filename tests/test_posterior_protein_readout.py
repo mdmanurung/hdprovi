@@ -7,8 +7,8 @@ import pytest
 import torch
 from scipy.stats import nbinom
 
-from mrtotalvi import MrTotalVI
-from mrtotalvi._module import _posterior_native
+from hdprovi import HDProVI
+from hdprovi._module import _posterior_native
 from tests._simulate_adt import simulate_citeseq
 
 
@@ -50,8 +50,8 @@ def test_zero_count_responsibility():
 @pytest.fixture(scope="module")
 def fitted():
     adata, _, _ = simulate_citeseq(seed=0, cells_per_donor=40, n_empty=200)
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
-    model = MrTotalVI(adata, sample_key="donor", n_latent=4)
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+    model = HDProVI(adata, sample_key="donor", n_latent=4)
     model.train(max_epochs=2, accelerator="cpu", batch_size=64)
     return model, adata
 

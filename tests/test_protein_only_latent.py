@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 
 import numpy as np
 import pytest
@@ -12,11 +13,11 @@ from scvi import REGISTRY_KEYS
 from scvi.nn import DecoderTOTALVI
 from torch.distributions import Normal
 
-from mrtotalvi import MrTotalVI
-from mrtotalvi._kl_free_bits import kl_with_free_bits
-from mrtotalvi.preprocessing import estimate_adt_ambient
+from hdprovi import HDProVI
+from hdprovi._kl_free_bits import kl_with_free_bits
+from hdprovi.preprocessing import estimate_adt_ambient
 from tests._simulate_adt import simulate_citeseq
-from tests.test_mrtotalvi_v2 import _make_adata as _make_v2_adata
+from tests.test_hdprovi_v2 import _make_adata as _make_v2_adata
 
 N_ZP = 4  # differs from n_latent=3 so a replace-mode shape mix-up fails loudly
 N_Z = 3
@@ -33,7 +34,7 @@ MAIN_HASH = {
 
 
 def _model(path="legacy", n_zp=N_ZP, **kw):
-    return MrTotalVI(
+    return HDProVI(
         _make_v2_adata(n_samples=3),
         sample_key="sample",
         n_latent=N_Z,
@@ -70,7 +71,7 @@ def _fit(max_epochs=2, **kw):
 
 def _digest(**kw):
     scvi.settings.seed = 0
-    model = MrTotalVI(_make_v2_adata(n_samples=3), sample_key="sample", n_latent=N_Z, n_latent_u=2, **kw)
+    model = HDProVI(_make_v2_adata(n_samples=3), sample_key="sample", n_latent=N_Z, n_latent_u=2, **kw)
     model.train(max_epochs=3, check_val_every_n_epoch=1, early_stopping=False, **TRAIN)
     h = hashlib.sha256()
     for key, value in model.module.state_dict().items():
@@ -94,6 +95,10 @@ class _FixedQzp(torch.nn.Module):
 # -- default off ---------------------------------------------------------------------------
 
 
+# CPU kernels change the float summation order, so the pinned hashes hold only on the machine that
+# recorded them (the same code gives these hashes on a Xeon Gold 6438M and a different hash on a
+# Xeon E5-2690 v4). Set HDPROVI_PINNED_HASH=1 on the recording machine to check them.
+@pytest.mark.skipif(not os.environ.get("HDPROVI_PINNED_HASH"), reason="hashes are machine specific")
 @pytest.mark.skipif(torch.__version__ != MAIN_HASH_TORCH, reason="hash recorded on another torch build")
 def test_default_state_dict_hash_matches_main_after_three_epochs():
     assert _digest() == MAIN_HASH["default"]
@@ -101,7 +106,7 @@ def test_default_state_dict_hash_matches_main_after_three_epochs():
 
 
 def test_default_is_off_and_builds_no_extra_modules():
-    model = MrTotalVI(_make_v2_adata(n_samples=3), sample_key="sample", n_latent=N_Z, n_latent_u=2)
+    model = HDProVI(_make_v2_adata(n_samples=3), sample_key="sample", n_latent=N_Z, n_latent_u=2)
     assert model.init_params_["non_kwargs"]["n_latent_protein_only"] == 0
     assert model.module.n_latent_protein_only == 0
     assert type(model.module.decoder) is DecoderTOTALVI
@@ -151,7 +156,9 @@ def test_kl_weight_scales_the_loss_term_but_not_the_logged_kl():
     one = module.loss(tensors, patched, generative, kl_weight=1.0)
     module.protein_latent_kl_weight = 2.0
     two = module.loss(tensors, patched, generative, kl_weight=1.0)
-    assert (two.loss - one.loss).item() == pytest.approx(0.5, rel=1e-5)  # one extra copy of 0.5 nats
+    # one extra copy of 0.5 nats; the two losses are float32 sums, so their difference carries an absolute
+    # error near 1e-5 and the bound is 1e-4 (CI saw 0.4999924 against 0.5)
+    assert (two.loss - one.loss).item() == pytest.approx(0.5, rel=1e-4)
     torch.testing.assert_close(two.kl_local["kl_div_zp"], one.kl_local["kl_div_zp"])
 
 
@@ -454,8 +461,8 @@ def sim():
 def _sim_model(sim, **kw):
     adata, profile = sim
     adata = adata.copy()
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
-    return MrTotalVI(adata, sample_key="donor", n_latent=4, n_latent_protein_only=5, ambient_profile=profile, **kw)
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+    return HDProVI(adata, sample_key="donor", n_latent=4, n_latent_protein_only=5, ambient_profile=profile, **kw)
 
 
 @torch.no_grad()
@@ -477,9 +484,9 @@ def test_ambient_zscore_input_feeds_the_dsb_zscore_to_q_zp_only(sim):
 def test_ambient_zscore_input_needs_an_ambient_profile(sim):
     adata, _ = sim
     adata = adata.copy()
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
     with pytest.raises(ValueError, match="ambient_profile"):
-        MrTotalVI(
+        HDProVI(
             adata,
             sample_key="donor",
             n_latent=4,
@@ -596,7 +603,7 @@ def test_consistency_with_mismatched_dimensions_stops():
 @pytest.mark.parametrize("kw", [{"use_map": True}, {"use_map": True, "hierarchy_mode": "centered_v2"}])
 def test_consistency_needs_an_analytic_q_z(kw):
     with pytest.raises((ValueError, NotImplementedError), match="consistency"):
-        MrTotalVI(
+        HDProVI(
             _make_v2_adata(3),
             sample_key="sample",
             n_latent=N_Z,
@@ -654,7 +661,7 @@ def test_init_params_round_trip(tmp_path):
         assert model.init_params_["non_kwargs"][key] == value
     model.is_trained_ = True
     model.save(tmp_path / "m", overwrite=True)
-    loaded = MrTotalVI.load(tmp_path / "m", adata=model.adata)
+    loaded = HDProVI.load(tmp_path / "m", adata=model.adata)
     for key, value in KNOBS.items():
         assert loaded.init_params_["non_kwargs"][key] == value
         assert getattr(loaded.module, key) == value
@@ -787,7 +794,7 @@ def _precomputed_adata(mutate=None):
     adata.obsm["dsb"] = pd.DataFrame(rng.normal(size=(adata.n_obs, len(names))), index=adata.obs_names, columns=names)
     if mutate is not None:
         mutate(adata)
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -811,7 +818,7 @@ class _Recorder(torch.nn.Module):
 @torch.no_grad()
 def test_precomputed_matrix_reaches_the_encoder_exactly_per_minibatch():
     adata = _precomputed_adata()
-    model = MrTotalVI(
+    model = HDProVI(
         adata, sample_key="sample", n_latent=N_Z, n_latent_u=2, n_latent_protein_only=N_ZP,
         protein_latent_encoder_input="precomputed",
     )  # fmt: skip
@@ -829,7 +836,7 @@ def test_precomputed_matrix_reaches_the_encoder_exactly_per_minibatch():
 def test_precomputed_input_needs_the_registered_matrix():
     adata = _make_v2_adata(3)
     with pytest.raises(ValueError, match="protein_latent_input_obsm_key"):
-        MrTotalVI(
+        HDProVI(
             adata, sample_key="sample", n_latent=N_Z, n_latent_protein_only=N_ZP,
             protein_latent_encoder_input="precomputed",
         )  # fmt: skip
@@ -863,7 +870,7 @@ def test_precomputed_matrix_reaches_the_private_lfc_path():
         adata.obs["condition"] = np.where(adata.obs["sample"] == "sample_0", "a", "b")
 
     adata = _precomputed_adata(add_condition)
-    model = MrTotalVI(
+    model = HDProVI(
         adata, sample_key="sample", n_latent=N_Z, n_latent_u=2, n_latent_protein_only=N_ZP,
         protein_latent_encoder_input="precomputed",
     )  # fmt: skip

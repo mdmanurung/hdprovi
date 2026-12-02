@@ -1,4 +1,4 @@
-# MrTotalVI v2 bounded engineering smoke
+# HDProVI v2 bounded engineering smoke
 
 `run_bounded_human_comparator.py` exercises package semantics on realistic tensor
 shapes. It is deliberately not a scientific analysis:
@@ -12,5 +12,5 @@ shapes. It is deliberately not a scientific analysis:
 - one CPU epoch and bounded counterfactual calls are engineering evidence only.
 
 Every successful invocation creates a new immutable-by-convention run directory
-under `.scratch/mrtotalvi-v2/engineering-runs/`. It refuses an existing
+under `.scratch/hdprovi-v2/engineering-runs/`. It refuses an existing
 destination and never creates a `latest` pointer.

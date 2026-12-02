@@ -7,8 +7,8 @@ import pytest
 import scvi
 import torch
 
-from mrtotalvi import MrTotalVI
-from mrtotalvi.preprocessing import estimate_adt_ambient
+from hdprovi import HDProVI
+from hdprovi.preprocessing import estimate_adt_ambient
 from tests._simulate_adt import ISOTYPES, simulate_citeseq
 
 N_LAT = 4
@@ -62,10 +62,10 @@ def sim():
 def _model(sim, **kwargs):
     adata, profile = sim
     adata = adata.copy()
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
     kwargs.setdefault("protein_noise_model", "ambient_isotype")
     kwargs.setdefault("isotype_names", ISOTYPES)
-    return MrTotalVI(adata, sample_key="donor", ambient_profile=profile, n_latent=N_LAT, **kwargs)
+    return HDProVI(adata, sample_key="donor", ambient_profile=profile, n_latent=N_LAT, **kwargs)
 
 
 def _fit(sim, case, max_epochs=2):
@@ -327,7 +327,7 @@ def test_counterfactual_stays_closed_posterior_readout_opens(sim, case):
 def test_save_load_round_trip(sim, case, tmp_path):
     model = _fit(sim, case, max_epochs=1)
     model.save(tmp_path / "m", overwrite=True)
-    loaded = MrTotalVI.load(tmp_path / "m", adata=model.adata, accelerator="cpu")
+    loaded = HDProVI.load(tmp_path / "m", adata=model.adata, accelerator="cpu")
     assert loaded.module.protein_noise_model == "ambient_isotype"
     for key in CASES[case]:
         assert loaded.init_params_["non_kwargs"][key] == CASES[case][key]

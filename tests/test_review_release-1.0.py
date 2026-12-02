@@ -11,11 +11,11 @@ import torch
 import xarray as xr
 from scvi import REGISTRY_KEYS
 
-from mrtotalvi import MrTotalVI, combine_mrtotalvi_seed_results
-from mrtotalvi._ambient import AmbientProfile
-from mrtotalvi.preprocessing import estimate_adt_ambient
+from hdprovi import HDProVI, combine_hdprovi_seed_results
+from hdprovi._ambient import AmbientProfile
+from hdprovi.preprocessing import estimate_adt_ambient
 from tests._simulate_adt import ISOTYPES, simulate_citeseq
-from tests.test_mrtotalvi_v2 import _make_v2_model
+from tests.test_hdprovi_v2 import _make_v2_model
 
 # ----------------------------------------------------------------------------
 # Shared builders
@@ -38,7 +38,7 @@ def sim():
 def _model(sim, adata=None, setup_kwargs=None, **kwargs):
     base, profile, _ = sim
     adata = (base if adata is None else adata).copy()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein",
         sample_key="donor",
@@ -47,7 +47,7 @@ def _model(sim, adata=None, setup_kwargs=None, **kwargs):
     )
     if kwargs.get("protein_noise_model", "totalvi") != "totalvi":
         kwargs.setdefault("ambient_profile", profile)
-    model = MrTotalVI(adata, sample_key="donor", n_latent=4, **kwargs)
+    model = HDProVI(adata, sample_key="donor", n_latent=4, **kwargs)
     model.is_trained_ = True  # the getters under test read a fresh model; fits are not needed
     return model, adata
 
@@ -273,7 +273,7 @@ def test_b3_between_seed_sd_matches_closed_form_and_draw_correction():
     rng = np.random.default_rng(0)
     n_seeds, n_draws, n_cells = 5, 4, 50
     draws = rng.normal(0.0, 1.0, (n_seeds, n_draws, n_cells))
-    combined = combine_mrtotalvi_seed_results(_seed_results(draws))
+    combined = combine_hdprovi_seed_results(_seed_results(draws))
     var_between = draws.mean(axis=1).var(axis=0, ddof=1)
     var_within = draws.var(axis=1, ddof=1).mean(axis=0)
     np.testing.assert_allclose(combined["feat_between_seed_sd"], np.sqrt(var_between), rtol=1e-6)
@@ -289,7 +289,7 @@ def test_b3_between_seed_sd_matches_closed_form_and_draw_correction():
 def test_b3_identical_truth_gives_half_sd_uncorrected_and_less_corrected():
     rng = np.random.default_rng(1)
     draws = rng.normal(0.0, 1.0, (6, 4, 4000))  # same true value (0), draw SD 1, D=4
-    combined = combine_mrtotalvi_seed_results(_seed_results(draws, extra_vars=()))
+    combined = combine_hdprovi_seed_results(_seed_results(draws, extra_vars=()))
     uncorrected = combined["feat_between_seed_sd"].to_numpy()
     corrected = combined["feat_between_seed_sd_draw_corrected"].to_numpy()
     assert abs(np.mean(uncorrected**2) - 0.25) < 0.02  # SD of a mean of 4 draws is 1/2
@@ -298,7 +298,7 @@ def test_b3_identical_truth_gives_half_sd_uncorrected_and_less_corrected():
 
 def test_b3_raw_density_variables_have_no_between_seed_summary():
     rng = np.random.default_rng(2)
-    combined = combine_mrtotalvi_seed_results(_seed_results(rng.normal(size=(3, 4, 5))))
+    combined = combine_hdprovi_seed_results(_seed_results(rng.normal(size=(3, 4, 5))))
     for name in ("log_density", "group_log_density"):
         assert f"{name}_within_seed_posterior_mean" in combined
         assert f"{name}_within_seed_posterior_sd" in combined
@@ -315,7 +315,7 @@ def test_b3_nan_draws_within_a_seed_raise():
     draws = rng.normal(size=(3, 4, 5))
     draws[1, 2, 3] = np.nan
     with pytest.raises(ValueError, match=r"feat.*\b1\b"):
-        combine_mrtotalvi_seed_results(_seed_results(draws, extra_vars=()))
+        combine_hdprovi_seed_results(_seed_results(draws, extra_vars=()))
 
 
 def test_b3_entries_missing_in_every_draw_are_still_allowed():
@@ -324,7 +324,7 @@ def test_b3_entries_missing_in_every_draw_are_still_allowed():
     draws[:, :, 3] = np.nan
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        combined = combine_mrtotalvi_seed_results(_seed_results(draws, extra_vars=()))
+        combined = combine_hdprovi_seed_results(_seed_results(draws, extra_vars=()))
     assert np.isnan(combined["feat_between_seed_mean"].sel(cell=3))
     assert np.isfinite(combined["feat_between_seed_mean"].sel(cell=2))
 
@@ -332,10 +332,10 @@ def test_b3_entries_missing_in_every_draw_are_still_allowed():
 def test_b3_numpy_integer_seed_keys():
     rng = np.random.default_rng(5)
     results = {np.int64(seed + 1): ds for seed, ds in _seed_results(rng.normal(size=(2, 4, 5))).items()}
-    combined = combine_mrtotalvi_seed_results(results)
+    combined = combine_hdprovi_seed_results(results)
     assert combined.attrs["training_seed_order"] == "1,2"
     with pytest.raises(TypeError):
-        combine_mrtotalvi_seed_results({True: results[np.int64(1)], 2: results[np.int64(2)]})
+        combine_hdprovi_seed_results({True: results[np.int64(1)], 2: results[np.int64(2)]})
 
 
 # ----------------------------------------------------------------------------
@@ -401,10 +401,10 @@ def test_c2_specified_value_needs_specified_policy(kwargs, match):
 def _enrichment_model():
     adata = scvi.data.synthetic_iid(batch_size=30, n_genes=5, n_proteins=3, n_regions=2, n_batches=2, n_labels=2)
     adata.obs["sample"] = np.asarray([f"sample_{index % 4}" for index in range(adata.n_obs)])
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata, protein_expression_obsm_key="protein_expression", sample_key="sample", batch_key="batch"
     )
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         n_latent=3,

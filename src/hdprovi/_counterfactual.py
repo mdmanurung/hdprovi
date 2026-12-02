@@ -1,4 +1,4 @@
-"""Counterfactual datasets for the opt-in centered MrTotalVI hierarchy."""
+"""Counterfactual datasets for the opt-in centered HDProVI hierarchy."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from torch.distributions import Normal
 
 from ._stats import _loader_order
 
+# On-disk format id, kept for compatibility with results written before the rename.
 SCHEMA_VERSION = "mrtotalvi-counterfactual-v1"
 MAX_IN_MEMORY_BYTES = 512 * 1024 * 1024
 # Each marginal context scenario is one full decode pass over the query cells.
@@ -897,7 +898,7 @@ def _preflight_zarr_path(zarr_path) -> None:
     if zarr_path is None:
         return
     raise NotImplementedError(
-        "MrTotalVI streaming/Zarr export is quarantined. Use bounded in-memory "
+        "HDProVI streaming/Zarr export is quarantined. Use bounded in-memory "
         "requests with explicit cell, target, and feature subsetting."
     )
 
@@ -1081,7 +1082,7 @@ def get_counterfactual_latent(
 
     The ``admissible`` flag uses one threshold per target sample: the ``support_quantile``
     of leave-one-out scores of that sample's own cells. It is not the ``is_admissible`` of
-    :func:`~mrtotalvi._stats.get_outlier_cell_sample_pairs`, which pools all samples under
+    :func:`~hdprovi._stats.get_outlier_cell_sample_pairs`, which pools all samples under
     one global quantile. The two rules can disagree for a cell-sample pair. In both, a
     cell's own sample is scored leave-one-out, so about ``support_quantile`` of a sample's
     own cells fail by design.

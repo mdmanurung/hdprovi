@@ -6,9 +6,9 @@ import numpy as np
 import pytest
 import torch
 
-from mrtotalvi import MrTotalVI
-from mrtotalvi._components import AmbientNuisanceEncoder
-from mrtotalvi.preprocessing import estimate_adt_ambient
+from hdprovi import HDProVI
+from hdprovi._components import AmbientNuisanceEncoder
+from hdprovi.preprocessing import estimate_adt_ambient
 from tests._simulate_adt import ISOTYPES, simulate_citeseq
 
 
@@ -52,8 +52,8 @@ def sim():
 def _model(sim, **kwargs):
     adata, profile = sim
     adata = adata.copy()
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
-    return MrTotalVI(adata, sample_key="donor", ambient_profile=profile, n_latent=4, **kwargs)
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+    return HDProVI(adata, sample_key="donor", ambient_profile=profile, n_latent=4, **kwargs)
 
 
 def test_model_trains_and_decomposes_with_isotypes_batch(sim):

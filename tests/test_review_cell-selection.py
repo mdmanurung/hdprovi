@@ -9,7 +9,7 @@ import pytest
 import torch
 from scvi import REGISTRY_KEYS
 
-from tests.test_mrtotalvi_v2 import _make_v2_model
+from tests.test_hdprovi_v2 import _make_v2_model
 
 MASK = np.zeros(8, dtype=bool)
 MASK[[6, 1, 3]] = True
@@ -126,7 +126,7 @@ def test_aggregated_posterior_mask_with_sample_selects_masked_rows(pair):
 
 
 def test_boolean_mask_of_wrong_length_raises(pair):
-    from mrtotalvi._stats import _as_indices
+    from hdprovi._stats import _as_indices
 
     _, adata, _ = pair
     with pytest.raises(ValueError, match="length"):

@@ -1,4 +1,4 @@
-"""Pytest configuration for the MrTotalVI test suite."""
+"""Pytest configuration for the HDProVI test suite."""
 
 import pytest
 
