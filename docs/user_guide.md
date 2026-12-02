@@ -738,7 +738,7 @@ These limitations are intentional cuts documented in ADR-0005.
 
 **Differential expression in one cohort.** The historical `store_lfc=True` path decodes
 contrasts in the sample residual `eps = z − z_base(u)`. The default encoder can also carry
-donor information in `u`. A historical comparison covered 10 donors and 12 cell types in
+donor information in `u`. An earlier private comparison (data and code are not in this repository, so the numbers below were not re-checked for 1.0.0) covered 10 donors and 12 cell types in
 one schistosomiasis CITE-seq cohort. Reported Spearman correlations between residual-based
 log fold changes and PyDESeq2 pseudobulk estimates ranged from −0.24 to +0.04 across
 MRVI, MrTotalVI and MrMultiVI. These values describe rank agreement in that cohort.
@@ -746,7 +746,7 @@ The historical method is private. Use a replicate-aware donor-pseudobulk analysi
 for biological inference.
 
 **Differential abundance across training seeds.**
-In one experiment with 38 donor-timepoint samples (schistosomiasis DTP
+In one earlier private experiment (data and code are not in this repository, so the numbers below were not re-checked for 1.0.0) with 38 donor-timepoint samples (schistosomiasis DTP
 cohort, 3 seeds), MrTotalVI DA varied from −9.0 to +9.7 across seeds (per-seed: s0 = +2.74,
 s1 = −9.04, s2 = +9.67; std 9.46 >> mean 1.12). Those fits stopped before KL warm-up finished
 (`kl_weight` 0.23–0.42). Refits with a completed 40-epoch warm-up and the current unsupervised
