@@ -52,14 +52,16 @@ def _loss(model, tensors, seed=0):
     return model.module(tensors, loss_kwargs={"kl_weight": 1.0})[2]
 
 
-# The script below runs under both the pinned main commit and this worktree.
+# The script below runs under both the pinned main commit and this worktree. The pinned
+# commit predates the rename, so the package and class names are arguments.
 ONE_STEP_SCRIPT = textwrap.dedent(
     """
     import hashlib, sys, warnings
     warnings.filterwarnings("ignore")
     import numpy as np, scvi, torch
-    from hdprovi import HDProVI
-    import hdprovi
+    import importlib
+    pkg = importlib.import_module(sys.argv[1])
+    HDProVI = getattr(pkg, sys.argv[2])
     scvi.settings.seed = 0
     adata = scvi.data.synthetic_iid()
     adata.obs["sample"] = [f"s{i % 4}" for i in range(adata.n_obs)]
@@ -82,17 +84,17 @@ ONE_STEP_SCRIPT = textwrap.dedent(
     h = hashlib.sha256(loss.loss.detach().numpy().tobytes())
     for k, v in sorted(model.module.state_dict().items()):
         h.update(k.encode()); h.update(v.detach().cpu().numpy().tobytes())
-    print(hdprovi.__file__); print(h.hexdigest())
+    print(pkg.__file__); print(h.hexdigest())
     """
 )
 
 
-def _run_one_step(src: Path) -> tuple[str, str]:
+def _run_one_step(src: Path, package: str, cls: str) -> tuple[str, str]:
     import os
 
     env = {**os.environ, "PYTHONPATH": str(src), "MPLCONFIGDIR": "/tmp/mplconfig"}
     out = subprocess.run(
-        [sys.executable, "-c", ONE_STEP_SCRIPT],
+        [sys.executable, "-c", ONE_STEP_SCRIPT, package, cls],
         env=env,
         capture_output=True,
         text=True,
@@ -118,8 +120,8 @@ def test_default_off_is_byte_identical_to_main(tmp_path):
     old = tmp_path / "old"
     old.mkdir()
     subprocess.run(["tar", "-xf", str(archive), "-C", str(old)], check=True)
-    old_file, old_hash = _run_one_step(old / "src")
-    new_file, new_hash = _run_one_step(ROOT / "src")
+    old_file, old_hash = _run_one_step(old / "src", "mrtotalvi", "MrTotalVI")
+    new_file, new_hash = _run_one_step(ROOT / "src", "hdprovi", "HDProVI")
     assert str(old) in old_file and str(ROOT) in new_file  # really two different sources
     assert old_hash == new_hash
 
