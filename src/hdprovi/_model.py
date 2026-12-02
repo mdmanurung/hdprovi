@@ -67,6 +67,8 @@ if TYPE_CHECKING:
 # lr=2e-3 and no plateau schedule (candidate p05, user 2026-11-18).
 # True only while ``load`` rebuilds the model in this thread; see the empty-donor check in __init__.
 _LOADING_CHECKPOINT: ContextVar[bool] = ContextVar("hdprovi_loading_checkpoint", default=False)
+# Checkpoints written before the rename record this class name; see docs/migration.md.
+_LEGACY_MODEL_NAMES: tuple[str, ...] = ("MrTotalVI",)
 
 DEFAULT_QZ_KWARGS: dict = {"stop_gradients_mlp": True, "dropout_rate": 0.03}
 DEFAULT_QU_KWARGS: dict = {"n_layers": 2}
@@ -1008,7 +1010,8 @@ class HDProVI(EmbeddingMixin, TOTALVI):
 
         Missing mode metadata is handled by the constructor defaults. A
         differing override requires ``allow_semantic_override=True`` because it
-        changes model meaning without changing tensor topology.
+        changes model meaning without changing tensor topology. Checkpoints saved
+        as MrTotalVI (before the rename) load unchanged.
         """
         if hierarchy_mode_override not in {None, "legacy", "centered_v2"}:
             raise ValueError("hierarchy_mode_override must be one of {None, 'legacy', 'centered_v2'}.")
@@ -1021,7 +1024,8 @@ class HDProVI(EmbeddingMixin, TOTALVI):
 
         # scvi-tools only warns on a gene mismatch and re-registers the passed adata, so the
         # trained names come from the checkpoint itself.
-        bound = inspect.signature(TOTALVI.load).bind_partial(dir_path, *args, **kwargs).arguments
+        bound_call = inspect.signature(TOTALVI.load).bind_partial(dir_path, *args, **kwargs)
+        bound = bound_call.arguments
         query = bound.get("adata")
         if query is not None:
             _, trained_names, _, _ = _load_saved_files(
@@ -1039,7 +1043,11 @@ class HDProVI(EmbeddingMixin, TOTALVI):
 
         token = _LOADING_CHECKPOINT.set(True)
         try:
-            model = super().load(dir_path, *args, **kwargs)
+            allowed = list(bound.get("allowed_classes_names_list") or [])
+            bound_call.arguments["allowed_classes_names_list"] = allowed + [
+                name for name in _LEGACY_MODEL_NAMES if name not in allowed
+            ]
+            model = super().load(*bound_call.args, **bound_call.kwargs)
         finally:
             _LOADING_CHECKPOINT.reset(token)
         model._check_feature_names(model.adata)
