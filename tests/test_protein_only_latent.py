@@ -97,8 +97,8 @@ class _FixedQzp(torch.nn.Module):
 
 # CPU kernels change the float summation order, so the pinned hashes hold only on the machine that
 # recorded them (the same code gives these hashes on a Xeon Gold 6438M and a different hash on a
-# Xeon E5-2690 v4). Set MRTOTALVI_PINNED_HASH=1 on the recording machine to check them.
-@pytest.mark.skipif(not os.environ.get("MRTOTALVI_PINNED_HASH"), reason="hashes are machine specific")
+# Xeon E5-2690 v4). Set HDPROVI_PINNED_HASH=1 on the recording machine to check them.
+@pytest.mark.skipif(not os.environ.get("HDPROVI_PINNED_HASH"), reason="hashes are machine specific")
 @pytest.mark.skipif(torch.__version__ != MAIN_HASH_TORCH, reason="hash recorded on another torch build")
 def test_default_state_dict_hash_matches_main_after_three_epochs():
     assert _digest() == MAIN_HASH["default"]
