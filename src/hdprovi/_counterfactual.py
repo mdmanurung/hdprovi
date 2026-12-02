@@ -21,6 +21,7 @@ from torch.distributions import Normal
 
 from ._stats import _loader_order
 
+# On-disk format id, kept for compatibility with results written before the rename.
 SCHEMA_VERSION = "mrtotalvi-counterfactual-v1"
 MAX_IN_MEMORY_BYTES = 512 * 1024 * 1024
 # Each marginal context scenario is one full decode pass over the query cells.
