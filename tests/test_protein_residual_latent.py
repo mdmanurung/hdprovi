@@ -118,7 +118,8 @@ def test_kl_of_shifted_posterior_is_exactly_half_n_dim_times_shift_squared(path,
     if path == "scale_observations":
         counts = module.n_obs_per_sample[tensors[REGISTRY_KEYS.SAMPLE_KEY].long().flatten()]
         per_cell = (expected / counts).mean().item()
-    assert (shifted.loss - base.loss).item() == pytest.approx(kl_weight * per_cell, rel=1e-5)
+    # a difference of two float32 losses: absolute error near 1e-5, so the bound is 1e-4 (CI saw 0.328121 against 0.328125)
+    assert (shifted.loss - base.loss).item() == pytest.approx(kl_weight * per_cell, rel=1e-4)
 
 
 # -- decoder heads ------------------------------------------------------------------------
