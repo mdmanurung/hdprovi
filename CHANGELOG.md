@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (1.1.0)
+
+### Added
+
+- `differential_abundance_test(strata=...)`: permutation within strata. `strata` is a sample-level column or a list
+  of columns (their cross, for example sex and an age band). Labels move only within a stratum, so every split keeps
+  the number of samples per level in each stratum. No covariate is fitted. The default `None` is unchanged.
+  Missing values (NaN or None) in a strata column raise a `ValueError` that names the samples. The test warns when
+  the number of distinct splits is too small for the smallest p-value to reach alpha = 0.05.
+
 ## 1.0.0 (DATE: set when the tag is cut)
 
 ### Renamed

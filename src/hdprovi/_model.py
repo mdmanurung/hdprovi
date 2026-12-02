@@ -57,6 +57,7 @@ from ._stats import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from typing import Literal
 
     import numpy.typing as npt
@@ -1976,6 +1977,7 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         max_exact: int = 10000,
         n_permutations: int = 9999,
         random_state: int | None = None,
+        strata: str | Sequence[str] | None = None,
     ) -> pd.DataFrame:
         """Donor-level permutation test of differential abundance per cell group.
 
@@ -1985,7 +1987,7 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         mean score over its cells. Sample labels are permuted, never cells: every split when
         there are at most ``max_exact`` (an exact test), else ``n_permutations`` random splits
         with ``p = (1 + b) / (1 + n)``. The test is two-sided, and ``padj`` is
-        Benjamini-Hochberg over the cell groups.
+        Benjamini-Hochberg over the cell groups. With ``strata``, labels move only within strata.
 
         Parameters
         ----------
@@ -2012,6 +2014,13 @@ class HDProVI(EmbeddingMixin, TOTALVI):
             Random splits otherwise.
         random_state
             Seed of the random splits. ``None`` uses :attr:`scvi.settings.seed`.
+        strata
+            Sample-level ``adata.obs`` column, or list of columns whose cross is used (for example sex and
+            an age band), within which the sample labels are permuted. Every split keeps the number of
+            samples of each level in every stratum (permutation within strata; no covariate is fitted).
+            A stratum with samples of one level only adds no permutation. ``None`` (default) permutes
+            over all samples. Missing values in a strata column raise a ``ValueError``. A warning is issued when the
+            number of distinct splits is too small for the smallest p-value to reach 0.05.
 
         Returns
         -------
@@ -2028,7 +2037,7 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         selected_samples, _ = validate_sample_metadata(
             adata.obs,
             sample_key=self.sample_key,
-            covariate_keys=[sample_cov_key],
+            covariate_keys=[sample_cov_key, *([strata] if isinstance(strata, str) else strata or [])],
             donor_key=None,
             sample_subset=sample_subset,
             authoritative_order=self.sample_order,
@@ -2048,6 +2057,7 @@ class HDProVI(EmbeddingMixin, TOTALVI):
             max_exact=max_exact,
             n_permutations=n_permutations,
             random_state=random_state,
+            strata=strata,
         )
         result.attrs["density_estimator"] = density_estimator
         return result
