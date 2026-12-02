@@ -1,4 +1,4 @@
-"""Opt-in MrTotalVI v2 package contracts."""
+"""Opt-in HDProVI v2 package contracts."""
 
 from __future__ import annotations
 
@@ -13,9 +13,9 @@ import torch
 from scvi import REGISTRY_KEYS
 from torch.distributions import Normal
 
-from mrtotalvi import (
-    MrTotalVI,
-    combine_mrtotalvi_seed_results,
+from hdprovi import (
+    HDProVI,
+    combine_hdprovi_seed_results,
 )
 from tests.legacy_oracle.cpu_portability import (
     EXPECTED_CHECKSUM_MANIFEST_SHA256,
@@ -42,7 +42,7 @@ def _make_adata(n_samples: int = 3):
         n_labels=2,
     )
     adata.obs["sample"] = np.asarray([f"sample_{index % n_samples}" for index in range(adata.n_obs)])
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -53,7 +53,7 @@ def _make_adata(n_samples: int = 3):
 
 def _make_v2_model(*, u_encoder_mode: str = "sample_blind"):
     adata = _make_adata(n_samples=3)
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         n_latent=3,
@@ -98,7 +98,7 @@ def _make_context_v2_model():
     protein = np.asarray(adata.obsm["protein_expression"], dtype=np.float32) + 1.0
     protein[adata.obs["panel"].to_numpy() == "panel_0", 0] = 0.0
     adata.obsm["protein_expression"] = protein
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -109,7 +109,7 @@ def _make_context_v2_model():
         continuous_covariate_keys=["technical_cont"],
     )
     with pytest.warns(UserWarning, match="Some proteins have all 0 counts"):
-        model = MrTotalVI(
+        model = HDProVI(
             adata,
             sample_key="sample",
             n_latent=3,
@@ -126,7 +126,7 @@ def _make_enrichment_v2_model():
     sample_number = adata.obs["sample"].str.removeprefix("sample_").astype(int)
     adata.obs["group"] = np.where(sample_number % 2 == 0, "numerator", "denominator")
     adata.obs["donor"] = np.where(sample_number < 2, "donor_0", "donor_1")
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         n_latent=3,
@@ -340,25 +340,25 @@ def test_pre_v2_oracle_cpu_portable_assessment_passes(
 def test_mode_contract_is_opt_in_validated_and_topology_preserving():
     """Modes are explicit metadata, with centered v2 restricted to the frozen MAP contract."""
     adata = _make_adata()
-    legacy = MrTotalVI(adata, sample_key="sample", n_latent=3)
+    legacy = HDProVI(adata, sample_key="sample", n_latent=3)
     assert legacy.hierarchy_mode == "legacy"
     assert legacy.u_encoder_mode == "sample_conditioned"
     assert legacy.init_params_["non_kwargs"]["hierarchy_mode"] == "legacy"
     assert legacy.init_params_["non_kwargs"]["u_encoder_mode"] == "sample_conditioned"
 
     with pytest.raises(ValueError, match="hierarchy_mode"):
-        MrTotalVI(adata, sample_key="sample", hierarchy_mode="unknown")
+        HDProVI(adata, sample_key="sample", hierarchy_mode="unknown")
     with pytest.raises(ValueError, match="u_encoder_mode"):
-        MrTotalVI(adata, sample_key="sample", u_encoder_mode="unknown")
+        HDProVI(adata, sample_key="sample", u_encoder_mode="unknown")
     with pytest.raises(ValueError, match="use_map=True"):
-        MrTotalVI(
+        HDProVI(
             adata,
             sample_key="sample",
             hierarchy_mode="centered_v2",
             use_map=False,
         )
     with pytest.raises(ValueError, match="z_u_prior=True"):
-        MrTotalVI(
+        HDProVI(
             adata,
             sample_key="sample",
             hierarchy_mode="centered_v2",
@@ -368,7 +368,7 @@ def test_mode_contract_is_opt_in_validated_and_topology_preserving():
     state_contract = {key: tuple(value.shape) for key, value in legacy.module.state_dict().items()}
     for hierarchy_mode in ("legacy", "centered_v2"):
         for u_encoder_mode in ("sample_conditioned", "sample_blind"):
-            model = MrTotalVI(
+            model = HDProVI(
                 adata,
                 sample_key="sample",
                 n_latent=3,
@@ -391,7 +391,7 @@ def test_sample_blind_encoder_bypasses_sample_only_and_keeps_technical_covariate
     adata.obs["sample"] = np.asarray([f"sample_{index % 3}" for index in range(adata.n_obs)])
     adata.obs["technical_category"] = np.asarray([f"tech_{index % 2}" for index in range(adata.n_obs)])
     adata.obs["technical_continuous"] = np.linspace(0.0, 1.0, adata.n_obs)
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -399,7 +399,7 @@ def test_sample_blind_encoder_bypasses_sample_only_and_keeps_technical_covariate
         categorical_covariate_keys=["technical_category"],
         continuous_covariate_keys=["technical_continuous"],
     )
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         n_latent=3,
@@ -469,7 +469,7 @@ def test_sample_blind_encoder_bypasses_sample_only_and_keeps_technical_covariate
 def test_centered_hierarchy_uses_the_full_registered_sample_universe():
     """Centered inference exposes raw/full residuals and exact factual gathers."""
     adata = _make_adata(n_samples=3)
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         n_latent=3,
@@ -520,7 +520,7 @@ def test_centered_hierarchy_uses_the_full_registered_sample_universe():
 def test_centered_loss_penalizes_raw_residuals_for_every_registered_sample():
     """The v2 KL term is the equal-sample raw penalty and trains absent sample rows."""
     adata = _make_adata(n_samples=3)
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         n_latent=3,
@@ -578,7 +578,7 @@ def test_centered_loss_penalizes_raw_residuals_for_every_registered_sample():
 def test_centered_single_sample_and_common_raw_shift_contracts():
     """S=1 centers to zero, while a common raw shift changes only the raw penalty."""
     single_adata = _make_adata(n_samples=1)
-    single = MrTotalVI(
+    single = HDProVI(
         single_adata,
         sample_key="sample",
         n_latent=3,
@@ -598,7 +598,7 @@ def test_centered_single_sample_and_common_raw_shift_contracts():
     assert single_penalty > 0
 
     adata = _make_adata(n_samples=3)
-    module = MrTotalVI(
+    module = HDProVI(
         adata,
         sample_key="sample",
         n_latent=3,
@@ -629,7 +629,7 @@ def test_centered_single_sample_and_common_raw_shift_contracts():
 def test_centered_target_chunks_preserve_values_and_gradients():
     """Target chunks 1, interior, and S have matching residual values and gradients."""
     adata = _make_adata(n_samples=3)
-    module = MrTotalVI(
+    module = HDProVI(
         adata,
         sample_key="sample",
         n_latent=3,
@@ -670,7 +670,7 @@ def test_centered_target_chunks_preserve_values_and_gradients():
 def test_centered_cell_batches_preserve_values_and_gradients():
     """Cell batches 1, interior, and full preserve all-target values and gradients."""
     adata = _make_adata(n_samples=3)
-    module = MrTotalVI(
+    module = HDProVI(
         adata,
         sample_key="sample",
         n_latent=3,
@@ -728,7 +728,7 @@ def test_centered_cell_batches_preserve_values_and_gradients():
 def test_centered_scale_observations_uses_exact_sample_balanced_weights():
     """C3 uses N/(S*n_s), with mean-one weights and duplicate-cell invariance."""
     adata = _make_adata(n_samples=3)
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         n_latent=3,
@@ -787,7 +787,7 @@ def test_checkpoint_modes_default_roundtrip_and_require_explicit_semantic_overri
 ):
     """Missing metadata defaults safely; differing overrides are explicit and recorded."""
     verify_oracle_inventory(ORACLE_ROOT)
-    old = MrTotalVI.load(
+    old = HDProVI.load(
         ORACLE_ROOT / "mrtotalvi" / "checkpoint",
         accelerator="cpu",
     )
@@ -797,7 +797,7 @@ def test_checkpoint_modes_default_roundtrip_and_require_explicit_semantic_overri
     assert old.init_params_["non_kwargs"]["u_encoder_mode"] == "sample_conditioned"
 
     adata = _make_adata(n_samples=3)
-    v2 = MrTotalVI(
+    v2 = HDProVI(
         adata,
         sample_key="sample",
         n_latent=3,
@@ -806,25 +806,25 @@ def test_checkpoint_modes_default_roundtrip_and_require_explicit_semantic_overri
     )
     save_path = tmp_path / "centered-v2"
     v2.save(save_path, save_anndata=True)
-    roundtrip = MrTotalVI.load(save_path, accelerator="cpu")
+    roundtrip = HDProVI.load(save_path, accelerator="cpu")
     assert roundtrip.hierarchy_mode == "centered_v2"
     assert roundtrip.u_encoder_mode == "sample_blind"
 
     with pytest.raises(ValueError, match="allow_semantic_override=True"):
-        MrTotalVI.load(
+        HDProVI.load(
             save_path,
             accelerator="cpu",
             hierarchy_mode_override="legacy",
         )
     with pytest.raises(ValueError, match="allow_semantic_override=True"):
-        MrTotalVI.load(
+        HDProVI.load(
             save_path,
             accelerator="cpu",
             u_encoder_mode_override="sample_conditioned",
         )
 
     with pytest.warns(UserWarning, match="semantic override"):
-        hierarchy_override = MrTotalVI.load(
+        hierarchy_override = HDProVI.load(
             save_path,
             accelerator="cpu",
             hierarchy_mode_override="legacy",
@@ -837,7 +837,7 @@ def test_checkpoint_modes_default_roundtrip_and_require_explicit_semantic_overri
     assert hierarchy_override.init_params_["non_kwargs"]["hierarchy_mode"] == "legacy"
     hierarchy_resave_path = tmp_path / "hierarchy-override-resaved"
     hierarchy_override.save(hierarchy_resave_path, save_anndata=True)
-    hierarchy_resaved = MrTotalVI.load(
+    hierarchy_resaved = HDProVI.load(
         hierarchy_resave_path,
         accelerator="cpu",
     )
@@ -845,7 +845,7 @@ def test_checkpoint_modes_default_roundtrip_and_require_explicit_semantic_overri
     assert hierarchy_resaved.u_encoder_mode == "sample_blind"
 
     with pytest.warns(UserWarning, match="semantic override"):
-        encoder_override = MrTotalVI.load(
+        encoder_override = HDProVI.load(
             save_path,
             accelerator="cpu",
             u_encoder_mode_override="sample_conditioned",
@@ -858,7 +858,7 @@ def test_checkpoint_modes_default_roundtrip_and_require_explicit_semantic_overri
     assert encoder_override.init_params_["non_kwargs"]["u_encoder_mode"] == "sample_conditioned"
     encoder_resave_path = tmp_path / "encoder-override-resaved"
     encoder_override.save(encoder_resave_path, save_anndata=True)
-    encoder_resaved = MrTotalVI.load(
+    encoder_resaved = HDProVI.load(
         encoder_resave_path,
         accelerator="cpu",
     )
@@ -923,7 +923,7 @@ def test_counterfactual_latent_schema_order_and_v2_only_contract():
     assert result.attrs["interpretation"] == "registered-sample model transformation; non-causal"
 
     legacy_adata = _make_adata(n_samples=3)
-    legacy = MrTotalVI(legacy_adata, sample_key="sample", n_latent=3)
+    legacy = HDProVI(legacy_adata, sample_key="sample", n_latent=3)
     legacy.is_trained_ = True
     with pytest.raises(RuntimeError, match="centered_v2"):
         legacy.get_counterfactual_latent()
@@ -1057,7 +1057,7 @@ def test_counterfactual_invalid_requests_fail_before_inference(monkeypatch):
     gene = str(adata.var_names[0])
     protein = str(model.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names[0])
 
-    import mrtotalvi._counterfactual as counterfactual_module
+    import hdprovi._counterfactual as counterfactual_module
 
     def unexpected_inference(*args, **kwargs):
         raise AssertionError("model inference ran before request validation")
@@ -1399,7 +1399,7 @@ def test_counterfactual_expression_sample_balanced_joint_marginal_contexts():
 def test_counterfactual_expression_observed_policy_uses_latent_library_mean():
     """Observed policy keeps the factual latent-library expectation when configured."""
     adata = _make_adata(n_samples=3)
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         n_latent=3,
@@ -1529,9 +1529,9 @@ def test_public_counterfactual_streaming_export_is_quarantined(tmp_path, monkeyp
     def forbidden(*args, **kwargs):
         raise AssertionError("quarantine must run before counterfactual inference")
 
-    monkeypatch.setattr("mrtotalvi._model._get_counterfactual_latent", forbidden)
+    monkeypatch.setattr("hdprovi._model._get_counterfactual_latent", forbidden)
     monkeypatch.setattr(
-        "mrtotalvi._model._get_counterfactual_expression",
+        "hdprovi._model._get_counterfactual_expression",
         forbidden,
     )
     latent_path = tmp_path / "latent.zarr"
@@ -1548,10 +1548,10 @@ def test_public_counterfactual_streaming_export_is_quarantined(tmp_path, monkeyp
 
 def test_private_counterfactual_zarr_export_is_quarantined(tmp_path):
     """Private helpers refuse export before dependency or filesystem activity."""
-    from mrtotalvi._counterfactual import (
+    from hdprovi._counterfactual import (
         get_counterfactual_expression as private_counterfactual_expression,
     )
-    from mrtotalvi._counterfactual import (
+    from hdprovi._counterfactual import (
         get_counterfactual_latent as private_counterfactual_latent,
     )
 
@@ -1668,7 +1668,7 @@ def test_local_sample_enrichment_self_exclusion_singletons_and_group_logmeanexp(
         )
 
 
-def test_combine_mrtotalvi_seed_results_rejects_mismatched_estimand_attrs():
+def test_combine_hdprovi_seed_results_rejects_mismatched_estimand_attrs():
     """Seeds with different hierarchy modes must not share one between-seed SD."""
     import xarray as xr
 
@@ -1683,15 +1683,15 @@ def test_combine_mrtotalvi_seed_results_rejects_mismatched_estimand_attrs():
     )
     same = first.copy(deep=True)
     same.attrs["random_state"] = 2
-    combine_mrtotalvi_seed_results({0: first, 1: same})
+    combine_hdprovi_seed_results({0: first, 1: same})
 
     other = first.copy(deep=True)
     other.attrs["hierarchy_mode"] = "legacy"
     with pytest.raises(ValueError, match="different estimands"):
-        combine_mrtotalvi_seed_results({0: first, 1: other})
+        combine_hdprovi_seed_results({0: first, 1: other})
 
 
-def test_combine_mrtotalvi_seed_results_separates_draw_and_seed_uncertainty():
+def test_combine_hdprovi_seed_results_separates_draw_and_seed_uncertainty():
     """Seed aggregation retains draws and never pools uncertainty sources."""
     import xarray as xr
 
@@ -1709,7 +1709,7 @@ def test_combine_mrtotalvi_seed_results_separates_draw_and_seed_uncertainty():
     second = first.copy(deep=True)
     second["value"] = second["value"] + 4.0
 
-    result = combine_mrtotalvi_seed_results({11: second, 3: first})
+    result = combine_hdprovi_seed_results({11: second, 3: first})
     assert result.training_seed.to_numpy().tolist() == [3, 11]
     assert result["value"].dims == ("training_seed", "draw", "cell_name")
     np.testing.assert_allclose(
@@ -1737,7 +1737,7 @@ def test_combine_mrtotalvi_seed_results_separates_draw_and_seed_uncertainty():
     )
 
     with pytest.raises(ValueError, match="non-empty"):
-        combine_mrtotalvi_seed_results({})
+        combine_hdprovi_seed_results({})
 
 
 def test_centered_local_representation_routes_through_full_universe():
@@ -1803,7 +1803,7 @@ def test_centered_de_fails_closed_and_da_always_warns(monkeypatch):
         centered.differential_expression(adata=adata)
 
     legacy_adata = _make_adata()
-    legacy = MrTotalVI(
+    legacy = HDProVI(
         legacy_adata,
         sample_key="sample",
         n_latent=3,
@@ -1817,7 +1817,7 @@ def test_centered_de_fails_closed_and_da_always_warns(monkeypatch):
 
     sentinel = Sentinel()
     monkeypatch.setattr(
-        "mrtotalvi._model._differential_abundance",
+        "hdprovi._model._differential_abundance",
         lambda *args, **kwargs: sentinel,
     )
     with pytest.warns(UserWarning, match="descriptive, non-inferential"):

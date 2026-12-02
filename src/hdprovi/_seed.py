@@ -1,4 +1,4 @@
-"""Training-seed aggregation for MrTotalVI counterfactual datasets."""
+"""Training-seed aggregation for HDProVI counterfactual datasets."""
 
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ _SETTING_FOR_OUTPUT = {
 _DENSITY_VARIABLES = ("log_density", "group_log_density")
 
 
-def combine_mrtotalvi_seed_results(
+def combine_hdprovi_seed_results(
     results: Mapping[int, xr.Dataset],
 ) -> xr.Dataset:
     """Combine seed-specific datasets without pooling uncertainty sources.

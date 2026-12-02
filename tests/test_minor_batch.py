@@ -14,17 +14,17 @@ import torch
 import xarray as xr
 from torch.distributions import Categorical, Independent, MixtureSameFamily, Normal
 
-from mrtotalvi import MrTotalVI
-from mrtotalvi._datamodule import _InMemoryProteinMappedDataset
-from mrtotalvi._seed import combine_mrtotalvi_seed_results
-from mrtotalvi._stats import (
+from hdprovi import HDProVI
+from hdprovi._datamodule import _InMemoryProteinMappedDataset
+from hdprovi._seed import combine_hdprovi_seed_results
+from hdprovi._stats import (
     _knn_log_density,
     _knn_sample_counts,
     differential_abundance,
     get_outlier_cell_sample_pairs,
 )
 from tests.test_da_density_estimator import StubModel
-from tests.test_mrtotalvi import N_LATENT, _make_adata, _setup_and_train
+from tests.test_hdprovi import N_LATENT, _make_adata, _setup_and_train
 
 ROOT = Path(__file__).resolve().parents[1]
 SETUP = {"protein_expression_obsm_key": "protein_expression", "sample_key": "sample", "batch_key": "batch"}
@@ -170,13 +170,13 @@ def test_posterior_predictive_protein_sample_uses_efficiency(trained):
 def test_docs_and_warning_wording():
     guide = (ROOT / "docs" / "user_guide.md").read_text()
     assert "sample-free" not in guide
-    assert "MrTotalVIBatchDataModule" not in guide
+    assert "HDProVIBatchDataModule" not in guide
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         scvi.settings.seed = 0
         adata = _make_adata()
-        MrTotalVI.setup_anndata(adata, **SETUP)
-        model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT)
+        HDProVI.setup_anndata(adata, **SETUP)
+        model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT)
         model._warn_inherited_training_schedule(
             max_epochs=1,
             train_size=None,
@@ -222,7 +222,7 @@ def test_own_sample_pairs_fail_about_quantile_by_design():
 
 
 def test_sqrtm_batch_is_finite_for_singular_matrices():
-    from mrtotalvi._stats import _sqrtm_batch
+    from hdprovi._stats import _sqrtm_batch
 
     batch = torch.zeros(2, 3, 3)
     batch[1] = torch.eye(3) * 4
@@ -263,15 +263,15 @@ def test_mc_docstring_does_not_claim_a_jensen_debias():
 def _fresh(adata=None, **kwargs):
     scvi.settings.seed = 0
     adata = _make_adata() if adata is None else adata
-    MrTotalVI.setup_anndata(adata, **SETUP)
-    return adata, MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, **kwargs)
+    HDProVI.setup_anndata(adata, **SETUP)
+    return adata, HDProVI(adata, sample_key="sample", n_latent=N_LATENT, **kwargs)
 
 
 def test_sample_blind_override_drops_u_encoder_penalty_and_resaves(tmp_path):
     adata, model = _fresh(u_encoder_sample_embedding_prior_scale=1.0)
     model.save(tmp_path / "m", save_anndata=False)
     with pytest.warns(UserWarning) as caught:
-        loaded = MrTotalVI.load(
+        loaded = HDProVI.load(
             tmp_path / "m",
             adata=adata,
             u_encoder_mode_override="sample_blind",
@@ -280,7 +280,7 @@ def test_sample_blind_override_drops_u_encoder_penalty_and_resaves(tmp_path):
     assert any("switched off" in str(w.message) for w in caught)
     assert loaded.module.u_encoder_sample_embedding_prior_scale is None
     loaded.save(tmp_path / "m2", save_anndata=False)
-    reloaded = MrTotalVI.load(tmp_path / "m2", adata=adata)
+    reloaded = HDProVI.load(tmp_path / "m2", adata=adata)
     assert reloaded.u_encoder_mode == "sample_blind"
 
 
@@ -288,7 +288,7 @@ def test_load_on_subset_without_a_donor_works_and_train_refuses(trained, tmp_pat
     adata = trained.adata
     trained.save(tmp_path / "m", save_anndata=False)
     subset = adata[adata.obs["sample"] != "donor_3"].copy()
-    loaded = MrTotalVI.load(tmp_path / "m", adata=subset)
+    loaded = HDProVI.load(tmp_path / "m", adata=subset)
     assert loaded.get_local_sample_representation().shape[1] == 4
     with pytest.raises(ValueError, match="no cells"):
         loaded.train(max_epochs=1, accelerator="cpu")
@@ -297,7 +297,7 @@ def test_load_on_subset_without_a_donor_works_and_train_refuses(trained, tmp_pat
 def _registered_with_empty_donor():
     """Registered AnnData where no cell carries the code of donor_3."""
     adata = _make_adata()
-    MrTotalVI.setup_anndata(adata, **SETUP)
+    HDProVI.setup_anndata(adata, **SETUP)
     adata.obs.loc[adata.obs["_scvi_sample"] == 3, "_scvi_sample"] = 0
     return adata
 
@@ -314,7 +314,7 @@ def test_load_on_other_cell_count_warns_when_penalty_active(tmp_path):
     adata, model = _fresh(sample_embedding_prior_scale=0.5, scale_observations=True)
     model.save(tmp_path / "m", save_anndata=False)
     with pytest.warns(UserWarning, match="penalty strength"):
-        MrTotalVI.load(tmp_path / "m", adata=adata[:200].copy())
+        HDProVI.load(tmp_path / "m", adata=adata[:200].copy())
 
 
 def test_sample_info_follows_sample_order():
@@ -335,12 +335,12 @@ def _seed_ds(offset):
 
 def test_seed_combiner_warns_on_degenerate_inputs():
     with pytest.warns(UserWarning, match="identical"):
-        combine_mrtotalvi_seed_results({0: _seed_ds(0.0), 1: _seed_ds(0.0)})
+        combine_hdprovi_seed_results({0: _seed_ds(0.0), 1: _seed_ds(0.0)})
     with pytest.warns(UserWarning, match="Only one training seed"):
-        combine_mrtotalvi_seed_results({0: _seed_ds(0.0)})
+        combine_hdprovi_seed_results({0: _seed_ds(0.0)})
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
-        combine_mrtotalvi_seed_results({0: _seed_ds(0.0), 1: _seed_ds(1.0)})
+        combine_hdprovi_seed_results({0: _seed_ds(0.0), 1: _seed_ds(1.0)})
 
 
 # --- rank 30: validation encoders reuse the training codes ---------------------------------------
@@ -365,4 +365,4 @@ def test_validation_dataset_reuses_training_codes():
 
 
 def _fresh_registered(adata, **kwargs):
-    return MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, **kwargs)
+    return HDProVI(adata, sample_key="sample", n_latent=N_LATENT, **kwargs)

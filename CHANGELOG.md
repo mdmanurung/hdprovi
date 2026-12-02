@@ -54,7 +54,7 @@
   donor conditioning (blind or the u-encoder's sample-conditioned mechanism), an optional consistency term
   `KL(q(z | x, y) || q(z_p | y))` with an annealed weight (0 is off; it needs `n_latent_protein_only == n_latent`, `use_map=False`
   and `hierarchy_mode="legacy"`), the KL weight and a free-bits floor (granularity, statistic and schedule; shared
-  helper `mrtotalvi._kl_free_bits`), and whether factual readouts decode a draw or the posterior mean of `z_p`.
+  helper `hdprovi._kl_free_bits`), and whether factual readouts decode a draw or the posterior mean of `z_p`.
   Only the KL weight has a package default (1.0). The RNA heads read `z` only. Counterfactual and DE decodes use each cell's own `z_p` at
   its posterior mean, so in `"replace"` mode a donor change does not move a protein head that reads only `z_p`.
   `protein_background_source="z_base"` works when the background head does not read `z_p` (`"concat"` with `"fore_mixing"`). The loss
@@ -154,16 +154,16 @@
   `droplet_counts`. On the ADR-0012 simulation it gave no clear gain (native log1p RMSE 0.267 vs 0.282 per-batch,
   0.342 vs 0.341 pooled; 5 seeds). Default off.
 
-- `mrtotalvi.run_autotune` wraps `scvi.autotune.run_autotune` for MrTotalVI (ADR-0013). It fills
+- `hdprovi.run_autotune` wraps `scvi.autotune.run_autotune` for HDProVI (ADR-0013). It fills
   `sample_key` from the setup registry and reports two residual-collapse metrics to Ray next to an
   ELBO-type target. Training now logs `residual_active_units_<stage>` and `residual_share_<stage>`.
   On the 375 ADR-0012 fits, `residual_share` separated collapsed from healthy fits with AUROC 0.82,
-  so it is a flag for trials to check, not a filter. Install with `pip install "mrtotalvi[autotune]"`.
+  so it is a flag for trials to check, not a filter. Install with `pip install "hdprovi[autotune]"`.
   Defaults are unchanged.
 
 - Opt-in ambient- and isotype-aware protein noise models (ADR-0011). Defaults are unchanged.
-  `mrtotalvi.preprocessing.estimate_adt_ambient` builds a pooled ambient ADT profile from
-  unfiltered droplets, selecting them over RNA and ADT as scAR does. `MrTotalVI` takes
+  `hdprovi.preprocessing.estimate_adt_ambient` builds a pooled ambient ADT profile from
+  unfiltered droplets, selecting them over RNA and ADT as scAR does. `HDProVI` takes
   `protein_noise_model` (`"ambient"`, `"ambient_isotype"`), `protein_background_source="z_base"`,
   `protein_encoder_input="ambient_zscore"`, `seed_background_prior_from_ambient` and per-batch
   profiles. `get_protein_noise_decomposition` returns native, ambient, nonspecific and observed
@@ -183,7 +183,7 @@
   `attrs["density_estimator"]`.
 
 - Opt-in `sample_embedding_prior_scale` and `u_encoder_sample_embedding_prior_scale` on
-  `MrTotalVI`: a Gaussian shrinkage log-prior `sum_s ||e_s - mean_s e_s||^2 / (2 sigma^2)` on
+  `HDProVI`: a Gaussian shrinkage log-prior `sum_s ||e_s - mean_s e_s||^2 / (2 sigma^2)` on
   the per-sample embedding tables that feed `eps` (and, separately, the sample-conditioned
   u-encoder). Both default to `None` (off); loss and parameters are unchanged then. The term
   enters the loss as `penalty / n_cells`. See `docs/user_guide.md`.
@@ -209,7 +209,7 @@
   `get_protein_noise_decomposition`. The mask is keyed by the panel field codes (the batch codes when no
   `panel_key` is set), so a separate `panel_key` was already handled correctly.
 
-- `combine_mrtotalvi_seed_results` no longer computes a between-seed mean or SD for the raw latent densities
+- `combine_hdprovi_seed_results` no longer computes a between-seed mean or SD for the raw latent densities
   `log_density` and `group_log_density` (each seed has its own latent scale); they are listed in
   `attrs["between_seed_skipped_density_variables"]` and keep their per-seed summaries. The existing
   `<name>_between_seed_sd` includes posterior-draw noise, and the new `<name>_between_seed_sd_draw_corrected`
@@ -220,8 +220,8 @@
   "not on `u` alone". The default u-encoder is sample-conditioned, so "sample-free u" was wrong. The
   adversary target itself is unchanged.
 
-- The user guide names the real class (`_MrTotalVIRegistryAdapter`, private) instead of the
-  non-existent `MrTotalVIBatchDataModule`.
+- The user guide names the real class (`_HDProVIRegistryAdapter`, private) instead of the
+  non-existent `HDProVIBatchDataModule`.
 
 ### Changed (defaults now follow released MrVI in part)
 
@@ -231,12 +231,12 @@
   all 3 gates; the p03/p05 score gap (3.734 vs 3.721, 6 seeds) is within seed noise. New models
   save the resolved `qu_kwargs`; checkpoints saved with the one-layer default (`qu_kwargs=None`)
   load with one layer. `spec_defaults=False` also skips the two-layer default.
-- `MrTotalVI` defaults: `n_latent=30` (was 20) and `n_latent_u=10` (was `None`, isomorphic `u`).
+- `HDProVI` defaults: `n_latent=30` (was 20) and `n_latent_u=10` (was `None`, isomorphic `u`).
   `n_latent_u=None` still gives the isomorphic hierarchy.
 - `qz_kwargs` default merges `stop_gradients_mlp=True` and `dropout_rate=0.03` (MrVI's
   `DEFAULT_QZ_ATTENTION_KWARGS`). Keys you pass override per key. New `spec_defaults` argument:
   `False` restores the old `qz` (and the one-layer `qu`).
-- `MrTotalVI.train()` defaults: Adam `eps=1e-8` and `weight_decay=1e-8` (TOTALVI: 0.01 and 1e-6) through `plan_kwargs`
+- `HDProVI.train()` defaults: Adam `eps=1e-8` and `weight_decay=1e-8` (TOTALVI: 0.01 and 1e-6) through `plan_kwargs`
   (your `plan_kwargs` keys win). This also lets the legacy `scale_observations=True` loss train;
   with `eps=0.01` its gradients (divided by cells per sample) fell below Adam's `eps`.
 - Old checkpoints load with the values they were saved with: models without `spec_defaults` in
@@ -321,7 +321,7 @@
 - The seed combiner compares `context_table_sha256` across all seeds that record it.
   `protein_list` works with a DataFrame protein axis. Unsupported dispersions (`gene-cell`,
   `protein-cell`, unknown strings) raise at construction. The checkpoint-load flag is a
-  `ContextVar`; the class attribute `MrTotalVI._loading_checkpoint` is gone.
+  `ContextVar`; the class attribute `HDProVI._loading_checkpoint` is gone.
 
 - Ambient statistics and the legacy outlier cutoff run in row chunks (same results to 1e-12).
   `density_estimator="posterior"` warns when its kernels are narrower than cell spacing.
@@ -414,7 +414,7 @@
   `<column>_n_cells` holds those counts. Without the argument the output is unchanged, as
   upstream MrVI (user decision, 2026-11-20).
 
-- `combine_mrtotalvi_seed_results` now compares `specified_panel` and the enrichment settings
+- `combine_hdprovi_seed_results` now compares `specified_panel` and the enrichment settings
   `group_key`, `contrast` (in numerator, denominator order) and `donor_key` across seeds and
   raises on a mismatch; before, a reversed contrast pooled opposite log-ratios into one mean.
   `local_sample_enrichment` records these settings. Results written before this change lack
@@ -425,12 +425,12 @@
   `n_epochs_kl_warmup`, `reduce_lr_on_plateau`, `adversarial_classifier`). The precedence is
   unchanged and follows TOTALVI: the `train()` argument wins.
 
-- `MrTotalVI.load_query_data` and `MrTotalVI.minify_adata` now raise `NotImplementedError`
+- `HDProVI.load_query_data` and `HDProVI.minify_adata` now raise `NotImplementedError`
   pointing to `docs/user_guide.md`. The inherited `load_query_data` loaded a query with new
   samples, froze the sample tables and left the new samples with random embeddings while
   the model reported `is_trained=True`. `minify_adata` failed with `KeyError: 'X_latent_qzm'`.
 
-- `gene_dispersion="gene-label"` is rejected in `MrTotalVI.__init__` with a `ValueError`.
+- `gene_dispersion="gene-label"` is rejected in `HDProVI.__init__` with a `ValueError`.
   It used to build and then fail in training with an `AttributeError`.
 
 - `differential_abundance(omit_original_sample=False)` (also `donor_key` and
@@ -475,7 +475,7 @@
   `1.0` still work.
 
 - With a numpy protein matrix and names in `adata.uns` (`protein_names_uns_key`), a reordered
-  protein axis was accepted on transfer and on `MrTotalVI.load` and read against the
+  protein axis was accepted on transfer and on `HDProVI.load` and read against the
   registered order. Both now raise. scvi-tools already checked a DataFrame protein matrix.
 
 - Two inherited TOTALVI methods are overridden to fix scvi-tools 1.5.2 bugs.
@@ -485,7 +485,7 @@
   `adata` argument and always sampled the training data; it now uses `adata`. Default calls
   give the same output as before.
 
-- `protein_dispersion="protein-label"` is rejected in `MrTotalVI.__init__` with a `ValueError`,
+- `protein_dispersion="protein-label"` is rejected in `HDProVI.__init__` with a `ValueError`,
   like `gene_dispersion="gene-label"`. It built and then failed on the first forward pass.
 
 - `get_outlier_cell_sample_pairs` applies its leave-one-out rule to one-component samples (a
@@ -535,7 +535,7 @@
   computed per minibatch. New `groupby` and `keep_cell` arguments return group-mean matrices
   (`<column>_distances`) without the per-cell array.
 
-- `MrTotalVAE.sample` (used by `posterior_predictive_sample`) applies `per_batch_efficiency`, as the
+- `HDProVAE.sample` (used by `posterior_predictive_sample`) applies `per_batch_efficiency`, as the
   loss does. Protein samples were about `1/efficiency` too large.
 
 - The Wald-statistic matrix square root maps non-finite entries to 0, so a cell with a singular
@@ -545,20 +545,20 @@
   `(batch,)` and `n_obs_minibatch=batch`. The scalar loss is unchanged; `compute_elbo` no longer fails
   on stacked terms of different shapes.
 
-- `MrTotalVI.load(..., u_encoder_mode_override="sample_blind")` switches the u-encoder shrinkage
+- `HDProVI.load(..., u_encoder_mode_override="sample_blind")` switches the u-encoder shrinkage
   penalty off with a warning, in the module and in `init_params_`. A re-saved checkpoint failed to
   load.
 
-- `MrTotalVI.load` accepts an AnnData that lacks some registered donors (inference works). A fresh
+- `HDProVI.load` accepts an AnnData that lacks some registered donors (inference works). A fresh
   model with an empty donor raises at construction only with `scale_observations=True`, and
   otherwise at `train()`. The message no longer tells users to edit `sample_key`.
 
-- `MrTotalVI.load` warns when the sample-embedding penalty is active and the loaded AnnData has a
+- `HDProVI.load` warns when the sample-embedding penalty is active and the loaded AnnData has a
   different cell count from the training run, because `penalty / n_cells` changes.
 
 - `model.sample_info` follows `sample_order`, as in MrVI, instead of the order of first appearance.
 
-- `combine_mrtotalvi_seed_results` warns on a single seed, fewer than two draws, or identical results
+- `combine_hdprovi_seed_results` warns on a single seed, fewer than two draws, or identical results
   under two seed keys (a between-seed SD of 0).
 
 - The private registry adapter gives validation datasets the training categories' codes and raises
@@ -574,7 +574,7 @@
   macaque evidence, a small-panel caveat for `"ambient_isotype"`, and what `native` means with
   `protein_noise_model="totalvi"`. The ambient protein noise models are labelled experimental. `CITATION.cff` added.
 
-- API reference: the `MrTotalVI` docstring documents the ambient protein parameters (`protein_noise_model`,
+- API reference: the `HDProVI` docstring documents the ambient protein parameters (`protein_noise_model`,
   `ambient_profile`, `isotype_names`, `learn_ambient_profile` and the rest), and a Preprocessing section lists
   `AmbientProfile` and `estimate_adt_ambient`. User guide: "Learnable ambient profile (experimental)". Installation: an optional-extras table (`autotune`,
   `lamin`) and a Ray CPU-cap note.

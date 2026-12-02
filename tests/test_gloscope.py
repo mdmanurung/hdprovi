@@ -1,4 +1,4 @@
-"""GloScope-style sample divergence and sample embedding (mrtotalvi._gloscope)."""
+"""GloScope-style sample divergence and sample embedding (hdprovi._gloscope)."""
 
 from __future__ import annotations
 
@@ -7,8 +7,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from mrtotalvi import MrTotalVI
-from mrtotalvi._gloscope import _gmm, classical_mds, sample_divergence
+from hdprovi import HDProVI
+from hdprovi._gloscope import _gmm, classical_mds, sample_divergence
 from tests._simulate_adt import simulate_citeseq
 
 
@@ -105,8 +105,8 @@ def test_classical_mds_rejects_nan():
 
 def test_model_sample_divergence_and_embedding():
     adata, _, _ = simulate_citeseq(seed=0, cells_per_donor=40, n_empty=50)
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
-    model = MrTotalVI(adata, sample_key="donor", n_latent=4)
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+    model = HDProVI(adata, sample_key="donor", n_latent=4)
     model.train(max_epochs=1, accelerator="cpu")
     with pytest.warns(UserWarning, match="fewer than 500 cells"):
         div = model.get_sample_divergence(dens="KNN", k=5)
@@ -150,7 +150,7 @@ def _three_samples(seed=1, n=300):
 @pytest.mark.parametrize("metric", ["KL", "JS"])
 def test_gmm_draws_fresh_points_per_pair_and_direction(monkeypatch, metric):
     # Two draws (one per direction) for each of the 3 pairs; no draw is reused between pairs.
-    from mrtotalvi import _gloscope
+    from hdprovi import _gloscope
 
     real = _gloscope._sample_gmm
     draws = []
@@ -206,7 +206,7 @@ def test_knn_output_unchanged():
 
 
 def test_gmm_draw_counts_follow_hard_classification():
-    from mrtotalvi._gloscope import _sample_gmm
+    from hdprovi._gloscope import _sample_gmm
 
     rng = np.random.default_rng(0)
     x = np.vstack([rng.normal(size=(300, 2)), rng.normal(size=(100, 2)) + 20])
@@ -257,7 +257,7 @@ def _vve_data(n=20000, seed=0):
 
 
 def test_vve_mstep_recovers_common_orientation_with_different_volume_and_shape():
-    from mrtotalvi._gloscope import _vve_mstep
+    from hdprovi._gloscope import _vve_mstep
 
     x, lab = _vve_data()
     z = (lab[:, None] == np.arange(2)).astype(float)
@@ -286,14 +286,14 @@ _R_VVE = [
 
 @pytest.mark.parametrize(("g", "d", "df", "loglik", "n", "bic"), _R_VVE)
 def test_vve_free_parameters_and_bic_match_mclust(g, d, df, loglik, n, bic):
-    from mrtotalvi._gloscope import _vve_bic, _vve_n_params
+    from hdprovi._gloscope import _vve_bic, _vve_n_params
 
     assert _vve_n_params(g, d) == df
     assert _vve_bic(loglik, n, g, d) == pytest.approx(bic, abs=1e-4)
 
 
 def test_vve_loglik_monotone_over_em_iterations():
-    from mrtotalvi._gloscope import _vve_fit
+    from hdprovi._gloscope import _vve_fit
 
     rng = np.random.default_rng(3)
     x = np.vstack([rng.normal(size=(400, 3)), rng.normal(size=(300, 3)) * [2, 1, 0.5] + 3])
@@ -337,7 +337,7 @@ def test_vve_matches_full_on_shared_orientation_data(metric):
 
 def test_vve_fit_at_iteration_cap_reports_loglik_of_returned_parameters():
     # Regression: stopping at max_iter left loglik and z from before the last M-step.
-    from mrtotalvi._gloscope import _vve_estep, _vve_fit
+    from hdprovi._gloscope import _vve_estep, _vve_fit
 
     rng = np.random.default_rng(3)
     x = np.vstack([rng.normal(size=(400, 3)), rng.normal(size=(300, 3)) * [2, 1, 0.5] + 3])
@@ -353,7 +353,7 @@ def test_vve_fit_at_iteration_cap_reports_loglik_of_returned_parameters():
 
 def test_vvv_hc_merges_the_closest_pairs_first():
     # Closed form: with 5 points the 3-cluster partition joins the two tight pairs and leaves the far point alone.
-    from mrtotalvi._gloscope import _vvv_hc
+    from hdprovi._gloscope import _vvv_hc
 
     t = np.array([[0.0, 0.0], [0.1, 0.0], [10.0, 10.0], [10.0, 10.1], [-10.0, 10.0]])
     out = _vvv_hc(t, [2, 3, 4])
@@ -374,7 +374,7 @@ def test_vvv_hc_matches_r_mclust_hc_on_iris_two_groups():
     # (bench scripts/iris_hc.R): setosa without row 42 forms one group, every other row the second.
     from sklearn.datasets import load_iris
 
-    from mrtotalvi._gloscope import _svd_transform, _vvv_hc
+    from hdprovi._gloscope import _svd_transform, _vvv_hc
 
     r_labels = np.ones(150, dtype=int)
     r_labels[:50] = 0
@@ -391,7 +391,7 @@ def test_vvv_hc_matches_r_mclust_hc_merge_tree_on_a_synthetic_fixture():
     # G = 20 differs from R's (ARI 0.60), so this pins the criterion. The earlier start, Sigma_k = (W_k + s0 I) / (n_k + 1), fails it (ARI 0.04 at G = 2).
     from sklearn.metrics import adjusted_rand_score
 
-    from mrtotalvi._gloscope import _vvv_hc
+    from hdprovi._gloscope import _vvv_hc
 
     here = Path(__file__).parent / "data"
     x = np.loadtxt(here / "hc_fixture_x.csv", delimiter=",")
@@ -406,7 +406,7 @@ def test_vvv_hc_puts_s0_inside_the_division_by_n():
     # One dimension, points 0, 1, 4, 9, 10, 20. The first merge is (0, 1) either way. The second merge is
     # {0, 1} + {4} or {9} + {10}. With w = tr(W_k) and s0 = tr(W) / (n d), "inside" costs n log[(w + s0) / n]
     # and "outside" costs n log[w / n + s0]; the two placements pick different second merges.
-    from mrtotalvi._gloscope import _vvv_hc
+    from hdprovi._gloscope import _vvv_hc
 
     pts = np.array([0.0, 1.0, 4.0, 9.0, 10.0, 20.0])
     s0 = ((pts - pts.mean()) ** 2).sum() / len(pts)
@@ -429,7 +429,7 @@ def test_vvv_hc_puts_s0_inside_the_division_by_n():
 
 def test_vvv_hc_is_invariant_to_the_scale_of_its_input():
     # The criterion is exactly scale invariant, so the divisor of the SVD scaling (n or n - 1) cannot change a merge.
-    from mrtotalvi._gloscope import _vvv_hc
+    from hdprovi._gloscope import _vvv_hc
 
     x = np.random.default_rng(1).normal(size=(60, 4)) * [1.0, 2.0, 3.0, 5.0]
     a, b = _vvv_hc(x, [3, 7]), _vvv_hc(x * np.sqrt(60 / 59), [3, 7])
@@ -437,7 +437,7 @@ def test_vvv_hc_is_invariant_to_the_scale_of_its_input():
 
 
 def test_vve_init_is_seeded_and_returns_responsibilities_per_component_count():
-    from mrtotalvi._gloscope import _vve_init
+    from hdprovi._gloscope import _vve_init
 
     x, _ = _vve_data(n=800)
     a = _vve_init(x, [2, 3], np.random.default_rng(0))
@@ -452,7 +452,7 @@ def test_vve_init_is_seeded_and_returns_responsibilities_per_component_count():
 def test_vve_em_has_no_iteration_cap_by_default():
     import inspect
 
-    from mrtotalvi import _gloscope
+    from hdprovi import _gloscope
 
     assert inspect.signature(_gloscope._vve_fit).parameters["max_iter"].default is None
     assert not hasattr(_gloscope, "_VVE_MAX_ITER")
@@ -464,7 +464,7 @@ def test_vve_em_has_no_iteration_cap_by_default():
 def test_vve_singular_is_per_component_reciprocal_condition_number_below_eps():
     # mclust emControl()$eps = 2.220446e-16: a component fails when min(omega_k) / max(omega_k) < eps.
     # Components of very different scale are fine; only the spread inside one covariance counts.
-    from mrtotalvi._gloscope import _vve_singular
+    from hdprovi._gloscope import _vve_singular
 
     eps = np.finfo(float).eps
     assert not _vve_singular(np.array([[1.0, 1.0], [1e-20, 1e-20]]))  # global ratio 1e-20, per-component 1
@@ -477,7 +477,7 @@ def test_vve_singular_is_per_component_reciprocal_condition_number_below_eps():
 
 def test_vve_fit_accepts_components_of_very_different_scale():
     # The old guard compared the smallest and largest variance over all components and rejected this fit.
-    from mrtotalvi._gloscope import _vve_fit
+    from hdprovi._gloscope import _vve_fit
 
     rng = np.random.default_rng(0)
     big = rng.normal(size=(300, 2)) * 1e4
@@ -490,7 +490,7 @@ def test_vve_fit_accepts_components_of_very_different_scale():
 
 def test_vve_fit_rejects_a_component_with_a_collapsed_dimension():
     # A component whose points all share one coordinate has covariance rank 1, so rcond is 0 < eps.
-    from mrtotalvi._gloscope import _vve_fit, _VVEError
+    from hdprovi._gloscope import _vve_fit, _VVEError
 
     rng = np.random.default_rng(1)
     flat = np.column_stack([rng.normal(size=200), np.full(200, 4.0)])
@@ -501,7 +501,7 @@ def test_vve_fit_rejects_a_component_with_a_collapsed_dimension():
 
 
 def test_gmm_vve_skips_a_singular_component_count():
-    from mrtotalvi._gloscope import _gmm_vve
+    from hdprovi._gloscope import _gmm_vve
 
     rng = np.random.default_rng(2)
     x = np.vstack([np.column_stack([rng.normal(size=300), np.full(300, 4.0)]), rng.normal(size=(300, 2)) * 2 - 5])
@@ -510,7 +510,7 @@ def test_gmm_vve_skips_a_singular_component_count():
 
 
 def test_gmm_vve_error_lists_the_component_counts_tried():
-    from mrtotalvi._gloscope import _gmm_vve
+    from hdprovi._gloscope import _gmm_vve
 
     rng = np.random.default_rng(2)
     x = np.vstack([np.column_stack([rng.normal(size=300), np.full(300, 4.0)]), rng.normal(size=(300, 2)) * 2 - 5])
@@ -519,7 +519,7 @@ def test_gmm_vve_error_lists_the_component_counts_tried():
 
 
 def test_gmm_vve_records_the_component_counts_it_skipped(monkeypatch):
-    import mrtotalvi._gloscope as g
+    import hdprovi._gloscope as g
 
     real = g._vve_fit
 
@@ -535,7 +535,7 @@ def test_gmm_vve_records_the_component_counts_it_skipped(monkeypatch):
 
 
 def test_sample_divergence_vve_gives_nan_and_warns_for_a_failing_sample(monkeypatch):
-    import mrtotalvi._gloscope as g
+    import hdprovi._gloscope as g
 
     real = g._gmm_vve
 
@@ -554,7 +554,7 @@ def test_sample_divergence_vve_gives_nan_and_warns_for_a_failing_sample(monkeypa
 
 
 def test_sample_divergence_vve_warns_with_skipped_counts_per_sample(monkeypatch):
-    import mrtotalvi._gloscope as g
+    import hdprovi._gloscope as g
 
     real = g._vve_fit
 

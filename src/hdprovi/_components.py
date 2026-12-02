@@ -1,4 +1,4 @@
-"""Neural network components for MrTotalVI.
+"""Neural network components for HDProVI.
 
 Ported from :mod:`scvi.external.mrvi_torch._components` (AttentionBlock, MLP, etc.)
 and :mod:`scvi.external.mrvi_torch._module` (EncoderUZ). These are the shared building
@@ -327,7 +327,7 @@ def build_u_prior(
     prior_type = getattr(module, "u_prior_type", "mog")
     # ``None`` is the compatibility sentinel used by MrMultiVI, which
     # historically label-conditioned MoG weights but never Vamp weights.
-    # MrTotalVI resolves all new calls to the explicit "none"/"labels" enum.
+    # HDProVI resolves all new calls to the explicit "none"/"labels" enum.
     label_conditioned = supervision == "labels" or (supervision is None and prior_type != "vamp")
     if (
         logits is not None

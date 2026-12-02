@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 60 1240 460" font-family="Helvetica, Arial, sans-serif" font-size="14" role="img" aria-labelledby="t d">
-  <title id="t">MrTotalVI model architecture</title>
+  <title id="t">HDProVI model architecture</title>
   <desc id="d">RNA counts, protein counts and the sample label enter an encoder that gives the cell state u. A projection of u plus a sample-specific residual from an attention block gives z. The totalVI decoder reads z, batch and library size and gives a negative binomial for RNA and a negative binomial mixture for protein.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">

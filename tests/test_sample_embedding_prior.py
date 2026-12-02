@@ -13,8 +13,8 @@ import pytest
 import scvi
 import torch
 
-import mrtotalvi
-from mrtotalvi import MrTotalVI
+import hdprovi
+from hdprovi import HDProVI
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN_COMMIT = "b900c13"  # last commit before the prior existed
@@ -37,8 +37,8 @@ def _adata(n_samples: int = 4, random_halves: bool = False):
 
 
 def _model(adata, **kw):
-    MrTotalVI.setup_anndata(adata, **SETUP)
-    return MrTotalVI(adata, sample_key="sample", n_latent=10, **kw)
+    HDProVI.setup_anndata(adata, **SETUP)
+    return HDProVI(adata, sample_key="sample", n_latent=10, **kw)
 
 
 def _first_batch(model, adata):
@@ -58,16 +58,16 @@ ONE_STEP_SCRIPT = textwrap.dedent(
     import hashlib, sys, warnings
     warnings.filterwarnings("ignore")
     import numpy as np, scvi, torch
-    from mrtotalvi import MrTotalVI
-    import mrtotalvi
+    from hdprovi import HDProVI
+    import hdprovi
     scvi.settings.seed = 0
     adata = scvi.data.synthetic_iid()
     adata.obs["sample"] = [f"s{i % 4}" for i in range(adata.n_obs)]
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein_expression",
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein_expression",
                             sample_key="sample", batch_key="batch")
     # Old defaults, passed explicitly: this test compares against the pre-change commit,
     # whose defaults differ from the current MrVI-matching ones.
-    model = MrTotalVI(
+    model = HDProVI(
         adata, sample_key="sample", n_latent=10, n_latent_u=None,
         qu_kwargs={"n_layers": 1},
         qz_kwargs={"stop_gradients_mlp": False, "dropout_rate": 0.0},
@@ -82,7 +82,7 @@ ONE_STEP_SCRIPT = textwrap.dedent(
     h = hashlib.sha256(loss.loss.detach().numpy().tobytes())
     for k, v in sorted(model.module.state_dict().items()):
         h.update(k.encode()); h.update(v.detach().cpu().numpy().tobytes())
-    print(mrtotalvi.__file__); print(h.hexdigest())
+    print(hdprovi.__file__); print(h.hexdigest())
     """
 )
 
@@ -125,7 +125,7 @@ def test_default_off_is_byte_identical_to_main(tmp_path):
 
 
 def test_import_points_into_this_tree():
-    assert str(ROOT / "src") in mrtotalvi.__file__
+    assert str(ROOT / "src") in hdprovi.__file__
 
 
 def test_penalty_term_equals_formula():
@@ -188,11 +188,11 @@ def test_u_encoder_tables_have_their_own_flag():
 
 def test_invalid_settings_raise():
     adata = _adata()
-    MrTotalVI.setup_anndata(adata, **SETUP)
+    HDProVI.setup_anndata(adata, **SETUP)
     with pytest.raises(ValueError, match="positive"):
-        MrTotalVI(adata, sample_key="sample", n_latent=10, sample_embedding_prior_scale=0.0)
+        HDProVI(adata, sample_key="sample", n_latent=10, sample_embedding_prior_scale=0.0)
     with pytest.raises(ValueError, match="sample_conditioned"):
-        MrTotalVI(
+        HDProVI(
             adata,
             sample_key="sample",
             n_latent=10,
@@ -234,7 +234,7 @@ def test_save_load_keeps_setting(tmp_path):
         u_encoder_sample_embedding_prior_scale=1.3,
     )
     model.save(tmp_path / "m", overwrite=True)
-    loaded = MrTotalVI.load(tmp_path / "m", adata=adata)
+    loaded = HDProVI.load(tmp_path / "m", adata=adata)
     assert loaded.module.sample_embedding_prior_scale == 0.7
     assert loaded.module.u_encoder_sample_embedding_prior_scale == 1.3
     assert loaded.module._n_obs_total == adata.n_obs
@@ -244,6 +244,6 @@ def test_save_load_keeps_setting(tmp_path):
 
     default = _model(_adata())
     default.save(tmp_path / "d", overwrite=True)
-    d = MrTotalVI.load(tmp_path / "d", adata=_adata())
+    d = HDProVI.load(tmp_path / "d", adata=_adata())
     assert d.module.sample_embedding_prior_scale is None
     assert d.module.sample_embedding_penalty() is None

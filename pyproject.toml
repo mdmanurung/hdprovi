@@ -3,7 +3,7 @@ build-backend = "hatchling.build"
 requires = [ "hatch-vcs", "hatchling" ]
 
 [project]
-name = "mrtotalvi"
+name = "hdprovi"
 description = "TOTALVI with an MrVI-style sample-aware hierarchical latent space for CITE-seq."
 readme = "README.md"
 keywords = [ "CITE-seq", "scvi-tools", "single-cell", "totalVI", "variational-autoencoder" ]
@@ -39,11 +39,11 @@ dependencies = [
 ]
 optional-dependencies.autotune = [ "scvi-tools[autotune]>=1.5.2,<1.6" ]
 optional-dependencies.lamin = [ "lamindb" ]
-urls.Changelog = "https://github.com/mdmanurung/mrtotalvi/blob/main/CHANGELOG.md"
+urls.Changelog = "https://github.com/mdmanurung/hdprovi/blob/main/CHANGELOG.md"
 # https://docs.pypi.org/project_metadata/#project-urls
-urls.Documentation = "https://mrtotalvi.readthedocs.io/"
-urls.Homepage = "https://github.com/mdmanurung/mrtotalvi"
-urls.Source = "https://github.com/mdmanurung/mrtotalvi"
+urls.Documentation = "https://hdprovi.readthedocs.io/"
+urls.Homepage = "https://github.com/mdmanurung/hdprovi"
+urls.Source = "https://github.com/mdmanurung/hdprovi"
 
 [dependency-groups]
 dev = [
@@ -71,7 +71,7 @@ typecheck = [
 
 [tool.hatch]
 version.source = "vcs"
-build.targets.wheel.packages = [ "src/mrtotalvi" ]
+build.targets.wheel.packages = [ "src/hdprovi" ]
 # An explicit list: untracked files in the checkout (review notes, tool folders) never reach the sdist.
 build.targets.sdist.only-include = [ "/CHANGELOG.md", "/CITATION.cff", "/LICENSE", "/README.md", "/src" ]
 envs.default.installer = "uv"
@@ -168,7 +168,7 @@ strict = true
 testpaths = [ "tests" ]
 
 [tool.coverage]
-run.source = [ "mrtotalvi" ]
+run.source = [ "hdprovi" ]
 run.omit = [
   "**/test_*.py",
 ]

@@ -9,9 +9,9 @@ import torch
 from scipy.stats import nbinom
 from scvi import REGISTRY_KEYS
 
-from mrtotalvi import MrTotalVI
-from mrtotalvi._module import _posterior_native_additive
-from mrtotalvi.preprocessing import estimate_adt_ambient
+from hdprovi import HDProVI
+from hdprovi._module import _posterior_native_additive
+from hdprovi.preprocessing import estimate_adt_ambient
 from tests._simulate_adt import ISOTYPES, simulate_citeseq
 
 TRAIN = {"train_size": 0.7, "batch_size": 64, "accelerator": "cpu", "enable_progress_bar": False}
@@ -86,9 +86,9 @@ def sim():
 def fitted(request, sim):
     adata, profile = sim
     adata = adata.copy()
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
     scvi.settings.seed = 0
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="donor",
         ambient_profile=profile,

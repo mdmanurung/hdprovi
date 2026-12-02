@@ -1,11 +1,11 @@
 # Installation
 
-mrtotalvi needs Python 3.12 or newer.
+hdprovi needs Python 3.12 or newer.
 We recommend [uv][], which installs Python for you and keeps each project’s dependencies in their own virtual environment.
 
 ## Release
 
-Install the release from PyPI with `uv add mrtotalvi` or `pip install mrtotalvi`.
+Install the release from PyPI with `uv add hdprovi` or `pip install hdprovi`.
 
 ## Development version
 
@@ -16,7 +16,7 @@ Install the latest development version from GitHub:
 :sync: uv
 
 ```bash
-uv add git+https://github.com/mdmanurung/mrtotalvi.git
+uv add git+https://github.com/mdmanurung/hdprovi.git
 ```
 ::::
 
@@ -24,7 +24,7 @@ uv add git+https://github.com/mdmanurung/mrtotalvi.git
 :sync: pip
 
 ```bash
-pip install git+https://github.com/mdmanurung/mrtotalvi.git
+pip install git+https://github.com/mdmanurung/hdprovi.git
 ```
 ::::
 :::::
@@ -33,18 +33,18 @@ pip install git+https://github.com/mdmanurung/mrtotalvi.git
 
   | Extra      | Adds                                                                                                                        | Install                                                                               |
   | ---------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-  | `autotune` | hyperparameter search with {func}`mrtotalvi.run_autotune` (Ray Tune, hyperopt, scib-metrics through `scvi-tools[autotune]`) | `pip install "mrtotalvi[autotune] @ git+https://github.com/mdmanurung/mrtotalvi.git"` |
-  | `lamin`    | [lamindb][] support                                                                                                         | `pip install "mrtotalvi[lamin] @ git+https://github.com/mdmanurung/mrtotalvi.git"`    |
+  | `autotune` | hyperparameter search with {func}`hdprovi.run_autotune` (Ray Tune, hyperopt, scib-metrics through `scvi-tools[autotune]`) | `pip install "hdprovi[autotune] @ git+https://github.com/mdmanurung/hdprovi.git"` |
+  | `lamin`    | [lamindb][] support                                                                                                         | `pip install "hdprovi[lamin] @ git+https://github.com/mdmanurung/hdprovi.git"`    |
 
-With uv, add the extra in brackets: `uv add "mrtotalvi[autotune] @ git+https://github.com/mdmanurung/mrtotalvi.git"`.
+With uv, add the extra in brackets: `uv add "hdprovi[autotune] @ git+https://github.com/mdmanurung/hdprovi.git"`.
 On a shared machine, start Ray with a CPU cap first, for example `ray.init(num_cpus=4)`, and pass `ignore_reinit_error=True` to `run_autotune`. Left alone, Ray claims every CPU on the node and can stall at startup.
 
 ## PyTorch
 
-mrtotalvi depends on scvi-tools, which pulls in PyTorch.
+hdprovi depends on scvi-tools, which pulls in PyTorch.
 For a GPU or CPU-only build, install PyTorch first by following the [PyTorch install guide][pytorch].
 
-To work on mrtotalvi itself, see {doc}`contributing`.
+To work on hdprovi itself, see {doc}`contributing`.
 
 [uv]: https://docs.astral.sh/uv/
 [lamindb]: https://docs.lamin.ai/

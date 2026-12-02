@@ -1,6 +1,6 @@
-# MrTotalVI user guide
+# HDProVI user guide
 
-`MrTotalVI` extends TotalVI with the MrVI hierarchical sample latent:
+`HDProVI` extends TotalVI with the MrVI hierarchical sample latent:
 
 1. `u` is the base representation used for integration and aggregated posterior
    statistics. It is sample-conditioned by default.
@@ -8,10 +8,10 @@
    counterfactual donor queries.
 
 ```{figure} _static/architecture.svg
-:alt: Schematic of the MrTotalVI architecture, from counts and sample label through u and z to the RNA and protein likelihoods.
+:alt: Schematic of the HDProVI architecture, from counts and sample label through u and z to the RNA and protein likelihoods.
 :width: 100%
 
-MrTotalVI architecture. The encoder reads RNA counts, protein counts and the sample label and gives the cell state
+HDProVI architecture. The encoder reads RNA counts, protein counts and the sample label and gives the cell state
 `u`. An attention block over `u` and a learned sample embedding gives the residual `eps`, and `z = z_base(u) + eps`.
 The totalVI decoder reads `z`, batch and library size. Batch also enters the encoder (not drawn). The dashed box
 applies only with `protein_noise_model="ambient"` or `"ambient_isotype"`. The decoder and the RNA and protein
@@ -26,7 +26,7 @@ Engineering coverage does not promote a prior, representation claim, DA/DE infer
 or new-sample inference.
 
 ```python
-from mrtotalvi import MrTotalVI
+from hdprovi import HDProVI
 ```
 
 ## Setup
@@ -40,7 +40,7 @@ label supervision, set `u_prior_supervision="labels"` and a finite positive
 `u_prior_label_weight`; disclose that choice in every comparison.
 
 ```python
-MrTotalVI.setup_anndata(
+HDProVI.setup_anndata(
     adata,
     protein_expression_obsm_key="protein_expression",
     sample_key="donor",
@@ -48,7 +48,7 @@ MrTotalVI.setup_anndata(
     labels_key="cell_type",
 )
 
-model = MrTotalVI(
+model = HDProVI(
     adata,
     sample_key="donor",
     n_latent=30,  # package defaults, shown explicitly
@@ -61,7 +61,7 @@ The historical behavior remains the default. Opt into the package-only v2
 semantics explicitly:
 
 ```python
-model_v2 = MrTotalVI(
+model_v2 = HDProVI(
     adata,
     sample_key="donor",
     n_latent=30,
@@ -80,7 +80,7 @@ or shapes.
 
 ## Prior Options
 
-New MrTotalVI calls resolve `u_prior` to exactly `"standard"`, `"mog"`, or `"vamp"`; the default
+New HDProVI calls resolve `u_prior` to exactly `"standard"`, `"mog"`, or `"vamp"`; the default
 is `"mog"` for continuity, not because it is scientifically preferred.
 
 - The defaults are `n_latent=30` and `n_latent_u=10`, as in released MrVI: a lower-dimensional `u`
@@ -105,8 +105,8 @@ Behaviour of the prior options that is easy to miss, all unchanged package defau
 - **Vamp pseudo-inputs are encoded as donor 0.** In `u_encoder_mode="sample_conditioned"`
   the pseudo-inputs pass through the sample-conditioned `qu` with sample index 0, so the prior
   sits in donor 0's frame and the KL sends gradient to donor 0's conditioning parameters.
-  `sample_blind` mode is unaffected. MrTotalVI also feeds batch 0 when `encode_covariates=True`.
-  In MrTotalVI, `u_prior="vamp"` with `encode_covariates=True` and registered covariates raises,
+  `sample_blind` mode is unaffected. HDProVI also feeds batch 0 when `encode_covariates=True`.
+  In HDProVI, `u_prior="vamp"` with `encode_covariates=True` and registered covariates raises,
   because the pseudo-inputs have no covariate values.
 - **Vamp data initialization clusters raw counts.** `init_prior_from_data=True` runs k-means on
   the concatenated, untransformed RNA and protein counts of a random subsample of at most 10,000
@@ -139,7 +139,7 @@ also exists for historical sensitivity work, but no combination of these flags i
 scientific default.
 
 ```python
-model = MrTotalVI(
+model = HDProVI(
     adata,
     sample_key="donor",
     u_prior="vamp",
@@ -230,7 +230,7 @@ input width. `batch_representation="embedding"` replaces the one-hot code with a
 learned embedding table shared by the u-encoder and the decoder:
 
 ```python
-model = MrTotalVI(
+model = HDProVI(
     adata,
     sample_key="donor",
     encode_covariates=True,  # required for batch to reach the u-encoder
@@ -345,8 +345,8 @@ When the unfiltered droplet matrix is available, fit the ambient protein noise m
 ```python
 import numpy as np
 
-from mrtotalvi import MrTotalVI
-from mrtotalvi.preprocessing import estimate_adt_ambient
+from hdprovi import HDProVI
+from hdprovi.preprocessing import estimate_adt_ambient
 
 # One pooled ambient profile. raw_counts holds every unfiltered droplet with all features
 # (RNA and ADT): droplets are selected on the whole matrix, as scAR does.
@@ -358,8 +358,8 @@ profile = estimate_adt_ambient(
     adt_features=protein_names,  # the ADT columns; the names on adata.obsm["protein"]
 )
 
-MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
-model = MrTotalVI(
+HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+model = HDProVI(
     adata,
     sample_key="donor",
     protein_noise_model="ambient_isotype",  # "ambient" without isotype controls
@@ -473,7 +473,7 @@ In the macaque data set, the protein output of `protein_noise_model="totalvi"` (
 
 ## Statistical APIs
 
-MrTotalVI exposes aggregated-posterior and outlier utilities and descriptive DA:
+HDProVI exposes aggregated-posterior and outlier utilities and descriptive DA:
 
 ```python
 ap = model.get_aggregated_posterior()
@@ -516,7 +516,7 @@ Without this, every cell looks enriched for its own group. A group with no refer
 a cell (for example one sample per condition under the default `omit_original_sample=True`)
 gives NaN, not `inf`, and a warning with the affected cell count.
 
-`MrTotalVI.differential_abundance()` is descriptive and non-inferential. Its public
+`HDProVI.differential_abundance()` is descriptive and non-inferential. Its public
 `differential_expression()` fails closed for both legacy and centered-v2 models. For biological
 DE, aggregate raw counts at the donor-by-condition level and use a replicate-aware method such as
 PyDESeq2, edgeR, or dreamlet:
@@ -537,7 +537,7 @@ per sample. In a planted-effect test, `z` separated two random halves of one sam
 log-prior on that table:
 
 ```python
-model = MrTotalVI(adata, sample_key="sample", sample_embedding_prior_scale=0.5)
+model = HDProVI(adata, sample_key="sample", sample_embedding_prior_scale=0.5)
 ```
 
 The penalty is `sum_s ||e_s - mean_s e_s||^2 / (2 sigma^2)`. It centres on the across-sample
@@ -550,7 +550,7 @@ beta tables of both conditional normalisations. It raises under `sample_blind`.
 
 Scaling: the training loss is a per-cell mean, so the full-data objective is `n_cells * loss`.
 The penalty is a global term in that objective, so the loss gains `penalty / n_cells` once per
-step, where `n_cells` is the cell count of the AnnData passed to `MrTotalVI`. It is not
+step, where `n_cells` is the cell count of the AnnData passed to `HDProVI`. It is not
 multiplied by the batch size, and `kl_weight` warm-up does not scale it. The penalty is also
 reported as `kl_global`, which the training plan divides by `n_obs_training`. With a
 `train_size` below 1, the penalty is relative to all cells, not the training split.
@@ -566,7 +566,7 @@ Third, early stopping monitors `elbo_validation`, which is cell-weighted. With
 loss being minimised. `model.history` then also holds `donor_balanced_loss_train` and
 `donor_balanced_loss_validation`, the weighted loss the module trains on. They are logged only;
 the monitor and the stopping rule are unchanged.
-Fourth, `MrTotalVI.load` rebuilds the model on the AnnData you pass, so `n_cells` is that
+Fourth, `HDProVI.load` rebuilds the model on the AnnData you pass, so `n_cells` is that
 AnnData’s size. A load on a different cell set changes the penalty strength for continued
 training, and a `UserWarning` says so when the checkpoint stores the training count (models with
 `scale_observations=True`).
@@ -578,7 +578,7 @@ normalisation. Check the spread of the embeddings after training before relying 
 
 ## Inherited training defaults
 
-`MrTotalVI.train()` uses MrVI’s Adam `eps=1e-8`, `weight_decay=1e-8`, `lr=2e-3` and no plateau
+`HDProVI.train()` uses MrVI’s Adam `eps=1e-8`, `weight_decay=1e-8`, `lr=2e-3` and no plateau
 schedule (`reduce_lr_on_plateau=False`; TOTALVI uses `lr=4e-3` with the schedule).
 Pass `eps` and `weight_decay` in `plan_kwargs` (your keys win); pass `lr` and
 `reduce_lr_on_plateau` to `train()`. The small `eps` matters for the legacy
@@ -734,20 +734,20 @@ These limitations are intentional cuts documented in ADR-0005.
 
 **Differential expression:**
 
-- MrTotalVI accepts only `use_vmap=False`; `use_vmap=True` raises before inference/statistics.
+- HDProVI accepts only `use_vmap=False`; `use_vmap=True` raises before inference/statistics.
 
 **Differential expression in one cohort.** The historical `store_lfc=True` path decodes
 contrasts in the sample residual `eps = z − z_base(u)`. The default encoder can also carry
 donor information in `u`. A historical comparison covered 10 donors and 12 cell types in
 one schistosomiasis CITE-seq cohort. Reported Spearman correlations between residual-based
 log fold changes and PyDESeq2 pseudobulk estimates ranged from −0.24 to +0.04 across
-MRVI, MrTotalVI and MrMultiVI. These values describe rank agreement in that cohort.
+MRVI, HDProVI and MrMultiVI. These values describe rank agreement in that cohort.
 The historical method is private. Use a replicate-aware donor-pseudobulk analysis
 for biological inference.
 
 **Differential abundance across training seeds.**
 In one experiment with 38 donor-timepoint samples (schistosomiasis DTP
-cohort, 3 seeds), MrTotalVI DA varied from −9.0 to +9.7 across seeds (per-seed: s0 = +2.74,
+cohort, 3 seeds), HDProVI DA varied from −9.0 to +9.7 across seeds (per-seed: s0 = +2.74,
 s1 = −9.04, s2 = +9.67; std 9.46 >> mean 1.12). Those fits stopped before KL warm-up finished
 (`kl_weight` 0.23–0.42). Refits with a completed 40-epoch warm-up and the current unsupervised
 default prior gave +0.80, +0.68, +0.40 (mean +0.63 ± 0.20). The joint change leaves
@@ -757,15 +757,15 @@ the contribution of each setting unresolved. If using
 Use an independently validated, replicate-aware compositional method for biological DA.
 
 **ArchesMixin / scArches surgery:**
-MrTotalVI does not support reference-query surgery or the `ArchesMixin` protocol.
-`MrTotalVI.load_query_data` and `MrTotalVI.minify_adata` raise `NotImplementedError`
+HDProVI does not support reference-query surgery or the `ArchesMixin` protocol.
+`HDProVI.load_query_data` and `HDProVI.minify_adata` raise `NotImplementedError`
 (the inherited versions left new samples with random, frozen embeddings, or failed with
 a `KeyError`). `gene_dispersion="gene-label"` is rejected at construction with a
 `ValueError`; use `"gene"` or `"gene-batch"`. `protein_dispersion="protein-label"` is
 rejected the same way; use `"protein"` or `"protein-batch"`.
 
 **Streaming and new-sample inference:**
-No data-module class is shipped. The private `_MrTotalVIRegistryAdapter` (`mrtotalvi._datamodule`) is not a
+No data-module class is shipped. The private `_HDProVIRegistryAdapter` (`hdprovi._datamodule`) is not a
 stable public training API, and this package does not claim end-to-end
 streaming training or inference for biological samples absent from the registered training set.
 
@@ -796,7 +796,7 @@ entropy term — is available via `use_map=False` at model construction. Centere
 `use_map=True`.
 
 ```python
-model = MrTotalVI(adata, sample_key="donor", use_map=False)
+model = HDProVI(adata, sample_key="donor", use_map=False)
 ```
 
 `get_elbo` is comparable only within one configuration (`use_map`, `hierarchy_mode`, prior

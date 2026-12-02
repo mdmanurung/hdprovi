@@ -1,4 +1,4 @@
-{#- scverse_doc class template, plus: MrTotalVAE skips members inherited from torch.nn.Module and TOTALVAE. #}
+{#- scverse_doc class template, plus: HDProVAE skips members inherited from torch.nn.Module and TOTALVAE. #}
 {{ fullname | escape | underline }}
 
 .. currentmodule:: {{ module }}
@@ -8,7 +8,7 @@
 .. autoclass:: {{ fullname }}
 
 {% set methods = methods | select("ne", "__init__") | list %}
-{% if fullname == "mrtotalvi.MrTotalVAE" %}
+{% if fullname == "hdprovi.HDProVAE" %}
 {% set methods = methods | reject("in", inherited_members) | list %}
 {% set attributes = attributes | reject("in", inherited_members) | list %}
 {% endif %}

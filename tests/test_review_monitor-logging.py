@@ -7,7 +7,7 @@ import pytest
 import scvi
 import torch
 
-from mrtotalvi import MrTotalVI
+from hdprovi import HDProVI
 
 SETUP = {"protein_expression_obsm_key": "protein_expression", "sample_key": "sample", "batch_key": "batch"}
 
@@ -16,13 +16,13 @@ def _adata():
     adata = scvi.data.synthetic_iid(n_genes=20, n_proteins=5, batch_size=50)
     # unequal donors so that donor weights differ from cell weights
     adata.obs["sample"] = ["s0"] * 40 + ["s1"] * 25 + ["s2"] * 15 + ["s3"] * 20
-    MrTotalVI.setup_anndata(adata, **SETUP)
+    HDProVI.setup_anndata(adata, **SETUP)
     return adata
 
 
 def _fit(**kw):
     scvi.settings.seed = 0
-    model = MrTotalVI(_adata(), sample_key="sample", n_latent=5, n_hidden=16, **kw)
+    model = HDProVI(_adata(), sample_key="sample", n_latent=5, n_hidden=16, **kw)
     model.train(
         max_epochs=2,
         train_size=0.7,

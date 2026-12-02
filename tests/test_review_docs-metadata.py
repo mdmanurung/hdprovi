@@ -6,7 +6,7 @@ import warnings
 
 import pytest
 
-from mrtotalvi._stats import differential_abundance
+from hdprovi._stats import differential_abundance
 from tests.test_da_density_estimator import StubModel, _stub_data
 
 

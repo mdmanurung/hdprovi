@@ -1,12 +1,12 @@
 cff-version: 1.2.0
-message: "A mrtotalvi paper is not out yet. If you use this software, please cite it as below, together with the totalVI and MrVI papers listed under references."
-title: "mrtotalvi: TOTALVI with an MrVI-style sample-aware latent space for CITE-seq"
+message: "A hdprovi paper is not out yet. If you use this software, please cite it as below, together with the totalVI and MrVI papers listed under references."
+title: "hdprovi: TOTALVI with an MrVI-style sample-aware latent space for CITE-seq"
 type: software
 authors:
   - family-names: Manurung
     given-names: Mikhael D.
-repository-code: "https://github.com/mdmanurung/mrtotalvi"
-url: "https://mrtotalvi.readthedocs.io/"
+repository-code: "https://github.com/mdmanurung/hdprovi"
+url: "https://hdprovi.readthedocs.io/"
 license: BSD-3-Clause
 version: 1.0.0
 # DATE SLOT: add `date-released: YYYY-MM-DD` here when the tag is cut (the same day as the CHANGELOG date).

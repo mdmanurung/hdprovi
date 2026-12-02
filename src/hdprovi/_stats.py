@@ -929,7 +929,7 @@ def _differential_expression(
     Parameters
     ----------
     model
-        A trained ``MrTotalVI`` or ``MrMultiVI`` instance.
+        A trained ``HDProVI`` or ``MrMultiVI`` instance.
     adata
         AnnData/MuData to compute DE on.  Defaults to the training data.
     sample_cov_keys

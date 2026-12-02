@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 import torch
 
-from mrtotalvi import MrTotalVI
-from mrtotalvi.preprocessing import estimate_adt_ambient
+from hdprovi import HDProVI
+from hdprovi.preprocessing import estimate_adt_ambient
 from tests._simulate_adt import ISOTYPES, simulate_citeseq
 
 
@@ -27,8 +27,8 @@ def sim():
 def _model(sim, **kwargs):
     adata, _, _, profile = sim
     adata = adata.copy()
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
-    return MrTotalVI(adata, sample_key="donor", ambient_profile=profile, n_latent=4, **kwargs), adata
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+    return HDProVI(adata, sample_key="donor", ambient_profile=profile, n_latent=4, **kwargs), adata
 
 
 def test_profile_recovers_planted_composition(sim):
@@ -160,13 +160,13 @@ def test_per_batch_profiles_stack_in_registry_order():
         )
         for b in np.unique(by)
     }
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
-    model = MrTotalVI(adata, sample_key="donor", ambient_profile=profiles, protein_noise_model="ambient", n_latent=4)
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+    model = HDProVI(adata, sample_key="donor", ambient_profile=profiles, protein_noise_model="ambient", n_latent=4)
     table = model.module.ambient_profile.numpy()
     np.testing.assert_allclose(table[0], profiles["well0"].profile, rtol=1e-5)
     np.testing.assert_allclose(table[1], profiles["well1"].profile, rtol=1e-5)
     with pytest.raises(ValueError, match="No ambient profile"):
-        MrTotalVI(
+        HDProVI(
             adata, sample_key="donor", ambient_profile={"well0": profiles["well0"]}, protein_noise_model="ambient"
         )
 
@@ -207,21 +207,21 @@ def test_per_batch_profiles_accept_numeric_batch_keys():
         )
         for b in np.unique(by)
     }
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch_num")
-    model = MrTotalVI(adata, sample_key="donor", ambient_profile=profiles, protein_noise_model="ambient", n_latent=4)
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch_num")
+    model = HDProVI(adata, sample_key="donor", ambient_profile=profiles, protein_noise_model="ambient", n_latent=4)
     np.testing.assert_allclose(model.module.ambient_profile.numpy()[0], profiles[0].profile, rtol=1e-5)
     np.testing.assert_allclose(model.module.ambient_profile.numpy()[1], profiles[1].profile, rtol=1e-5)
     # Float batch labels (as read from a column with NaNs) match integer keys, and back.
     adata.obs["batch_float"] = adata.obs["batch_num"].astype(float)
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch_float")
-    model = MrTotalVI(adata, sample_key="donor", ambient_profile=profiles, protein_noise_model="ambient", n_latent=4)
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch_float")
+    model = HDProVI(adata, sample_key="donor", ambient_profile=profiles, protein_noise_model="ambient", n_latent=4)
     np.testing.assert_allclose(model.module.ambient_profile.numpy()[1], profiles[1].profile, rtol=1e-5)
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch_num")
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch_num")
     float_keys = {float(k): v for k, v in profiles.items()}
-    model = MrTotalVI(adata, sample_key="donor", ambient_profile=float_keys, protein_noise_model="ambient", n_latent=4)
+    model = HDProVI(adata, sample_key="donor", ambient_profile=float_keys, protein_noise_model="ambient", n_latent=4)
     np.testing.assert_allclose(model.module.ambient_profile.numpy()[1], profiles[1].profile, rtol=1e-5)
     with pytest.raises(ValueError, match="collide as strings"):
-        MrTotalVI(
+        HDProVI(
             adata,
             sample_key="donor",
             ambient_profile={0: profiles[0], 1: profiles[1], "1": profiles[1]},
@@ -268,7 +268,7 @@ def test_observed_equals_the_likelihood_mixture_mean(sim, kwargs):
 
 
 def test_counterfactual_u_encoding_uses_zscored_protein_input(sim):
-    from mrtotalvi._counterfactual import _encode_u_params
+    from hdprovi._counterfactual import _encode_u_params
 
     model, adata = _model(sim, protein_encoder_input="ambient_zscore")
     idx = np.arange(20)
@@ -310,9 +310,9 @@ def test_protein_absent_from_empties_warns_and_blocks_zscore(sim):
             adt_features=empties["adt_features"],
         )
     data = adata.copy()
-    MrTotalVI.setup_anndata(data, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+    HDProVI.setup_anndata(data, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
     with pytest.raises(ValueError, match="empty-droplet log SD above 1e-3"):
-        MrTotalVI(data, sample_key="donor", ambient_profile=profile, protein_encoder_input="ambient_zscore")
+        HDProVI(data, sample_key="donor", ambient_profile=profile, protein_encoder_input="ambient_zscore")
 
 
 def test_decomposition_drops_isotypes_with_integer_protein_names(sim):
@@ -326,8 +326,8 @@ def test_decomposition_drops_isotypes_with_integer_protein_names(sim):
     adata.obsm["protein"].columns = range(len(old))
     int_profile = dataclasses.replace(profile, feature_names=[old.index(str(n)) for n in profile.feature_names])
     iso = [str(old.index(n)) for n in ISOTYPES]
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
-    model = MrTotalVI(
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+    model = HDProVI(
         adata,
         sample_key="donor",
         ambient_profile=int_profile,

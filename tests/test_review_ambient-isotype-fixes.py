@@ -7,8 +7,8 @@ import pytest
 import torch
 from scvi import REGISTRY_KEYS
 
-from mrtotalvi import MrTotalVI
-from mrtotalvi.preprocessing import estimate_adt_ambient
+from hdprovi import HDProVI
+from hdprovi.preprocessing import estimate_adt_ambient
 from tests._simulate_adt import ISOTYPES, simulate_citeseq
 
 
@@ -28,8 +28,8 @@ def sim():
 def _model(sim, adata=None, **kwargs):
     base, profile = sim
     adata = (base if adata is None else adata).copy()
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
-    return MrTotalVI(adata, sample_key="donor", ambient_profile=profile, n_latent=4, **kwargs)
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+    return HDProVI(adata, sample_key="donor", ambient_profile=profile, n_latent=4, **kwargs)
 
 
 def _unmeasured(sim, columns):

@@ -1,8 +1,8 @@
-"""Parity tests for the private MrTotalVI registry adapter.
+"""Parity tests for the private HDProVI registry adapter.
 
 These tests assert that the streaming registry / tensor-emission code path in
-`mrtotalvi._datamodule` produces *exactly* what the existing
-in-memory `MrTotalVI.setup_anndata` + `AnnDataManager` + `AnnDataLoader` path
+`hdprovi._datamodule` produces *exactly* what the existing
+in-memory `HDProVI.setup_anndata` + `AnnDataManager` + `AnnDataLoader` path
 produces for the same data -- same registry structure, same tensor shapes,
 dtypes, and values. No shortcuts (e.g. comparing only a subset of keys, or
 comparing shuffled batches) -- see inline comments for why each check is
@@ -23,12 +23,12 @@ import scvi
 from scvi.data import AnnDataManager
 from scvi.dataloaders import AnnDataLoader
 
-from mrtotalvi import MrTotalVI
-from mrtotalvi._datamodule import (
+from hdprovi import HDProVI
+from hdprovi._datamodule import (
     _InMemoryProteinMappedDataset,
 )
-from mrtotalvi._datamodule import (
-    _MrTotalVIRegistryAdapter as MrTotalVIBatchDataModule,
+from hdprovi._datamodule import (
+    _HDProVIRegistryAdapter as HDProVIBatchDataModule,
 )
 
 N_DONORS = 4
@@ -49,10 +49,10 @@ def _make_adata(n_donors: int = N_DONORS, seed: int = 0) -> scvi.AnnData:
 
 
 def test_registry_adapter_is_not_publicly_exported():
-    import mrtotalvi as public_api
+    import hdprovi as public_api
 
-    assert not hasattr(public_api, "MrTotalVIBatchDataModule")
-    assert "MrTotalVIBatchDataModule" not in public_api.__all__
+    assert not hasattr(public_api, "HDProVIBatchDataModule")
+    assert "HDProVIBatchDataModule" not in public_api.__all__
 
 
 @pytest.fixture(scope="module")
@@ -63,15 +63,15 @@ def adata_basic():
 def _registered_reference_registry(adata, **setup_kwargs) -> dict:
     """setup_anndata on a private copy; returns the resulting registry dict."""
     adata = adata.copy()
-    MrTotalVI.setup_anndata(adata, **setup_kwargs)
-    mgr = MrTotalVI._get_most_recent_anndata_manager(adata)
+    HDProVI.setup_anndata(adata, **setup_kwargs)
+    mgr = HDProVI._get_most_recent_anndata_manager(adata)
     return mgr.registry
 
 
 def _reference_loader(adata, batch_size, **setup_kwargs) -> AnnDataLoader:
     adata = adata.copy()
-    MrTotalVI.setup_anndata(adata, **setup_kwargs)
-    mgr = MrTotalVI._get_most_recent_anndata_manager(adata)
+    HDProVI.setup_anndata(adata, **setup_kwargs)
+    mgr = HDProVI._get_most_recent_anndata_manager(adata)
     return AnnDataLoader(mgr, shuffle=False, batch_size=batch_size)
 
 
@@ -107,7 +107,7 @@ def test_registry_matches_in_memory_default(adata_basic):
 
     This exercises the `labels_key=None` dummy-column case, which the
     generic streaming-registry reference (`MappedCollectionDataModule`)
-    handles differently (n_labels=0) than MrTotalVI's plain
+    handles differently (n_labels=0) than HDProVI's plain
     `CategoricalObsField` (n_labels=1, categorical_mapping=[0]).
     """
     ref = _registered_reference_registry(
@@ -116,7 +116,7 @@ def test_registry_matches_in_memory_default(adata_basic):
         sample_key="sample",
         batch_key="batch",
     )
-    dm = MrTotalVIBatchDataModule(
+    dm = HDProVIBatchDataModule(
         adata_basic,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -125,7 +125,7 @@ def test_registry_matches_in_memory_default(adata_basic):
     )
     mismatches = _deep_compare(ref["field_registries"], dm.registry["field_registries"], "field_registries")
     assert mismatches == []
-    assert dm.registry["model_name"] == ref["model_name"] == "MrTotalVI"
+    assert dm.registry["model_name"] == ref["model_name"] == "HDProVI"
     assert dm.registry["setup_method_name"] == "setup_datamodule"
 
 
@@ -136,7 +136,7 @@ def test_registry_matches_in_memory_no_batch_key(adata_basic):
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
     )
-    dm = MrTotalVIBatchDataModule(
+    dm = HDProVIBatchDataModule(
         adata_basic,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -163,7 +163,7 @@ def test_registry_matches_in_memory_with_labels_and_covariates(adata_basic):
         categorical_covariate_keys=["cat1"],
         continuous_covariate_keys=["cont1"],
     )
-    dm = MrTotalVIBatchDataModule(
+    dm = HDProVIBatchDataModule(
         adata_basic,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -200,7 +200,7 @@ def test_registry_matches_in_memory_protein_batch_mask(adata_basic):
     )
     assert "protein_batch_mask" in ref["field_registries"]["proteins"]["state_registry"]
 
-    dm = MrTotalVIBatchDataModule(
+    dm = HDProVIBatchDataModule(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -223,7 +223,7 @@ def test_registry_matches_in_memory_protein_names_uns_key(adata_basic):
         batch_key="batch",
         protein_names_uns_key="protein_names",
     )
-    dm = MrTotalVIBatchDataModule(
+    dm = HDProVIBatchDataModule(
         adata_basic,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -258,7 +258,7 @@ def test_tensors_match_in_memory_dataloader_default(adata_basic):
     )
     ref_batch = next(iter(ref_loader))
 
-    dm = MrTotalVIBatchDataModule(
+    dm = HDProVIBatchDataModule(
         adata_basic,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -288,7 +288,7 @@ def test_tensors_match_in_memory_dataloader_with_covariates(adata_basic):
     )
     ref_batch = next(iter(ref_loader))
 
-    dm = MrTotalVIBatchDataModule(
+    dm = HDProVIBatchDataModule(
         adata_basic,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -318,7 +318,7 @@ def test_tensors_cover_full_dataset_across_batches(adata_basic):
         sample_key="sample",
         batch_key="batch",
     )
-    dm = MrTotalVIBatchDataModule(
+    dm = HDProVIBatchDataModule(
         adata_basic,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -347,7 +347,7 @@ def test_registry_round_trips_through_torch_save(adata_basic, tmp_path):
     """The registry must be a torch.save/torch.load-able plain structure --
     matching how `registry_` travels through `_save_load._load_saved_files`.
     """
-    dm = MrTotalVIBatchDataModule(
+    dm = HDProVIBatchDataModule(
         adata_basic,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -371,7 +371,7 @@ def test_summary_stats_reconstructable_from_registry(adata_basic):
     datamodule's registry and produce the correct per-field counts,
     including n_proteins (from `f"n_{registry_key}"` on `ArrayLikeField`).
     """
-    dm = MrTotalVIBatchDataModule(
+    dm = HDProVIBatchDataModule(
         adata_basic,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -397,7 +397,7 @@ def test_summary_stats_reconstructable_from_registry(adata_basic):
 
 def test_size_factor_key_raises_not_implemented(adata_basic):
     with pytest.raises(NotImplementedError, match="size_factor_key"):
-        MrTotalVIBatchDataModule(
+        HDProVIBatchDataModule(
             adata_basic,
             protein_expression_obsm_key="protein_expression",
             sample_key="sample",
@@ -407,7 +407,7 @@ def test_size_factor_key_raises_not_implemented(adata_basic):
 
 def test_panel_key_raises_not_implemented(adata_basic):
     with pytest.raises(NotImplementedError, match="panel_key"):
-        MrTotalVIBatchDataModule(
+        HDProVIBatchDataModule(
             adata_basic,
             protein_expression_obsm_key="protein_expression",
             sample_key="sample",
@@ -421,7 +421,7 @@ def test_mismatched_var_names_across_files_raises():
     adata2 = adata2[:, adata2.var_names[::-1]].copy()  # break var_names alignment
 
     with pytest.raises(ValueError, match="var_names"):
-        MrTotalVIBatchDataModule(
+        HDProVIBatchDataModule(
             [adata1, adata2],
             protein_expression_obsm_key="protein_expression",
             protein_names_uns_key="protein_names",
@@ -454,7 +454,7 @@ def test_multi_file_collection_matches_concatenated_in_memory():
         sample_key="sample",
         batch_key="batch",
     )
-    dm = MrTotalVIBatchDataModule(
+    dm = HDProVIBatchDataModule(
         [adata1, adata2],
         protein_expression_obsm_key="protein_expression",
         protein_names_uns_key="protein_names",
@@ -473,7 +473,7 @@ def test_multi_file_collection_matches_concatenated_in_memory():
 
 
 def test_in_memory_backend_used_for_anndata_input(adata_basic):
-    dm = MrTotalVIBatchDataModule(
+    dm = HDProVIBatchDataModule(
         adata_basic,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -504,7 +504,7 @@ def adata_protein_df():
 
 
 def test_dataframe_protein_obsm_uses_positional_rows(adata_protein_df):
-    dm = MrTotalVIBatchDataModule(
+    dm = HDProVIBatchDataModule(
         adata_protein_df,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -530,7 +530,7 @@ def test_dataframe_protein_obsm_registry_preserves_columns(adata_protein_df):
     # sanity: the real path does source names from the DataFrame columns
     assert list(ref_names[:3]) == ["prot_0", "prot_1", "prot_2"]
 
-    dm = MrTotalVIBatchDataModule(
+    dm = HDProVIBatchDataModule(
         adata_protein_df,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -555,7 +555,7 @@ def test_dataframe_protein_obsm_registry_preserves_columns(adata_protein_df):
 
 def test_is_lamindb_collection_duck_typing(adata_basic):
     """Pure predicate, no decorator involved -- unconditional direct coverage."""
-    from mrtotalvi._datamodule import _is_lamindb_collection
+    from hdprovi._datamodule import _is_lamindb_collection
 
     class FakeCollection:
         def mapped(self):  # pragma: no cover - presence is what is tested
@@ -578,7 +578,7 @@ def test_lamindb_dispatch_blocked_without_lamindb_installed():
             return "unreachable"
 
     with pytest.raises(ModuleNotFoundError, match="lamindb"):
-        MrTotalVIBatchDataModule(
+        HDProVIBatchDataModule(
             FakeCollection(),
             protein_expression_obsm_key="protein_expression",
             sample_key="sample",
@@ -599,7 +599,7 @@ def test_lamindb_backend_refuses_before_calling_mapped(monkeypatch):
             return "should not be reached"
 
     with pytest.raises(NotImplementedError, match="authoritative protein feature axis"):
-        MrTotalVIBatchDataModule(
+        HDProVIBatchDataModule(
             FakeCollection(),
             protein_expression_obsm_key="protein_expression",
             sample_key="sample",
@@ -622,7 +622,7 @@ def test_lamindb_backend_refuses_even_without_uns_key(monkeypatch):
             return "should not be reached"
 
     with pytest.raises(NotImplementedError, match="authoritative protein feature axis"):
-        MrTotalVIBatchDataModule(
+        HDProVIBatchDataModule(
             FakeCollection(),
             protein_expression_obsm_key="protein_expression",
             sample_key="sample",
@@ -658,8 +658,8 @@ def test_tensors_match_dense_for_sparse_input(sparse_format):
         "batch_key": "batch",
         "parallel": False,
     }
-    dm_dense = MrTotalVIBatchDataModule(dense, **kwargs)
-    dm_sparse = MrTotalVIBatchDataModule(sparse, **kwargs)
+    dm_dense = HDProVIBatchDataModule(dense, **kwargs)
+    dm_sparse = HDProVIBatchDataModule(sparse, **kwargs)
 
     b_dense = next(iter(dm_dense.inference_dataloader(shuffle=False, batch_size=32)))
     b_sparse = next(iter(dm_sparse.inference_dataloader(shuffle=False, batch_size=32)))
@@ -770,7 +770,7 @@ def test_training_and_validation_protein_axes_must_agree_exactly():
     validation.uns["protein_names"] = validation.uns["protein_names"][::-1].copy()
 
     with pytest.raises(ValueError, match="Training and validation.*exact order"):
-        MrTotalVIBatchDataModule(
+        HDProVIBatchDataModule(
             train,
             collection_val=validation,
             protein_expression_obsm_key="protein_expression",
@@ -788,7 +788,7 @@ def test_training_and_validation_require_authoritative_protein_axes():
     validation.uns.pop("protein_names")
 
     with pytest.raises(ValueError, match="require authoritative names"):
-        MrTotalVIBatchDataModule(
+        HDProVIBatchDataModule(
             train,
             collection_val=validation,
             protein_expression_obsm_key="protein_expression",
@@ -866,7 +866,7 @@ def test_full_protein_matrix_and_full_encoded_column_direct():
 
 def test_protein_batch_mask_absent_when_no_batch_is_fully_zero(adata_basic):
     """Asserts the `return None` path directly, not as a deep-compare side effect."""
-    dm = MrTotalVIBatchDataModule(
+    dm = HDProVIBatchDataModule(
         adata_basic,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -880,7 +880,7 @@ def test_protein_batch_mask_absent_when_no_batch_is_fully_zero(adata_basic):
 
 def test_continuous_covariates_bypass_the_categorical_encoder(adata_basic):
     """A continuous key must be passed through as a float, never categorically encoded."""
-    dm = MrTotalVIBatchDataModule(
+    dm = HDProVIBatchDataModule(
         adata_basic,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -901,7 +901,7 @@ def test_training_and_validation_gene_axes_must_agree_exactly():
     validation = validation[:, train.var_names[::-1]].copy()
     assert list(validation.var_names) == list(train.var_names)[::-1]
     with pytest.raises(ValueError, match="Training and validation.*gene"):
-        MrTotalVIBatchDataModule(
+        HDProVIBatchDataModule(
             train,
             collection_val=validation,
             protein_expression_obsm_key="protein_expression",

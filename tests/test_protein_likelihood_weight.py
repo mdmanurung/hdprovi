@@ -6,15 +6,15 @@ import numpy as np
 import pytest
 import scvi
 
-from mrtotalvi import MrTotalVI
-from tests.test_mrtotalvi_v2 import _make_adata as _make_v2_adata
+from hdprovi import HDProVI
+from tests.test_hdprovi_v2 import _make_adata as _make_v2_adata
 
 PATHS = ["legacy", "centered_v2", "mc_samples", "scale_observations", "no_hierarchy"]
 TRAIN = {"train_size": 0.7, "batch_size": 64, "accelerator": "cpu", "enable_progress_bar": False}
 
 
 def _model(path="legacy", **kw):
-    return MrTotalVI(
+    return HDProVI(
         _make_v2_adata(n_samples=3),
         sample_key="sample",
         n_latent=3,
@@ -91,7 +91,7 @@ def test_weight_is_saved_and_round_trips(tmp_path):
     assert model.module.protein_likelihood_weight == 5.0
     model.is_trained_ = True
     model.save(tmp_path / "m", overwrite=True)
-    loaded = MrTotalVI.load(tmp_path / "m", adata=model.adata)
+    loaded = HDProVI.load(tmp_path / "m", adata=model.adata)
     assert loaded.init_params_["non_kwargs"]["protein_likelihood_weight"] == 5.0
     assert loaded.module.protein_likelihood_weight == 5.0
 

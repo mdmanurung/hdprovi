@@ -1,25 +1,25 @@
-"""Private registry-adapter prototype for MrTotalVI data collections.
+"""Private registry-adapter prototype for HDProVI data collections.
 
 Extends the generic streaming-registry pattern used by
 :class:`~scvi.dataloaders.MappedCollectionDataModule` (see
 ``src/scvi/dataloaders/_custom_dataloaders.py``) with a protein-expression
 tensor and a per-sample (donor) axis, matching what
-:meth:`~mrtotalvi.MrTotalVI.setup_anndata` registers for the
+:meth:`~hdprovi.HDProVI.setup_anndata` registers for the
 in-memory :class:`~scvi.data.AnnDataManager` path.
 
 **Quarantined: not a model-training surface.** This module is not exported,
-accepted by :class:`MrTotalVI`, or supported for end-to-end train/infer/save/load.
+accepted by :class:`HDProVI`, or supported for end-to-end train/infer/save/load.
 It exists only to preserve and test registry-construction mechanics.
 
 Known gaps (see class docstring for detail)
 ---------------------------------------------
-* ``panel_key`` (TOTALVI/MrTotalVI's per-panel protein masking) is **not**
+* ``panel_key`` (TOTALVI/HDProVI's per-panel protein masking) is **not**
   supported -- ``setup_anndata`` swaps in a ``"panel"`` batch field for the
   protein batch-mask computation and inserts a second ``"panel"`` registry
   entry; reproducing that for a streaming, possibly multi-file collection
   was out of scope here. Passing ``panel_key`` raises ``NotImplementedError``.
 * ``size_factor_key`` is **not** supported (always registered empty, which
-  matches ``MrTotalVI.setup_anndata``'s *default* ``size_factor_key=None``
+  matches ``HDProVI.setup_anndata``'s *default* ``size_factor_key=None``
   behavior, but an explicit key cannot be threaded through the streaming
   backend here). Passing a non-``None`` value raises ``NotImplementedError``.
 * The **lamindb** backend is refused unconditionally. This private adapter
@@ -49,7 +49,7 @@ from scvi.model._utils import parse_device_args
 from scvi.utils import dependencies
 from torch.utils.data import DataLoader, Dataset
 
-from mrtotalvi._contracts import (
+from hdprovi._contracts import (
     authoritative_protein_names,
     matrix_row,
 )
@@ -78,7 +78,7 @@ class _InMemoryProteinMappedDataset(Dataset):
     "collection") and exposes just enough of the lamindb ``MappedCollection``
     surface (``encoders``, ``n_obs``, ``n_vars``, ``var_joint``,
     ``torch_worker_init_fn``, integer indexing) for
-    :class:`_MrTotalVIRegistryAdapter` to build tensors from it -- including
+    :class:`_HDProVIRegistryAdapter` to build tensors from it -- including
     the protein-expression ``.obsm`` array, which real lamindb streaming may
     or may not support (see module docstring "Known gaps").
 
@@ -245,8 +245,8 @@ class _InMemoryProteinMappedDataset(Dataset):
         return item
 
 
-class _MrTotalVIRegistryAdapter(LightningDataModule):
-    """Private, non-training registry adapter for MrTotalVI-shaped collections.
+class _HDProVIRegistryAdapter(LightningDataModule):
+    """Private, non-training registry adapter for HDProVI-shaped collections.
 
     Follows the constructor/``registry``/dataloader shape of
     :class:`~scvi.dataloaders.MappedCollectionDataModule`, extended with:
@@ -256,16 +256,16 @@ class _MrTotalVIRegistryAdapter(LightningDataModule):
       ``fields.ProteinObsmField`` including the optional
       ``protein_batch_mask`` computed when some batch has all-zero protein
       counts;
-    * MrTotalVI's per-sample (donor) axis via ``sample_key`` (required, not
+    * HDProVI's per-sample (donor) axis via ``sample_key`` (required, not
       optional as in the generic reference);
     * an emitted ``ind_x`` tensor (:data:`~scvi.REGISTRY_KEYS.INDICES_KEY`),
-      which MrTotalVI's counterfactual/batched-query code paths read
-      (``MrTotalVI`` reads ``tensors[REGISTRY_KEYS.INDICES_KEY]``) but which
+      which HDProVI's counterfactual/batched-query code paths read
+      (``HDProVI`` reads ``tensors[REGISTRY_KEYS.INDICES_KEY]``) but which
       the generic reference registers without ever emitting.
 
     Unlike the generic reference (built for scANVI-style semi-supervised
-    models), MrTotalVI's ``labels_key`` has **no** ``unlabeled_category``
-    concept: :meth:`MrTotalVI.setup_anndata` registers labels with a plain
+    models), HDProVI's ``labels_key`` has **no** ``unlabeled_category``
+    concept: :meth:`HDProVI.setup_anndata` registers labels with a plain
     ``CategoricalObsField``. When ``labels_key`` (or ``batch_key``) is
     ``None``, a single dummy category (code ``0``) is registered, matching
     ``CategoricalObsField``'s default-attribute behavior exactly (verified
@@ -283,7 +283,7 @@ class _MrTotalVIRegistryAdapter(LightningDataModule):
         Key in ``adata.obsm`` for protein expression data.
     sample_key
         Key in ``adata.obs`` identifying the donor/sample for each cell.
-        Required (MrTotalVI has no "no sample axis" mode).
+        Required (HDProVI has no "no sample axis" mode).
     labels_key
         Optional key in ``adata.obs`` for cell-type/annotation labels.
     protein_names_uns_key
@@ -301,7 +301,7 @@ class _MrTotalVIRegistryAdapter(LightningDataModule):
     shuffle
         Whether ``train_dataloader()`` shuffles.
     model_name
-        Recorded in ``registry["model_name"]``. Defaults to ``"MrTotalVI"``
+        Recorded in ``registry["model_name"]``. Defaults to ``"HDProVI"``
         (the reference module defaults to ``"SCVI"``, which would be wrong
         here: :meth:`~scvi.model.base.BaseModelClass.load` validates this
         against the loading model class's ``__name__``).
@@ -311,11 +311,11 @@ class _MrTotalVIRegistryAdapter(LightningDataModule):
     Notes
     -----
     This class does not accept ``size_factor_key`` or ``panel_key`` -- see
-    the module docstring "Known gaps". ``MrTotalVI.__init__`` (inherited
+    the module docstring "Known gaps". ``HDProVI.__init__`` (inherited
     from :class:`~scvi.model.TOTALVI`) does not accept a ``registry=``
     keyword argument (unlike :class:`~scvi.model.SCVI`), so end-to-end
-    ``MrTotalVI(registry=dm.registry)`` training/save/load is out of reach
-    without also changing ``MrTotalVI``'s constructor -- which is
+    ``HDProVI(registry=dm.registry)`` training/save/load is out of reach
+    without also changing ``HDProVI``'s constructor -- which is
     explicitly out of scope for this class.
     """
 
@@ -334,7 +334,7 @@ class _MrTotalVIRegistryAdapter(LightningDataModule):
         accelerator: str = "auto",
         device: int | str = "auto",
         shuffle: bool = True,
-        model_name: str = "MrTotalVI",
+        model_name: str = "HDProVI",
         categorical_covariate_keys: list[str] | None = None,
         continuous_covariate_keys: list[str] | None = None,
         **kwargs,
@@ -342,14 +342,14 @@ class _MrTotalVIRegistryAdapter(LightningDataModule):
         super().__init__()
         if size_factor_key is not None:
             raise NotImplementedError(
-                "`size_factor_key` is not supported by _MrTotalVIRegistryAdapter "
+                "`size_factor_key` is not supported by _HDProVIRegistryAdapter "
                 "(the `size_factor` field is always registered empty). See the "
                 "module docstring 'Known gaps'."
             )
         if panel_key is not None:
             raise NotImplementedError(
                 "`panel_key` (per-panel protein batch masking) is not supported by "
-                "_MrTotalVIRegistryAdapter. See the module docstring 'Known gaps'."
+                "_HDProVIRegistryAdapter. See the module docstring 'Known gaps'."
             )
 
         self._batch_size = batch_size
@@ -408,7 +408,7 @@ class _MrTotalVIRegistryAdapter(LightningDataModule):
 
         # n_obs_per_sample: exposed as a convenience attribute (matching the
         # generic reference's convention), but deliberately *not* stored
-        # inside the `sample` registry entry -- the real in-memory MrTotalVI
+        # inside the `sample` registry entry -- the real in-memory HDProVI
         # registry has no such key there, and this class targets exact
         # registry parity.
         counts = np.zeros(self.n_samples, dtype=np.float32)
@@ -460,7 +460,7 @@ class _MrTotalVIRegistryAdapter(LightningDataModule):
     @dependencies("lamindb")
     def _build_lamindb_dataset(self, collection: ln.Collection, obs_keys: list[str], **kwargs):
         raise NotImplementedError(
-            "_MrTotalVIRegistryAdapter refuses the lamindb backend because it cannot "
+            "_HDProVIRegistryAdapter refuses the lamindb backend because it cannot "
             "fail-closed verify both row-aligned protein values and an authoritative "
             "protein feature axis. Pass an in-memory AnnData/list[AnnData] to use "
             "the tested private registry adapter."
