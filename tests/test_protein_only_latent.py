@@ -156,7 +156,9 @@ def test_kl_weight_scales_the_loss_term_but_not_the_logged_kl():
     one = module.loss(tensors, patched, generative, kl_weight=1.0)
     module.protein_latent_kl_weight = 2.0
     two = module.loss(tensors, patched, generative, kl_weight=1.0)
-    assert (two.loss - one.loss).item() == pytest.approx(0.5, rel=1e-5)  # one extra copy of 0.5 nats
+    # one extra copy of 0.5 nats; the two losses are float32 sums, so their difference carries an absolute
+    # error near 1e-5 and the bound is 1e-4 (CI saw 0.4999924 against 0.5)
+    assert (two.loss - one.loss).item() == pytest.approx(0.5, rel=1e-4)
     torch.testing.assert_close(two.kl_local["kl_div_zp"], one.kl_local["kl_div_zp"])
 
 
