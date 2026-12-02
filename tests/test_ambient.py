@@ -166,9 +166,7 @@ def test_per_batch_profiles_stack_in_registry_order():
     np.testing.assert_allclose(table[0], profiles["well0"].profile, rtol=1e-5)
     np.testing.assert_allclose(table[1], profiles["well1"].profile, rtol=1e-5)
     with pytest.raises(ValueError, match="No ambient profile"):
-        HDProVI(
-            adata, sample_key="donor", ambient_profile={"well0": profiles["well0"]}, protein_noise_model="ambient"
-        )
+        HDProVI(adata, sample_key="donor", ambient_profile={"well0": profiles["well0"]}, protein_noise_model="ambient")
 
 
 @pytest.mark.parametrize("batch_size", [2, 256])  # 2 crosses minibatch boundaries

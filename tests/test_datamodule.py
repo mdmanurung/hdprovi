@@ -25,10 +25,10 @@ from scvi.dataloaders import AnnDataLoader
 
 from hdprovi import HDProVI
 from hdprovi._datamodule import (
-    _InMemoryProteinMappedDataset,
+    _HDProVIRegistryAdapter as HDProVIBatchDataModule,
 )
 from hdprovi._datamodule import (
-    _HDProVIRegistryAdapter as HDProVIBatchDataModule,
+    _InMemoryProteinMappedDataset,
 )
 
 N_DONORS = 4

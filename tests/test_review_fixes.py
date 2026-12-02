@@ -19,9 +19,9 @@ import hdprovi._counterfactual as cf
 from hdprovi import HDProVI
 from hdprovi._counterfactual import _max_component_log_prob
 from hdprovi._stats import _wald_pvalue, get_outlier_cell_sample_pairs
-from tests.test_minor_batch import _OutlierStub
 from tests.test_hdprovi import MAX_EPOCHS_QUICK, N_LATENT, _make_adata
 from tests.test_hdprovi_v2 import _make_context_v2_model, _make_enrichment_v2_model
+from tests.test_minor_batch import _OutlierStub
 
 # Enrichment group and donor summaries ----------------------------------------
 
