@@ -716,6 +716,18 @@ registered cells, including any you hold out later. For held-out evaluation, pas
 only. The inherited initializer SD shrinks with the number of sampled cells, as
 `sqrt(sum(s_i^2)) / n`.
 
+## Calibration limits in 1.0.0
+
+Read this section before you report an interval, a p-value or a protein readout from 1.0.0. The first two limits come from simulations run during release testing, and the third from real CITE-seq data. None of the checks covers every setting.
+
+**Posterior widths of `u` and `z` are overconfident in simulation.** In a simulation-based calibration (SBC) run, 130 of 130 rank ECDFs for `u` and 379 of 390 for `z` fell outside the acceptance band. The rank histograms are U-shaped, so the fitted posterior is too narrow or biased. Do not read the posterior spread of `u` or `z` as calibrated. The run has three caveats. The data-generating decoder had random initial weights, so realism is unchecked. Each fit used 480 cells. The posterior family was a mean-field Gaussian, which is known to be overconfident in SBC. The test covers inference of per-cell latents only, not the whole pipeline. The default model (`protein_noise_model="totalvi"`) did worse in the same run: 130 of 130 `u` and 390 of 390 `z` ECDFs fell outside the band, with about half of all ranks in each edge bin.
+
+**The donor-level DA test is slightly conservative in one null setting.** `differential_abundance_test` with `density_estimator="knn"` rejected in 0.034 of 1000 beta-binomial null data sets (8 against 8 donors, 95% interval 0.024 to 0.047) at a nominal 0.05 with BH over cell types. QQ plots of the p-values lie near the identity line, and no inflation appeared. The rate fell below the preregistered band of 0.037 to 0.064, so the calibration check was not met. The test is not shown to be calibrated beyond this setting. The `scale_floor` estimator gave 0.033 (interval 0.023 to 0.046) in the same sets. Other group sizes and other null models are not covered by this check.
+
+**Ambient protein models are experimental.** `protein_noise_model="ambient"` and `"ambient_isotype"` are not shown to beat dsb. The denoising comparisons are descriptive only. In every readout checked, CD19 on sorted T cells stayed 2 to 5 times above the ambient expectation. RNA-based cell labels are not ground truth for protein, so a protein signal on a cell with the "wrong" RNA label is not shown to be noise.
+
+**Protein defaults stay `"totalvi"`.** `protein_noise_model="totalvi"` is the default, and 1.0.0 does not change it. Switch to an ambient model only for exploration and check the result against raw counts and isotype controls.
+
 ## v1 Limitations
 
 These limitations are intentional cuts documented in ADR-0005.

@@ -2,6 +2,13 @@
 
 ## 1.0.0 (DATE: set when the tag is cut)
 
+### Known limits
+
+- Posterior widths of `u` and `z` are overconfident in simulation (SBC: 130 of 130 `u` and 379 of 390 `z` ECDFs outside the band, U-shaped ranks). Caveats: random-init decoder, 480 cells per fit, mean-field Gaussian. The default model (`totalvi`) did worse in the same run (130 of 130 `u` and 390 of 390 `z` outside the band). Do not read them as calibrated.
+- The donor-level DA test (`density_estimator="knn"`) rejected in 0.034 of 1000 beta-binomial null sets at a nominal 0.05 (95% interval 0.024 to 0.047; 8 against 8 donors). It is slightly conservative with no inflation seen, and not shown to be calibrated beyond that setting.
+- The ambient protein models are experimental and not shown to beat dsb. Protein defaults stay `"totalvi"`.
+- See "Calibration limits in 1.0.0" in the user guide.
+
 ### Fixed
 
 - Protein-only latent consistency KL (`protein_latent_consistency_weight > 0`) no longer enters `kl_local` or the ELBO: it
@@ -16,7 +23,7 @@
 ### Changed
 
 - With `protein_latent_prior="mog"` the logged KL is `kl_zp_mc_estimate`, a Monte-Carlo estimate. New
-  `protein_latent_mog_kl_draws` (default 64, G190) sets how many draws per cell are averaged, always (also with free
+  `protein_latent_mog_kl_draws` (default 64) sets how many draws per cell are averaged, always (also with free
   bits 0), before the free-bits floor clamps the estimate. MoG fits therefore differ from main (one draw), and the
   MoG metric is renamed `kl_zp_mc_estimate`; the default-off state-dict hash tests are unaffected (no golden test
   covers MoG).
@@ -24,12 +31,12 @@
 ### Added
 
 - `get_protein_noise_decomposition(readout="posterior")` now works with `protein_noise_model="ambient_isotype"`, with or
-  without `w` and `z_p` (EXPERIMENTAL, G210). Native is `r * y * S / (A + N + S)` (`split="excess"`) or `r * y`
+  without `w` and `z_p` (EXPERIMENTAL). Native is `r * y * S / (A + N + S)` (`split="excess"`) or `r * y`
   (`"whole"`), with `r` the foreground responsibility of the NB mixture; `background="lognormal_mean"` raises
   `ValueError` there. Derivation in the user guide. Defaults, fitted values and state dicts are unchanged.
 
 - `protein_noise_model="ambient_isotype"` now works with the protein latents `w` (`n_latent_protein_residual > 0`) and
-  `z_p` (`n_latent_protein_only > 0`) (EXPERIMENTAL, G197). The heads named by `protein_residual_heads` or
+  `z_p` (`n_latent_protein_only > 0`) (EXPERIMENTAL). The heads named by `protein_residual_heads` or
   `protein_latent_heads` read the latent (foreground and mixing; with `"all"` also the background head). Under
   `"ambient_isotype"` that head sets the scale of the native signal, `S = exp(alpha) f`, and no prior regularises it
   (the totalVI background prior is off), so it is not the totalVI background rate. The encoders `q(w | y)` and
@@ -168,7 +175,7 @@
   droplets and the z-score encoder input made results worse. These are simulation results only;
   no real-data check has run.
 
-- `differential_abundance(density_estimator=..., knn_k=50, scale_floor=None)`: opt-in calibrated
+- `differential_abundance(density_estimator=..., knn_k=50, scale_floor=None)`: opt-in
   density estimators. `"knn"` scores cells by neighbour counts in `u` (pseudocount 0.5,
   sample-size corrected, a cell never counts itself or, with `omit_original_sample=True`, its own
   sample). `"scale_floor"` floors the aggregated-posterior kernel scales. The default

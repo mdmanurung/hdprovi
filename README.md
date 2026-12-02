@@ -15,9 +15,15 @@ It combines the TOTALVI likelihood ([Gayoso et al. 2021][totalvi]) with the two-
 
 It builds on [scvi-tools][] (>= 1.5.2).
 
+## Status
+
+1.0.0 is the first stable release. The model, training and the latent readouts are stable. The donor-level differential abundance test (`differential_abundance_test`) has a stable interface, but its type-I error was checked in one null setting only and fell just below the preregistered band (see below). The ambient protein noise models, the protein residual latent and the protein-only latent are experimental and off by default. Every other option the [changelog][] marks EXPERIMENTAL is experimental too, and its default leaves it inactive: `protein_likelihood_weight`, `get_sample_divergence(gmm_model="vve")`, `nuisance_h_input` and `learn_ambient_profile`. Their arguments and outputs can change in a later release. A benchmark paper is in preparation. Cite the software with `CITATION.cff`.
+
+Read "Calibration limits in 1.0.0" in the user guide (`docs/user_guide.md`) before you report posterior widths, DA p-values or ambient-model denoising: the posterior widths of `u` and `z` are overconfident in simulation, and the DA test is not shown to be calibrated beyond one null setting.
+
 ## Installation
 
-mrtotalvi needs Python 3.12 or newer. Install the release from PyPI:
+mrtotalvi needs Python 3.12 or newer. After the 1.0.0 release is published to PyPI, install it with:
 
 ```bash
 pip install mrtotalvi
