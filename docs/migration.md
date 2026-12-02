@@ -4,14 +4,14 @@ The method and model class are HDProVI (Hierarchical Denoising of Proteins via V
 The package was called `mrtotalvi` and the class `MrTotalVI` before 1.0.0.
 The model, its defaults and its numerics did not change. Only names did.
 
-| Thing | Old | New |
-|---|---|---|
-| PyPI distribution | `mrtotalvi` | `hdprovi` |
-| Import | `from mrtotalvi import MrTotalVI` | `from hdprovi import HDProVI` |
-| Module class | `MrTotalVAE` | `HDProVAE` |
-| Seed-combine function | `combine_mrtotalvi_seed_results` | `combine_hdprovi_seed_results` |
-| Repository | `mdmanurung/mrtotalvi` | `mdmanurung/hdprovi` |
-| Docs site | `mrtotalvi.readthedocs.io` | `hdprovi.readthedocs.io` |
+  | Thing                 | Old                               | New                            |
+  | --------------------- | --------------------------------- | ------------------------------ |
+  | PyPI distribution     | `mrtotalvi`                       | `hdprovi`                      |
+  | Import                | `from mrtotalvi import MrTotalVI` | `from hdprovi import HDProVI`  |
+  | Module class          | `MrTotalVAE`                      | `HDProVAE`                     |
+  | Seed-combine function | `combine_mrtotalvi_seed_results`  | `combine_hdprovi_seed_results` |
+  | Repository            | `mdmanurung/mrtotalvi`            | `mdmanurung/hdprovi`           |
+  | Docs site             | `mrtotalvi.readthedocs.io`        | `hdprovi.readthedocs.io`       |
 
 - There is no `mrtotalvi` alias package. Change `pip install mrtotalvi` to `pip install hdprovi` and update every import.
 - Models saved as `MrTotalVI` load with `hdprovi.HDProVI.load` and need no extra argument.
@@ -23,7 +23,7 @@ The model, its defaults and its numerics did not change. Only names did.
 # Migrating from the scvi-tools fork
 
 MrTotalVI used to live in the `mdmanurung/scvi-tools` fork as `scvi.external.MrTotalVI`.
-That class name is the fork's own and stays in fork code and in old scripts.
+That class name is the fork’s own and stays in fork code and in old scripts.
 
 - Change `from scvi.external import MrTotalVI` to `from hdprovi import HDProVI`.
 - MrMultiVI and CytoANVI are not included; they stay in the fork.
