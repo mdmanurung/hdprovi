@@ -31,10 +31,10 @@ pip install git+https://github.com/mdmanurung/hdprovi.git
 
 ## Optional extras
 
-  | Extra      | Adds                                                                                                                        | Install                                                                               |
-  | ---------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+  | Extra      | Adds                                                                                                                      | Install                                                                           |
+  | ---------- | ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
   | `autotune` | hyperparameter search with {func}`hdprovi.run_autotune` (Ray Tune, hyperopt, scib-metrics through `scvi-tools[autotune]`) | `pip install "hdprovi[autotune] @ git+https://github.com/mdmanurung/hdprovi.git"` |
-  | `lamin`    | [lamindb][] support                                                                                                         | `pip install "hdprovi[lamin] @ git+https://github.com/mdmanurung/hdprovi.git"`    |
+  | `lamin`    | [lamindb][] support                                                                                                       | `pip install "hdprovi[lamin] @ git+https://github.com/mdmanurung/hdprovi.git"`    |
 
 With uv, add the extra in brackets: `uv add "hdprovi[autotune] @ git+https://github.com/mdmanurung/hdprovi.git"`.
 On a shared machine, start Ray with a CPU cap first, for example `ray.init(num_cpus=4)`, and pass `ignore_reinit_error=True` to `run_autotune`. Left alone, Ray claims every CPU on the node and can stall at startup.
