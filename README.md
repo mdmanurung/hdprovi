@@ -1,4 +1,6 @@
-# hdprovi
+# HDProVI
+
+HDProVI was developed under the name MrTotalVI (package `mrtotalvi`); see the [migration notes][].
 
 [![Tests][badge-tests]][tests]
 [![Documentation][badge-docs]][documentation]
@@ -6,7 +8,7 @@
 [badge-tests]: https://img.shields.io/github/actions/workflow/status/mdmanurung/hdprovi/test.yaml?branch=main
 [badge-docs]: https://app.readthedocs.org/projects/hdprovi/badge/
 
-HDProVI models CITE-seq RNA and protein counts in a sample-aware latent space.
+HDProVI (Hierarchical Denoising of Proteins via Variational Inference) models CITE-seq RNA and protein counts in a sample-aware latent space.
 It combines the TOTALVI likelihood ([Gayoso et al. 2021][totalvi]) with the two-level latent space of MrVI ([Boyeau et al. 2025][mrvi]):
 
 - `u` is the cell state, from an encoder conditioned on sample.
@@ -87,7 +89,7 @@ See the [changelog][]. Report bugs on the [issue tracker][].
 
 ## Citation
 
-A hdprovi paper is not out yet. Please cite the two methods it combines:
+An HDProVI paper is not out yet. Please cite the two methods it combines:
 
 - Gayoso A, Steier Z, Lopez R, et al. Joint probabilistic modeling of single-cell multi-omic data with totalVI. *Nature Methods* 18, 272–282 (2021). [doi:10.1038/s41592-020-01050-x][totalvi]
 - Boyeau P, Hong J, Gayoso A, et al. Deep generative modeling of sample-level heterogeneity in single-cell genomics. *Nature Methods* 22, 2264–2274 (2025). [doi:10.1038/s41592-025-02808-x][mrvi]
