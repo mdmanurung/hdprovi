@@ -434,9 +434,9 @@ def _assess_model(
     import torch
     from scvi import REGISTRY_KEYS
 
-    from mrtotalvi import MrTotalVI
+    from hdprovi import HDProVI
 
-    model_cls = MrTotalVI
+    model_cls = HDProVI
     model_dir = oracle_root / model_name
     model = model_cls.load(model_dir / "checkpoint", accelerator="cpu")
     module = model.module.eval()

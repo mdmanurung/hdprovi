@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 import scvi
 
-from mrtotalvi import MrTotalVI
+from hdprovi import HDProVI
 
 KW = {"protein_expression_obsm_key": "protein_expression", "sample_key": "sample", "batch_key": "batch"}
 
@@ -21,8 +21,8 @@ def _adata(n_proteins=4, dataframe=False):
 
 
 def _model(adata):
-    MrTotalVI.setup_anndata(adata, **KW)
-    model = MrTotalVI(adata, sample_key="sample", n_latent=3, n_latent_u=2)
+    HDProVI.setup_anndata(adata, **KW)
+    model = HDProVI(adata, sample_key="sample", n_latent=3, n_latent_u=2)
     model.is_trained_ = True
     return model
 
@@ -41,7 +41,7 @@ def test_permuted_rna_on_load_is_refused(tmp_path):
     model.save(tmp_path / "m", save_anndata=False)
     query = adata[:, [1, 0, 2, 3, 4, 5, 6, 7]].copy()
     with pytest.raises(ValueError, match="var_names"):
-        MrTotalVI.load(tmp_path / "m", adata=query)
+        HDProVI.load(tmp_path / "m", adata=query)
 
 
 def test_same_rna_query_is_accepted():
@@ -54,14 +54,14 @@ def test_setup_refuses_dataframe_uns_conflict():
     adata, names = _adata(dataframe=True)
     adata.uns["pn"] = names[::-1]
     with pytest.raises(ValueError, match="agree exactly"):
-        MrTotalVI.setup_anndata(adata, protein_names_uns_key="pn", **KW)
+        HDProVI.setup_anndata(adata, protein_names_uns_key="pn", **KW)
 
 
 def test_setup_refuses_duplicate_protein_names():
     adata, names = _adata()
     adata.uns["pn"] = ["dup"] * len(names)
     with pytest.raises(ValueError, match="unique"):
-        MrTotalVI.setup_anndata(adata, protein_names_uns_key="pn", **KW)
+        HDProVI.setup_anndata(adata, protein_names_uns_key="pn", **KW)
 
 
 def test_permuted_protein_dataframe_query_is_refused():

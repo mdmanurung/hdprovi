@@ -9,7 +9,7 @@ from scverse_doc.registry import intersphinx
 
 # NOTE: If you installed your project in editable mode, this might be stale.
 #       If this is the case, reinstall it to refresh the metadata
-info = metadata("mrtotalvi")
+info = metadata("hdprovi")
 project = info["Name"]
 author = info["Author"]
 copyright = f"{datetime.now():%Y}, {author}."
@@ -38,7 +38,7 @@ exclude_patterns = ["_build", "reviews/**"]
 # ADR-0008 links a local .scratch file that is not in the repo.
 suppress_warnings = ["myst.xref_missing"]
 
-# Core scverse packages (incl. scvi-tools) plus the libraries MrTotalVI's signatures name.
+# Core scverse packages (incl. scvi-tools) plus the libraries HDProVI's signatures name.
 intersphinx_mapping = intersphinx() | {
     "xarray": ("https://docs.xarray.dev/en/stable/", None),
     "torch": ("https://docs.pytorch.org/docs/stable/", None),
@@ -48,7 +48,7 @@ intersphinx_mapping = intersphinx() | {
 # Links that cannot resolve: docstrings name private helpers (``_components``, ``_stats``),
 # and inherited scvi-tools docstrings link to packages or bib keys this site does not load.
 nitpick_ignore_regex = [
-    ("py:.*", r"(mrtotalvi\.)?_(components|stats)\..*"),
+    ("py:.*", r"(hdprovi\.)?_(components|stats)\..*"),
     ("py:.*", r"EncoderUZ|EncoderXU_TotalVI|_setup_hierarchy|u_prior_mixture|super\(\)\..*"),
     ("py:.*", r"annbatch\..*|scvi\.settings\..*"),
 ]

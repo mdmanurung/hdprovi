@@ -7,8 +7,8 @@ import pandas as pd
 import pytest
 import scvi
 
-import mrtotalvi._stats as stats
-from mrtotalvi import MrTotalVI
+import hdprovi._stats as stats
+from hdprovi import HDProVI
 
 
 def _obs(n_per_level=8, cells_per_sample=3):
@@ -113,8 +113,8 @@ def test_model_method_runs_end_to_end():
     adata = scvi.data.synthetic_iid(batch_size=40, n_genes=8, n_proteins=3, n_batches=2, n_labels=2)
     adata.obs["sample"] = np.asarray([f"s{i % 4}" for i in range(adata.n_obs)])
     adata.obs["cond"] = np.where(adata.obs["sample"].isin(["s0", "s1"]), "A", "B")
-    MrTotalVI.setup_anndata(adata, protein_expression_obsm_key="protein_expression", sample_key="sample")
-    model = MrTotalVI(adata, sample_key="sample", n_latent=3, n_latent_u=2)
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein_expression", sample_key="sample")
+    model = HDProVI(adata, sample_key="sample", n_latent=3, n_latent_u=2)
     model.train(max_epochs=1, accelerator="cpu", batch_size=40)
     result = model.differential_abundance_test(
         "cond", "labels", density_estimator="knn", knn_k=5, min_samples_per_group=2

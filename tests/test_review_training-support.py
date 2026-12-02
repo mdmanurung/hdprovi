@@ -7,13 +7,13 @@ import pytest
 import scvi
 import torch
 
-from mrtotalvi import MrTotalVI
+from hdprovi import HDProVI
 
 
 def _adata(n_samples):
     adata = scvi.data.synthetic_iid(batch_size=4, n_genes=5, n_proteins=3, n_regions=2, n_batches=2, n_labels=2)
     adata.obs["sample"] = np.asarray([f"sample_{i % n_samples}" for i in range(adata.n_obs)])
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata, protein_expression_obsm_key="protein_expression", sample_key="sample", batch_key="batch"
     )
     return adata
@@ -23,7 +23,7 @@ def _adata(n_samples):
 def fitted():
     scvi.settings.seed = 0
     adata = _adata(3)
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         n_latent=3,
@@ -60,14 +60,14 @@ def test_counts_match_split_and_donor_is_flagged(fitted):
 def test_checkpoint_round_trip_and_old_checkpoint_unknown(fitted, tmp_path):
     model, adata = fitted
     model.save(tmp_path / "new", save_anndata=False)
-    loaded = MrTotalVI.load(tmp_path / "new", adata=adata)
+    loaded = HDProVI.load(tmp_path / "new", adata=adata)
     assert loaded.n_train_cells_per_sample_.tolist() == model.n_train_cells_per_sample_.tolist()
 
     path = tmp_path / "new" / "model.pt"
     state = torch.load(path, weights_only=False)
     state["attr_dict"].pop("n_train_cells_per_sample_")
     torch.save(state, path)
-    old = MrTotalVI.load(tmp_path / "new", adata=adata)
+    old = HDProVI.load(tmp_path / "new", adata=adata)
     assert old.n_train_cells_per_sample_ is None
     result = old.get_counterfactual_latent(
         adata=adata, indices=np.arange(2), target_samples=list(old.sample_order), n_draws=1
@@ -79,7 +79,7 @@ def test_checkpoint_round_trip_and_old_checkpoint_unknown(fitted, tmp_path):
 def test_no_warning_when_every_donor_has_training_cells():
     scvi.settings.seed = 0
     adata = _adata(2)
-    model = MrTotalVI(adata, sample_key="sample", n_latent=3)
+    model = HDProVI(adata, sample_key="sample", n_latent=3)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         model.train(max_epochs=1, accelerator="cpu", batch_size=64, early_stopping=False)

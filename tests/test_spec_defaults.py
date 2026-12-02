@@ -9,8 +9,8 @@ import pytest
 import scvi
 import torch
 
-import mrtotalvi
-from mrtotalvi import MrTotalVI
+import hdprovi
+from hdprovi import HDProVI
 
 
 def _adata():
@@ -20,7 +20,7 @@ def _adata():
 
 
 def _setup(adata):
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -36,11 +36,11 @@ def adata():
 
 
 def test_package_resolves_inside_worktree():
-    assert "src/mrtotalvi" in mrtotalvi.__file__
+    assert "src/hdprovi" in hdprovi.__file__
 
 
 def test_new_default_architecture(adata):
-    model = MrTotalVI(adata, sample_key="sample")
+    model = HDProVI(adata, sample_key="sample")
     module = model.module
     assert (module.n_latent, module.n_latent_u) == (30, 10)
     assert module.qz.fc is not None and module.qz.fc.in_features == 10
@@ -53,7 +53,7 @@ def test_new_default_architecture(adata):
 
 
 def test_user_kwargs_override_per_key(adata):
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         qz_kwargs={"dropout_rate": 0.0},
@@ -62,11 +62,11 @@ def test_user_kwargs_override_per_key(adata):
     assert model.module.qz.dropout_rate == 0.0
     assert model.module.qz.stop_gradients_mlp is True  # default key kept
     assert model.module.qu_kwargs == {"n_layers": 2, "n_hidden": 16}  # default key kept
-    assert MrTotalVI(adata, sample_key="sample", n_latent_u=None).module.qz.fc is None
+    assert HDProVI(adata, sample_key="sample", n_latent_u=None).module.qz.fc is None
 
 
 def test_train_default_optimiser_and_user_override(adata):
-    model = MrTotalVI(adata, sample_key="sample", n_latent=6)
+    model = HDProVI(adata, sample_key="sample", n_latent=6)
     model.train(max_epochs=1, accelerator="cpu", check_val_every_n_epoch=1)
     defaults = model.trainer.optimizers[0].defaults
     assert (defaults["lr"], defaults["eps"], defaults["weight_decay"]) == (2e-3, 1e-8, 1e-8)
@@ -84,7 +84,7 @@ def test_train_default_optimiser_and_user_override(adata):
 
 def test_checkpoint_saved_with_old_defaults_loads_old_values(adata, tmp_path):
     # Old build: qz without stop-gradient or dropout, isomorphic u.
-    old = MrTotalVI(adata, sample_key="sample", n_latent=6, n_latent_u=None, spec_defaults=False)
+    old = HDProVI(adata, sample_key="sample", n_latent=6, n_latent_u=None, spec_defaults=False)
     old.save(tmp_path / "old", overwrite=True, save_anndata=False)
     # Files written before this change have no ``spec_defaults`` entry; remove it.
     path = tmp_path / "old" / "model.pt"
@@ -92,7 +92,7 @@ def test_checkpoint_saved_with_old_defaults_loads_old_values(adata, tmp_path):
     del saved["attr_dict"]["init_params_"]["non_kwargs"]["spec_defaults"]
     torch.save(saved, path)
 
-    loaded = MrTotalVI.load(tmp_path / "old", adata=adata, accelerator="cpu")
+    loaded = HDProVI.load(tmp_path / "old", adata=adata, accelerator="cpu")
     assert loaded.module.qu_kwargs.get("n_layers", 1) == 1
     assert loaded.module.qz.stop_gradients_mlp is False
     assert loaded.module.qz.dropout_rate == 0.0
@@ -103,9 +103,9 @@ def test_checkpoint_saved_with_old_defaults_loads_old_values(adata, tmp_path):
 
 
 def test_checkpoint_with_new_defaults_round_trips(adata, tmp_path):
-    model = MrTotalVI(adata, sample_key="sample")
+    model = HDProVI(adata, sample_key="sample")
     model.save(tmp_path / "new", overwrite=True, save_anndata=False)
-    loaded = MrTotalVI.load(tmp_path / "new", adata=adata, accelerator="cpu")
+    loaded = HDProVI.load(tmp_path / "new", adata=adata, accelerator="cpu")
     assert (loaded.module.n_latent, loaded.module.n_latent_u) == (30, 10)
     assert loaded.module.qz.dropout_rate == 0.03 and loaded.module.qz.stop_gradients_mlp
     assert loaded.module.qu_kwargs["n_layers"] == 2
@@ -115,7 +115,7 @@ def _parameter_shift(scale_observations, plan_kwargs):
     scvi.settings.seed = 0
     adata = _adata()
     _setup(adata)
-    model = MrTotalVI(adata, sample_key="sample", n_latent=10, scale_observations=scale_observations)
+    model = HDProVI(adata, sample_key="sample", n_latent=10, scale_observations=scale_observations)
     before = torch.cat([p.detach().flatten().clone() for p in model.module.parameters()])
     model.train(
         max_epochs=5,
@@ -141,14 +141,14 @@ def test_scale_observations_trains_under_new_eps():
 
 def test_checkpoint_saved_with_one_layer_qu_default_loads_one_layer(adata, tmp_path):
     # Files saved while the qu default was one layer hold spec_defaults=True and qu_kwargs=None.
-    old = MrTotalVI(adata, sample_key="sample", n_latent=6, qu_kwargs={"n_layers": 1})
+    old = HDProVI(adata, sample_key="sample", n_latent=6, qu_kwargs={"n_layers": 1})
     old.save(tmp_path / "p03", overwrite=True, save_anndata=False)
     path = tmp_path / "p03" / "model.pt"
     saved = torch.load(path, weights_only=False)
     saved["attr_dict"]["init_params_"]["non_kwargs"]["qu_kwargs"] = None
     torch.save(saved, path)
 
-    loaded = MrTotalVI.load(tmp_path / "p03", adata=adata, accelerator="cpu")
+    loaded = HDProVI.load(tmp_path / "p03", adata=adata, accelerator="cpu")
     assert loaded.init_params_["non_kwargs"]["spec_defaults"] is True
     assert loaded.module.qu_kwargs.get("n_layers", 1) == 1
     for name, tensor in old.module.state_dict().items():
@@ -158,16 +158,16 @@ def test_checkpoint_saved_with_one_layer_qu_default_loads_one_layer(adata, tmp_p
 def test_load_with_positional_prefix(adata, tmp_path):
     # load() used to read model.pt itself before scvi did, taking ``prefix`` from keyword
     # arguments only, so a positional prefix raised FileNotFoundError.
-    model = MrTotalVI(adata, sample_key="sample", n_latent=6)
+    model = HDProVI(adata, sample_key="sample", n_latent=6)
     model.save(tmp_path / "m", prefix="run1_", overwrite=True, save_anndata=False)
-    loaded = MrTotalVI.load(tmp_path / "m", adata, "cpu", "auto", "run1_")
+    loaded = HDProVI.load(tmp_path / "m", adata, "cpu", "auto", "run1_")
     assert loaded.init_params_["non_kwargs"]["spec_defaults"] is True
     assert loaded.module.qz.dropout_rate == 0.03
 
 
 def test_conflicting_plan_values_warn_without_changing_precedence(adata, monkeypatch):
     """train() arguments still win over plan_kwargs (as TOTALVI), now with a warning."""
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         u_prior="standard",
@@ -199,7 +199,7 @@ def test_conflicting_plan_values_warn_without_changing_precedence(adata, monkeyp
 
 
 def test_matching_plan_values_do_not_warn(adata, monkeypatch):
-    model = MrTotalVI(adata, sample_key="sample", u_prior="standard", empirical_protein_background_prior=False)
+    model = HDProVI(adata, sample_key="sample", u_prior="standard", empirical_protein_background_prior=False)
     monkeypatch.setattr(model, "_train_runner_cls", lambda _model, **kwargs: lambda: None)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")

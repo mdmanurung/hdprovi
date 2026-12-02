@@ -1,4 +1,4 @@
-"""Run the bounded, non-biological MrTotalVI v2 engineering smoke."""
+"""Run the bounded, non-biological HDProVI v2 engineering smoke."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ import scipy.sparse as sp
 import scvi
 import torch
 
-from mrtotalvi import MrTotalVI
+from hdprovi import HDProVI
 
 if TYPE_CHECKING:
     import xarray as xr
@@ -71,7 +71,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--output-root",
         type=Path,
-        default=Path(".scratch/mrtotalvi-v2/engineering-runs"),
+        default=Path(".scratch/hdprovi-v2/engineering-runs"),
     )
     return parser.parse_args()
 
@@ -388,7 +388,7 @@ def _select_fixture(
     return fixture, metadata
 
 
-def _sample_blind_checks(model: MrTotalVI, tensors: dict) -> dict:
+def _sample_blind_checks(model: HDProVI, tensors: dict) -> dict:
     module = model.module.eval()
     inputs = module._get_inference_input(tensors)
     x = inputs["x"]
@@ -443,7 +443,7 @@ def _sample_blind_checks(model: MrTotalVI, tensors: dict) -> dict:
     }
 
 
-def _forward_backward_checks(model: MrTotalVI, tensors: dict) -> dict:
+def _forward_backward_checks(model: HDProVI, tensors: dict) -> dict:
     module = model.module.train()
     module.zero_grad(set_to_none=True)
     torch.manual_seed(SEED)
@@ -492,7 +492,7 @@ def _forward_backward_checks(model: MrTotalVI, tensors: dict) -> dict:
     }
 
 
-def _target_chunk_checks(model: MrTotalVI, tensors: dict) -> dict:
+def _target_chunk_checks(model: HDProVI, tensors: dict) -> dict:
     module = model.module.eval()
     inference_inputs = module._get_inference_input(tensors)
     with torch.inference_mode():
@@ -572,13 +572,13 @@ def _target_chunk_checks(model: MrTotalVI, tensors: dict) -> dict:
 
 def _package_sources() -> list[Path]:
     return [
-        Path("src/mrtotalvi/__init__.py"),
-        Path("src/mrtotalvi/_components.py"),
-        Path("src/mrtotalvi/_counterfactual.py"),
-        Path("src/mrtotalvi/_model.py"),
-        Path("src/mrtotalvi/_module.py"),
-        Path("src/mrtotalvi/_seed.py"),
-        Path("src/mrtotalvi/_stats.py"),
+        Path("src/hdprovi/__init__.py"),
+        Path("src/hdprovi/_components.py"),
+        Path("src/hdprovi/_counterfactual.py"),
+        Path("src/hdprovi/_model.py"),
+        Path("src/hdprovi/_module.py"),
+        Path("src/hdprovi/_seed.py"),
+        Path("src/hdprovi/_stats.py"),
         Path(__file__).resolve().relative_to(Path.cwd().resolve()),
     ]
 
@@ -625,7 +625,7 @@ def _run(args: argparse.Namespace, temporary: Path) -> tuple[str, dict]:
 
     scvi.settings.seed = SEED
     torch.set_num_threads(min(8, os.cpu_count() or 1))
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         fixture,
         protein_expression_obsm_key="protein_expression",
         protein_names_uns_key="protein_names_engineering",
@@ -633,7 +633,7 @@ def _run(args: argparse.Namespace, temporary: Path) -> tuple[str, dict]:
         batch_key="batch",
         layer="counts",
     )
-    model = MrTotalVI(
+    model = HDProVI(
         fixture,
         sample_key="donor_timepoint",
         n_latent=20,
@@ -703,7 +703,7 @@ def _run(args: argparse.Namespace, temporary: Path) -> tuple[str, dict]:
 
     checkpoint = temporary / "checkpoint"
     model.save(checkpoint, save_anndata=True)
-    loaded = MrTotalVI.load(checkpoint, accelerator="cpu")
+    loaded = HDProVI.load(checkpoint, accelerator="cpu")
     checkpoint_reference_latent = latent_outputs[5]
     loaded_latent = loaded.get_counterfactual_latent(
         indices=query_indices,
@@ -804,7 +804,7 @@ def _run(args: argparse.Namespace, temporary: Path) -> tuple[str, dict]:
                 "status",
                 "--short",
                 "--",
-                "src/mrtotalvi",
+                "src/hdprovi",
                 "tests",
             ).splitlines(),
             "source_sha256": source_hashes,
@@ -865,7 +865,7 @@ def main() -> None:
     args.output_root.mkdir(parents=True, exist_ok=True)
     temporary = Path(
         tempfile.mkdtemp(
-            prefix=".mrtotalvi-v2-engineering-tmp-",
+            prefix=".hdprovi-v2-engineering-tmp-",
             dir=args.output_root,
         )
     )

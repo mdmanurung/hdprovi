@@ -13,8 +13,8 @@ import torch
 from scvi import REGISTRY_KEYS
 from torch.distributions import Normal
 
-from mrtotalvi import MrTotalVI
-from mrtotalvi._kl_free_bits import free_bits_active, kl_with_free_bits
+from hdprovi import HDProVI
+from hdprovi._kl_free_bits import free_bits_active, kl_with_free_bits
 from tests.test_protein_residual_latent import PATHS, TRAIN, _outputs
 from tests.test_protein_residual_latent import _model as _w_model
 
@@ -77,8 +77,8 @@ def _cells(*rows):
 
 
 # BLAS and CPU kernels differ across machines, so the pinned hashes hold only on the machine that
-# recorded them. Set MRTOTALVI_PINNED_HASH=1 there to check them.
-@pytest.mark.skipif(not os.environ.get("MRTOTALVI_PINNED_HASH"), reason="hashes are machine specific")
+# recorded them. Set HDPROVI_PINNED_HASH=1 there to check them.
+@pytest.mark.skipif(not os.environ.get("HDPROVI_PINNED_HASH"), reason="hashes are machine specific")
 @pytest.mark.parametrize(("n_w", "expected"), [(10, MAIN_HASH_W10), (0, MAIN_HASH_W0)])
 def test_defaults_reproduce_main_state_dict_byte_for_byte(n_w, expected):
     assert _state_hash(n_w) == expected
@@ -270,7 +270,7 @@ def test_init_params_round_trip(tmp_path):
     model = _w_model(**knobs)
     model.is_trained_ = True
     model.save(tmp_path / "m", overwrite=True)
-    loaded = MrTotalVI.load(tmp_path / "m", adata=model.adata)
+    loaded = HDProVI.load(tmp_path / "m", adata=model.adata)
     for name, value in knobs.items():
         assert model.init_params_["non_kwargs"][name] == value
         assert loaded.init_params_["non_kwargs"][name] == value

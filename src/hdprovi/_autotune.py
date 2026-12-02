@@ -1,10 +1,10 @@
-"""Hyperparameter search for MrTotalVI through scvi-tools autotune (ADR-0013)."""
+"""Hyperparameter search for HDProVI through scvi-tools autotune (ADR-0013)."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ._model import MrTotalVI
+from ._model import HDProVI
 
 if TYPE_CHECKING:
     from typing import Any, Literal
@@ -22,11 +22,11 @@ def run_autotune(
     num_samples: int,
     **kwargs,
 ) -> Any:  # scvi.autotune.AutotuneExperiment; not imported for typing, it needs ray
-    """Run a hyperparameter sweep of :class:`~mrtotalvi.MrTotalVI`.
+    """Run a hyperparameter sweep of :class:`~hdprovi.HDProVI`.
 
-    A thin wrapper of :func:`scvi.autotune.run_autotune` with ``model_cls=MrTotalVI``.
+    A thin wrapper of :func:`scvi.autotune.run_autotune` with ``model_cls=HDProVI``.
     It adds two things. First, it sets ``model_params["sample_key"]`` to the key
-    registered in :meth:`~mrtotalvi.MrTotalVI.setup_anndata`, so the search space need
+    registered in :meth:`~hdprovi.HDProVI.setup_anndata`, so the search space need
     not repeat it. Second, when the primary metric is a logged Lightning metric (a name
     ending in ``_validation`` or ``_train``), it also reports ``residual_active_units``
     and ``residual_share`` for the same stage. These are not optimised. They flag
@@ -36,12 +36,12 @@ def run_autotune(
     columns from ``experiment.result_grid.get_dataframe()``. scib-metrics targets
     (for example ``"iLISI"``) are passed through unchanged.
 
-    Needs the optional extra: ``pip install "mrtotalvi[autotune]"``.
+    Needs the optional extra: ``pip install "hdprovi[autotune]"``.
 
     Parameters
     ----------
     adata
-        AnnData set up with :meth:`~mrtotalvi.MrTotalVI.setup_anndata`.
+        AnnData set up with :meth:`~hdprovi.HDProVI.setup_anndata`.
     metrics
         Metric or metrics to track; the first is optimised.
     mode
@@ -60,7 +60,7 @@ def run_autotune(
     """
     import scvi.autotune
 
-    manager = MrTotalVI._get_most_recent_anndata_manager(adata, required=True)
+    manager = HDProVI._get_most_recent_anndata_manager(adata, required=True)
     sample_key = manager.registry["setup_args"]["sample_key"]
     model_params = dict(search_space.get("model_params", {}))
     if model_params.setdefault("sample_key", sample_key) != sample_key:
@@ -75,4 +75,4 @@ def run_autotune(
     if stage is not None:
         metrics += [f"{g}_{stage}" for g in GUARD_METRICS if f"{g}_{stage}" not in metrics]
 
-    return scvi.autotune.run_autotune(MrTotalVI, adata, metrics, mode, search_space, num_samples, **kwargs)
+    return scvi.autotune.run_autotune(HDProVI, adata, metrics, mode, search_space, num_samples, **kwargs)

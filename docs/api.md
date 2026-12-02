@@ -1,23 +1,23 @@
 # API
 
 ```{eval-rst}
-.. module:: mrtotalvi
-.. currentmodule:: mrtotalvi
+.. module:: hdprovi
+.. currentmodule:: hdprovi
 
 .. autosummary::
     :toctree: generated
 
-    MrTotalVI
-    MrTotalVAE
-    combine_mrtotalvi_seed_results
+    HDProVI
+    HDProVAE
+    combine_hdprovi_seed_results
     run_autotune
 ```
 
 ## Preprocessing
 
 ```{eval-rst}
-.. module:: mrtotalvi.preprocessing
-.. currentmodule:: mrtotalvi.preprocessing
+.. module:: hdprovi.preprocessing
+.. currentmodule:: hdprovi.preprocessing
 
 .. autosummary::
     :toctree: generated

@@ -1,4 +1,4 @@
-"""MrTotalVI — TotalVI with per-donor hierarchical latent space."""
+"""HDProVI — TotalVI with per-donor hierarchical latent space."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ from ._counterfactual import (
 )
 from ._counterfactual import get_counterfactual_latent as _get_counterfactual_latent
 from ._counterfactual import local_sample_enrichment as _local_sample_enrichment
-from ._module import PROTEIN_LATENT_INPUT_KEY, MrTotalVAE, _check_posterior_options
+from ._module import PROTEIN_LATENT_INPUT_KEY, HDProVAE, _check_posterior_options
 from ._stats import (
     _as_indices,
     _differential_expression,
@@ -66,7 +66,9 @@ if TYPE_CHECKING:
 # Adam eps=1e-8, weight_decay=1e-8), plus MrVI's two-layer u encoder (encoder_n_layers=2),
 # lr=2e-3 and no plateau schedule (candidate p05, user 2026-11-18).
 # True only while ``load`` rebuilds the model in this thread; see the empty-donor check in __init__.
-_LOADING_CHECKPOINT: ContextVar[bool] = ContextVar("mrtotalvi_loading_checkpoint", default=False)
+_LOADING_CHECKPOINT: ContextVar[bool] = ContextVar("hdprovi_loading_checkpoint", default=False)
+# Checkpoints written before the rename record this class name; see docs/migration.md.
+_LEGACY_MODEL_NAMES: tuple[str, ...] = ("MrTotalVI",)
 
 DEFAULT_QZ_KWARGS: dict = {"stop_gradients_mlp": True, "dropout_rate": 0.03}
 DEFAULT_QU_KWARGS: dict = {"n_layers": 2}
@@ -109,7 +111,7 @@ def _validate_protein_latent_input(adata, key: str, counts_key: str, names_uns_k
         raise ValueError(f"adata.obsm[{key!r}] has NaN or infinite values.")
 
 
-class MrTotalVI(EmbeddingMixin, TOTALVI):
+class HDProVI(EmbeddingMixin, TOTALVI):
     """TotalVI with an MrVI-style hierarchical donor latent space.
 
     Grafts MrVI's per-sample attention residual onto TotalVI, enabling cell-
@@ -134,7 +136,7 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
     Parameters
     ----------
     adata
-        AnnData registered via :meth:`~MrTotalVI.setup_anndata`.
+        AnnData registered via :meth:`~HDProVI.setup_anndata`.
     sample_key
         Key in ``adata.obs`` identifying the donor/sample for each cell.
     n_latent
@@ -460,8 +462,8 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
         DSB step-I standardized protein counts (needs ``ambient_profile``). It made
         results worse on the ADR-0011 simulations.
     ambient_profile
-        An :class:`~mrtotalvi.preprocessing.AmbientProfile` from
-        :func:`~mrtotalvi.preprocessing.estimate_adt_ambient`, or a dict of one profile per
+        An :class:`~hdprovi.preprocessing.AmbientProfile` from
+        :func:`~hdprovi.preprocessing.estimate_adt_ambient`, or a dict of one profile per
         registered batch. Required by every opt-in protein setting.
     isotype_names
         Names of the isotype-control features on the protein axis. Required by
@@ -496,7 +498,7 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
         gain (native log1p RMSE 0.267 vs 0.282 with per-batch profiles, 0.342 vs 0.341
         pooled; 5 seeds).
     **model_kwargs
-        Additional keyword arguments forwarded to :class:`~._module.MrTotalVAE`
+        Additional keyword arguments forwarded to :class:`~._module.HDProVAE`
         (and transitively to :class:`~scvi.module._totalvae.TOTALVAE`).
 
     Notes
@@ -518,10 +520,10 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
 
     See Also
     --------
-    :class:`~._module.MrTotalVAE`
+    :class:`~._module.HDProVAE`
     """
 
-    _module_cls = MrTotalVAE
+    _module_cls = HDProVAE
 
     def __init__(
         self,
@@ -677,7 +679,7 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
             raise ValueError("hierarchy_mode='centered_v2' requires z_u_prior=True.")
         if model_kwargs.get("latent_distribution", "normal") != "normal":
             raise ValueError(
-                "MrTotalVI requires latent_distribution='normal'. "
+                "HDProVI requires latent_distribution='normal'. "
                 "Under 'ln' (softmax normalisation), the additive u→z "
                 "hierarchy is mathematically invalid."
             )
@@ -712,9 +714,9 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
         # Call TOTALVI.__init__. n_sample / n_latent_sample / z_u_prior_scale /
         # learn_z_u_prior_scale are explicit kwargs here but are absent from
         # TOTALVI's signature — Python routes them into **model_kwargs so they
-        # reach MrTotalVAE.__init__ as explicit parameters (not via **kwargs
-        # pass-through: MrTotalVAE names them explicitly in its own __init__).
-        # MrTotalVAE always builds with n_sample=0 until _setup_hierarchy below
+        # reach HDProVAE.__init__ as explicit parameters (not via **kwargs
+        # pass-through: HDProVAE names them explicitly in its own __init__).
+        # HDProVAE always builds with n_sample=0 until _setup_hierarchy below
         # so that summary_stats.n_sample (populated by super()) is the source of truth.
         super().__init__(
             adata,
@@ -857,7 +859,7 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
             .reset_index(drop=True)
         )
 
-        # Overwrite init_params_ from TOTALVI with MrTotalVI's full local scope
+        # Overwrite init_params_ from TOTALVI with HDProVI's full local scope
         self.init_params_ = self._get_init_params(locals())
         self.init_params_["non_kwargs"].update(
             {
@@ -874,7 +876,7 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
     def _refresh_model_summary(self) -> None:
         """Render the resolved scientific semantics, including checkpoint metadata."""
         self._model_summary_string = (
-            "MrTotalVI Model\n"
+            "HDProVI Model\n"
             f"  hierarchy_mode: {self.hierarchy_mode}, "
             f"u_encoder_mode: {self.u_encoder_mode}\n"
             f"  n_latent: {self.module.n_latent}, "
@@ -981,16 +983,16 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
         ``docs/user_guide.md`` (ArchesMixin / scArches surgery).
         """
         raise NotImplementedError(
-            "MrTotalVI does not support reference-query surgery (load_query_data): "
+            "HDProVI does not support reference-query surgery (load_query_data): "
             "new samples would keep random, frozen embeddings. "
             "See docs/user_guide.md (ArchesMixin / scArches surgery)."
         )
 
     def minify_adata(self, *args, **kwargs):
-        """Not supported: minified AnnData needs latent keys MrTotalVI does not store."""
+        """Not supported: minified AnnData needs latent keys HDProVI does not store."""
         raise NotImplementedError(
-            "MrTotalVI does not support minify_adata: the minified-data path needs "
-            "the TOTALVI latent posterior keys, which MrTotalVI does not store. "
+            "HDProVI does not support minify_adata: the minified-data path needs "
+            "the TOTALVI latent posterior keys, which HDProVI does not store. "
             "See docs/user_guide.md (ArchesMixin / scArches surgery)."
         )
 
@@ -1008,7 +1010,8 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
 
         Missing mode metadata is handled by the constructor defaults. A
         differing override requires ``allow_semantic_override=True`` because it
-        changes model meaning without changing tensor topology.
+        changes model meaning without changing tensor topology. Checkpoints saved
+        as MrTotalVI (before the rename) load unchanged.
         """
         if hierarchy_mode_override not in {None, "legacy", "centered_v2"}:
             raise ValueError("hierarchy_mode_override must be one of {None, 'legacy', 'centered_v2'}.")
@@ -1021,7 +1024,8 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
 
         # scvi-tools only warns on a gene mismatch and re-registers the passed adata, so the
         # trained names come from the checkpoint itself.
-        bound = inspect.signature(TOTALVI.load).bind_partial(dir_path, *args, **kwargs).arguments
+        bound_call = inspect.signature(TOTALVI.load).bind_partial(dir_path, *args, **kwargs)
+        bound = bound_call.arguments
         query = bound.get("adata")
         if query is not None:
             _, trained_names, _, _ = _load_saved_files(
@@ -1039,7 +1043,11 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
 
         token = _LOADING_CHECKPOINT.set(True)
         try:
-            model = super().load(dir_path, *args, **kwargs)
+            allowed = list(bound.get("allowed_classes_names_list") or [])
+            bound_call.arguments["allowed_classes_names_list"] = allowed + [
+                name for name in _LEGACY_MODEL_NAMES if name not in allowed
+            ]
+            model = super().load(*bound_call.args, **bound_call.kwargs)
         finally:
             _LOADING_CHECKPOINT.reset(token)
         model._check_feature_names(model.adata)
@@ -1065,7 +1073,7 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
         changed = resolved_hierarchy_mode != loaded_hierarchy_mode or resolved_u_encoder_mode != loaded_u_encoder_mode
         if changed and not allow_semantic_override:
             raise ValueError(
-                "A differing MrTotalVI mode override changes checkpoint semantics. "
+                "A differing HDProVI mode override changes checkpoint semantics. "
                 "Pass allow_semantic_override=True to make the change explicit."
             )
         if resolved_hierarchy_mode == "centered_v2" and not model.module._use_map:
@@ -1074,7 +1082,7 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
             raise ValueError("hierarchy_mode='centered_v2' requires z_u_prior=True.")
         if changed:
             warnings.warn(
-                "Applying an explicit MrTotalVI semantic override while loading: "
+                "Applying an explicit HDProVI semantic override while loading: "
                 f"hierarchy_mode {loaded_hierarchy_mode!r} -> "
                 f"{resolved_hierarchy_mode!r}; u_encoder_mode "
                 f"{loaded_u_encoder_mode!r} -> {resolved_u_encoder_mode!r}.",
@@ -1155,7 +1163,7 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
         external_indexing: list[np.ndarray] | None = None,
         **kwargs,
     ) -> None:
-        """Train MrTotalVI after freezing any data-derived prior boundary.
+        """Train HDProVI after freezing any data-derived prior boundary.
 
         Adam ``eps=1e-8`` and ``weight_decay=1e-8`` follow released MrVI (TOTALVI: 0.01
         and 1e-6); set them through ``plan_kwargs`` (keys you pass there win). ``lr=2e-3``
@@ -1187,7 +1195,7 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
                 accelerator = "gpu"
             else:
                 warnings.warn(
-                    "No CUDA device found — MrTotalVI will train on CPU. "
+                    "No CUDA device found — HDProVI will train on CPU. "
                     "Pass accelerator='cpu' to suppress this warning, or "
                     "run on a GPU node.",
                     UserWarning,
@@ -1460,7 +1468,7 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
                 colnames_uns_key=protein_names_uns_key,
                 is_count_data=True,
             ),
-            # MrTotalVI-specific: donor/sample axis
+            # HDProVI-specific: donor/sample axis
             fields.CategoricalObsField(REGISTRY_KEYS.SAMPLE_KEY, sample_key),
             # Cell indices for batched counterfactual inference
             fields.NumericalObsField(REGISTRY_KEYS.INDICES_KEY, "_indices"),
@@ -1887,14 +1895,14 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
             MC draws from ``q(u|x)``; ``> 1`` scores ``log E_q[p(u)]``, a smoothed
             alternative to the plug-in ``log p(E[u])``, not a bias correction.
             Outputs from ``1`` and ``> 1`` sit on different scales; do not mix them.
-            See :func:`~mrtotalvi._stats.differential_abundance`.
+            See :func:`~hdprovi._stats.differential_abundance`.
             Default ``1`` is deterministic.
         density_estimator
             ``"posterior"`` (default, unchanged MrVI aggregated posterior), ``"knn"``
             (neighbour-count density ratio in ``u``) or ``"scale_floor"`` (aggregated
             posterior with kernel scales raised to ``scale_floor``). The non-default
             estimators are opt-in calibrations for the noise of per-cell posterior
-            scales; see :func:`~mrtotalvi._stats.differential_abundance` for how each
+            scales; see :func:`~hdprovi._stats.differential_abundance` for how each
             maps onto ``log_probs`` and the covariate outputs.
         knn_k
             Neighbours per query cell for ``"knn"``.
@@ -2109,7 +2117,7 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
         """
         if zarr_path is not None or zarr_chunks is not None:
             raise NotImplementedError(
-                "Public streaming/Zarr export is quarantined for MrTotalVI. "
+                "Public streaming/Zarr export is quarantined for HDProVI. "
                 "Use bounded in-memory requests with explicit cell, target, and "
                 "feature subsetting."
             )
@@ -2183,7 +2191,7 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
         """
         if zarr_path is not None or zarr_chunks is not None:
             raise NotImplementedError(
-                "Public streaming/Zarr export is quarantined for MrTotalVI. "
+                "Public streaming/Zarr export is quarantined for HDProVI. "
                 "Use bounded in-memory requests with explicit cell, target, and "
                 "feature subsetting."
             )
@@ -2292,7 +2300,7 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
         use_vmap: bool = False,
         **filter_samples_kwargs,
     ) -> xr.Dataset:
-        """Refuse public cell-level DE/LFC for every MrTotalVI hierarchy.
+        """Refuse public cell-level DE/LFC for every HDProVI hierarchy.
 
         Biological differential expression requires a donor-pseudobulk method
         such as PyDESeq2, edgeR, or dreamlet. Historical latent-space machinery
@@ -2300,9 +2308,9 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
         calibrated inferential API.
         """
         if use_vmap:
-            raise NotImplementedError("use_vmap=True is not implemented for MrTotalVI statistics.")
+            raise NotImplementedError("use_vmap=True is not implemented for HDProVI statistics.")
         raise RuntimeError(
-            "MrTotalVI.differential_expression() is disabled: legacy and "
+            "HDProVI.differential_expression() is disabled: legacy and "
             "centered-v2 cell-level p-values/LFC are not validated for biological "
             "inference. Use donor-pseudobulk PyDESeq2, edgeR, or dreamlet."
         )
@@ -2375,7 +2383,7 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
             Forwarded to :meth:`get_outlier_cell_sample_pairs`.
         """
         if use_vmap:
-            raise NotImplementedError("use_vmap=True is not implemented for MrTotalVI statistics.")
+            raise NotImplementedError("use_vmap=True is not implemented for HDProVI statistics.")
         if self.hierarchy_mode == "centered_v2":
             raise RuntimeError(
                 "The historical differential-expression implementation is not available for centered_v2 models."
@@ -2647,7 +2655,7 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
             # Stack the posterior samples as extra rows: (cells * samples, features).
             flattened = np.concatenate([denoised_data[:, :, i] for i in range(n_samples)], axis=0).astype(np.float64)
             if log_transform is True:
-                # Upstream reads self.n_genes, which neither TOTALVI nor MrTotalVI defines.
+                # Upstream reads self.n_genes, which neither TOTALVI nor HDProVI defines.
                 n_genes = self.summary_stats.n_vars
                 flattened[:, :n_genes] = np.log(flattened[:, :n_genes] + 1e-8)
                 flattened[:, n_genes:] = np.log1p(flattened[:, n_genes:])
@@ -2715,7 +2723,7 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
         """
         if kwargs:
             raise TypeError(
-                "MrTotalVI.get_latent_representation() got unsupported keyword "
+                "HDProVI.get_latent_representation() got unsupported keyword "
                 f"arguments {sorted(kwargs)}; mc_samples, return_dist and dataloader "
                 "from the base class are not implemented."
             )
@@ -2804,7 +2812,7 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
                 for tensors in tqdm(scdl, desc="Counterfactual representations"):
                     cell_idx = tensors[REGISTRY_KEYS.INDICES_KEY].long().flatten()
 
-                    # Full TotalVI + MrTotalVI encoder pass
+                    # Full TotalVI + HDProVI encoder pass
                     inf_inputs = self.module._get_inference_input(tensors)
                     base_out = self.module.inference(**inf_inputs)
 
@@ -3222,7 +3230,7 @@ class MrTotalVI(EmbeddingMixin, TOTALVI):
         parity (verified on Mule to 1e-13). ``dens="GMM"`` does not match R GloScope. The default
         mixture (``gmm_model="full"``) is scikit-learn ``GaussianMixture`` with full covariance
         (mclust ``VVV`` with k-means initialisation, not GloScope's ``VVE``). ``gmm_model="vve"``
-        is a clean-room VVE mixture (not R mclust; see ``mrtotalvi._gloscope``). As in R, the Monte Carlo component
+        is a clean-room VVE mixture (not R mclust; see ``hdprovi._gloscope``). As in R, the Monte Carlo component
         counts follow the hard-classification shares of the sample's cells, and fresh draws
         are made for every sample pair and direction.
 

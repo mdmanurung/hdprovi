@@ -5,13 +5,13 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from mrtotalvi import MrTotalVI
-from tests.test_mrtotalvi_v2 import _make_adata
+from hdprovi import HDProVI
+from tests.test_hdprovi_v2 import _make_adata
 
 
 def _make_model(gene_likelihood: str):
     adata = _make_adata(n_samples=3)
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         n_latent=3,
@@ -66,7 +66,7 @@ def test_nb_counterfactual_has_no_zinb_outputs():
 
 
 def test_zinb_sampler_draws_match_expected_count():
-    """MrTotalVAE.sample draws ZINB, so the draw mean follows (1 - p_zero) * rate."""
+    """HDProVAE.sample draws ZINB, so the draw mean follows (1 - p_zero) * rate."""
     model, adata = _make_model("zinb")
     _fix_dropout(model, 0.0)
     module = model.module

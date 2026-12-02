@@ -1,9 +1,9 @@
-"""Tests for MrTotalVI — TotalVI + MrVI hierarchical donor latent space.
+"""Tests for HDProVI — TotalVI + MrVI hierarchical donor latent space.
 
 Four invariants (CLAUDE.md "deepening invariance"):
   (a) smoke        — trains to completion with finite ELBO; counterfactual paths
                      (cf_sample, mc_samples=2) also produce finite tensors.
-  (b) reconstruction — MrTotalVI's converged recon loss ≤ stock TotalVI × 1.05.
+  (b) reconstruction — HDProVI's converged recon loss ≤ stock TotalVI × 1.05.
   (c) non-degenerate — per-sample embedding rows vary and eps is non-zero.
   (d) donor-axis    — get_local_sample_distances collapses when the embedding is zeroed.
 The (c) and (d) checks are wiring tests: they also pass on an untrained model, so they
@@ -22,7 +22,7 @@ sys.path.insert(0, "src")
 
 import scvi
 
-from mrtotalvi import MrTotalVI
+from hdprovi import HDProVI
 from tests._utils import get_elbo_key
 
 # ---------------------------------------------------------------------------
@@ -67,18 +67,18 @@ def adata_shifted():
 
 
 # ---------------------------------------------------------------------------
-# Helper: build + train MrTotalVI
+# Helper: build + train HDProVI
 # ---------------------------------------------------------------------------
 
 
-def _setup_and_train(adata, max_epochs: int = MAX_EPOCHS_QUICK, **model_kwargs) -> MrTotalVI:
-    MrTotalVI.setup_anndata(
+def _setup_and_train(adata, max_epochs: int = MAX_EPOCHS_QUICK, **model_kwargs) -> HDProVI:
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, **model_kwargs)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, **model_kwargs)
     model.train(
         max_epochs=max_epochs,
         accelerator="cpu",
@@ -156,17 +156,17 @@ def test_smoke_counterfactual_finite(adata_basic):
     assert torch.all(torch.isfinite(eps)), "eps contains NaN / Inf"
 
 
-def test_mrtotalvi_non_isomorphic_u_dimension(adata_basic):
+def test_hdprovi_non_isomorphic_u_dimension(adata_basic):
     """n_latent_u can be smaller than z while the decoder still receives n_latent."""
     import torch
 
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata_basic,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata_basic, sample_key="sample", n_latent=N_LATENT, n_latent_u=5)
+    model = HDProVI(adata_basic, sample_key="sample", n_latent=N_LATENT, n_latent_u=5)
 
     assert model.module.n_latent_u == 5
     assert model.module.qz.fc is not None
@@ -181,17 +181,17 @@ def test_mrtotalvi_non_isomorphic_u_dimension(adata_basic):
     assert out["z"].shape[-1] == N_LATENT
 
 
-def test_mrtotalvi_non_isomorphic_u_dimension_with_mc_samples(adata_basic):
+def test_hdprovi_non_isomorphic_u_dimension_with_mc_samples(adata_basic):
     """MC samples preserve the u and z dimensions and keep the ELBO finite."""
     import torch
 
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata_basic,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata_basic, sample_key="sample", n_latent=N_LATENT, n_latent_u=5)
+    model = HDProVI(adata_basic, sample_key="sample", n_latent=N_LATENT, n_latent_u=5)
     module = model.module.train()
 
     dl = model._make_data_loader(adata=model.adata, batch_size=16)
@@ -210,17 +210,17 @@ def test_mrtotalvi_non_isomorphic_u_dimension_with_mc_samples(adata_basic):
     assert torch.isfinite(loss_out.loss)
 
 
-def test_mrtotalvi_singleton_mc_loss_matches_single_sample_loss(adata_basic):
+def test_hdprovi_singleton_mc_loss_matches_single_sample_loss(adata_basic):
     """The custom MC loss is equivalent to the parent loss for one sampled z."""
     import torch
 
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata_basic,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(
+    model = HDProVI(
         adata_basic,
         sample_key="sample",
         n_latent=N_LATENT,
@@ -266,17 +266,17 @@ def test_mrtotalvi_singleton_mc_loss_matches_single_sample_loss(adata_basic):
     assert torch.allclose(loss_mc.loss, loss_out.loss, atol=1e-5)
 
 
-def test_mrtotalvi_mc_samples_with_stochastic_eps_and_scaled_observations(adata_basic):
+def test_hdprovi_mc_samples_with_stochastic_eps_and_scaled_observations(adata_basic):
     """MC samples work when eps is stochastic and observations are sample-scaled."""
     import torch
 
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata_basic,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(
+    model = HDProVI(
         adata_basic,
         sample_key="sample",
         n_latent=N_LATENT,
@@ -302,7 +302,7 @@ def test_mrtotalvi_mc_samples_with_stochastic_eps_and_scaled_observations(adata_
     assert torch.isfinite(loss_out.loss)
 
 
-def test_mrtotalvi_mc_samples_with_size_factor_and_protein_batch_mask(adata_basic):
+def test_hdprovi_mc_samples_with_size_factor_and_protein_batch_mask(adata_basic):
     """MC loss handles TotalVI size factors and protein batch masks."""
     import torch
 
@@ -313,7 +313,7 @@ def test_mrtotalvi_mc_samples_with_size_factor_and_protein_batch_mask(adata_basi
     protein[adata.obs["batch"].to_numpy() == "batch_0", 0] = 0
     adata.obsm["protein_expression"] = protein
 
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -321,7 +321,7 @@ def test_mrtotalvi_mc_samples_with_size_factor_and_protein_batch_mask(adata_basi
         size_factor_key="size_factor",
     )
     with pytest.warns(UserWarning, match="Some proteins have all 0 counts"):
-        model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=5)
+        model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=5)
     module = model.module.train()
     assert module.use_size_factor_key
     assert module.protein_batch_mask is not None
@@ -343,35 +343,35 @@ def test_mrtotalvi_mc_samples_with_size_factor_and_protein_batch_mask(adata_basi
     assert torch.isfinite(loss_out.loss)
 
 
-def test_mrtotalvi_default_u_dimension_is_isomorphic(adata_basic):
+def test_hdprovi_default_u_dimension_is_isomorphic(adata_basic):
     """n_latent_u=None preserves the original isomorphic u->z behavior."""
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata_basic,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata_basic, sample_key="sample", n_latent=N_LATENT)
+    model = HDProVI(adata_basic, sample_key="sample", n_latent=N_LATENT)
 
     assert model.module.n_latent_u == N_LATENT
     assert model.module.qz.fc is None
 
 
-def test_mrtotalvi_explicit_label_conditioned_mog_prior(adata_basic):
+def test_hdprovi_explicit_label_conditioned_mog_prior(adata_basic):
     """Explicit supervision uses one MoG component per label and biases logits."""
     import torch
     from torch.distributions import MixtureSameFamily
 
     adata = adata_basic.copy()
     adata.obs["cell_type"] = np.where(np.arange(adata.n_obs) % 2 == 0, "T", "B")
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
         labels_key="cell_type",
     )
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         n_latent=N_LATENT,
@@ -393,20 +393,20 @@ def test_mrtotalvi_explicit_label_conditioned_mog_prior(adata_basic):
     assert prior.mixture_distribution.logits.argmax(dim=-1).tolist() == [0, 1, 0]
 
 
-def test_mrtotalvi_label_conditioned_mog_flows_through_mc_loss(adata_basic):
+def test_hdprovi_label_conditioned_mog_flows_through_mc_loss(adata_basic):
     """Registered labels condition the MoG prior in the actual MC loss path."""
     import torch
 
     adata = adata_basic.copy()
     adata.obs["cell_type"] = np.where(np.arange(adata.n_obs) % 2 == 0, "T", "B")
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
         labels_key="cell_type",
     )
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         n_latent=N_LATENT,
@@ -435,17 +435,17 @@ def test_mrtotalvi_label_conditioned_mog_flows_through_mc_loss(adata_basic):
     assert torch.isfinite(loss_out.loss)
 
 
-def test_mrtotalvi_gaussian_u_prior_and_z_u_prior_off(adata_basic):
+def test_hdprovi_gaussian_u_prior_and_z_u_prior_off(adata_basic):
     """u_prior_mixture=False uses analytic Gaussian KL and z_u_prior=False omits kl_z."""
     import torch
 
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata_basic,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(
+    model = HDProVI(
         adata_basic,
         sample_key="sample",
         n_latent=N_LATENT,
@@ -471,13 +471,13 @@ def test_mrtotalvi_gaussian_u_prior_and_z_u_prior_off(adata_basic):
     assert torch.allclose(loss_out.kl_local["kl_div_z"], expected_kl_u, atol=1e-5)
 
 
-def test_mrtotalvi_encode_covariates_expands_qu_input(adata_basic):
+def test_hdprovi_encode_covariates_expands_qu_input(adata_basic):
     """encode_covariates=True appends batch, categorical, and continuous covariates to qu."""
     adata = adata_basic.copy()
     adata.obs["stim"] = np.where(np.arange(adata.n_obs) % 2 == 0, "ctrl", "stim")
     adata.obs["score"] = np.linspace(0.0, 1.0, adata.n_obs)
 
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -485,7 +485,7 @@ def test_mrtotalvi_encode_covariates_expands_qu_input(adata_basic):
         categorical_covariate_keys=["stim"],
         continuous_covariate_keys=["score"],
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, encode_covariates=True)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, encode_covariates=True)
 
     base_features = model.summary_stats.n_vars + model.summary_stats.n_proteins
     expected_extra = model.summary_stats.n_batch + 2 + 1
@@ -493,11 +493,11 @@ def test_mrtotalvi_encode_covariates_expands_qu_input(adata_basic):
 
 
 @pytest.mark.parametrize("covariate_kind", ["categorical", "continuous", "both"])
-def test_mrtotalvi_registered_covariates_with_default_encode_covariates(adata_basic, covariate_kind):
+def test_hdprovi_registered_covariates_with_default_encode_covariates(adata_basic, covariate_kind):
     """Registered covariates must not crash a default (encode_covariates unset) fit.
 
     TOTALVAE builds its library encoder for covariates when the flag is unset, so
-    MrTotalVAE has to feed them there; qu stays covariate-free (flag default False).
+    HDProVAE has to feed them there; qu stays covariate-free (flag default False).
     """
     adata = adata_basic.copy()
     adata.obs["stim"] = np.where(np.arange(adata.n_obs) % 2 == 0, "ctrl", "stim")
@@ -507,14 +507,14 @@ def test_mrtotalvi_registered_covariates_with_default_encode_covariates(adata_ba
         kwargs["categorical_covariate_keys"] = ["stim"]
     if covariate_kind in {"continuous", "both"}:
         kwargs["continuous_covariate_keys"] = ["score"]
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
         **kwargs,
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT)
     model.train(max_epochs=1, accelerator="cpu", enable_progress_bar=False)
 
     base_features = model.summary_stats.n_vars + model.summary_stats.n_proteins
@@ -525,22 +525,22 @@ def test_mrtotalvi_registered_covariates_with_default_encode_covariates(adata_ba
 
 
 @pytest.mark.parametrize("embedding_dim", [2, 5])
-def test_mrtotalvi_encode_u_params_matches_training_qu_with_batch_embedding(adata_basic, embedding_dim):
+def test_hdprovi_encode_u_params_matches_training_qu_with_batch_embedding(adata_basic, embedding_dim):
     """The u-parameter helper must feed qu the same batch embedding as inference.
 
     embedding_dim == n_batch (2 here) used to run with a one-hot batch and return a
     wrong u silently; embedding_dim != n_batch crashed on a shape mismatch.
     """
-    from mrtotalvi._counterfactual import _encode_u_params
+    from hdprovi._counterfactual import _encode_u_params
 
     adata = adata_basic.copy()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         n_latent=N_LATENT,
@@ -556,25 +556,25 @@ def test_mrtotalvi_encode_u_params_matches_training_qu_with_batch_embedding(adat
     np.testing.assert_allclose(loc, expected, rtol=1e-4, atol=1e-5)
 
 
-def test_mrtotalvi_marginal_ll_is_not_implemented(adata_basic):
+def test_hdprovi_marginal_ll_is_not_implemented(adata_basic):
     """The inherited TOTALVI marginal LL is not a valid estimator for u/z; fail loudly."""
     adata = adata_basic.copy()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT)
     with pytest.raises(NotImplementedError, match="get_marginal_ll"):
         model.get_marginal_ll(n_mc_samples=2)
 
 
-def test_mrtotalvi_vamp_with_encoded_covariates_fails_at_construction(adata_basic):
+def test_hdprovi_vamp_with_encoded_covariates_fails_at_construction(adata_basic):
     """Vamp pseudo-inputs have no covariate values, so the combination must fail early."""
     adata = adata_basic.copy()
     adata.obs["stim"] = np.where(np.arange(adata.n_obs) % 2 == 0, "ctrl", "stim")
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -582,7 +582,7 @@ def test_mrtotalvi_vamp_with_encoded_covariates_fails_at_construction(adata_basi
         categorical_covariate_keys=["stim"],
     )
     with pytest.raises(ValueError, match="vamp"):
-        MrTotalVI(
+        HDProVI(
             adata,
             sample_key="sample",
             n_latent=N_LATENT,
@@ -591,20 +591,20 @@ def test_mrtotalvi_vamp_with_encoded_covariates_fails_at_construction(adata_basi
         )
 
 
-def test_mrtotalvi_cell_names_follow_row_order_of_reordered_and_subset_adata(adata_basic):
+def test_hdprovi_cell_names_follow_row_order_of_reordered_and_subset_adata(adata_basic):
     """Output cell_name labels must match the rows of the AnnData passed in.
 
     obs["_indices"] is written at setup; a reordered or subset copy kept the
     parent's positions, which mislabelled rows (reorder) or raised IndexError (subset).
     """
     adata = adata_basic.copy()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT)
     model.train(max_epochs=1, accelerator="cpu", enable_progress_bar=False)
     full = model.get_local_sample_representation(adata=adata, use_mean=True)
 
@@ -623,13 +623,13 @@ def _da_model_with_donor_groups(adata_basic):
     adata = adata_basic.copy()
     adata.obs["condition"] = np.where(adata.obs["sample"].isin(["donor_0", "donor_2"]), "a", "b")
     adata.obs["patient"] = np.where(adata.obs["sample"].isin(["donor_0", "donor_1"]), "p0", "p1")
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT)
     model.is_trained_ = True
     return model
 
@@ -673,26 +673,26 @@ def test_da_donor_key_rejects_single_sample_donors(adata_basic):
 def test_train_warns_when_kl_warmup_cannot_finish(adata_basic):
     """Default warm-up is 0.75 * n_obs steps; one epoch of 256-cell batches cannot cover it."""
     adata = adata_basic.copy()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT)
     with pytest.warns(UserWarning, match="KL warm-up needs"):
         model.train(max_epochs=1, accelerator="cpu", enable_progress_bar=False)
 
 
 def test_train_does_not_warn_when_kl_warmup_finishes(adata_basic, recwarn):
     adata = adata_basic.copy()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT)
     model.train(
         max_epochs=1,
         n_steps_kl_warmup=1,
@@ -704,13 +704,13 @@ def test_train_does_not_warn_when_kl_warmup_finishes(adata_basic, recwarn):
 
 def test_train_warns_when_adversarial_classifier_acts_on_z(adata_basic):
     adata = adata_basic.copy()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT)
     with pytest.warns(UserWarning, match="adversarial batch classifier"):
         model.train(
             max_epochs=1,
@@ -741,13 +741,13 @@ def test_kl_warmup_warning_edge_cases(adata_basic, kwargs, should_warn):
     import warnings
 
     adata = adata_basic.copy()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         model._warn_inherited_training_schedule(
@@ -761,16 +761,16 @@ def test_kl_warmup_warning_edge_cases(adata_basic, kwargs, should_warn):
     assert any("KL warm-up needs" in str(w.message) for w in caught) is should_warn
 
 
-def test_mrtotalvi_view_input_is_registered_once_and_reused(adata_basic):
+def test_hdprovi_view_input_is_registered_once_and_reused(adata_basic):
     """A view passed as adata is materialised in place, as in the base class."""
     adata = adata_basic.copy()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT)
     model.train(max_epochs=1, accelerator="cpu", enable_progress_bar=False)
     view = adata[adata.obs_names[:50]]
     assert view.is_view
@@ -785,13 +785,13 @@ def test_mrtotalvi_view_input_is_registered_once_and_reused(adata_basic):
 def _trained_model(adata_basic, **model_kwargs):
     adata = adata_basic.copy()
     adata.obs["donor_alt"] = adata.obs["sample"].astype(str) + "_alt"
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, **model_kwargs)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, **model_kwargs)
     model.train(max_epochs=1, accelerator="cpu", enable_progress_bar=False)
     return model, adata
 
@@ -813,14 +813,14 @@ def test_mean_paths_are_deterministic_when_use_map_is_false(adata_basic):
 def test_sample_key_argument_must_match_registered_key(adata_basic):
     adata = adata_basic.copy()
     adata.obs["donor_alt"] = adata.obs["sample"].astype(str) + "_alt"
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
     with pytest.raises(ValueError, match="differs from the sample_key registered"):
-        MrTotalVI(adata, sample_key="donor_alt", n_latent=N_LATENT)
+        HDProVI(adata, sample_key="donor_alt", n_latent=N_LATENT)
 
 
 def test_get_latent_representation_rejects_unsupported_kwargs(adata_basic):
@@ -863,7 +863,7 @@ def test_differential_abundance_matches_analytic_log_density():
     import torch
     from torch.distributions import Categorical, Independent, MixtureSameFamily, Normal
 
-    from mrtotalvi._stats import differential_abundance
+    from hdprovi._stats import differential_abundance
 
     centres = {"A": 0.0, "B": 4.0}
     obs = pd.DataFrame(
@@ -909,20 +909,20 @@ def test_differential_abundance_matches_analytic_log_density():
     np.testing.assert_allclose(enrich[3:], -16.0, atol=1e-4)
 
 
-def test_mrtotalvi_save_load_preserves_latent_hierarchy(adata_basic, tmp_path):
+def test_hdprovi_save_load_preserves_latent_hierarchy(adata_basic, tmp_path):
     """Save/load preserves non-isomorphic u, MoG prior, and label/sample mappings."""
     import torch
 
     adata = adata_basic.copy()
     adata.obs["cell_type"] = np.where(np.arange(adata.n_obs) % 2 == 0, "T", "B")
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
         labels_key="cell_type",
     )
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         n_latent=N_LATENT,
@@ -932,9 +932,9 @@ def test_mrtotalvi_save_load_preserves_latent_hierarchy(adata_basic, tmp_path):
         u_prior_label_weight=10.0,
     )
 
-    save_path = tmp_path / "mrtotalvi"
+    save_path = tmp_path / "hdprovi"
     model.save(save_path, overwrite=True)
-    loaded = MrTotalVI.load(save_path, adata=adata)
+    loaded = HDProVI.load(save_path, adata=adata)
 
     assert loaded.module.n_latent_u == 4
     assert loaded.module.qz.fc is not None
@@ -945,20 +945,20 @@ def test_mrtotalvi_save_load_preserves_latent_hierarchy(adata_basic, tmp_path):
     assert torch.allclose(loaded.module.u_prior_scales.cpu(), model.module.u_prior_scales.cpu())
 
 
-def test_mrtotalvi_u_space_statistical_apis(adata_basic):
+def test_hdprovi_u_space_statistical_apis(adata_basic):
     """Aggregated posterior, DA, and admissibility APIs operate over u."""
     import torch
     from torch.distributions import MixtureSameFamily
 
     adata = adata_basic.copy()
     adata.obs["condition"] = np.where(adata.obs["sample"].isin(["donor_0", "donor_1"]), "a", "b")
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
     model.is_trained_ = True
 
     ap = model.get_aggregated_posterior(batch_size=32)
@@ -974,17 +974,17 @@ def test_mrtotalvi_u_space_statistical_apis(adata_basic):
     assert {"log_probs", "log_ratios", "is_admissible"} <= set(outliers.data_vars)
 
 
-def test_mrtotalvi_differential_expression_returns_latent_statistics(adata_basic):
+def test_hdprovi_differential_expression_returns_latent_statistics(adata_basic):
     """MrVI-style DE returns correct shapes, finite values, and valid p-values."""
     adata = adata_basic.copy()
     adata.obs["condition"] = np.where(adata.obs["sample"].isin(["donor_0", "donor_1"]), "a", "b")
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
     model.train(max_epochs=MAX_EPOCHS_QUICK, accelerator="cpu")
 
     de = model._legacy_differential_expression_for_reproducibility(
@@ -1004,17 +1004,17 @@ def test_mrtotalvi_differential_expression_returns_latent_statistics(adata_basic
     assert de.coords["covariate"].values.tolist() == ["condition_b"]
 
 
-def test_mrtotalvi_de_mc_samples_1_fast_path(adata_basic):
+def test_hdprovi_de_mc_samples_1_fast_path(adata_basic):
     """mc_samples=1 uses qu.loc (posterior mean) and runs without error."""
     adata = adata_basic.copy()
     adata.obs["condition"] = np.where(adata.obs["sample"].isin(["donor_0", "donor_1"]), "a", "b")
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
     model.train(max_epochs=MAX_EPOCHS_QUICK, accelerator="cpu")
 
     de = model._legacy_differential_expression_for_reproducibility(
@@ -1024,17 +1024,17 @@ def test_mrtotalvi_de_mc_samples_1_fast_path(adata_basic):
     assert np.all((de["pvalue"].values >= 0) & (de["pvalue"].values <= 1))
 
 
-def test_mrtotalvi_de_donor_key_warning(adata_basic):
+def test_hdprovi_de_donor_key_warning(adata_basic):
     """donor_key triggers a UserWarning about potential collinearity."""
     adata = adata_basic.copy()
     adata.obs["condition"] = np.where(adata.obs["sample"].isin(["donor_0", "donor_1"]), "a", "b")
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
     model.train(max_epochs=MAX_EPOCHS_QUICK, accelerator="cpu")
 
     with pytest.warns(UserWarning, match="donor_key"):
@@ -1048,7 +1048,7 @@ def test_mrtotalvi_de_donor_key_warning(adata_basic):
     assert np.all(np.isfinite(de["beta"].values))
 
 
-def test_mrtotalvi_de_raises_on_nonunique_cov(adata_basic):
+def test_hdprovi_de_raises_on_nonunique_cov(adata_basic):
     """ValueError when sample_cov_key is not constant within sample_key (L-077).
 
     Models trained with sample_key="donor" cannot test within-donor conditions
@@ -1070,13 +1070,13 @@ def test_mrtotalvi_de_raises_on_nonunique_cov(adata_basic):
             f"donor {donor} doesn't span both timepoints — fixture assumption broken"
         )
 
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
     model.train(max_epochs=MAX_EPOCHS_QUICK, accelerator="cpu")
 
     with pytest.raises(ValueError, match="not constant within"):
@@ -1093,21 +1093,21 @@ def test_mrtotalvi_de_raises_on_nonunique_cov(adata_basic):
 
 
 def _de_lfc_model(adata):
-    """Helper: train a tiny MrTotalVI and tag obs with a binary condition."""
+    """Helper: train a tiny HDProVI and tag obs with a binary condition."""
     adata = adata.copy()
     adata.obs["condition"] = np.where(adata.obs["sample"].isin(["donor_0", "donor_1"]), "a", "b")
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
     model.train(max_epochs=MAX_EPOCHS_QUICK, accelerator="cpu")
     return model, adata
 
 
-def test_mrtotalvi_store_lfc_shapes_finite(adata_basic):
+def test_hdprovi_store_lfc_shapes_finite(adata_basic):
     """store_lfc=True returns lfc + lfc_std with correct shapes and finite values."""
     model, adata = _de_lfc_model(adata_basic)
     n_cells = adata.n_obs
@@ -1143,7 +1143,7 @@ def test_store_lfc_does_not_depend_on_batch_size(adata_basic):
     np.testing.assert_allclose(small["lfc"].values, large["lfc"].values, rtol=1e-4, atol=1e-5)
 
 
-def test_mrtotalvi_store_lfc_feature_coords(adata_basic):
+def test_hdprovi_store_lfc_feature_coords(adata_basic):
     """store_lfc=True annotates the feature axis with gene/protein labels."""
     model, adata = _de_lfc_model(adata_basic)
     n_genes = adata.n_vars
@@ -1161,7 +1161,7 @@ def test_mrtotalvi_store_lfc_feature_coords(adata_basic):
     assert feature_coords[n_genes:] == ["protein"] * n_proteins
 
 
-def test_mrtotalvi_store_lfc_pde_in_range(adata_basic):
+def test_hdprovi_store_lfc_pde_in_range(adata_basic):
     """pde values are in [0, 1] when delta is set."""
     model, adata = _de_lfc_model(adata_basic)
 
@@ -1180,7 +1180,7 @@ def test_mrtotalvi_store_lfc_pde_in_range(adata_basic):
     assert np.all(np.isfinite(pde))
 
 
-def test_mrtotalvi_store_lfc_baseline(adata_basic):
+def test_hdprovi_store_lfc_baseline(adata_basic):
     """store_baseline=True adds a finite baseline_expression variable."""
     model, adata = _de_lfc_model(adata_basic)
     n_cells = adata.n_obs
@@ -1201,7 +1201,7 @@ def test_mrtotalvi_store_lfc_baseline(adata_basic):
     assert np.all(bl >= 0)
 
 
-def test_mrtotalvi_store_lfc_backward_compat(adata_basic):
+def test_hdprovi_store_lfc_backward_compat(adata_basic):
     """store_lfc=False produces the same output as before (backward compat)."""
     model, adata = _de_lfc_model(adata_basic)
 
@@ -1218,7 +1218,7 @@ def test_mrtotalvi_store_lfc_backward_compat(adata_basic):
     assert set(de.data_vars) == {"beta", "effect_size", "pvalue", "padj"}
 
 
-def test_mrtotalvi_protein_decode_is_deterministic(adata_basic):
+def test_hdprovi_protein_decode_is_deterministic(adata_basic):
     """D-021: compute_h_from_x_eps returns identical protein output on two calls.
 
     The protein background path uses exp(back_alpha) (deterministic), not rsample().
@@ -1247,7 +1247,7 @@ def test_mrtotalvi_protein_decode_is_deterministic(adata_basic):
     )
 
 
-def test_mrtotalvi_crn_identity(adata_basic):
+def test_hdprovi_crn_identity(adata_basic):
     """CRN: sharing u_anchor between x_0 and x_1 gives LFC == 0 when extra_eps is identical.
 
     When the same u and the same extra_eps are passed to both decode calls, x_1 and
@@ -1282,7 +1282,7 @@ def test_mrtotalvi_crn_identity(adata_basic):
     )
 
 
-def test_mrtotalvi_lfc_is_nontrivial(adata_basic):
+def test_hdprovi_lfc_is_nontrivial(adata_basic):
     """extra_eps routes live through the decoder: non-trivial covariate yields |lfc| > 0.
 
     A covariate beta of zero everywhere would indicate extra_eps never reaches the
@@ -1309,9 +1309,9 @@ def test_mrtotalvi_lfc_is_nontrivial(adata_basic):
 
 
 def test_elbo_not_severely_regressed(adata_basic):
-    """MrTotalVI's ELBO is within 10% of stock TotalVI after the same training.
+    """HDProVI's ELBO is within 10% of stock TotalVI after the same training.
 
-    The reconstruction loss is NOT the right check here: MrTotalVI adds a
+    The reconstruction loss is NOT the right check here: HDProVI adds a
     kl_z = -log p(eps) term that structurally shifts ELBO capacity away from
     reconstruction.  The correct gate is total ELBO — training instability would
     show as ELBO ratio >> 1.10, not a modest recon increase.  A ratio ≤ 1.10
@@ -1339,14 +1339,14 @@ def test_elbo_not_severely_regressed(adata_basic):
         check_val_every_n_epoch=MAX_EPOCHS_FULL,
     )
 
-    # MrTotalVI
+    # HDProVI
     mr_model = _setup_and_train(adata_basic, max_epochs=MAX_EPOCHS_FULL)
 
     base_elbo = _last_metric(base_model, "elbo_train", "train_loss_epoch")
     mr_elbo = _last_metric(mr_model, "elbo_train", "train_loss_epoch")
 
     assert mr_elbo <= base_elbo * 1.10, (
-        f"MrTotalVI ELBO ({mr_elbo:.1f}) > TotalVI × 1.10 ({base_elbo * 1.10:.1f}). "
+        f"HDProVI ELBO ({mr_elbo:.1f}) > TotalVI × 1.10 ({base_elbo * 1.10:.1f}). "
         "Hierarchy may be destabilizing training."
     )
 
@@ -1459,13 +1459,13 @@ def test_qu_encoder_gradients_flow(adata_basic):
     connected to the loss in a single forward-backward pass on an untrained model.
     """
 
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata_basic,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata_basic, sample_key="sample", n_latent=N_LATENT)
+    model = HDProVI(adata_basic, sample_key="sample", n_latent=N_LATENT)
     module = model.module.train()
 
     dl = model._make_data_loader(adata=model.adata, batch_size=32)
@@ -1658,14 +1658,14 @@ def test_mog_default_unchanged(adata_basic):
 
 def test_vamprior_has_correct_parameters(adata_basic):
     """VampPrior registers u_vamp_pseudo and u_prior_logits; no u_prior_means."""
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata_basic,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
     K = 6
-    model = MrTotalVI(adata_basic, sample_key="sample", n_latent=N_LATENT, u_prior="vamp", u_prior_mixture_k=K)
+    model = HDProVI(adata_basic, sample_key="sample", n_latent=N_LATENT, u_prior="vamp", u_prior_mixture_k=K)
     module = model.module
     assert module.u_prior_type == "vamp"
     assert hasattr(module, "u_vamp_pseudo"), "u_vamp_pseudo must be registered"
@@ -1680,14 +1680,14 @@ def test_vamprior_save_load(tmp_path):
     import torch
 
     adata = _make_adata()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
     K = 4
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, u_prior="vamp", u_prior_mixture_k=K)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, u_prior="vamp", u_prior_mixture_k=K)
     model.train(
         max_epochs=1,
         accelerator="cpu",
@@ -1695,9 +1695,9 @@ def test_vamprior_save_load(tmp_path):
         check_val_every_n_epoch=1,
     )
 
-    save_path = tmp_path / "mrtotalvi_vamp"
+    save_path = tmp_path / "hdprovi_vamp"
     model.save(save_path, overwrite=True)
-    loaded = MrTotalVI.load(save_path, adata=adata)
+    loaded = HDProVI.load(save_path, adata=adata)
 
     assert loaded.module.u_prior_type == "vamp"
     assert loaded.module.u_vamp_pseudo.shape == model.module.u_vamp_pseudo.shape
@@ -1722,17 +1722,17 @@ def test_n_obs_per_sample_in_state_dict():
     import torch
 
     adata = _make_adata()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, scale_observations=True)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, scale_observations=True)
     sd = model.module.state_dict()
     assert "n_obs_per_sample" in sd, "n_obs_per_sample must appear in state_dict (persistent=True)"
 
-    model2 = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, scale_observations=True)
+    model2 = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, scale_observations=True)
     model2.module.load_state_dict(sd)
     assert torch.allclose(
         model2.module.n_obs_per_sample.cpu(),
@@ -1748,17 +1748,17 @@ def test_n_obs_per_sample_in_state_dict():
 def test_kl_weights_stored_and_non_default_differ():
     """Change C: kl_u_weight / kl_z_weight are stored; non-default values are set correctly."""
     adata = _make_adata()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model_default = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, kl_u_weight=1.0, kl_z_weight=1.0)
+    model_default = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, kl_u_weight=1.0, kl_z_weight=1.0)
     assert model_default.module.kl_u_weight == 1.0
     assert model_default.module.kl_z_weight == 1.0
 
-    model_scaled = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, kl_u_weight=0.5, kl_z_weight=2.0)
+    model_scaled = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, kl_u_weight=0.5, kl_z_weight=2.0)
     assert model_scaled.module.kl_u_weight == 0.5
     assert model_scaled.module.kl_z_weight == 2.0
 
@@ -1774,14 +1774,14 @@ def test_init_prior_from_data_vamprior():
     import torch
 
     adata = _make_adata()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
     K = 4
-    model = MrTotalVI(
+    model = HDProVI(
         adata, sample_key="sample", n_latent=N_LATENT, u_prior="vamp", u_prior_mixture_k=K, init_prior_from_data=True
     )
     model._initialize_vamp_from_training_indices(np.arange(adata.n_obs - 20))
@@ -1800,14 +1800,14 @@ def test_freeze_prior_after_init_mog():
     """Freezing a random/non-Vamp prior is rejected rather than silently changing it."""
 
     adata = _make_adata()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
     with pytest.raises(ValueError, match="data-initialized u_prior='vamp'"):
-        MrTotalVI(
+        HDProVI(
             adata,
             sample_key="sample",
             n_latent=N_LATENT,
@@ -1820,14 +1820,14 @@ def test_freeze_prior_after_init_vamp():
     """freeze_prior_after_init=True freezes VampPrior pseudo-inputs but keeps logits trainable."""
 
     adata = _make_adata()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
     K = 4
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         n_latent=N_LATENT,
@@ -1845,13 +1845,13 @@ def test_freeze_prior_after_init_vamp():
 def test_freeze_prior_false_default():
     """MoG default: u_prior_means and u_prior_logits are trainable parameters."""
     adata = _make_adata()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT)
     m = model.module
     assert m.u_prior_means.requires_grad
     assert m.u_prior_logits.requires_grad
@@ -1860,13 +1860,13 @@ def test_freeze_prior_false_default():
 def test_differential_abundance_n_mc_samples_1_is_deterministic(adata_basic):
     """n_mc_samples=1 (default) gives a deterministic result given fixed weights."""
     adata = adata_basic.copy()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
     model.is_trained_ = True
 
     da1 = model.differential_abundance(n_mc_samples=1, batch_size=32)
@@ -1877,13 +1877,13 @@ def test_differential_abundance_n_mc_samples_1_is_deterministic(adata_basic):
 def test_differential_abundance_n_mc_samples_gt1_runs(adata_basic):
     """n_mc_samples > 1 runs and returns same shape as n_mc_samples=1."""
     adata = adata_basic.copy()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
     model.is_trained_ = True
 
     da_mean = model.differential_abundance(n_mc_samples=1, batch_size=32)
@@ -1895,13 +1895,13 @@ def test_differential_abundance_n_mc_samples_gt1_runs(adata_basic):
 def test_differential_abundance_n_mc_samples_invalid():
     """n_mc_samples < 1 raises ValueError."""
     adata = _make_adata()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT)
     model.is_trained_ = True
     with pytest.raises(ValueError, match="n_mc_samples"):
         model.differential_abundance(n_mc_samples=0, batch_size=32)
@@ -1912,8 +1912,8 @@ def test_differential_abundance_n_mc_samples_invalid():
 # ---------------------------------------------------------------------------
 
 
-def test_mrtotalvi_layer_norm_trains_finite(adata_basic):
-    """MrTotalVI with use_batch_norm='none', use_layer_norm='both' trains without NaN.
+def test_hdprovi_layer_norm_trains_finite(adata_basic):
+    """HDProVI with use_batch_norm='none', use_layer_norm='both' trains without NaN.
 
     use_batch_norm/use_layer_norm flow through **model_kwargs to TOTALVAE. This
     configuration mirrors MrMultiVI's default (MULTIVAE uses LayerNorm) and is
@@ -1936,7 +1936,7 @@ def test_mrtotalvi_layer_norm_trains_finite(adata_basic):
     assert np.all(np.isfinite(u)), "get_latent_representation returned non-finite u"
 
 
-def test_mrtotalvi_lfc_aux_fast_path_matches_full(adata_basic):
+def test_hdprovi_lfc_aux_fast_path_matches_full(adata_basic):
     """_lfc_aux fast path gives bit-identical compute_h_from_x_eps output to full path.
 
     When u_anchor is provided and _lfc_aux is cached, compute_h_from_x_eps skips
@@ -1979,7 +1979,7 @@ def test_mrtotalvi_lfc_aux_fast_path_matches_full(adata_basic):
     )
 
 
-def test_mrtotalvi_lfc_sign_known_positive_control():
+def test_hdprovi_lfc_sign_known_positive_control():
     """LFC gene-space sign is correct: a strongly up-regulated gene has positive LFC.
 
     Constructs a two-group dataset where condition='b' cells have gene 0 inflated
@@ -2007,13 +2007,13 @@ def test_mrtotalvi_lfc_sign_known_positive_control():
     X[mask_b.values, 0] += 20 * max(int(np.ceil(mean_g0)), 1)
     adata.X = X.astype(np.float32)
 
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4, u_prior="mog")
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4, u_prior="mog")
     model.train(max_epochs=30, accelerator="cpu")
 
     de = model._legacy_differential_expression_for_reproducibility(
@@ -2066,8 +2066,8 @@ def test_differential_abundance_trained_model_smoke(adata_basic):
 # ---------------------------------------------------------------------------
 
 
-def test_mrtotalvi_n_labels_zero_mog_prior_smoke(adata_basic):
-    """MrTotalVI with the unsupervised MoG prior and no labels must not crash.
+def test_hdprovi_n_labels_zero_mog_prior_smoke(adata_basic):
+    """HDProVI with the unsupervised MoG prior and no labels must not crash.
 
     This exercises the zero-label MoG-prior / classifier-guard branch (C-002).
     Without a labels_key the n_labels summary stat is 0; the MoG prior must
@@ -2075,14 +2075,14 @@ def test_mrtotalvi_n_labels_zero_mog_prior_smoke(adata_basic):
     indexing an empty table and raising IndexError / division-by-zero.
     """
     adata = adata_basic.copy()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
         # Intentionally no labels_key → n_labels == 0
     )
-    model = MrTotalVI(
+    model = HDProVI(
         adata,
         sample_key="sample",
         n_latent=N_LATENT,
@@ -2105,8 +2105,8 @@ def test_mrtotalvi_n_labels_zero_mog_prior_smoke(adata_basic):
 # ---------------------------------------------------------------------------
 
 
-def test_mrtotalvi_default_latent_is_deterministic(adata_basic):
-    """Two MrTotalVI models trained with identical default flags and same seed
+def test_hdprovi_default_latent_is_deterministic(adata_basic):
+    """Two HDProVI models trained with identical default flags and same seed
     must produce the same latent representations.
 
     This locks default behaviour against silent flag-default changes (L-090:
@@ -2117,24 +2117,24 @@ def test_mrtotalvi_default_latent_is_deterministic(adata_basic):
     adata = adata_basic.copy()
 
     scvi.settings.seed = 0
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model_a = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT)
+    model_a = HDProVI(adata, sample_key="sample", n_latent=N_LATENT)
     model_a.train(max_epochs=MAX_EPOCHS_QUICK, accelerator="cpu")
     z_a = model_a.get_latent_representation(give_z=True)
 
     scvi.settings.seed = 0
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model_b = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT)
+    model_b = HDProVI(adata, sample_key="sample", n_latent=N_LATENT)
     model_b.train(max_epochs=MAX_EPOCHS_QUICK, accelerator="cpu")
     z_b = model_b.get_latent_representation(give_z=True)
 
@@ -2150,7 +2150,7 @@ def test_mrtotalvi_default_latent_is_deterministic(adata_basic):
 # ---------------------------------------------------------------------------
 
 
-def test_mrtotalvi_batch_representation_default_is_one_hot(adata_basic):
+def test_hdprovi_batch_representation_default_is_one_hot(adata_basic):
     """The default must not change the architecture: no embedding, stock decoder."""
     from scvi.nn import DecoderTOTALVI
 
@@ -2165,9 +2165,9 @@ def test_mrtotalvi_batch_representation_default_is_one_hot(adata_basic):
     assert model.module.qu.batch_dim is None
 
 
-def test_mrtotalvi_batch_representation_embedding_widths(adata_basic):
+def test_hdprovi_batch_representation_embedding_widths(adata_basic):
     """Embedding replaces n_batch columns with embedding_dim in encoder and decoder."""
-    from mrtotalvi._components import BatchEmbeddingDecoderAdapter
+    from hdprovi._components import BatchEmbeddingDecoderAdapter
 
     embedding_dim = 3
     one_hot = _setup_and_train(adata_basic, encode_covariates=True)
@@ -2191,7 +2191,7 @@ def test_mrtotalvi_batch_representation_embedding_widths(adata_basic):
     assert embedded_in == one_hot_in - n_batch + embedding_dim
 
 
-def test_mrtotalvi_batch_representation_embedding_runs(adata_basic):
+def test_hdprovi_batch_representation_embedding_runs(adata_basic):
     """Embedding mode trains and every downstream tensor stays finite."""
     embedding_dim = 3
     model = _setup_and_train(
@@ -2210,7 +2210,7 @@ def test_mrtotalvi_batch_representation_embedding_runs(adata_basic):
     assert np.isfinite(representation).all()
 
 
-def test_mrtotalvi_batch_representation_embedding_deterministic_decoder(adata_basic):
+def test_hdprovi_batch_representation_embedding_deterministic_decoder(adata_basic):
     """The counterfactual decode path routes through the embedding adapter."""
     import torch
 
@@ -2231,7 +2231,7 @@ def test_mrtotalvi_batch_representation_embedding_deterministic_decoder(adata_ba
         assert torch.isfinite(value).all(), f"{name} is not finite"
 
 
-def test_mrtotalvi_batch_representation_embedding_save_load(adata_basic, tmp_path):
+def test_hdprovi_batch_representation_embedding_save_load(adata_basic, tmp_path):
     """The embedding table survives a save/load round-trip."""
     model = _setup_and_train(
         adata_basic,
@@ -2241,24 +2241,24 @@ def test_mrtotalvi_batch_representation_embedding_save_load(adata_basic, tmp_pat
     )
     before = model.get_latent_representation()
 
-    path = tmp_path / "mrtotalvi_embedding"
+    path = tmp_path / "hdprovi_embedding"
     model.save(str(path), overwrite=True)
-    reloaded = MrTotalVI.load(str(path), adata=adata_basic)
+    reloaded = HDProVI.load(str(path), adata=adata_basic)
 
     assert reloaded.module._batch_dim == 3
     assert np.allclose(before, reloaded.get_latent_representation(), atol=1e-5)
 
 
-def test_mrtotalvi_batch_representation_invalid(adata_basic):
+def test_hdprovi_batch_representation_invalid(adata_basic):
     """An unknown batch_representation fails loudly at construction."""
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata_basic,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
     with pytest.raises(ValueError, match="one-hot"):
-        MrTotalVI(
+        HDProVI(
             adata_basic,
             sample_key="sample",
             n_latent=N_LATENT,
@@ -2266,12 +2266,12 @@ def test_mrtotalvi_batch_representation_invalid(adata_basic):
         )
 
 
-def test_mrtotalvi_one_hot_numerics_unchanged_by_embedding_support(adata_basic):
+def test_hdprovi_one_hot_numerics_unchanged_by_embedding_support(adata_basic):
     """The one-hot path must be numerically untouched by batch-embedding support.
 
     ``_append_covariates`` and ``_covariate_n_input`` gained optional ``batch_rep`` /
     ``batch_dim`` arguments to support ``batch_representation="embedding"``. Both helpers
-    sit on the hot path of *every* MrTotalVI model, so a mistake there would silently move
+    sit on the hot path of *every* HDProVI model, so a mistake there would silently move
     latents for existing one-hot configurations. Structural assertions do not catch that;
     this pins the numerics.
 
@@ -2285,13 +2285,13 @@ def test_mrtotalvi_one_hot_numerics_unchanged_by_embedding_support(adata_basic):
 
     for _ in range(2):
         scvi.settings.seed = 0
-        MrTotalVI.setup_anndata(
+        HDProVI.setup_anndata(
             adata,
             protein_expression_obsm_key="protein_expression",
             sample_key="sample",
             batch_key="batch",
         )
-        model = MrTotalVI(
+        model = HDProVI(
             adata,
             sample_key="sample",
             n_latent=N_LATENT,
@@ -2312,7 +2312,7 @@ def test_mrtotalvi_one_hot_numerics_unchanged_by_embedding_support(adata_basic):
 # _stats.py internals: branches unreachable through the public API
 #
 # `collect_u_posterior` lives in shared code ("Shared u-space statistical APIs for
-# Mr multimodal models"), but MrTotalVAE.inference always returns "qu", so its two
+# Mr multimodal models"), but HDProVAE.inference always returns "qu", so its two
 # fallback branches are dead for every other test in this file. Monkeypatching
 # `inference` is the only way to reach them.
 # ---------------------------------------------------------------------------
@@ -2321,13 +2321,13 @@ def test_mrtotalvi_one_hot_numerics_unchanged_by_embedding_support(adata_basic):
 def _untrained_model(adata):
     """setup + construct without training; `is_trained_` bypassed as elsewhere in this file."""
     adata = adata.copy()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
         batch_key="batch",
     )
-    model = MrTotalVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
     model.is_trained_ = True
     return model, adata
 
@@ -2337,7 +2337,7 @@ def test_collect_u_posterior_falls_back_to_qz(adata_basic, monkeypatch):
     import torch
     from torch.distributions import Normal
 
-    from mrtotalvi._stats import collect_u_posterior
+    from hdprovi._stats import collect_u_posterior
 
     model, adata = _untrained_model(adata_basic)
     real_inference = model.module.inference
@@ -2360,7 +2360,7 @@ def test_collect_u_posterior_falls_back_to_qz_m_and_qz_v(adata_basic, monkeypatc
     """The oldest shape -- raw `qz_m`/`qz_v` tensors rather than a distribution object."""
     import torch
 
-    from mrtotalvi._stats import collect_u_posterior
+    from hdprovi._stats import collect_u_posterior
 
     model, adata = _untrained_model(adata_basic)
     real_inference = model.module.inference
@@ -2388,7 +2388,7 @@ def test_collect_u_posterior_falls_back_to_qz_m_and_qz_v(adata_basic, monkeypatc
 def test_construct_design_matrix_normalizes_numeric_and_dummies_categorical():
     import pandas as pd
 
-    from mrtotalvi._stats import _construct_design_matrix
+    from hdprovi._stats import _construct_design_matrix
 
     df = pd.DataFrame({"cond": ["a", "b", "a", "b"], "num": [1.0, 2.0, 3.0, 4.0]})
 
@@ -2406,7 +2406,7 @@ def test_construct_design_matrix_constant_column_does_not_divide_by_zero():
     import pandas as pd
     import torch
 
-    from mrtotalvi._stats import _construct_design_matrix
+    from hdprovi._stats import _construct_design_matrix
 
     df = pd.DataFrame({"const": [5.0, 5.0, 5.0]})
 
@@ -2420,7 +2420,7 @@ def test_construct_design_matrix_donor_key_from_index_name():
     """`donor_key` matching the index name adds donor dummies after the fixed effects."""
     import pandas as pd
 
-    from mrtotalvi._stats import _construct_design_matrix
+    from hdprovi._stats import _construct_design_matrix
 
     df = pd.DataFrame(
         {"cond": ["a", "b", "a"]},
@@ -2562,7 +2562,7 @@ def test_known_answer_donor_recovery(donor_recovery_adata, training_seed):
     import torch
 
     adata = donor_recovery_adata.copy()
-    MrTotalVI.setup_anndata(
+    HDProVI.setup_anndata(
         adata,
         protein_expression_obsm_key="protein_expression",
         sample_key="sample",
@@ -2572,7 +2572,7 @@ def test_known_answer_donor_recovery(donor_recovery_adata, training_seed):
     torch.set_num_threads(1)
     try:
         scvi.settings.seed = training_seed
-        model = MrTotalVI(adata, sample_key="sample")
+        model = HDProVI(adata, sample_key="sample")
         # Upstream MrVI defaults: 100 epochs with a 20-epoch KL warm-up.
         model.train(
             max_epochs=100,

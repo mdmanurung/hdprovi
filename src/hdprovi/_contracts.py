@@ -1,4 +1,4 @@
-"""Fail-closed data and configuration contracts for MrTotalVI."""
+"""Fail-closed data and configuration contracts for HDProVI."""
 
 from __future__ import annotations
 
