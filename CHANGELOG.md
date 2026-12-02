@@ -2,6 +2,14 @@
 
 ## 1.0.0 (DATE: set when the tag is cut)
 
+### Renamed
+
+- The package `mrtotalvi` is now `hdprovi`, and the model class `MrTotalVI` is now `HDProVI`
+  (module class `HDProVAE`, function `combine_hdprovi_seed_results`).
+- The model and its numerics did not change.
+- Checkpoints saved as `MrTotalVI` still load with `HDProVI.load`.
+- There is no `mrtotalvi` alias package. Update installs and imports; see the [migration notes](https://hdprovi.readthedocs.io/page/migration.html).
+
 ### Known limits
 
 - Posterior widths of `u` and `z` are overconfident in simulation (SBC: 130 of 130 `u` and 379 of 390 `z` ECDFs outside the band, U-shaped ranks). Caveats: random-init decoder, 480 cells per fit, mean-field Gaussian. The default model (`totalvi`) did worse in the same run (130 of 130 `u` and 390 of 390 `z` outside the band). Do not read them as calibrated.
