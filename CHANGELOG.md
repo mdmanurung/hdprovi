@@ -27,6 +27,11 @@
   `differential_expression` (it raises) for these decodes.
 - `get_protein_noise_decomposition(readout="posterior", size_factor="total_adt")` raised `KeyError('ambient')`; only
   returned count components are scaled.
+- `combine_hdprovi_seed_results` now compares the effective sample-to-group and sample-to-donor assignments
+  (attrs `group_assignment` and `donor_assignment`, a digest independent of sample order) on top of the key
+  names and contrast labels. Before, swapping the condition of the two samples of one donor in a seed's
+  enrichment result flipped that donor's log ratio and still combined. Results saved before this change lack
+  the attrs and still combine with the existing warning that the settings cannot be checked.
 
 ### Changed
 

@@ -33,6 +33,8 @@ _ESTIMAND_ATTRS = (
     "group_key",
     "contrast",
     "donor_key",
+    "group_assignment",
+    "donor_assignment",
     "specified_library_size",
     "marginal_reference",
     "reference_cells",
@@ -46,11 +48,14 @@ _LATER_SETTING_ATTRS = frozenset(_ESTIMAND_ATTRS[_ESTIMAND_ATTRS.index("specifie
 
 # Outputs that depend on a setting, and the attribute that records it. Results written
 # before the attribute existed lack it, so their settings cannot be compared.
-_SETTING_FOR_OUTPUT = {
-    "group_log_density": "group_key",
-    "log_ratio": "contrast",
-    "donor_log_ratio": "donor_key",
-}
+_SETTING_FOR_OUTPUT = (
+    ("group_log_density", "group_key"),
+    ("group_log_density", "group_assignment"),
+    ("log_ratio", "contrast"),
+    ("log_ratio", "group_assignment"),
+    ("donor_log_ratio", "donor_key"),
+    ("donor_log_ratio", "donor_assignment"),
+)
 
 
 # Raw latent-density variables: each seed's latent space has its own scale and orientation.
@@ -112,7 +117,7 @@ def combine_hdprovi_seed_results(
         {
             setting
             for dataset in datasets
-            for output, setting in _SETTING_FOR_OUTPUT.items()
+            for output, setting in _SETTING_FOR_OUTPUT
             if output in dataset.data_vars and setting not in dataset.attrs
         }
         | {key for key in _LATER_SETTING_ATTRS if len({key in dataset.attrs for dataset in datasets}) > 1}

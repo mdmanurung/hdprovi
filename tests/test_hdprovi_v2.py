@@ -1647,6 +1647,8 @@ def test_local_sample_enrichment_self_exclusion_singletons_and_group_logmeanexp(
     )
     assert "log_density_posterior_mean" in grouped
     assert grouped.attrs["interpretation"].endswith("non-causal")
+    assert len(grouped.attrs["group_assignment"]) == 16
+    assert len(grouped.attrs["donor_assignment"]) == 16
 
     with pytest.raises(ValueError, match="exactly one numerator"):
         model.local_sample_enrichment(
@@ -1829,3 +1831,40 @@ def test_centered_de_fails_closed_and_da_always_warns(monkeypatch):
         )
     with pytest.warns(UserWarning, match="descriptive, non-inferential"):
         assert legacy.differential_abundance() is sentinel
+
+
+def _enrichment_like(group_assignment, donor_assignment):
+    import xarray as xr
+
+    return xr.Dataset(
+        {"log_ratio": (("draw", "cell_name"), np.ones((2, 2), dtype=np.float32))},
+        coords={"draw": [0, 1], "cell_name": ["a", "b"]},
+        attrs={
+            "schema_version": "test-schema",
+            "group_key": "condition",
+            "contrast": '["treated", "control"]',
+            "donor_key": "donor",
+            "group_assignment": group_assignment,
+            "donor_assignment": donor_assignment,
+        },
+    )
+
+
+def test_combine_hdprovi_seed_results_rejects_changed_sample_assignment():
+    """Same key names and contrast labels, but a swapped condition within one donor pair, must not combine."""
+    from hdprovi._counterfactual import _assignment_digest
+
+    samples = ["s0", "s1", "s2", "s3"]
+    groups = ["treated", "control", "treated", "control"]
+    swapped = ["control", "treated", "treated", "control"]
+    donors = ["d0", "d0", "d1", "d1"]
+    first = _enrichment_like(_assignment_digest(samples, groups), _assignment_digest(samples, donors))
+    same = _enrichment_like(
+        _assignment_digest(samples[::-1], groups[::-1]),  # sample order must not matter
+        _assignment_digest(samples[::-1], donors[::-1]),
+    )
+    combine_hdprovi_seed_results({0: first, 1: same})
+
+    other = _enrichment_like(_assignment_digest(samples, swapped), _assignment_digest(samples, donors))
+    with pytest.raises(ValueError, match="different estimands"):
+        combine_hdprovi_seed_results({0: first, 1: other})
