@@ -55,7 +55,8 @@
   `protein_latent_heads` read the latent (foreground and mixing; with `"all"` also the background head). Under
   `"ambient_isotype"` that head sets the scale of the native signal, `S = exp(alpha) f`, and no prior regularises it
   (the totalVI background prior is off), so it is not the totalVI background rate. The encoders `q(w | y)` and
-  `q(z_p | y)` read every protein column, isotype controls and the total included, while the `h` encoder reads isotypes only;
+  `q(z_p | y)` read every protein column, isotype controls and the total included, while the `h` encoder reads the isotype columns and the log total of all proteins (a one-hot batch with
+  `nuisance_h_input="isotypes_batch"`);
   the `c` and `h` encoders do not read the latent. `get_protein_noise_decomposition` and
   `get_normalized_expression` decode each cell's own `w` or `z_p`. `"ambient"` still raises `NotImplementedError`, as do
   `protein_background_source="z_base"` or `protein_encoder_input="ambient_zscore"` with `w`. The counterfactual decode

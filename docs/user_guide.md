@@ -637,7 +637,7 @@ differently. Two defaults act on the `u`/`eps` hierarchy, and
   native signal, `S = exp(alpha) f`, and nothing regularises it (the totalVI background prior is off), so with `"all"`
   `w` can set the scale of the whole native component; on the totalVI path `alpha` is a background rate with a prior.
   `q(w | y)` reads every protein column, isotype controls and the total included, whereas the `h` encoder reads
-  isotypes only. The nuisance encoders for the ambient burden `c` and the isotype term `h` do not read `w`. `get_protein_noise_decomposition` and `get_normalized_expression` decode each cell's own draw of `w`; the
+  the isotype columns and the log total of all proteins (or a one-hot batch with `nuisance_h_input="isotypes_batch"`). The nuisance encoders for the ambient burden `c` and the isotype term `h` do not read `w`. `get_protein_noise_decomposition` and `get_normalized_expression` decode each cell's own draw of `w`; the
   counterfactual decode stays unimplemented for `"ambient_isotype"`, with or without `w`; the posterior readout decodes each cell's own draw of `w`.
   With `gene_likelihood="zinb"` the RNA dropout
   head shares `sigmoid_decoder` with the protein mixing head, so `w` reaches the dropout; this is documented,
