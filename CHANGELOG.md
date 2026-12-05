@@ -37,6 +37,14 @@
 
 ### Changed
 
+- With `protein_noise_model` `"ambient"` or `"ambient_isotype"`, `get_normalized_expression(include_protein_background=True)`
+  now returns the count-scale total `native + ambient + nonspecific` (`observed` of
+  `get_protein_noise_decomposition`, batch efficiency included). Before, it returned a fitted mean without the batch
+  efficiency, a median 2.46x the decomposition's `observed` on the seed-101 isotype checkpoint. The options
+  `transform_batch`, `scale_protein`, `sample_protein_mixing` and `return_mean=False` raised only on the native
+  path and worked on the old mean; they now raise `NotImplementedError` in both paths (use
+  `get_protein_noise_decomposition`). `"totalvi"` mode is unchanged.
+
 - With `protein_latent_prior="mog"` the logged KL is `kl_zp_mc_estimate`, a Monte-Carlo estimate. New
   `protein_latent_mog_kl_draws` (default 64) sets how many draws per cell are averaged, always (also with free
   bits 0), before the free-bits floor clamps the estimate. MoG fits therefore differ from main (one draw), and the

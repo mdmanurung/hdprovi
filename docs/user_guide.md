@@ -702,8 +702,12 @@ differently. Two defaults act on the `u`/`eps` hierarchy, and
 Protein scale in inherited methods. The loss fits protein counts with means
 `per_batch_efficiency * rate_{back,fore}`. `posterior_predictive_sample` now applies that
 efficiency (stock TOTALVI does not, and its protein samples are about `1/efficiency` too large).
-`get_normalized_expression` still returns upstream’s normalised scale, without the efficiency,
-so its protein values sit on a different scale from `get_counterfactual_expression`.
+With `protein_noise_model="totalvi"`, `get_normalized_expression` still returns upstream’s normalised scale,
+without the efficiency, so its protein values sit on a different scale from `get_counterfactual_expression`.
+With `"ambient"` or `"ambient_isotype"` its protein output is a decomposition component on the raw count scale,
+efficiency included: `native` by default, and with `include_protein_background=True` the total `native + ambient
++ nonspecific` (`observed` in `get_protein_noise_decomposition`). Both raise for `transform_batch`,
+`scale_protein`, `sample_protein_mixing` and `return_mean=False`; call `get_protein_noise_decomposition` instead.
 
 Other inherited TOTALVI methods are not re-derived for `u`/`eps`: `get_marginal_ll` raises, and
 `get_normalized_expression` and `get_protein_foreground_probability` decode `z` with each cell’s

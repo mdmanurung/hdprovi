@@ -156,16 +156,28 @@ def test_b1_isotype_columns_stay_finite_in_plain_ambient_mode(sim):
     assert np.isfinite(protein[ISOTYPES].to_numpy()).all()
 
 
-def test_b1_include_protein_background_keeps_the_fitted_mean(sim):
-    model, _ = _model(sim, protein_noise_model="ambient")
+@pytest.mark.parametrize(("mode", "isotypes"), [("ambient", None), ("ambient_isotype", ISOTYPES)])
+def test_b1_include_protein_background_is_the_count_scale_total(sim, mode, isotypes):
+    model, _ = _model(sim, protein_noise_model=mode, isotype_names=isotypes)
+    torch.manual_seed(0)
+    # Efficiencies away from 1, so a total that drops the efficiency cannot match.
+    model.module.log_per_batch_efficiency.data.normal_(0.0, 0.5)
+    proteins = [name for name in _protein_names(model) if name not in (isotypes or [])]
     scvi.settings.seed = 0
-    _, native = model.get_normalized_expression(n_samples=3)
+    _, total = model.get_normalized_expression(n_samples=3, include_protein_background=True)
     scvi.settings.seed = 0
-    _, full = model.get_normalized_expression(n_samples=3, include_protein_background=True)
-    assert np.isfinite(full.to_numpy()).all()
-    assert not np.allclose(full.to_numpy(), native.to_numpy())
+    parts = model.get_protein_noise_decomposition(n_samples=3)
+    # Independent expectation: the three count-scale components of the decomposition, same draws.
+    expected = parts["native"] + parts["ambient"] + parts["nonspecific"]
+    np.testing.assert_allclose(total[proteins].to_numpy(), expected[proteins].to_numpy(), rtol=1e-5)
+    # The total carries the batch efficiency: doubling every efficiency doubles it.
+    model.module.log_per_batch_efficiency.data.add_(float(np.log(2.0)))
+    scvi.settings.seed = 0
+    _, doubled = model.get_normalized_expression(n_samples=3, include_protein_background=True)
+    np.testing.assert_allclose(doubled[proteins].to_numpy(), 2.0 * total[proteins].to_numpy(), rtol=1e-4)
 
 
+@pytest.mark.parametrize("flag", [False, True])
 @pytest.mark.parametrize(
     "kwargs",
     [
@@ -175,10 +187,10 @@ def test_b1_include_protein_background_keeps_the_fitted_mean(sim):
         {"n_samples": 2, "return_mean": False},
     ],
 )
-def test_b1_unsupported_options_raise_in_ambient_modes(sim, kwargs):
+def test_b1_unsupported_options_raise_in_ambient_modes(sim, kwargs, flag):
     model, _ = _model(sim, protein_noise_model="ambient")
-    with pytest.raises(NotImplementedError, match="include_protein_background"):
-        model.get_normalized_expression(**kwargs)
+    with pytest.raises(NotImplementedError, match="get_protein_noise_decomposition"):
+        model.get_normalized_expression(include_protein_background=flag, **kwargs)
 
 
 def test_b1_totalvi_mode_is_unchanged(sim):

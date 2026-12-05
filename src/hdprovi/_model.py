@@ -2458,10 +2458,10 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         With ``protein_noise_model`` ``"ambient"`` or ``"ambient_isotype"`` the protein
         output is the ``native`` component of :meth:`get_protein_noise_decomposition` (raw
         count scale, mean over ``n_samples`` draws) unless ``include_protein_background=True``,
-        which returns the full fitted mean as before. The native path does not support
-        ``transform_batch``, ``scale_protein``, ``sample_protein_mixing`` or
-        ``return_mean=False`` and raises ``NotImplementedError`` for them; pass
-        ``include_protein_background=True`` to use them. ``"totalvi"`` mode is unchanged.
+        which returns the count-scale total ``native + ambient + nonspecific`` (the ``observed``
+        component, batch efficiency included). Both paths come from the decomposition, which does
+        not support ``transform_batch``, ``scale_protein``, ``sample_protein_mixing`` or
+        ``return_mean=False``; they raise ``NotImplementedError``. ``"totalvi"`` mode is unchanged.
         For backed AnnData, rows come back in the requested order (upstream returns them
         sorted but labels them in request order). See
         :meth:`scvi.model.TOTALVI.get_normalized_expression`.
@@ -2470,7 +2470,8 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         if n_samples_overall is not None:
             # Same draw as upstream (with replacement); done here so backed data loads the drawn rows.
             indices = np.random.choice(_as_indices(resolved, indices), n_samples_overall)
-        native = self.module.protein_noise_model != "totalvi" and not kwargs.get("include_protein_background", False)
+        native = self.module.protein_noise_model != "totalvi"
+        component = "observed" if kwargs.get("include_protein_background", False) else "native"
         native_protein = None
         if native:
             unsupported = [
@@ -2485,13 +2486,13 @@ class HDProVI(EmbeddingMixin, TOTALVI):
             ]
             if unsupported:
                 raise NotImplementedError(
-                    f"With protein_noise_model={self.module.protein_noise_model!r} the protein output is the "
-                    f"native component, which does not support {unsupported}. Pass "
-                    "include_protein_background=True for the full fitted mean."
+                    f"With protein_noise_model={self.module.protein_noise_model!r} the protein output comes from "
+                    f"get_protein_noise_decomposition, which does not support {unsupported}. Call "
+                    "get_protein_noise_decomposition directly, or use protein_noise_model='totalvi'."
                 )
             # Drawn first, so the draws match a get_protein_noise_decomposition call under the same seed.
             native_protein = self._native_protein(
-                resolved, indices, protein_list, kwargs.get("n_samples", 1), kwargs.get("batch_size") or 256
+                resolved, indices, protein_list, kwargs.get("n_samples", 1), kwargs.get("batch_size") or 256, component
             )
         loader_indices, inverse = _loader_order(resolved, indices)
         request = dict(
@@ -2543,10 +2544,10 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         protein = self._isotype_nan(protein, protein_list)
         return rna, self._unavailable_nan(protein, resolved, indices, protein_list)
 
-    def _native_protein(self, adata, indices, protein_list, n_samples, batch_size):
-        """Native protein component as a frame with the registry columns, request order."""
+    def _native_protein(self, adata, indices, protein_list, n_samples, batch_size, component="native"):
+        """One decomposition component (``native``, or ``observed`` = native + ambient + nonspecific) as a frame."""
         # Isotype columns stay; `_isotype_nan` blanks them in "ambient_isotype" mode only.
-        native = self._protein_decomposition(adata, indices, n_samples, batch_size, drop_isotypes=False)["native"]
+        native = self._protein_decomposition(adata, indices, n_samples, batch_size, drop_isotypes=False)[component]
         names = np.asarray(self.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names)
         if protein_list is not None:
             names = names[np.isin(names, list(protein_list))]
