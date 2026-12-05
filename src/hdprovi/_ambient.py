@@ -150,7 +150,11 @@ def estimate_adt_ambient(
     if counts.shape != (raw_barcodes.size, len(feature_names)):
         raise ValueError(f"raw_counts has shape {counts.shape}; expected ({raw_barcodes.size}, {len(feature_names)}).")
     data = counts.data
-    if not np.all(np.isfinite(data)) or (data.size and data.min() < 0) or not np.allclose(data, np.round(data)):
+    if (
+        not np.all(np.isfinite(data))
+        or (data.size and data.min() < 0)
+        or not np.allclose(data, np.rint(data), rtol=0.0, atol=1e-8)
+    ):
         raise ValueError("raw_counts must be finite non-negative integer counts.")
     if not 0.0 < prob < 1.0:
         raise ValueError("prob must lie in (0, 1).")

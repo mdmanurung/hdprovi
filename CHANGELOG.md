@@ -32,6 +32,8 @@
   names and contrast labels. Before, swapping the condition of the two samples of one donor in a seed's
   enrichment result flipped that donor's log ratio and still combined. Results saved before this change lack
   the attrs and still combine with the existing warning that the settings cannot be checked.
+- `estimate_adt_ambient` refuses fractional counts with the same tolerance as `setup_anndata` (absolute
+  `1e-8`). Before, `np.allclose`'s default relative tolerance let `500.002` through as a count.
 
 ### Changed
 
