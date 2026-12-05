@@ -430,7 +430,9 @@ and `N` are not separated by the fit, the share is not either.
 
 Protein noise model with `protein_noise_model="ambient_isotype"`. A burden encoder reads the protein counts and
 gives a per-cell ambient burden `c`; the ambient part is `c` times the profile from empty droplets. An isotype
-encoder reads only the isotype control counts and gives the factor `h`; the nonspecific part is
+encoder reads the isotype control counts and the log of the cell's total ADT count (target counts included; the
+default `nuisance_h_input="isotypes_total"`, while `"isotypes_batch"` swaps the total for a one-hot batch) and
+gives the factor `h`; the nonspecific part is
 `softplus(eta_b + h * Lambda)`, with a per-batch offset and a per-protein loading. The native part comes from the
 totalVI decoder and is 0 for isotype controls. The priors shown are the defaults (`ambient_burden_prior=(0.0, 2.0)`
 is a mean and a standard deviation on `log c`). `"ambient"` uses only the burden encoder and adds the ambient part
