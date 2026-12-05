@@ -988,6 +988,25 @@ class HDProVI(EmbeddingMixin, TOTALVI):
             "See docs/user_guide.md (ArchesMixin / scArches surgery)."
         )
 
+    @classmethod
+    def setup_mudata(cls, *args, **kwargs):
+        """Not supported: MuData setup. Use :meth:`setup_anndata` with ``protein_expression_obsm_key``."""
+        raise NotImplementedError(
+            "HDProVI does not support setup_mudata (construction fails after it). "
+            "Use setup_anndata with the protein counts in obsm and protein_expression_obsm_key."
+        )
+
+    def get_likelihood_parameters(self, *args, **kwargs):
+        """Not supported: the inherited method does not describe this likelihood.
+
+        Use :meth:`get_protein_noise_decomposition` for protein, :meth:`get_normalized_expression` for RNA and
+        protein means, or :meth:`posterior_predictive_sample` for draws.
+        """
+        raise NotImplementedError(
+            "HDProVI does not support get_likelihood_parameters. Use get_protein_noise_decomposition, "
+            "get_normalized_expression or posterior_predictive_sample."
+        )
+
     def minify_adata(self, *args, **kwargs):
         """Not supported: minified AnnData needs latent keys HDProVI does not store."""
         raise NotImplementedError(

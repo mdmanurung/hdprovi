@@ -36,6 +36,10 @@
   share one `random_state`. Counterfactual draws are keyed by `random_state`, cell and draw, so equal values share draw
   noise and the subtraction removed real between-seed variation (draws [1, 3] and [2, 4]: ordinary SD 0.7071, corrected
   SD 0). Results with no recorded `random_state` are taken as independent. The ordinary SD is unchanged.
+- `HDProVI.setup_mudata` and `HDProVI.get_likelihood_parameters` raise `NotImplementedError` that names the supported call.
+  Before, `setup_mudata` completed and construction then failed with `AttributeError: "'n_sample'"`, and
+  `get_likelihood_parameters` raised a bare `NotImplementedError`. The installation guide no longer lists the `lamin`
+  extra: the datamodule refuses a lamindb backend (the extra stays in `pyproject.toml`).
 - `estimate_adt_ambient` refuses fractional counts with the same tolerance as `setup_anndata` (absolute
   `1e-8`). Before, `np.allclose`'s default relative tolerance let `500.002` through as a count.
 

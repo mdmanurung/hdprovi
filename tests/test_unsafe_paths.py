@@ -79,3 +79,13 @@ def test_protein_label_dispersion_is_rejected_at_construction():
     HDProVI.setup_anndata(adata, **SETUP)
     with pytest.raises(ValueError, match="protein-label"):
         HDProVI(adata, sample_key="sample", protein_dispersion="protein-label")
+
+
+def test_setup_mudata_points_to_setup_anndata():
+    with pytest.raises(NotImplementedError, match="setup_anndata"):
+        HDProVI.setup_mudata(None)
+
+
+def test_get_likelihood_parameters_names_the_supported_calls():
+    with pytest.raises(NotImplementedError, match="get_protein_noise_decomposition"):
+        HDProVI.get_likelihood_parameters(None)
