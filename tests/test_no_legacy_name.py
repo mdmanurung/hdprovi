@@ -39,7 +39,7 @@ ALLOWED_LINES = {
         "mrtotalvi-counterfactual-v1",
     ],
     "src/hdprovi/_counterfactual.py": ["mrtotalvi-counterfactual-v1"],
-    "src/hdprovi/_model.py": ["_LEGACY_MODEL_NAMES", "MrTotalVI"],
+    "src/hdprovi/_model.py": ["_LEGACY_MODEL_NAMES", "MrTotalVI", "_LEGACY_MODULE_NAMES"],
     "tests/test_gloscope.py": ["mrtotalvi_bench"],
     "tests/test_sample_embedding_prior.py": ['"mrtotalvi", "MrTotalVI"'],
 }

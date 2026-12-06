@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import sys
 import warnings
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -69,6 +70,27 @@ if TYPE_CHECKING:
 _LOADING_CHECKPOINT: ContextVar[bool] = ContextVar("hdprovi_loading_checkpoint", default=False)
 # Checkpoints written before the rename record this class name; see docs/migration.md.
 _LEGACY_MODEL_NAMES: tuple[str, ...] = ("MrTotalVI",)
+# Checkpoints written before the rename pickle classes (an ambient profile) under the old package name.
+_LEGACY_MODULE_NAMES: tuple[str, ...] = ("mrtotalvi",)
+
+
+@contextmanager
+def _legacy_module_aliases():
+    """Resolve the pre-rename package name to this package while a checkpoint unpickles; nothing stays afterwards."""
+    added = []
+    for legacy in _LEGACY_MODULE_NAMES:
+        for name, module in list(sys.modules.items()):
+            if name == "hdprovi" or name.startswith("hdprovi."):
+                alias = legacy + name[len("hdprovi") :]
+                if alias not in sys.modules:
+                    sys.modules[alias] = module
+                    added.append(alias)
+    try:
+        yield
+    finally:
+        for alias in added:
+            sys.modules.pop(alias, None)
+
 
 DEFAULT_QZ_KWARGS: dict = {"stop_gradients_mlp": True, "dropout_rate": 0.03}
 DEFAULT_QU_KWARGS: dict = {"n_layers": 2}
@@ -1047,13 +1069,14 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         bound = bound_call.arguments
         query = bound.get("adata")
         if query is not None:
-            _, trained_names, _, _ = _load_saved_files(
-                dir_path,
-                False,
-                prefix=bound.get("prefix"),
-                map_location="cpu",
-                backup_url=bound.get("backup_url"),
-            )
+            with _legacy_module_aliases():
+                _, trained_names, _, _ = _load_saved_files(
+                    dir_path,
+                    False,
+                    prefix=bound.get("prefix"),
+                    map_location="cpu",
+                    backup_url=bound.get("backup_url"),
+                )
             if trained_names is not None and list(query.var_names) != list(trained_names):
                 raise ValueError(
                     "adata.var_names do not match the genes the checkpoint was trained on; "
@@ -1066,7 +1089,8 @@ class HDProVI(EmbeddingMixin, TOTALVI):
             bound_call.arguments["allowed_classes_names_list"] = allowed + [
                 name for name in _LEGACY_MODEL_NAMES if name not in allowed
             ]
-            model = super().load(*bound_call.args, **bound_call.kwargs)
+            with _legacy_module_aliases():
+                model = super().load(*bound_call.args, **bound_call.kwargs)
         finally:
             _LOADING_CHECKPOINT.reset(token)
         model._check_feature_names(model.adata)
