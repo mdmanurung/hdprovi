@@ -73,6 +73,8 @@ def base_settings(arm):
         return {"init": FROZEN["bases"][base], "train": {}}
     if base == "searched":
         return json.loads((HERE / "searched.json").read_text())[noise_arm]
+    if arm in FROZEN["prior_work_arms"]:
+        return FROZEN["prior_work_arms"][arm]
     return json.loads((WORK / "tuso/configs.json").read_text())[arm]
 
 

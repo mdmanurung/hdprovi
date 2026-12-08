@@ -38,9 +38,25 @@ FAMILY_COLOURS = {  # keyed by label; an unknown arm raises
     "scVI": "#F0E442",
     "scAR": "#D55E00",
     "dsb": "#8C564B",
+    "scPDA (original)": "#117733",
+    "DecontPro (original)": "#882255",
 }
-BASE_SHAPES = {"package defaults": "o", "tuned settings": "^", "searched settings": "D", "baseline": "s"}
-BASELINES = {"raw": "raw", "totalvi_scvitools": "totalVI (scvi-tools)", "scvi": "scVI", "scar": "scAR", "dsb": "dsb"}
+BASE_SHAPES = {
+    "package defaults": "o",
+    "tuned settings": "^",
+    "searched settings": "D",
+    "prior work (d063)": "v",
+    "baseline": "s",
+}
+BASELINES = {
+    "raw": "raw",
+    "totalvi_scvitools": "totalVI (scvi-tools)",
+    "scvi": "scVI",
+    "scar": "scAR",
+    "dsb": "dsb",
+    "scpda_original": "scPDA (original)",
+    "decontpro_original": "DecontPro (original)",
+}
 DATASETS = {
     "sim_realistic_s301": "sim realistic 301",
     "sim_realistic_s302": "sim realistic 302",
@@ -82,9 +98,12 @@ def label_arms(results: pd.DataFrame) -> pd.DataFrame:
     base = {
         a: "baseline"
         if a in BASELINES
-        else {"pkg": "package defaults", "tuned": "tuned settings", "searched": "searched settings"}[
-            a.rsplit("_", 1)[1]
-        ]
+        else {
+            "pkg": "package defaults",
+            "tuned": "tuned settings",
+            "searched": "searched settings",
+            "d063": "prior work (d063)",
+        }[a.rsplit("_", 1)[1]]
         for a in names
     }
     unknown = set(family.values()) - set(FAMILY_COLOURS)

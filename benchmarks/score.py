@@ -177,7 +177,7 @@ def main():
     if unfinished:
         print("skipped, no fit_info.json:", *unfinished, sep="\n  ")
     candidates = [f"{n}_{b}" for n in frozen["noise_arms"] for b in frozen["bases"]]
-    arms = candidates + [a for a in frozen["baselines"] if a != "raw"]
+    arms = candidates + [a for a in frozen["baselines"] if a != "raw"] + list(frozen["prior_work_arms"])
     fits = []
     for folder in (p for p in folders if (p / "fit_info.json").exists()):
         info = json.loads((folder / "fit_info.json").read_text())
@@ -266,7 +266,7 @@ def main():
     embeddings = {"Unintegrated": raw_info}
     latents = {}
     for folder, info in fits:
-        if info["arm"] in ("scar", "dsb"):
+        if info["arm"] in ("scar", "dsb", "scpda_original", "decontpro_original"):  # no latent
             continue
         key = f"{info['arm']}|s{info['seed']}"
         latents[key] = read_fit_matrix(folder / "latent_u.parquet", latent_cells)

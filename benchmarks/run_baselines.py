@@ -45,10 +45,17 @@ REAL_CONFIGS = {  # dataset -> (config, variant) that the finished scAR seeds us
 }
 PROT_RANGE = (1.5, 3.0)  # dsb vignette gate on log10 ADT library, as for the 10x sets
 RNA_MAX = 2.5  # dsb vignette gate on log10 RNA library
-PACKAGE = {"scar": "scar==0.7.0", "dsb": "dsb==2.0.1"}
+PACKAGE = {
+    "scar": "scar==0.7.0",
+    "dsb": "dsb==2.0.1",
+    "scpda_original": "scPDA==0.6.0",
+    "decontpro_original": "decontX==1.8.0",
+}
 SETTINGS = {  # what is hashed into config_sha; everything else is a package default
     "scar": {"per_batch": True, "feature_type": "ADT"},
     "dsb": {"per_batch": True, "denoise_counts": True, "use_isotype_control": True},
+    "scpda_original": {"per_batch": True},
+    "decontpro_original": {"per_batch": True, "cell_types": "ADT clusters"},
 }
 
 

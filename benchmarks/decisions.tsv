@@ -32,3 +32,7 @@ T2	Search space = existing constructor and train() arguments, identical for all 
 T3	Tie order pkg, tuned, searched	a tie should not favour the setting that had more search	lead (G392)	edit decide.BASES
 T4	auto-optimize-code is not run	its own text excludes improving model accuracy, and its first step needs a user interview	lead (G392)	run it later for fit speed
 T5	Holdout waits until the searched arms are in the development verdict	one scoring of the held-out set must confirm the final choice	lead (G392)	-
+H1	Original scPDA and DecontPro matrices of earlier runs are scored as descriptive baselines	user: 'incorporate work in HANDOFFS.md'; the user's goal named scPDA; outputs exist	user + lead (G392)	drop the two baselines
+H2	d063 (d061 with penalty 0.03) is fitted as a descriptive arm, not eligible	HANDOFF: d061 and d063 prior-gate were the all-metric front; d063 was chosen on real data, so eligibility would break the equal budget	lead (G392)	add it to the candidates
+H3	prior_gate readout reported beside native on mule and pdc101, outside the rule	HANDOFF front; the goal scores `native`	lead (G392)	add readout arms
+H4	The two ports are called DecontPro-form and scPDA-style in every report	fidelity_audit_20261203.md: neither is the original model	lead (G392)	-

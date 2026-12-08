@@ -27,12 +27,19 @@ noise_arms:            # candidate = noise arm x base
   decontpro:       {droplets: true, package: decontpro, kwargs: {protein_noise_model: decontpro}, ambient_profile: pooled}
 reference: totalvi_pkg  # the current package default
 
+# Prior work carried in from HANDOFF.md (2026-12-08). Descriptive only: outside the rule and not eligible.
+prior_work_arms:
+  fore_scale_d063: {init: {protein_likelihood_weight: 20.0, n_latent: 10, kl_z_weight: 0.1, use_batch_norm: both, use_layer_norm: none, protein_fore_scale_penalty: 0.03}, train: {}}
+secondary_readouts: {prior_gate: "raw counts x foreground_probability, on mule and pdc101; reported beside native, never used by the rule"}
+
 baselines:
   raw: {latent: PCA of log-normalised RNA (scib "Unintegrated")}
   totalvi_scvitools: {version: 1.5.2, setup: batch_key only, train: defaults, native: "get_normalized_expression(n_samples=25, include_protein_background=False)"}
   scvi: {version: 1.5.2, setup: batch_key only, latent only}
   scar: {version: 0.7.0, per batch, package defaults, native only}
   dsb: {version: 2.0.1, isotype controls, per batch; lineage AUROC only (values are not counts)}
+  scpda_original: {version: scPDA 0.6.0, existing matrices of earlier runs (3 seeds), native only}
+  decontpro_original: {version: decontX 1.8.0 DecontPro with ADT clusters, existing matrices (1-2 seeds), native only}
 
 readout: {getter: get_protein_noise_decomposition, key: native, n_samples: 25, columns: non-isotype proteins from metrics.ISOTYPES}
 

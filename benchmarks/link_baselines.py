@@ -35,9 +35,23 @@ DSB = {
     **{k: P25 / k / "base" for k in ("tenx", "pbmc5p", "malt", "pbmc3p31")},
 }
 
+ORIGINAL = BENCH / "tuso_dsb_20261202/ws/E_decontpro/fits_arbiter"
+# Published scPDA and DecontPro runs of the earlier search (arbiter sets and the 10x sets).
+PUBLISHED = {"scpda_original": "scpda__per_batch__s*", "decontpro_original": "decontpro_adtclust__per_batch__s*"}
+PUBLISHED_FOLDERS = {
+    "mule": ORIGINAL / "mule_unstained",
+    "pdc101": ORIGINAL / "pdc101",
+    **{k: P25 / k / "base" for k in ("tenx", "pbmc5p", "malt", "pbmc3p31")},
+}
+
 
 def main():
     """Place every finished matrix."""
+    for arm, pattern in PUBLISHED.items():
+        for dataset, folder in PUBLISHED_FOLDERS.items():
+            for run in sorted(folder.glob(pattern)):
+                if (run / "native.tsv.gz").exists():
+                    place(arm, dataset, int(run.name.rsplit("_s", 1)[1]), run / "native.tsv.gz", None, {})
     for dataset, groups in SCAR.items():
         for seeds, folder in groups.items():
             for seed in seeds:
