@@ -17,9 +17,10 @@ Goal spec: `plans/GOAL_PROMPT_2026-12-08.md`. Read it and this file first after 
 - frozen.yaml and decisions.tsv.
 
 ## Running
-- Job 26240248: development fits (pkg, tuned, totalvi_scvitools, scvi), array 1-120%5.
-- Job 26243010: searched arms and fore_scale_d063, array 1-50 over `<work>/fit_list_searched.txt`; throttle 1, raise to 6 when 26240248 ends (`scontrol update JobId=26243010 ArrayTaskThrottle=6`).
-- Search stage done: 50/50 iterations, round 2 job 26242311, benchmarks/searched.json (c5f4295). DecontPro-form had no feasible setting.
+- All development fits done (938 results, GPU-hours 37.8 at 20:00). 9 of 10 score tables in `<work>/scores/`.
+- Job 26246219: score_mule, waiting on the per-user memory limit. AVX2 nodes only (mem02 has no AVX2).
+- Job 26250461 (array 1-3): holdout fits of totalvi_pkg, totalvi_scvitools, scvi. Job 26250462: holdout dsb and scAR inputs. Neither is a score.
+- Next: `decide.py development`, then holdout fits of the chosen arm, scAR holdout, readouts.py score, score holdout, `decide.py holdout`, figures.
 
 ## Search stage (added on the user's permission to use tusoskill; run_id c; commit 49fd85e)
 - Ledger: tusoskill state in `<work>/tuso` (use .venv/bin/python; system python3 is too old). Target 50 iterations = 5 families x 10 settings; t00 baselines do not count.
