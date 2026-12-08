@@ -1,4 +1,364 @@
 run_id	task	dataset	arm	config_sha	package_sha	train_seed	data_seed	metric	value	unit	n_cells	scorer_sha
+default-20261208-c	guard	holdout	raw					lineage_auroc	0.8773579912890688	auroc	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	raw					removal	0.0	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	raw					positive_score	0.9615240947469998	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	raw					negative_score	0.7830906174748024	fraction	71646	4bb7aa007bb1
+default-20261208-c	guard	holdout	raw					n_dead	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	raw					n_flat	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	dsb	62b71692afdaba440981026721121dd2d718c74ab6e8fa1516d40825a948a65e	dsb==2.0.1	0.0		lineage_auroc	0.8640582849925178	auroc	71646	4bb7aa007bb1
+default-20261208-c	guard	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261107.0		lineage_auroc	0.9166321364542296	auroc	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261107.0		removal	0.37042999036840507	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261107.0		positive_score	0.9546994254256151	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261107.0		negative_score	0.5963181754540335	fraction	71646	4bb7aa007bb1
+default-20261208-c	guard	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261107.0		n_dead	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261107.0		n_flat	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261108.0		lineage_auroc	0.9153346067784482	auroc	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261108.0		removal	0.3643639098787078	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261108.0		positive_score	0.9537752274238149	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261108.0		negative_score	0.6014428481272925	fraction	71646	4bb7aa007bb1
+default-20261208-c	guard	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261108.0		n_dead	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261108.0		n_flat	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261109.0		lineage_auroc	0.9166339318276231	auroc	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261109.0		removal	0.36443292130621135	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261109.0		positive_score	0.955246642709431	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261109.0		negative_score	0.6016810158564166	fraction	71646	4bb7aa007bb1
+default-20261208-c	guard	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261109.0		n_dead	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261109.0		n_flat	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261110.0		lineage_auroc	0.9166758901609884	auroc	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261110.0		removal	0.3583418613942948	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261110.0		positive_score	0.9545220109539718	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261110.0		negative_score	0.6010074524321964	fraction	71646	4bb7aa007bb1
+default-20261208-c	guard	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261110.0		n_dead	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261110.0		n_flat	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261111.0		lineage_auroc	0.9147953614858741	auroc	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261111.0		removal	0.358478816828788	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261111.0		positive_score	0.9535293892690944	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261111.0		negative_score	0.5984184692407085	fraction	71646	4bb7aa007bb1
+default-20261208-c	guard	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261111.0		n_dead	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261111.0		n_flat	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		lineage_auroc	0.93749019395866	auroc	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		removal	0.43405449390411377	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		positive_score	0.9578602790246384	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		negative_score	0.2708985793082218	fraction	71646	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		n_dead	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		n_flat	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		lineage_auroc	0.9435973028553499	auroc	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		removal	0.5412007570266724	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		positive_score	0.9497251865323519	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		negative_score	0.2093984085066746	fraction	71646	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		n_dead	2.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		n_flat	2.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		lineage_auroc	0.9429012161487962	auroc	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		removal	0.5156446099281311	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		positive_score	0.954234592734762	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		negative_score	0.22998824761800754	fraction	71646	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		n_dead	1.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		n_flat	1.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		lineage_auroc	0.9444314803935805	auroc	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		removal	0.4721285402774811	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		positive_score	0.9624998822552678	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		negative_score	0.2591235941272937	fraction	71646	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		n_dead	1.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		n_flat	1.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		lineage_auroc	0.9413937313718861	auroc	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		removal	0.5342324376106262	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		positive_score	0.9579106701869216	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		negative_score	0.2620480802092936	fraction	71646	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		n_dead	1.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		n_flat	1.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		lineage_auroc	0.947832250572838	auroc	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		removal	-0.6058220863342285	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		positive_score	0.9840628511134797	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		negative_score	0.42667820509054566	fraction	71646	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		n_dead	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		n_flat	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		lineage_auroc	0.9462677570449947	auroc	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		removal	-0.4874287247657776	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		positive_score	0.9803040039369072	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		negative_score	0.3846530629725691	fraction	71646	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		n_dead	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		n_flat	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		lineage_auroc	0.9466225419945564	auroc	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		removal	-0.5302234292030334	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		positive_score	0.9828376523784623	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		negative_score	0.402413949278125	fraction	71646	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		n_dead	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		n_flat	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		lineage_auroc	0.9437387354905763	auroc	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		removal	-0.5492429137229919	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		positive_score	0.9788668865472632	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		negative_score	0.4181280248080802	fraction	71646	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		n_dead	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		n_flat	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		lineage_auroc	0.9462156020916039	auroc	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		removal	-0.3276115655899048	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		positive_score	0.9799166771115124	fraction	71646	4bb7aa007bb1
+default-20261208-c	denoise	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		negative_score	0.4000707426964274	fraction	71646	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		n_dead	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		n_flat	0.0	proteins	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261107.0		minutes	20.47331502040227	minutes	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261108.0		minutes	19.806399726867674	minutes	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261109.0		minutes	18.539619541168214	minutes	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261110.0		minutes	19.29428389867147	minutes	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	scar	43219698e2c7a68eefe527072edef049d877b391cc762dc6036f9a979a6cde1c	scar==0.7.0	20261111.0		minutes	19.643228042125703	minutes	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		epochs	100.0	epochs	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		final_kl_weight	0.2475000023841858	weight	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		minutes	3.9278489470481874	minutes	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		epochs	100.0	epochs	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		final_kl_weight	0.2475000023841858	weight	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		minutes	3.5479222774505614	minutes	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		epochs	100.0	epochs	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		final_kl_weight	0.2475000023841858	weight	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		minutes	3.660266625881195	minutes	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		epochs	100.0	epochs	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		final_kl_weight	0.2475000023841858	weight	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		minutes	3.62170680363973	minutes	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		epochs	100.0	epochs	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		final_kl_weight	0.2475000023841858	weight	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		minutes	3.6546775738398236	minutes	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		epochs	100.0	epochs	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		final_kl_weight	0.4703018069267273	weight	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		minutes	6.053418588638306	minutes	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		residual_share	0.13861720263957977	fraction	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		epochs	100.0	epochs	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		final_kl_weight	0.4703018069267273	weight	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		minutes	6.100343040625254	minutes	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		residual_share	0.15006130933761597	fraction	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		epochs	100.0	epochs	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		final_kl_weight	0.4703018069267273	weight	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		minutes	6.1029730319976805	minutes	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		residual_share	0.1311916559934616	fraction	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		epochs	100.0	epochs	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		final_kl_weight	0.4703018069267273	weight	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		minutes	6.181602740287781	minutes	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		residual_share	0.13801465928554535	fraction	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		epochs	100.0	epochs	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		final_kl_weight	0.4703018069267273	weight	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		minutes	6.241543261210124	minutes	80230	4bb7aa007bb1
+default-20261208-c	guard	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		residual_share	0.15738169848918915	fraction	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		epochs	100.0	epochs	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		final_kl_weight	0.4703018069267273	weight	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		minutes	3.8886664549509686	minutes	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		epochs	100.0	epochs	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		final_kl_weight	0.4703018069267273	weight	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		minutes	3.8107917229334514	minutes	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		epochs	100.0	epochs	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		final_kl_weight	0.4703018069267273	weight	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		minutes	3.896216118335724	minutes	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		epochs	100.0	epochs	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		final_kl_weight	0.4703018069267273	weight	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		minutes	3.9115087827046713	minutes	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		epochs	100.0	epochs	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		final_kl_weight	0.4703018069267273	weight	80230	4bb7aa007bb1
+default-20261208-c	fit	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		minutes	3.9492509365081787	minutes	80230	4bb7aa007bb1
+default-20261208-c	latent	holdout	raw					mixing	0.37224536641888967	ratio	80230	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		mixing	0.506167816028829	ratio	80230	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		mixing	0.5112117091514645	ratio	80230	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		mixing	0.5106160932052023	ratio	80230	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		mixing	0.5174067843143044	ratio	80230	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		mixing	0.5230326439200353	ratio	80230	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		mixing	0.6562744191251952	ratio	80230	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		mixing	0.6604468178264665	ratio	80230	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		mixing	0.658933996161524	ratio	80230	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		mixing	0.6550579941976988	ratio	80230	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		mixing	0.6537238508835072	ratio	80230	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		mixing	0.5624503989682801	ratio	80230	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		mixing	0.5647985962860852	ratio	80230	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		mixing	0.5571858819467921	ratio	80230	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		mixing	0.5655482781816396	ratio	80230	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		mixing	0.5682998195539603	ratio	80230	4bb7aa007bb1
+default-20261208-c	latent	holdout	raw					scib_item_isolated_labels	0.7865329384803772	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	raw					scib_item_nmi_ari_cluster_labels_kmeans_nmi	0.549773072801003	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	raw					scib_item_nmi_ari_cluster_labels_kmeans_ari	0.24281920640827998	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	raw					scib_item_silhouette_label	0.5170969367027283	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	raw					scib_item_clisi_knn	0.9956149458885193	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	raw					scib_item_bras	0.6743147305312719	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	raw					scib_item_ilisi_knn	0.088734470307827	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	raw					scib_item_kbet_per_label	0.45086721942332575	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	raw					scib_item_graph_connectivity	0.773335632637565	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	raw					scib_item_pcr_comparison	0.0	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	raw					scib_batch	0.3974504105799979	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	raw					scib_bio	0.6183674200561816	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_item_isolated_labels	0.6412453055381775	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_item_nmi_ari_cluster_labels_kmeans_nmi	0.5769304530736162	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_item_nmi_ari_cluster_labels_kmeans_ari	0.27314902274320696	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_item_silhouette_label	0.5331721305847168	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_item_clisi_knn	0.9955711364746094	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_item_bras	0.7340148768430527	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_item_ilisi_knn	0.2026042938232422	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_item_kbet_per_label	0.5732236422965333	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_item_graph_connectivity	0.7988831595352198	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_item_pcr_comparison	0.5341181041919668	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_batch	0.568568815338003	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_bio	0.6040136096828654	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_item_isolated_labels	0.6432920694351196	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_item_nmi_ari_cluster_labels_kmeans_nmi	0.5775871753986628	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_item_nmi_ari_cluster_labels_kmeans_ari	0.2802744118488138	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_item_silhouette_label	0.5298827886581421	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_item_clisi_knn	0.9957082867622375	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_item_bras	0.7436031452743203	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_item_ilisi_knn	0.20126549899578094	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_item_kbet_per_label	0.5541335908580863	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_item_graph_connectivity	0.822095427756951	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_item_pcr_comparison	0.5159499042653225	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_batch	0.5674095134300923	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_bio	0.6053489464205952	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_item_isolated_labels	0.6578760147094727	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_item_nmi_ari_cluster_labels_kmeans_nmi	0.5802209459911816	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_item_nmi_ari_cluster_labels_kmeans_ari	0.26954381622553464	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_item_silhouette_label	0.5295631885528564	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_item_clisi_knn	0.9954502582550049	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_item_bras	0.7405672260898981	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_item_ilisi_knn	0.20642583072185516	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_item_kbet_per_label	0.5763438554133186	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_item_graph_connectivity	0.8261981004097785	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_item_pcr_comparison	0.5289843964754429	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_batch	0.5757038818220587	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_bio	0.60653084474681	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_item_isolated_labels	0.6507035493850708	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_item_nmi_ari_cluster_labels_kmeans_nmi	0.5734479100203049	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_item_nmi_ari_cluster_labels_kmeans_ari	0.29931236410707285	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_item_silhouette_label	0.5337399244308472	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_item_clisi_knn	0.9953209757804871	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_item_bras	0.7400322505233785	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_item_ilisi_knn	0.20503711700439453	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_item_kbet_per_label	0.549010172815104	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_item_graph_connectivity	0.8309032409994295	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_item_pcr_comparison	0.510363417470529	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_batch	0.5670692397625672	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_bio	0.6105049447447566	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_item_isolated_labels	0.6351309418678284	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_item_nmi_ari_cluster_labels_kmeans_nmi	0.6040254263582925	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_item_nmi_ari_cluster_labels_kmeans_ari	0.32661791657914835	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_item_silhouette_label	0.5357229113578796	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_item_clisi_knn	0.9958639740943909	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_item_bras	0.7375610781616647	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_item_ilisi_knn	0.20554476976394653	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_item_kbet_per_label	0.579905932151784	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_item_graph_connectivity	0.8261863266602729	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_item_pcr_comparison	0.5084931353839646	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_batch	0.5715382484243265	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	scvi	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_bio	0.619472234051508	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		scib_item_isolated_labels	0.6159639954566956	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		scib_item_nmi_ari_cluster_labels_kmeans_nmi	0.6209192921328939	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		scib_item_nmi_ari_cluster_labels_kmeans_ari	0.38036591445436785	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		scib_item_silhouette_label	0.5254772305488586	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		scib_item_clisi_knn	0.9949350953102112	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		scib_item_bras	0.7816291123603175	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		scib_item_ilisi_knn	0.2865994870662689	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		scib_item_kbet_per_label	0.6520180881041366	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		scib_item_graph_connectivity	0.7744258028243055	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		scib_item_pcr_comparison	0.7261160892879353	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		scib_batch	0.6441577159285927	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261107.0		scib_bio	0.6275323055806055	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		scib_item_isolated_labels	0.619589626789093	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		scib_item_nmi_ari_cluster_labels_kmeans_nmi	0.6206991070710381	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		scib_item_nmi_ari_cluster_labels_kmeans_ari	0.32302270630121394	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		scib_item_silhouette_label	0.5266127586364746	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		scib_item_clisi_knn	0.994988739490509	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		scib_item_bras	0.7842506917229493	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		scib_item_ilisi_knn	0.2892132103443146	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		scib_item_kbet_per_label	0.6671518897461488	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		scib_item_graph_connectivity	0.7689799830706474	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		scib_item_pcr_comparison	0.7275006178986219	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		scib_batch	0.6474192785565365	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261108.0		scib_bio	0.6169825876576658	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		scib_item_isolated_labels	0.606838047504425	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		scib_item_nmi_ari_cluster_labels_kmeans_nmi	0.6278359493557097	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		scib_item_nmi_ari_cluster_labels_kmeans_ari	0.3236156870495039	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		scib_item_silhouette_label	0.5289412140846252	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		scib_item_clisi_knn	0.9951812624931335	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		scib_item_bras	0.7905426941435566	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		scib_item_ilisi_knn	0.2901016175746918	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		scib_item_kbet_per_label	0.6621302392093306	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		scib_item_graph_connectivity	0.7810125734939304	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		scib_item_pcr_comparison	0.7314506388121137	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		scib_batch	0.6510475526467245	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261109.0		scib_bio	0.6164824320974794	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		scib_item_isolated_labels	0.6169948577880859	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		scib_item_nmi_ari_cluster_labels_kmeans_nmi	0.6258779160300681	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		scib_item_nmi_ari_cluster_labels_kmeans_ari	0.34989917154392375	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		scib_item_silhouette_label	0.5251600742340088	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		scib_item_clisi_knn	0.9950976967811584	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		scib_item_bras	0.7750724157136076	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		scib_item_ilisi_knn	0.2829781770706177	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		scib_item_kbet_per_label	0.649502210123205	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		scib_item_graph_connectivity	0.7689769061501659	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		scib_item_pcr_comparison	0.7118608759663578	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		scib_batch	0.6376781170047908	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261110.0		scib_bio	0.622605943275449	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		scib_item_isolated_labels	0.6055659651756287	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		scib_item_nmi_ari_cluster_labels_kmeans_nmi	0.6253122420561537	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		scib_item_nmi_ari_cluster_labels_kmeans_ari	0.3536211520845169	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		scib_item_silhouette_label	0.52157062292099	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		scib_item_clisi_knn	0.9950563311576843	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		scib_item_bras	0.7816422405386443	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		scib_item_ilisi_knn	0.2864280641078949	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		scib_item_kbet_per_label	0.6532565466211017	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		scib_item_graph_connectivity	0.7796616930833659	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		scib_item_pcr_comparison	0.7238426382528362	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		scib_batch	0.6449662365207686	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_pkg	22ca4f03a2951f319efc9d7bfef5bfedc8ed3821ddb77bbc28b9d08559e8b60a	db18ad6	20261111.0		scib_bio	0.6202252626789948	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_item_isolated_labels	0.5980516672134399	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_item_nmi_ari_cluster_labels_kmeans_nmi	0.6027038254749634	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_item_nmi_ari_cluster_labels_kmeans_ari	0.2878440286843729	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_item_silhouette_label	0.5263906121253967	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_item_clisi_knn	0.9949355721473694	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_item_bras	0.8182283745305898	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_item_ilisi_knn	0.25273117423057556	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_item_kbet_per_label	0.627638981027866	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_item_graph_connectivity	0.7929858912524962	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_item_pcr_comparison	0.8944358947013609	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_batch	0.6772040631485776	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261107.0		scib_bio	0.6019851411291085	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_item_isolated_labels	0.5977486968040466	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_item_nmi_ari_cluster_labels_kmeans_nmi	0.5932536295068092	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_item_nmi_ari_cluster_labels_kmeans_ari	0.2758672498066157	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_item_silhouette_label	0.5293957591056824	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_item_clisi_knn	0.9949226379394531	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_item_bras	0.8211455825470949	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_item_ilisi_knn	0.25191131234169006	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_item_kbet_per_label	0.6284575660105405	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_item_graph_connectivity	0.7940396152583145	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_item_pcr_comparison	0.8926882887614539	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_batch	0.6776484729838188	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261108.0		scib_bio	0.5982375946325214	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_item_isolated_labels	0.5966832041740417	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_item_nmi_ari_cluster_labels_kmeans_nmi	0.5797015299161923	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_item_nmi_ari_cluster_labels_kmeans_ari	0.25355865788479715	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_item_silhouette_label	0.527267575263977	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_item_clisi_knn	0.9949010014533997	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_item_bras	0.8158720152064137	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_item_ilisi_knn	0.24972932040691376	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_item_kbet_per_label	0.6187459632617656	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_item_graph_connectivity	0.8082116225002697	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_item_pcr_comparison	0.8929476898315276	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_batch	0.677101322241378	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261109.0		scib_bio	0.5904223937384816	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_item_isolated_labels	0.5991597175598145	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_item_nmi_ari_cluster_labels_kmeans_nmi	0.5847132100779803	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_item_nmi_ari_cluster_labels_kmeans_ari	0.2674091217018276	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_item_silhouette_label	0.5270904302597046	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_item_clisi_knn	0.9945807456970215	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_item_bras	0.8198130220438945	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_item_ilisi_knn	0.25335589051246643	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_item_kbet_per_label	0.6240363637146127	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_item_graph_connectivity	0.802074535677223	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_item_pcr_comparison	0.8929653776746891	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_batch	0.6784490379245771	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261110.0		scib_bio	0.5945906450592696	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_item_isolated_labels	0.5898167490959167	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_item_nmi_ari_cluster_labels_kmeans_nmi	0.5734223434139001	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_item_nmi_ari_cluster_labels_kmeans_ari	0.27612458254727823	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_item_silhouette_label	0.5263615846633911	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_item_clisi_knn	0.9944090843200684	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_item_bras	0.8186533498950176	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_item_ilisi_knn	0.25069180130958557	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_item_kbet_per_label	0.6238355759481325	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_item_graph_connectivity	0.7825922656566668	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_item_pcr_comparison	0.8951118327189995	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_batch	0.6741769651056805	score	20000	4bb7aa007bb1
+default-20261208-c	latent	holdout	totalvi_scvitools	27b0e8125b42086ab66332ff31e93097ef6f51bebf72cbd8e4ab14eb60aaebd1	scvi-tools 1.5.2	20261111.0		scib_bio	0.5920268688081108	score	20000	4bb7aa007bb1
 default-20261208-c	guard	malt	raw					lineage_auroc	0.9414550502062539	auroc	8228	4bb7aa007bb1
 default-20261208-c	denoise	malt	raw					removal	0.0	fraction	8228	4bb7aa007bb1
 default-20261208-c	denoise	malt	raw					positive_score	1.0	fraction	8228	4bb7aa007bb1
