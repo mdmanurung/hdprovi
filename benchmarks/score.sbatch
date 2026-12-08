@@ -4,8 +4,9 @@
 # Inputs: see benchmarks/score.py.
 # Outputs: mrtotalvi_bench/bench_default_20261208/scores/<dataset>.tsv, and the log in .../logs/.
 #SBATCH --partition=medium
-#SBATCH --cpus-per-task=8
-#SBATCH --mem=64G
+#SBATCH --constraint=avx2
+#SBATCH --cpus-per-task=2
+#SBATCH --mem=12G
 #SBATCH --time=04:00:00
 #SBATCH --output=/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/bench_default_20261208/logs/%x_%j.log
 
