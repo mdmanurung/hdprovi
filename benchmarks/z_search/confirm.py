@@ -5,10 +5,20 @@ Purpose: the extra finalist checks of card.yaml (halves, scIB of u, removal and
 Run:     confirm.py export                 (GPU: read-outs of the f002 fits)
          confirm.py halves <seed>          (GPU: split-donor fit with the candidate setting)
          confirm.py score <dataset>        (score.py on a mirror of the work folder)
+         confirm.py distances              (GPU: sample distances on the four simulations)
 Inputs:  <work>/tuso_z/candidates/f002/<set>_s<seed>/model/; <work>/fits/totalvi_pkg/; frozen.yaml
 Outputs: <work>/tuso_z/confirm/fits/zprior2/<set>/s<seed>/{native,latent_u}.parquet, fit_info.json
          <work>/tuso_z/confirm/halves_s<seed>.tsv
          <work>/tuso_z/confirm/scores/<dataset>.tsv
+         <work>/tuso_z/confirm/distances.tsv
+
+Sample distances (get_local_sample_distances, mean per simulated cell type, donor
+pairs of one condition), written before they were computed:
+  corr_rna       Spearman of ct1 distance with the planted RNA level difference
+  corr_protein   Spearman of ct2 distance with the planted protein effect difference
+  null_share     mean distance in ct0 and ct3 over that in ct1 and ct2
+Pass: neither correlation more than 0.05 below the default's, and null_share not
+above the default's (medians over 4 simulations x 5 seeds).
 """
 
 import json
@@ -97,6 +107,46 @@ def halves(seed: int) -> None:
     pd.DataFrame(rows).to_csv(ROOT / f"halves_s{seed}.tsv", sep="\t", index=False)
 
 
+def distances() -> None:
+    """Do sample distances follow the planted donor effects, and stay small elsewhere?"""
+    import pickle
+
+    from scipy.stats import spearmanr
+
+    import hdprovi
+
+    rows = []
+    for key in SETS[1:]:
+        adata = ad.read_h5ad(data_path(key))
+        truth = pickle.loads((WORK / "data" / key / "truth.pkl").read_bytes())
+        levels = truth["donor_levels"]
+        donors = list(levels.index)
+        pairs = [(a, b) for i, a in enumerate(donors) for b in donors[i + 1 :]]
+        pairs = [(a, b) for a, b in pairs if levels.loc[a, "condition"] == levels.loc[b, "condition"]]
+        rna = [abs(levels.loc[a, "level"] - levels.loc[b, "level"]) for a, b in pairs]
+        graded = truth["donor_log2_effect"][truth["graded_targets"]].mean(axis=1)
+        protein = [abs(graded[a] - graded[b]) for a, b in pairs]
+        for seed in SEEDS:
+            fits = {
+                "totalvi_pkg": WORK / "fits/totalvi_pkg" / key / f"s{seed}" / "model",
+                "zprior2": WORK / "tuso_z/candidates/f002" / f"{key}_s{seed}" / "model",
+            }
+            for arm, folder in fits.items():
+                model = hdprovi.HDProVI.load(str(folder), adata=adata.copy())
+                d = model.get_local_sample_distances(groupby="cell_type", keep_cell=False)["cell_type_distances"]
+                at = {
+                    c: [float(d.sel(cell_type=c, sample_x=a, sample_y=b)) for a, b in pairs] for c in d.cell_type.values
+                }
+                values = {
+                    "corr_rna": spearmanr(at["ct1"], rna).statistic,
+                    "corr_protein": spearmanr(at["ct2"], protein).statistic,
+                    "null_share": np.mean(at["ct0"] + at["ct3"]) / np.mean(at["ct1"] + at["ct2"]),
+                }
+                rows += [{"set": key, "seed": seed, "arm": arm, "quantity": q, "value": v} for q, v in values.items()]
+    ROOT.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(rows).to_csv(ROOT / "distances.tsv", sep="\t", index=False)
+
+
 def score(dataset: str) -> None:
     """Run score.py unchanged on a mirror holding the base and the candidate."""
     import score as main_score
@@ -116,6 +166,8 @@ if __name__ == "__main__":
     step = sys.argv[1]
     if step == "export":
         export()
+    elif step == "distances":
+        distances()
     elif step == "halves":
         halves(int(sys.argv[2]))
     else:
