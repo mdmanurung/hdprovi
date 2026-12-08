@@ -85,3 +85,10 @@ def test_non_dominated_respects_floors():
 def test_marker_stem_handles_antibody_and_gene_names():
     names = ["CD8a_TotalSeqB", "CD3_PROT", "FCGR3A_ADT", "MS4A1_ADT", "CD8A_ADT"]
     assert [m.marker_stem(n) for n in names] == ["CD8", "CD3", "CD16", "CD20", "CD8"]
+
+
+def test_native_log1p_rmse_aligns_by_name():
+    truth = _frame(P=[0.0, 1.0, 3.0, 7.0], Q=[1.0] * 4)
+    assert m.native_log1p_rmse(truth.iloc[::-1], truth) == 0.0
+    off = _frame(P=[np.e - 1] * 4)
+    assert np.isclose(m.native_log1p_rmse(off, _frame(P=[0.0] * 4)), 1.0)

@@ -94,7 +94,7 @@ metrics:          # formulas: benchmarks/metrics.py
   denoising:
     removal: metrics.removal
     positive_score: metrics.detection_rate on positive cells
-  descriptive: [negative_score, lineage_auroc, flat_proteins, z_donor_slope, residual_share]
+  descriptive: [negative_score, lineage_auroc, flat_proteins, z_donor_slope, residual_share, native_log1p_rmse (sim)]
 
 guards:
   dead: "metrics.dead_proteins is empty in every fit (max native < 1e-3)"
@@ -148,5 +148,5 @@ search:   # added 2026-12-08 on the user's permission to use tusoskill, before a
   iterations: 50       # 5 families x 10 settings
   objective: "mean over the two tuning sets of (removal + positive_score) / 2"
   feasible: "no dead protein, z slope >= 0.3 on both sets, and no latent or denoising mean below totalvi defaults minus its margin"
-  select: "per family the feasible setting with the largest objective; none feasible means no searched arm"
+  select: "per family the feasible setting with the largest objective; ties at 3 decimals go to the lower native log1p RMSE (T6); none feasible means no searched arm"
   holdout: "scored once, after the searched arms are in the development verdict"

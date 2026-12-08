@@ -235,6 +235,9 @@ def main():
         add(info, "denoise", "positive_score", m.detection_rate(native, positive), "fraction", n_positive)
         n_negative = int(negative.any(axis=1).sum())
         add(info, "denoise", "negative_score", m.detection_rate(native, negative), "fraction", n_negative)
+        if is_sim:
+            rmse = m.native_log1p_rmse(native, native_truth)
+            add(info, "denoise", "native_log1p_rmse", rmse, "log1p counts", adata.n_obs)
         present = native.drop(columns=truly_absent)
         add(info, "guard", "n_dead", len(m.dead_proteins(present, isotypes)), "proteins", adata.n_obs)
         add(info, "guard", "n_flat", len(m.flat_proteins(raw, present, isotypes)), "proteins", adata.n_obs)

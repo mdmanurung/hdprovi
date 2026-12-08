@@ -160,6 +160,15 @@ def lineage_auroc(values: pd.DataFrame, positive: pd.DataFrame, negative: pd.Dat
     return float(np.mean(scores))
 
 
+def native_log1p_rmse(estimate: pd.DataFrame, truth: pd.DataFrame) -> float:
+    """Simulation only: RMSE of log1p(native) against log1p of the planted native rate.
+
+    Over every cell and every protein of `estimate`. Descriptive (ADR-0012).
+    """
+    error = np.log1p(estimate) - np.log1p(truth.loc[estimate.index, estimate.columns])
+    return float(np.sqrt(np.mean(error.to_numpy() ** 2)))
+
+
 def dead_proteins(denoised: pd.DataFrame, isotypes: list[str]) -> list[str]:
     """Non-isotype proteins that the method switched off in every cell."""
     specific = denoised.drop(columns=isotypes, errors="ignore")

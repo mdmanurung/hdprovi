@@ -138,17 +138,28 @@ def score_dataset(data: str, arms: list) -> pd.DataFrame:
     return pd.DataFrame(rows).T.rename_axis("arm").reset_index().assign(dataset=data)
 
 
+def planted_rmse(arm: str, data: str) -> float:
+    """native_log1p_rmse of one tuning fit, over the non-isotype proteins."""
+    truth = pd.read_pickle(WORK / "data" / data / "truth.pkl")["native"]
+    native = pd.read_parquet(WORK / "tune" / arm / data / f"s{SEED}" / "native.parquet")
+    return m.native_log1p_rmse(native.drop(columns=m.ISOTYPES["sim"], errors="ignore"), truth)
+
+
 def summarise(scores: pd.DataFrame) -> pd.DataFrame:
     """One row per arm: mean over the tuning sets, feasibility and the objective."""
     complete = scores.groupby("arm")["dataset"].nunique() == len(DATASETS)
     scores = scores[scores["arm"].isin(complete.index[complete])]
     mean = scores.groupby("arm").mean(numeric_only=True)
+    mean["rmse"] = [np.mean([planted_rmse(arm, data) for data in DATASETS]) for arm in mean.index]
     ref = mean.loc[REFERENCE]
     guards = scores.groupby("arm").agg(n_dead=("n_dead", "max"), slope=("z_donor_slope", "min"))
     feasible = (guards["n_dead"] == 0) & (guards["slope"] >= 0.3)
     for metric in LATENT + DENOISE:
         feasible &= mean[metric] >= ref[metric] - MARGIN[metric]
-    return mean.assign(feasible=feasible, objective=mean[DENOISE].mean(axis=1))
+    objective = mean[DENOISE].mean(axis=1)
+    # Removal and Positive Score saturate on the simulation, so equal objectives
+    # (3 decimals) are ordered by the error against the planted native rate.
+    return mean.assign(feasible=feasible, objective=objective, key=objective.round(3) - mean["rmse"] / 1e4)
 
 
 def score() -> None:
@@ -206,7 +217,7 @@ def score() -> None:
         subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
         already.add(arm)
     logged.write_text("\n".join(sorted(already)))
-    print(summary[["objective", "feasible"] + LATENT + DENOISE].round(3).to_string())
+    print(summary[["objective", "rmse", "feasible"] + LATENT + DENOISE].round(3).to_string())
 
 
 def round2() -> None:
@@ -216,7 +227,7 @@ def round2() -> None:
     new = []
     for family in FAMILIES:
         arms = [f"{family}_t{i:02d}" for i in range(1, len(SEARCH["round1"]) + 1)]
-        ranked = summary.loc[arms].sort_values(["feasible", "objective"], ascending=False)
+        ranked = summary.loc[arms].sort_values(["feasible", "key"], ascending=False)
         factors = [configs[a]["factors"][0] for a in ranked.index]
         wanted = [list(c) for c in combinations(factors[:3], 2)]
         wanted += [factors[:3], [factors[0], factors[3]]]
@@ -246,7 +257,7 @@ def select() -> None:
         mine = mine[mine["feasible"]]
         if mine.empty:
             continue
-        best = mine["objective"].idxmax()
+        best = mine["key"].idxmax()
         chosen[family] = {"arm": best, **configs[best], "objective": round(float(mine.loc[best, "objective"]), 5)}
     (HERE / "searched.json").write_text(json.dumps(chosen, indent=1) + "\n")
     scores.assign(feasible=scores["arm"].map(summary["feasible"])).to_csv(
