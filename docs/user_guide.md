@@ -802,7 +802,7 @@ Read this section before you report an interval, a p-value or a protein readout 
 conservation and protein denoising kept `protein_noise_model="totalvi"` (ADR-0014,
 `reviews/2026-12-08-default-benchmark/report.md`). With that default, `native` was about 0 in
 every cell for 6 to 11 proteins on one CITE-seq set, 26 to 50 on a second (277 antibodies)
-and 1 to 2 on a third. Check `native.max() < 1e-3` per protein before you read a protein as
+and 0 to 2 on a third. Check `native.max() < 1e-3` per protein before you read a protein as
 absent. Two other protein models removed more background and did not pass the benchmark's
 guards, so neither became the default.
 

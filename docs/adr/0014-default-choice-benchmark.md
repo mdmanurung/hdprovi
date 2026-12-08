@@ -28,7 +28,8 @@ with the run as batch key does, as upstream MrVI does.
 
 No candidate was eligible. Two arms removed more background than the default and
 failed narrow guards. The current default fails the dead-protein guard on three
-data sets.
+data sets. Without both the dead and flat guards, `fore_scale` would have been
+chosen.
 
 ## Consequences
 

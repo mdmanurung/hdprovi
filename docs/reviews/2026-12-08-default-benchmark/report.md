@@ -1,6 +1,8 @@
 # HDProVI default configuration: benchmark report
 
-Run `default-20261208-c`, package state `db18ad6`. Rules: `benchmarks/frozen.yaml`, committed before any score was read. GPU time: about 45 of the 60 allowed hours, the `z` work included.
+Run `default-20261208-c`, package state `db18ad6`. GPU time: about 47 of the 60 allowed hours, the `z` work included.
+
+Rules: `benchmarks/frozen.yaml`, committed before this run scored any development data. It was amended four times before then; the last change, a search tie-break, came after tuning scores. The development sets were not unseen: earlier runs had scored them, and some default and `ambient_isotype` fits are reused from a 7 December run whose results had been read.
 
 ## Result
 
@@ -12,7 +14,7 @@ The result is close for two alternatives, and the current default also fails a g
 |---|---|---|
 | totalVI with one signal factor per protein (`fore_scale`) | +0.23 | zeroes CD325 on PDC101 in 5 of 5 seeds (raw mean 0.02 counts); more proteins lose their ranking on 10x MALT |
 | `ambient_isotype` (needs empty droplets) | +0.07 | CD56 loses its raw ranking on 10x MALT more often than under the default |
-| `totalvi` (default) | reference | zeroes 6 to 11 proteins on Mulè, 26 to 50 on PDC101, 1 to 2 on 10x 3' v3.1 |
+| `totalvi` (default) | reference | zeroes 6 to 11 proteins on Mulè, 26 to 50 on PDC101, 0 to 2 on 10x 3' v3.1 |
 
 Positive Score, scIB batch, scIB biology and capture mixing of these two arms stayed within the floors (`figures/decision_forest.png`).
 
@@ -20,19 +22,19 @@ Positive Score, scIB batch, scIB biology and capture mixing of these two arms st
 
 Three axes: batch correction (scIB batch on `u`), biology conservation (scIB bio on `u`) and protein denoising (removal on negative cells, Positive Score on positive cells, from `native` counts).
 
-Candidates: five protein models (`totalvi`, `fore_scale`, `ambient`, `ambient_isotype`, `decontpro` form), each with package, tuned and searched settings. Baselines: raw counts, totalVI 1.5.2, scVI, scAR, dsb, the original scPDA and DecontPro. 5 training seeds, paired differences.
+Candidates: five protein models (`totalvi`, `fore_scale`, `ambient`, `ambient_isotype`, `decontpro` form), each with package and tuned settings, and all but `decontpro` with searched settings (no `decontpro` setting was feasible). Baselines: raw counts, totalVI 1.5.2, scVI, scAR, dsb, the original scPDA and DecontPro. 5 training seeds, paired differences.
 
 Data: a simulation with known truth (4 sets), Mulè, PDC101, four public 10x sets, and one held-out public set (GSE328561, 13 captures, 80,230 cells) that no earlier work had used.
 
 ## Evidence
 
-### Droplets are not needed for the best denoising seen
+### A droplet-free arm had the highest removal of the four main package-setting arms
 
-Averaged over development groups, `ambient` and `ambient_isotype` removed 0.55 to 0.58 of the background on negative cells. The default removed 0.48. `fore_scale`, which uses no droplets, removed 0.71. Positive Score was 0.98 to 0.99 for all four (`figures/pareto_denoise.png`; values from `benchmarks/results.tsv`).
+Averaged over development groups, `ambient` and `ambient_isotype` removed 0.55 to 0.58 of the raw counts on negative cells. The default removed 0.48. `fore_scale`, which uses no droplets, removed 0.71. Positive Score was 0.98 to 0.99 for all four (`figures/pareto_denoise.png`; values from `benchmarks/results.tsv`). `fore_scale` is not eligible, and its lead does not hold on every data set: `ambient_isotype` is ahead on 10x 5'.
 
 ### Tuned and searched settings did not help
 
-The inherited tuned settings were worse on batch correction or Positive Score for every protein model (`figures/decision_forest.png`). The searched settings (50 search iterations on separate simulation seeds) gave no eligible arm.
+The inherited tuned settings were worse on batch correction or Positive Score for every protein model (`figures/decision_forest.png`). The searched settings (50 search iterations on separate simulation seeds) gave no eligible arm. The tuning simulations were saturated (most settings scored 1.000 on both denoising metrics), so this says little about what a search on harder data would find.
 
 ### Against totalVI 1.5.2
 
@@ -43,17 +45,19 @@ The inherited tuned settings were worse on batch correction or Positive Score fo
 | Held out, HDProVI default | 0.50 | 0.96 | 0.62 | 0.65 |
 | Held out, totalVI 1.5.2 | -0.50 | 0.98 | 0.60 | 0.68 |
 
-Negative removal means the `native` values on negative cells exceed the raw counts. HDProVI removed background and conserved more biology; totalVI 1.5.2 had slightly higher batch scores (`figures/pareto_denoise.png`, `figures/pareto_latent.png`). These two arms also differ in how `native` is produced, so the comparison is of the two outputs, not of one component.
+totalVI 1.5.2 had higher batch scores (by 0.02 in development and 0.03 held out) and HDProVI higher biology scores (by 0.03 and 0.03). Both gaps reach the 0.02 floor (`figures/pareto_latent.png`).
+
+The denoising columns are not like for like. totalVI's output keeps the background rate in the foreground, while HDProVI's `native` subtracts it. The negative removal of totalVI (values above the raw counts) follows from that definition at least in part (`figures/pareto_denoise.png`). The HDProVI default removed nothing on PDC101 (-0.01).
 
 ### Held-out set
 
-The chosen arm was the reference, so rule 4 needed no confirmation (`benchmarks/verdicts/holdout/verdict.json`). The held-out set describes the default only. Capture mixing within donor was 0.66 for the default, 0.56 for totalVI, 0.52 for scVI and 0.37 without integration (`figures/capture_mixing.png`).
+The chosen arm was the reference, so rule 4 needed no confirmation (`benchmarks/verdicts/holdout/verdict.json`). The held-out set describes the default only. Capture mixing within donor was 0.66 for the default, 0.56 for totalVI, 0.51 for scVI and 0.37 without integration (`figures/capture_mixing.png`). The default zeroed up to 2 proteins per seed there, and its biology score (0.62) was level with unintegrated PCA (0.62).
 
 ## `z` and donor separation
 
-`z` is not a map of cells. It separates donors far more than totalVI does, as upstream MrVI does (`figures/z_mixing.png`).
+`z` is not a map of cells. It separates donors far more than totalVI does (`figures/z_mixing.png`). Upstream MrVI (RNA only) does too (table fallback: not plotted).
 
-| Mulè, donor mixing within a run (1 = mixed), 5 seeds | Range over 5 lineages |
+| Mulè, donor mixing within a run (1 = mixed), median of 5 seeds | Range over 5 lineages |
 |---|---|
 | `u` | 0.88 to 0.96 |
 | totalVI, donor as batch key | 0.88 to 0.96 |
@@ -61,20 +65,21 @@ The chosen arm was the reference, so rule 4 needed no confirmation (`benchmarks/
 | `z` | 0.08 to 0.18 |
 | upstream MrVI `z` | 0.07 to 0.10 |
 
-In the simulation, `z` separated donors (0.00 to 0.06) in cell types with no planted donor effect. Sample distances there were 0.80 times as large as in cell types with an effect (table fallback: three summary numbers per simulation, `distances_default.tsv`).
+In the simulation, `z` separated donors in cell types with no planted donor effect (per-simulation means 0.00 to 0.06, single fits up to 0.24; table fallback: not plotted). Sample distances there were 0.80 times as large as in cell types with an effect (table fallback: three summary numbers per simulation, `distances_default.tsv`).
 
 A search over this behaviour (19 of a planned 50 iterations) found that `z_u_prior_scale=-2.0` mixed donors like totalVI on one screening seed (table fallback: `benchmarks/z_search/results.tsv`). The owner decided not to depart from MrVI, so the search stopped and nothing changed. The 5-seed confirmation did not finish.
 
 ## Limits
 
-- **The result depends on two sharp guards.** A single near-empty antibody can fail an arm, and the reference itself fails the dead-protein guard. Without the flat-protein guard, `ambient_isotype` would have been eligible. This is a sensitivity statement, not a change of rule.
+- **The result depends on two sharp guards.** Without the flat-protein guard, `ambient_isotype` would have been chosen. Without both the dead and flat guards, `fore_scale` would have been chosen. Without the dead guard alone, nothing changes. A single near-empty antibody can fail the dead guard, and the reference itself fails it. The MALT flat failure concerns CD56 (raw mean 32), whose rank correlation with raw is weak under the default too (0.10 to 0.18), so it depends on the 0.1 cut. These are sensitivity statements, not a change of rule.
+- `fore_scale` ran to the 400-epoch cap on PDC101 and the simulations, while the default stopped early. Its removal gain there mixes the model with training length.
 - The simulation is too easy for denoising: many arms reach removal near 1.
 - Positives and negatives on real data are proxies (unstained cells, sorted populations, RNA-defined marker contrasts).
 - Mulè has one donor in both runs, so donor and run are nearly confounded there.
-- Mulè fits stop at 148 epochs with a final KL weight of 0.69.
+- Several fits stop before KL warm-up ends: Mulè at 148 epochs (weight 0.69), the held-out set at 100 epochs (0.47; scVI 0.25), and some MALT, PDC101 and 10x 5' fits. The capture-mixing comparison with scVI is at unequal KL weight.
 - Held-out set: the three captures with 36,601 genes have only 2 classical monocytes, and timepoint is confounded with capture.
 - `fore_scale` and `decontpro` are patched ports, not the original scPDA or DecontPro. The originals were run as baselines.
-- Earlier work on this panel found that high-removal fits split lineages into more protein clusters than raw or dsb values; this run did not retest it.
+- Earlier work on Mulè (3 seeds, one resolution) found that two high-removal fits, read as prior-gate or r*y values, split lineages into more protein clusters than raw or dsb values (`mrtotalvi_bench/tuso_dsb_20261202/ws/G_latent_umap/figures/top5/adt_fragmentation.png`). This run did not retest it with `native`.
 - `z` was not part of the frozen axes. Its donor separation was found after the rules were frozen.
 - Differential expression was not tested.
 - `auto-optimize-code` was permitted but not used.
@@ -87,6 +92,7 @@ A search over this behaviour (19 of a planned 50 iterations) found that `z_u_pri
 | Scores | `benchmarks/results.tsv`, `benchmarks/readout_scores.tsv`, `benchmarks/search_scores.tsv` |
 | Verdicts | `benchmarks/verdicts/{latent,denoise,default,holdout}/verdict.json` |
 | Figures | `figures/` beside this report |
+| MrVI and simulation `z` numbers (work folder `mrtotalvi_bench/bench_default_20261208`) | `z_mixing/diagnose_mrvi_s*.tsv`, `tuso_z/candidates/f000/finalists.tsv` |
 | `z` work | `benchmarks/z_mixing.py`, `benchmarks/z_diagnose.py`, `benchmarks/z_search/` |
 
 dsb values are not counts, so dsb has a lineage AUROC only and no point in the Pareto figures. scVI has no protein output. One-batch sets (MALT, 10x 3' v3.1) have no batch axis.
