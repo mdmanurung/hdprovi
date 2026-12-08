@@ -1,0 +1,2 @@
+id	family	z_gap	sim_slope	sim_null_mix	z_mix	u_mix	failed_guards	decision
+c000	baseline	0.473	0.889	0.005	0.16,0.15,0.16,0.18,0.08	0.96,0.96,0.89,0.88,0.95	sim_null_mix	reject

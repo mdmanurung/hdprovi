@@ -1,0 +1,9 @@
+c003 --init '{"kl_z_weight": 10.0}'
+c005 --init '{"n_latent": 10}'
+c007 --train '{"n_epochs_kl_warmup": 50}'
+c008 --reuse c000 --alpha 0.4
+c009 --init '{"hierarchy_mode": "centered_v2"}'
+c010 --init '{"u_encoder_mode": "sample_blind"}'
+c011 --init '{"z_u_prior_scale": -3.0}'
+c012 --init '{"n_latent_u": null, "z_u_prior_scale": -1.0}'
+c013 --reuse c000 --alpha 0.2
