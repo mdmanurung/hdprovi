@@ -90,3 +90,12 @@ def test_holdout_confirmation_can_overturn():
     assert d.confirm(r, FROZEN, "ambient_pkg")["final_default"] == "ambient_pkg"
     r.loc[(r["dataset"] == "holdout") & (r["arm"] == "ambient_pkg") & (r["metric"] == "scib_bio"), "value"] -= 0.1
     assert d.confirm(r, FROZEN, "ambient_pkg")["final_default"] == "totalvi_pkg"
+
+
+def test_float_seeds_and_a_raw_row_without_seed_still_pair():
+    # Score tables read from disk hold seeds as floats because the raw rows have none.
+    r = _results({"ambient_pkg": {"removal": 0.2}})
+    r["train_seed"] = r["train_seed"].astype(float)
+    raw = r[r["arm"] == "raw"].drop_duplicates(["dataset", "metric"]).assign(train_seed=np.nan)
+    r = pd.concat([r[r["arm"] != "raw"], raw], ignore_index=True)
+    assert d.decide(r, FROZEN)["chosen"] == "ambient_pkg"
