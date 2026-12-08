@@ -798,6 +798,14 @@ Read this section before you report an interval, a p-value or a protein readout 
 
 **Protein defaults stay `"totalvi"`.** `protein_noise_model="totalvi"` is the default, and 1.0.0 does not change it. Switch to an ambient model only for exploration and check the result against raw counts and isotype controls.
 
+**The protein default switches some proteins off.** A benchmark on batch correction, biology
+conservation and protein denoising kept `protein_noise_model="totalvi"` (ADR-0014,
+`reviews/2026-12-08-default-benchmark/report.md`). With that default, `native` was about 0 in
+every cell for 6 to 11 proteins on one CITE-seq set, 26 to 50 on a second (277 antibodies)
+and 1 to 2 on a third. Check `native.max() < 1e-3` per protein before you read a protein as
+absent. Two other protein models removed more background and did not pass the benchmark's
+guards, so neither became the default.
+
 ## v1 Limitations
 
 These limitations are intentional cuts documented in ADR-0005.

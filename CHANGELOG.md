@@ -10,8 +10,15 @@
 - Checkpoints saved as `MrTotalVI` still load with `HDProVI.load`.
 - There is no `mrtotalvi` alias package. Update installs and imports; see the [migration notes](https://hdprovi.readthedocs.io/page/migration.html).
 
+### Defaults
+
+- Defaults did not change after a benchmark on batch correction, biology conservation and protein denoising (ADR-0014).
+
 ### Known limits
 
+- `z` separates donors far more than totalVI does, as upstream MrVI does, also in simulated cell types with no donor effect. Use `u` for cell maps.
+- Sample distances cannot be compared between cell types: simulated cell types with no donor effect got distances 0.80 times as large as those with one.
+- The default zeroes some proteins on some data sets (6 to 50 proteins on Mulè and PDC101, 1 to 2 on one 10x set).
 - Posterior widths of `u` and `z` are overconfident in simulation (SBC: 130 of 130 `u` and 379 of 390 `z` ECDFs outside the band, U-shaped ranks). Caveats: random-init decoder, 480 cells per fit, mean-field Gaussian. The default model (`totalvi`) did worse in the same run (130 of 130 `u` and 390 of 390 `z` outside the band). Do not read them as calibrated.
 - The donor-level DA test (`density_estimator="knn"`) rejected in 0.034 of 1000 beta-binomial null sets at a nominal 0.05 (95% interval 0.024 to 0.047; 8 against 8 donors). It is slightly conservative with no inflation seen, and not shown to be calibrated beyond that setting.
 - The ambient protein models are experimental and not shown to beat dsb. Protein defaults stay `"totalvi"`.
