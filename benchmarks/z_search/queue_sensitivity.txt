@@ -1,0 +1,2 @@
+c019 --init '{"z_u_prior_scale": -1.5}'
+c020 --init '{"z_u_prior_scale": -2.5}'

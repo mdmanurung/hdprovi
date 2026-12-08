@@ -1,0 +1,2 @@
+f002 --init '{"z_u_prior_scale": -2.0}' --stage finalists
+f000 --reuse c000 --stage finalists
