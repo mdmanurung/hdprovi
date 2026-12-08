@@ -643,7 +643,7 @@ differently. Two defaults act on the `u`/`eps` hierarchy, and
   defaults, so `plan_kwargs={"n_epochs_kl_warmup": 40}` has no effect. A `UserWarning` names
   every such ignored value.
 - **Adversarial batch classifier.** It is on whenever a protein has all-zero counts in some batch
-  and `override_missing_proteins=False`. It acts on `z = u + eps`, not on `u` alone, so
+  and `override_missing_proteins=False`. It acts on `z`, which is `z_base(u) + eps`, not on `u` alone, so
   it can penalise donor information in `eps` when donors are nested in batches. With the legacy
   `scale_observations=True` and `hierarchy_mode="legacy"` the per-cell ELBO is divided by the
   sample's cell count while the adversarial loss is not, so the adversary carries a much larger relative weight (inferred from the code, not measured). Pass
