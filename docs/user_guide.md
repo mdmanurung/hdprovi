@@ -203,6 +203,11 @@ difference. HDProVI keeps MrVI's design and default prior. A tighter prior on th
 residual (`z_u_prior_scale=-2.0`) mixed donors like totalVI in a one-seed screen; it is not
 validated. Figure: `reviews/2026-12-08-default-benchmark/figures/z_mixing.png`.
 
+Sample distances come from `z`. In the simulation they ranked donor pairs like the planted
+effects within one cell type (Spearman 0.74 for protein, 0.85 for RNA). Cell types with no
+donor effect still got distances 0.80 times as large (medians, 4 simulations, 5 seeds). Do
+not read a large distance as a donor effect, or compare distances between cell types.
+
 ### Sample-level embedding (GloScope)
 
 `get_sample_divergence` compares whole samples, in the style of GloScope {cite:p}`Wang_2024`. Each
