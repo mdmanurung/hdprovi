@@ -6,7 +6,7 @@ Goal spec: `plans/GOAL_PROMPT_2026-12-08.md`. Read it and this file first after 
 - Work folder outside git: `/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/bench_default_20261208/`.
 - Jobs that existed before this run; never touch: 26238397 (mrvi, gpu), 26238396 (bmv), 26229611/26229612 (conn-*), 26238454_* (suites.sh), 26169605/6 (tar_*).
 - frozen.yaml: written and committed 2026-12-08 (run_id default-20261208-a). Do not edit it except for a logged bug fix.
-- GPU-hours used: 0 of 60.
+- GPU-hours used: see `sacct -X -u $USER -S 2026-12-08T08:30 -r gpu,gpu-short` (1.1 at 11:40; planned total about 45 of 60).
 
 ## Done
 - a3490ab: output-scale table (R13), C7 text, old-name guard fix.
@@ -18,7 +18,14 @@ Goal spec: `plans/GOAL_PROMPT_2026-12-08.md`. Read it and this file first after 
 
 ## Running
 - Job 26240248: development fits, array 1-120%5 over `<work>/fit_list.txt` (benchmarks/fit_array.sbatch). Finished or started seed folders are skipped on resubmit; a failed folder has no fit_info.json and must be removed first.
-- Job 26240249: scAR probe (sim_realistic_s301, seed 20261107). Then 23 more scAR jobs (see baselines commands below).
+- Jobs 26240356-26240378: 23 scAR fits (gpu-short). The probe 26240249 finished.
+- A background retry loop submits the round 1 tuning array (60 fits, `<work>/tuso/list_round1.txt`, 6 at a time) when the QOS submit limit allows; job id then in `<work>/tuso/round1_job.txt`. If that file is missing and no hdp_tune job is queued, submit by hand: `sbatch --array=1-60%6 benchmarks/tune_array.sbatch <work>/tuso/list_round1.txt`.
+
+## Search stage (added on the user's permission to use tusoskill; run_id c; commit 49fd85e)
+- Ledger: tusoskill state in `<work>/tuso` (use .venv/bin/python; system python3 is too old). Target 50 iterations = 5 families x 10 settings; t00 baselines do not count.
+- Steps: round 1 fits -> `search.py score` (CPU job: use score.sbatch-like wrapper, 8 cpus) -> `search.py round2` -> round 2 fits -> `search.py score` -> `search.py select` writes benchmarks/searched.json.
+- Then fit the searched arms on the development sets (5 seeds), score all 10 development sets, `decide.py development`. Holdout only after that.
+- auto-optimize-code: permission noted, not applied (decisions T4).
 
 ## Done (continued)
 - de3ab9d frozen design; decide.py + figures.py committed.
