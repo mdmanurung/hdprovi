@@ -30,7 +30,7 @@ Goal spec: `plans/GOAL_PROMPT_2026-12-08.md`. Read it and this file first after 
 ## Carried in from HANDOFF.md (user request)
 - Published scPDA and DecontPro matrices linked (28). Decisions H1-H4.
 - To submit when the queue allows: d063 fits `sbatch --array=1-10%3 benchmarks/fit_array.sbatch <work>/fit_list_d063.txt`.
-- After the fits: prior-gate readout on mule and pdc101 (script to write: benchmarks/readouts.py), reported beside native.
+- After the fits: `sbatch benchmarks/readouts.sbatch <arm>` per candidate (and fore_scale_d063), then `.venv/bin/python benchmarks/readouts.py score`.
 - G15 done and read (figure opened 2026-12-08): d061/d063 split lineages into 5.8-7.5 effective ADT clusters vs 3.2-3.4 for raw CLR and dsb; d038/d100/d101 about 3.6-3.7; kNN purity 0.853-0.862. Mule, 3 seeds, one Leiden resolution. Cite `$T/ws/G_latent_umap/figures/top5/adt_fragmentation.png` as a possible cost of the scPDA-style arm.
 
 ## Done (continued)
