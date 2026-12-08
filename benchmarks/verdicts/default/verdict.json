@@ -1,0 +1,123 @@
+{
+ "run_id": "default-20261208-c",
+ "reference": "totalvi_pkg",
+ "droplet_free_comparator": "totalvi_pkg",
+ "eligible": [],
+ "non_dominated_eligible": [],
+ "chosen": "totalvi_pkg",
+ "negative_result": true,
+ "reference_guards": {
+  "dead": [
+   "mule:20261107:10",
+   "mule:20261108:6",
+   "mule:20261109:10",
+   "mule:20261110:9",
+   "mule:20261111:11",
+   "pbmc3p31:20261107:1",
+   "pbmc3p31:20261108:2",
+   "pbmc3p31:20261109:2",
+   "pbmc3p31:20261111:2",
+   "pdc101:20261107:32",
+   "pdc101:20261108:26",
+   "pdc101:20261109:50",
+   "pdc101:20261110:27",
+   "pdc101:20261111:41"
+  ],
+  "flat": [],
+  "auroc": [],
+  "collapse": []
+ },
+ "reasons": {
+  "totalvi_pkg": [
+   "guard dead: mule:20261107:10, mule:20261108:6, mule:20261109:10, mule:20261110:9, mule:20261111:11, pbmc3p31:20261107:1, pbmc3p31:20261108:2, pbmc3p31:20261109:2, pbmc3p31:20261111:2, pdc101:20261107:32, pdc101:20261108:26, pdc101:20261109:50, pdc101:20261110:27, pdc101:20261111:41"
+  ],
+  "totalvi_tuned": [
+   "guard dead: mule:20261107:14, mule:20261108:18, mule:20261109:15, mule:20261110:17, mule:20261111:12, pbmc3p31:20261107:3, pbmc3p31:20261108:2, pbmc3p31:20261109:3, pbmc3p31:20261110:2, pbmc3p31:20261111:2, pdc101:20261107:51, pdc101:20261108:53, pdc101:20261109:53, pdc101:20261110:49, pdc101:20261111:53",
+   "guard flat: mule, pbmc3p31, pdc101",
+   "guard auroc: malt, pdc101",
+   "guard collapse: sim_realistic_s301:20261108, sim_stress_s301:20261108, sim_stress_s301:20261109, sim_stress_s301:20261110",
+   "scib_batch worse",
+   "veto on scib_batch: mule",
+   "veto on removal: mule, pbmc5p",
+   "veto on positive_score: malt",
+   "no denoising win"
+  ],
+  "totalvi_searched": [
+   "guard dead: mule:20261107:8, mule:20261108:11, mule:20261109:14, mule:20261110:14, mule:20261111:6, pbmc3p31:20261107:1, pbmc3p31:20261108:1, pbmc3p31:20261109:3, pbmc3p31:20261110:2, pbmc3p31:20261111:3, pdc101:20261107:51, pdc101:20261108:58, pdc101:20261109:49, pdc101:20261110:58, pdc101:20261111:67, sim_realistic_s302:20261109:1, tenx:20261109:2",
+   "guard flat: mule, pbmc3p31, pdc101, sim_realistic_s302, tenx",
+   "guard auroc: pdc101, sim_realistic_s302",
+   "no denoising win"
+  ],
+  "fore_scale_pkg": [
+   "guard dead: pdc101:20261107:1, pdc101:20261108:1, pdc101:20261109:1, pdc101:20261110:1, pdc101:20261111:1",
+   "guard flat: malt"
+  ],
+  "fore_scale_tuned": [
+   "guard dead: pbmc3p31:20261107:1, pbmc3p31:20261108:1, pbmc3p31:20261109:1, pbmc3p31:20261110:1, pdc101:20261107:8, pdc101:20261108:16, pdc101:20261109:3, pdc101:20261110:7, pdc101:20261111:5",
+   "guard auroc: pdc101",
+   "scib_batch worse",
+   "positive_score worse",
+   "veto on scib_batch: sim",
+   "veto on positive_score: malt, pdc101",
+   "no denoising win"
+  ],
+  "fore_scale_searched": [
+   "guard dead: pdc101:20261107:1, pdc101:20261108:1, pdc101:20261109:1, pdc101:20261110:1, pdc101:20261111:1",
+   "veto on removal: mule"
+  ],
+  "ambient_pkg": [
+   "guard dead: malt:20261109:1, mule:20261107:15, mule:20261108:18, mule:20261109:14, mule:20261110:7, mule:20261111:10, pbmc3p31:20261107:1, pbmc3p31:20261108:2, pbmc3p31:20261109:2, pbmc3p31:20261110:3, pbmc3p31:20261111:2, pdc101:20261107:53, pdc101:20261108:49, pdc101:20261109:55, pdc101:20261110:45, pdc101:20261111:56, sim_realistic_s301:20261107:1, sim_realistic_s302:20261107:1, sim_stress_s301:20261107:1",
+   "guard flat: malt, mule, pbmc3p31, pdc101, sim_realistic_s301, sim_realistic_s302, sim_stress_s301",
+   "guard auroc: pdc101, sim_realistic_s301, sim_realistic_s302, sim_stress_s301"
+  ],
+  "ambient_tuned": [
+   "guard dead: mule:20261107:22, mule:20261108:22, mule:20261109:22, mule:20261110:19, mule:20261111:21, pbmc3p31:20261107:4, pbmc3p31:20261108:4, pbmc3p31:20261109:4, pbmc3p31:20261110:3, pbmc3p31:20261111:3, pdc101:20261107:80, pdc101:20261108:77, pdc101:20261109:73, pdc101:20261110:81, pdc101:20261111:70",
+   "guard flat: mule, pbmc3p31, pdc101",
+   "guard auroc: malt, pdc101",
+   "guard collapse: sim_realistic_s301:20261107, sim_realistic_s302:20261109",
+   "scib_batch worse",
+   "mixing worse",
+   "veto on scib_batch: mule",
+   "veto on removal: pbmc5p",
+   "veto on positive_score: malt",
+   "no denoising win"
+  ],
+  "ambient_searched": [
+   "guard dead: mule:20261107:13, mule:20261108:13, mule:20261109:10, mule:20261110:13, mule:20261111:14, pbmc3p31:20261107:3, pbmc3p31:20261108:2, pbmc3p31:20261109:2, pbmc3p31:20261110:5, pbmc3p31:20261111:3, pdc101:20261107:64, pdc101:20261108:75, pdc101:20261109:63, pdc101:20261110:67, pdc101:20261111:69, sim_realistic_s301:20261107:1, sim_stress_s301:20261107:1",
+   "guard flat: mule, pbmc3p31, pdc101, sim_realistic_s301, sim_stress_s301",
+   "guard auroc: pdc101, sim_realistic_s301, sim_stress_s301"
+  ],
+  "ambient_isotype_pkg": [
+   "guard flat: malt"
+  ],
+  "ambient_isotype_tuned": [
+   "guard collapse: sim_realistic_s301:20261108, sim_realistic_s301:20261109, sim_realistic_s301:20261110, sim_stress_s301:20261109",
+   "scib_batch worse",
+   "veto on scib_batch: mule",
+   "veto on removal: sim, tenx",
+   "no denoising win"
+  ],
+  "ambient_isotype_searched": [
+   "guard flat: malt",
+   "no denoising win"
+  ],
+  "decontpro_pkg": [
+   "guard dead: pdc101:20261107:2, pdc101:20261108:2, pdc101:20261109:1, pdc101:20261110:4, pdc101:20261111:2",
+   "guard flat: malt, pbmc3p31",
+   "veto on removal: sim"
+  ],
+  "decontpro_tuned": [
+   "guard dead: mule:20261109:1, pdc101:20261107:19, pdc101:20261108:5, pdc101:20261109:2, pdc101:20261110:8, pdc101:20261111:10",
+   "guard flat: malt, pbmc3p31, tenx",
+   "guard auroc: malt, tenx",
+   "guard collapse: sim_realistic_s302:20261107, sim_realistic_s302:20261109",
+   "scib_batch worse",
+   "veto on scib_batch: mule, pbmc5p",
+   "veto on removal: pbmc5p, sim"
+  ],
+  "decontpro_searched": [
+   "no denoising win",
+   "no scores"
+  ]
+ }
+}
