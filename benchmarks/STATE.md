@@ -19,7 +19,7 @@ Goal spec: `plans/GOAL_PROMPT_2026-12-08.md`. Read it and this file first after 
 ## Running
 - Job 26240248: development fits, array 1-120%5 over `<work>/fit_list.txt` (benchmarks/fit_array.sbatch). Finished or started seed folders are skipped on resubmit; a failed folder has no fit_info.json and must be removed first.
 - Jobs 26240356-26240378: 23 scAR fits (gpu-short). The probe 26240249 finished.
-- Job 26241502: round 1 tuning, 6 array tasks of 10 fits each (the QOS counts array tasks; keep jobs few).
+- Round 1 fitted and scored (CPU job 26241946). Job 26242311: round 2 tuning, 5 array tasks of 10 fits. Next: `sbatch benchmarks/search_run.sbatch score`, then `search_run.sbatch select`.
 
 ## Search stage (added on the user's permission to use tusoskill; run_id c; commit 49fd85e)
 - Ledger: tusoskill state in `<work>/tuso` (use .venv/bin/python; system python3 is too old). Target 50 iterations = 5 families x 10 settings; t00 baselines do not count.
