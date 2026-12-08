@@ -17,7 +17,11 @@ Goal spec: `plans/GOAL_PROMPT_2026-12-08.md`. Read it and this file first after 
 - frozen.yaml and decisions.tsv.
 
 ## Running
-- Nothing.
+- Job 26240248: development fits, array 1-120%5 over `<work>/fit_list.txt` (benchmarks/fit_array.sbatch). Finished or started seed folders are skipped on resubmit; a failed folder has no fit_info.json and must be removed first.
+- Job 26240249: scAR probe (sim_realistic_s301, seed 20261107). Then 23 more scAR jobs (see baselines commands below).
+
+## Done (continued)
+- de3ab9d frozen design; decide.py + figures.py committed.
 
 ## Next
 - Patched clones (fore_scale, decontpro) and benchmarks/fit.py; smoke each arm; submit fits.
@@ -25,3 +29,10 @@ Goal spec: `plans/GOAL_PROMPT_2026-12-08.md`. Read it and this file first after 
 
 ## Notes
 - default_choice_20261207 seed loop died with 8 cells missing (s20261109 on malt, pbmc3p31, pbmc5p, tenx). Reuse finished fits; never resubmit them.
+
+## After the fits
+1. `sbatch benchmarks/score.sbatch <dataset>` for the 10 development sets (all 10 tables must exist before decide).
+2. `.venv/bin/python benchmarks/decide.py development`
+3. Only then: holdout fits (totalvi_pkg, chosen, totalvi_scvitools, scvi x 5 seeds), run_baselines_cpu.sbatch holdout, then scAR, score holdout, `decide.py holdout`.
+4. `<scvi-test env>/bin/python benchmarks/figures.py`; report; ADR; guide; skeptic review; pytest, ruff, docs build.
+- Probe jobs 26240184-9 completed.
