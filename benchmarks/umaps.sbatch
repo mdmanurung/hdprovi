@@ -18,4 +18,4 @@ for arm in totalvi_pkg fore_scale_pkg ambient_isotype_pkg; do
   case "$arm" in fore_scale_*) clone=db18ad6_fore_scale ;; *) clone=db18ad6 ;; esac
   PYTHONPATH=$ROOT/mrtotalvi_pkg/$clone/src $ROOT/mrtotalvi/.venv/bin/python $ROOT/mrtotalvi/benchmarks/umaps.py $arm
 done
-/exports/archive/hg-funcgenom-research/mdmanurung/conda/envs/scvi-test/bin/python $ROOT/mrtotalvi/benchmarks/umaps.py plot
+/exports/archive/hg-funcgenom-research/mdmanurung/conda/envs/rsc/bin/python $ROOT/mrtotalvi/benchmarks/umaps.py plot

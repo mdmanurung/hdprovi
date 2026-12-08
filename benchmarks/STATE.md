@@ -18,7 +18,7 @@ Goal spec: `plans/GOAL_PROMPT_2026-12-08.md`. Read it and this file first after 
 
 ## Running
 - All development fits done (938 results, GPU-hours 37.8 at 20:00). 9 of 10 score tables in `<work>/scores/`.
-- Job 26246219: score_mule, waiting on the per-user memory limit. AVX2 nodes only (mem02 has no AVX2).
+- Job 26250776: score_mule, resubmitted to the gpu partition (the CPU memory limit blocked it); same scorer.
 - Job 26250461 (array 1-3): holdout fits of totalvi_pkg, totalvi_scvitools, scvi. Job 26250462: holdout dsb and scAR inputs. Neither is a score.
 - Next: `decide.py development`, then holdout fits of the chosen arm, scAR holdout, readouts.py score, score holdout, `decide.py holdout`, figures.
 

@@ -1,6 +1,7 @@
 """UMAPs of u and z on Mule for the main candidates (descriptive, one seed).
 
 Purpose: show the latent spaces coloured by cell lineage, run and donor.
+    Neighbours and UMAP run on the GPU with rapids-singlecell.
 Run:     sbatch benchmarks/umaps.sbatch
          (z step per package clone, then the plot step)
 Inputs:  <work>/fits/<arm>/mule/s20261107/{model/,latent_u.parquet}
@@ -52,7 +53,7 @@ def plot() -> None:
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     import metrics as m
-    import scanpy as sc
+    import rapids_singlecell as rsc
 
     obs = ad.read_h5ad(DATA, backed="r").obs
     stained = obs.index[obs["sample"] != "unstained"]
@@ -71,8 +72,9 @@ def plot() -> None:
             paths["z"] = WORK / "umap" / f"{arm}_z.parquet"
         for latent, path in paths.items():
             a = ad.AnnData(pd.read_parquet(path).loc[cells].to_numpy(np.float32))
-            sc.pp.neighbors(a, use_rep="X", random_state=SEED)
-            sc.tl.umap(a, random_state=SEED)
+            rsc.get.anndata_to_GPU(a)
+            rsc.pp.neighbors(a, use_rep="X", random_state=SEED)
+            rsc.tl.umap(a, random_state=SEED)
             coords[arm, latent] = a.obsm["X_umap"]
 
     donors = sorted(labels["donor"].unique())
