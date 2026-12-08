@@ -205,6 +205,7 @@ def main():
         + p9.facet_wrap("panel", ncol=5)
         + p9.scale_color_manual(FAMILY_COLOURS)
         + p9.scale_shape_manual(BASE_SHAPES)
+        + p9.scale_x_continuous(breaks=[0, 0.5, 1])  # more breaks collide between panels
         + p9.labs(x="other-capture neighbours, observed / expected", y="", color="protein model", shape="settings")
         + theme(80, grid="x"),
         "capture_mixing",
