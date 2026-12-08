@@ -1,0 +1,52 @@
+{
+ "totalvi": {
+  "arm": "totalvi_t07",
+  "factors": [
+   "small_z",
+   "kl_warm50"
+  ],
+  "init": {
+   "n_latent": 10,
+   "kl_z_weight": 0.1
+  },
+  "train": {
+   "n_epochs_kl_warmup": 50
+  },
+  "objective": 0.99978
+ },
+ "fore_scale": {
+  "arm": "fore_scale_t04",
+  "factors": [
+   "small_z"
+  ],
+  "init": {
+   "n_latent": 10,
+   "kl_z_weight": 0.1
+  },
+  "train": {},
+  "objective": 1.0
+ },
+ "ambient": {
+  "arm": "ambient_t01",
+  "factors": [
+   "plw5"
+  ],
+  "init": {
+   "protein_likelihood_weight": 5.0
+  },
+  "train": {},
+  "objective": 1.0
+ },
+ "ambient_isotype": {
+  "arm": "ambient_isotype_t04",
+  "factors": [
+   "small_z"
+  ],
+  "init": {
+   "n_latent": 10,
+   "kl_z_weight": 0.1
+  },
+  "train": {},
+  "objective": 1.0
+ }
+}
