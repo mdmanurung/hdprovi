@@ -1,0 +1,118 @@
+# Frozen design of the default-configuration benchmark.
+# Committed before any new score was read. Change only for a logged bug fix, with a new run_id.
+# Choices and their evidence: benchmarks/decisions.tsv.
+run_id: default-20261208-a
+
+package_sha: db18ad6   # src/ is unchanged between db18ad6 and this commit
+patched_packages:      # one clone per patch, applied to db18ad6; sha256 logged in each fit_info
+  fore_scale: git diff 457d428 5ed5489 -- src (renamed to hdprovi)
+  decontpro: git diff 457d428 0c1b4cf -- src (renamed to hdprovi)
+
+training_seeds: [20261107, 20261108, 20261109, 20261110, 20261111]
+train_kwargs: {}       # package defaults for every arm; epochs and final KL weight are logged
+
+setup_anndata: {protein_expression_obsm_key: protein, sample_key: sample, batch_key: batch}
+
+bases:                 # every noise arm gets both bases: the same tuning budget of two settings
+  pkg: {}
+  tuned: {protein_likelihood_weight: 20.0, n_latent: 10, kl_z_weight: 0.1, use_batch_norm: both, use_layer_norm: none}
+
+noise_arms:            # candidate = noise arm x base (10 candidates)
+  totalvi:         {droplets: false, kwargs: {protein_noise_model: totalvi}}
+  fore_scale:      {droplets: false, package: fore_scale, kwargs: {protein_noise_model: totalvi, protein_fore_scale: per_protein, protein_fore_scale_penalty: 0.1}}
+  ambient:         {droplets: true, kwargs: {protein_noise_model: ambient}, ambient_profile: pooled, isotype_names: true}
+  ambient_isotype: {droplets: true, kwargs: {protein_noise_model: ambient_isotype}, ambient_profile: pooled, isotype_names: true}
+  decontpro:       {droplets: true, package: decontpro, kwargs: {protein_noise_model: decontpro}, ambient_profile: pooled}
+reference: totalvi_pkg  # the current package default
+
+baselines:
+  raw: {latent: PCA of log-normalised RNA (scib "Unintegrated")}
+  totalvi_scvitools: {version: 1.5.2, setup: batch_key only, train: defaults, native: "get_normalized_expression(n_samples=25, include_protein_background=False)"}
+  scvi: {version: 1.5.2, setup: batch_key only, latent only}
+  scar: {version: 0.7.0, per batch, package defaults, native only}
+  dsb: {version: 2.0.1, isotype controls, per batch; lineage AUROC only (values are not counts)}
+
+readout: {getter: get_protein_noise_decomposition, key: native, n_samples: 25, columns: non-isotype proteins from metrics.ISOTYPES}
+
+data:
+  sim:
+    generator: benchmarks/simulate.py
+    kwargs: {crossed: true, donors_per_condition: 8, cells_per_donor: 400}
+    scenarios: {realistic: {rna_batch_sd: 0.15, adt_batch_sd: 0.15}, stress: {rna_batch_sd: 0.5, adt_batch_sd: 0.5}}
+    data_seeds: [301, 302]
+    labels: cell_type
+    ambient: estimate_adt_ambient on the simulated droplets, pooled
+  mule:
+    path: bench_p3_20261201/P3.2-mule-unstained/data/dsb_plus_unstained.h5ad
+    sha256: a9f6b2d57c4e59967a608890cde17514e3b4d9d850f322a9c4986ceabaa6a1f8
+    ambient_sha256: a8b67165948faebe1f66e4bd6b973cc8895179ef26bb7b8de81ca66486561af4
+    labels: celltypist
+    removal_cells: unstained (all non-isotype proteins)
+    positive_cells: RNA_CONTRASTS on stained cells
+    latent_cells: stained only
+  pdc101:
+    path: pdc101_confirm_20261130/data/prepared/pdc101.h5ad
+    sha256: 9ff05629c2d6a19f14f5cdb653fbffd49a83df710e9a470214044ef03c4a1dec
+    ambient_sha256: 14868824b634a1897bdeb1d2c120750d1b5c50e0a038625a47c745e76d0b4caf
+    labels: lineage (FACS sort; unlabelled cells left out of latent scores)
+    removal_cells: SORTED_CONTRASTS negatives
+    positive_cells: SORTED_CONTRASTS positives
+  tenx:     {path: public_citeseq_20261125/data/prepared/tenx.h5ad, sha256: c8b2646b7a56b462fd202532366ba3472a63b8ef1da8bbf643a1f5f68ebc009e, ambient_sha256: 10d6cb3af53f2b587fd1853792d82e1fdec86ae05bbc5af891b9d24df71d6abd, labels: celltypist, note: sample equals batch}
+  pbmc5p:   {path: public_citeseq_20261125/data/prepared/pbmc5p.h5ad, sha256: 91793c0dbb4f13e44e740456713ccd516b8efbbe42473a1b93e7f55efc5efdb8, ambient_sha256: 04df064f157da7d176b9a11d12bd202256e696881500b08a3b58103a710c112e, labels: celltypist, note: sample equals batch}
+  malt:     {path: public_citeseq_20261125/data/prepared/malt.h5ad, sha256: c2a004b42bb0b503953cb65d0d51dd3aa12489a7933b82677f96af63d68e6330, ambient_sha256: 595a984c2561934b16603088325aa3cfff36805765840f9a1eeac5b0c87d8583, labels: celltypist, note: one batch, no batch axis}
+  pbmc3p31: {path: public_citeseq_20261125/data/prepared/pbmc3p31.h5ad, sha256: 8bcfdd0399e191cc39331c4e4a3e0259c2b456d8fecf88ca239f42757a334588, ambient_sha256: b4320d88d0a5568aae7f246ee7a264ef233a3fce4a6ef0960cd30401e220e217, labels: celltypist, note: one batch, no batch axis}
+  holdout:   # GSE328561, never used by an earlier run; scored once, after the development verdict is written
+    download_sha256: b4757542e80a94acb99feb869d1b4137d77542a82ab84900986dd99a8c91631b
+    preparation: >
+      Same rules as public_citeseq_20261125/scripts/01_prepare.py: Cell Ranger filtered cells, no further
+      filter, CellTypist Immune_All_Low with majority voting, 4000 seurat_v3 HVGs by batch.
+      sample = batch = capture (13); donor = the CP/CS code (7, five of them in 2 or 3 captures).
+      Ambient: estimate_adt_ambient at defaults, pooled over captures.
+    labels: celltypist
+    positive_cells: RNA_CONTRASTS
+    removal_cells: RNA_CONTRASTS negatives
+    limits: timepoint is confounded with capture; labels are RNA-derived; infants, perinatal HIV exposure
+
+proxy_labels: "mule positives and all 10x and holdout positives/negatives come from RNA labels. Only the unstained cells (mule), the sorted lineages (pdc101) and the simulation are truth."
+
+metrics:          # formulas: benchmarks/metrics.py
+  batch:
+    scib_batch: scib-metrics 0.6.2 batch aggregate (bras, ilisi, kbet, graph connectivity, pcr), key batch, 20000 cells (seed 20261107), min_max_scale false
+    mixing: capture_mixing_within_donor, capped at 1 (sim and holdout only)
+    scib_batch_sample: same with key sample on mule; descriptive, outside the rule
+  biology:
+    scib_bio: scib-metrics 0.6.2 bio aggregate; for one-batch sets a constant batch column is used
+  denoising:
+    removal: metrics.removal
+    positive_score: metrics.detection_rate on positive cells
+  descriptive: [negative_score, lineage_auroc, flat_proteins, z_donor_slope, residual_share]
+
+guards:
+  dead: "metrics.dead_proteins is empty in every fit (max native < 1e-3)"
+  flat: "mean count of metrics.flat_proteins is not above the reference's on that data set"
+  auroc: "mean lineage AUROC over seeds is at least raw's on that data set"
+  collapse: "simulation: RNA donor-program slope of z (ADR-0012 scorer) is at least 0.3 in every fit"
+
+comparison:
+  unit: paired difference, candidate minus comparator, same data set and training seed
+  floor: "max(2 x SD (ddof=1) of the per-seed differences, margin)"
+  margin: {scib_batch: 0.02, scib_bio: 0.02, mixing: 0.05, removal: 0.05, positive_score: 0.05}
+  tolerable_loss: the floor above (a metric is worse when its difference is below minus the floor)
+  development_sets: [sim, mule, pdc101, tenx, pbmc5p, malt, pbmc3p31]
+  averaging: "per seed, mean difference over the development sets that have the metric (sim = mean of its four data sets first)"
+  catastrophic_veto: "no single development set with a difference below minus 3 x margin"
+
+rule: >
+  1. Eligible: passes every guard on every development set, no averaged metric worse than the
+     reference, no catastrophic veto, and at least one denoising metric better than the reference
+     with neither denoising metric worse.
+  2. A droplet candidate must also beat the best eligible droplet-free candidate (the reference
+     if none) on denoising in the same sense.
+  3. Among eligible candidates keep the non-dominated ones (metrics.non_dominated on averaged
+     metrics with the floors). Ties go to droplet-free, then base pkg, then the larger sum of the
+     two denoising differences.
+  4. Confirmation on holdout: the chosen candidate has no metric worse than the reference and at
+     least one denoising difference above zero. If it fails, the reference stays.
+  5. If nothing is eligible, the reference stays and the report states a negative result.
+
+budget: {gpu_hours_cap: 60, planned_hours: 31, gpu: gpu-mig-24g}

@@ -48,6 +48,10 @@ ISOTYPES = {
     "pbmc5p": [f"{x}_control_ADT" for x in _TENX],
     "tenx": [f"{x}_control_TotalSeqB" for x in _TENX],
     "sim": ["IgG1_iso", "IgG2a_iso"],
+    "holdout": [
+        f"{x}_control_ADT"
+        for x in ["Mouse-IgG1", "Mouse-IgG2a", "Mouse-IgG2b", "Rat-IgG1", "Rat-IgG2a", "Rat-IgG2b", "Hamster-IgG"]
+    ],
 }
 
 # CellTypist Immune_All_Low label -> lineage group (frozen scorer 64_arbiter.py).
@@ -91,10 +95,14 @@ SORTED_CONTRASTS = {
 }
 
 
+# Antibody names that differ from the marker stem; the last five are gene symbols (GSE328561).
+STEM_ALIASES = {"CD8a": "CD8", "CD8A": "CD8", "CD3D": "CD3", "FCGR3A": "CD16", "MS4A1": "CD20", "NCAM1": "CD56"}
+
+
 def marker_stem(protein: str) -> str:
     """'CD8a_TotalSeqB', 'CD8a_ADT' or 'CD8_PROT' -> 'CD8'."""
     name = protein.split("_")[0]
-    return "CD8" if name == "CD8a" else name
+    return STEM_ALIASES.get(name, name)
 
 
 def marker_masks(proteins: list[str], group: pd.Series, contrasts: dict) -> tuple[pd.DataFrame, pd.DataFrame]:

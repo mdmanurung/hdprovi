@@ -80,3 +80,8 @@ def test_non_dominated_respects_floors():
     assert m.non_dominated(scores, floors) == ["good"]
     floors["y"] = 1.0
     assert m.non_dominated(scores, floors) == ["good", "tradeoff"]
+
+
+def test_marker_stem_handles_antibody_and_gene_names():
+    names = ["CD8a_TotalSeqB", "CD3_PROT", "FCGR3A_ADT", "MS4A1_ADT", "CD8A_ADT"]
+    assert [m.marker_stem(n) for n in names] == ["CD8", "CD3", "CD16", "CD20", "CD8"]
