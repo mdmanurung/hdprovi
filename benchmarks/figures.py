@@ -173,6 +173,8 @@ def forest(verdicts: dict) -> p9.ggplot:
         + p9.scale_color_manual({"better": "#0072B2", "same": "#000000", "worse": "#D55E00"}, drop=False)
         + p9.labs(x="difference from totalvi_pkg (grey bar: plus or minus the floor)", y="")
         + theme(85, grid="x")
+        # Narrow panels: upright tick labels do not run into each other.
+        + p9.theme(axis_text_x=p9.element_text(rotation=90, size=5.5))
     )
 
 
