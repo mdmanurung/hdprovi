@@ -68,7 +68,7 @@ DATASETS = {
     "pbmc5p": "10x 5'",
     "malt": "10x MALT",
     "pbmc3p31": "10x 3' v3.1",
-    "holdout": "held out (GSE328561)",
+    "holdout": "held-out set",
 }
 
 
