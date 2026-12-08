@@ -34,10 +34,20 @@ Checked 2026-12-06 on branch `release/1.0.0-hdprovi` (from `chore/rename-hdprovi
 | ID | Item | Owner | Check that can fail | Status |
 |---|---|---|---|---|
 | R10 | Full test suite on the final head. | agent | `pytest` passes with only the CUDA skips; `ruff check` and `ruff format --check src tests` clean. | see the line below |
-| R13 | Guide and API text for output scales (review documentation item 2): one output table per getter, units and draws. | agent, not started | Each getter's units appear once in `docs/user_guide.md`. | open |
+| R13 | Guide and API text for output scales (review documentation item 2): one output table per getter, units and draws. | agent, done 2026-12-08 | Section "Output scales" of `docs/user_guide.md` lists every public getter once. Other sections still mention units in prose. | closed |
 | R14 | `docs/reviews/2026-11-26T11-05-observed-adt/scripts/*.py` fail `ruff format --check`. They are untracked files, not part of the package. | you | none | open |
 
 R10 result on `HEAD` (recorded when the run finished): see the end of this file.
+
+## Code issues found while writing the output table (not fixed)
+
+Found 2026-12-08 by reading code and 2-epoch fits on synthetic data. All come from inherited scvi-tools methods or their wrappers. The guide's table states the behaviour. Whether to fix them is yours.
+
+1. `get_latent_library_size()` with the default `use_observed_lib_size=True` returns an encoder output the loss never uses.
+2. `get_normalized_expression(library_size=None)` raises `TypeError`.
+3. `get_feature_correlation_matrix` under the ambient models keeps ambient and nonspecific counts; `n_samples=1` raises.
+4. `get_protein_background_mean` returns one sampled rate, not a mean.
+5. `differential_abundance(sample_cov_keys=[<sample_key>])` raises `AttributeError`.
 
 ## Outside this package
 
