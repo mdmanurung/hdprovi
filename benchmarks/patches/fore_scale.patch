@@ -1,0 +1,407 @@
+diff --git a/src/hdprovi/_background.py b/src/hdprovi/_background.py
+new file mode 100644
+index 0000000..d9d4675
+--- /dev/null
++++ b/src/hdprovi/_background.py
+@@ -0,0 +1,84 @@
++"""Fixed per-protein background mean from a Gaussian mixture on raw counts (scPDA-style, opt-in)."""
++
++from __future__ import annotations
++
++import numpy as np
++
++
++def estimate_gmm_background(
++    counts,
++    batch=None,
++    n_components: tuple[int, ...] = (2, 3),
++    n_init: int = 5,
++    random_state: int = 24,
++    floor: float | None = None,
++    check: bool = True,
++) -> np.ndarray:
++    """Lowest-component mean of a 1-D Gaussian mixture on each protein's raw counts, per batch.
++
++    Follows ``scPDA.api`` (PancakeZoy/scPDA): for each protein a ``GaussianMixture`` is fitted with
++    each number of components in ``n_components`` (``n_init`` starts, ``random_state`` fixed), the
++    fit with the lowest BIC is kept, and the smallest component mean is the background mean.
++    scPDA fits one mixture per protein on all cells; this helper fits one per protein and batch.
++
++    Parameters
++    ----------
++    counts
++        Raw protein counts, ``(cells, proteins)``, dense or anything ``np.asarray`` accepts.
++    batch
++        Integer batch code per cell (``None`` means one batch). Codes must be ``0..n_batch-1``.
++    n_components, n_init, random_state
++        scPDA defaults: components 2 or 3, 5 starts, ``random_state=24``.
++    floor
++        ``None`` (default) keeps the mixture mean as it is. A number raises every mean below it to
++        it. scPDA has no floor. On low-count proteins (over half the cells at 0) a mixture
++        component collapses onto the zeros, so the lowest mean is 0 and the NB background mean is
++        degenerate. The value of a floor is the caller's choice; no default is given.
++    check
++        ``True`` (default) raises when a mean is not finite and positive. ``False`` returns the raw
++        means, for inspection.
++
++    Returns
++    -------
++    ``(n_batch, proteins)`` array of background means.
++
++    Raises
++    ------
++    ValueError
++        With ``check=True`` when a mean is not finite and positive (a component collapsed onto
++        zero counts, or an all-zero protein). The NB background mean must be positive, so no value
++        is invented.
++    """
++    from sklearn.mixture import GaussianMixture
++
++    y = np.asarray(counts, dtype=np.float64)
++    if y.ndim != 2:
++        raise ValueError("counts must be a 2-D (cells, proteins) array.")
++    codes = np.zeros(y.shape[0], dtype=int) if batch is None else np.asarray(batch).reshape(-1).astype(int)
++    if codes.shape[0] != y.shape[0]:
++        raise ValueError("batch needs one code per cell.")
++    n_batch = int(codes.max()) + 1
++    if set(np.unique(codes)) != set(range(n_batch)):
++        raise ValueError("batch codes must be 0..n_batch-1 with every code present.")
++    mean = np.empty((n_batch, y.shape[1]))
++    for b in range(n_batch):
++        rows = y[codes == b]
++        for p in range(y.shape[1]):
++            x = rows[:, p : p + 1]
++            best_bic, best_means = np.inf, None
++            for k in n_components:
++                gmm = GaussianMixture(n_components=k, random_state=random_state, n_init=n_init).fit(x)
++                bic = gmm.bic(x)
++                if bic < best_bic:
++                    best_bic, best_means = bic, gmm.means_.ravel()
++            mean[b, p] = best_means.min()
++    if floor is not None:
++        mean = np.maximum(mean, float(floor))
++    bad = ~(np.isfinite(mean) & (mean > 0))
++    if check and bad.any():
++        where = [(int(b), int(p)) for b, p in zip(*np.nonzero(bad), strict=True)]
++        raise ValueError(
++            f"GMM background mean is not finite and positive for {len(where)} (batch, protein) pairs, "
++            f"first {where[:10]}. Pass a floor (protein_background_floor) or choose another background."
++        )
++    return mean
+diff --git a/src/hdprovi/_model.py b/src/hdprovi/_model.py
+index e07bfed..b7a1510 100644
+--- a/src/hdprovi/_model.py
++++ b/src/hdprovi/_model.py
+@@ -25,6 +25,7 @@ from scvi.utils import setup_anndata_dsp
+ from tqdm import tqdm
+ 
+ from ._ambient import AmbientProfile
++from ._background import estimate_gmm_background
+ from ._contracts import (
+     authoritative_protein_names,
+     ordered_indices_sha256,
+@@ -478,7 +479,26 @@ class HDProVI(EmbeddingMixin, TOTALVI):
+         held-out isotype control was cleaned in only 0-22% of cells in four 10x sets.
+     protein_background_source
+         ``"z"`` (default) decodes the protein background from ``z``. ``"z_base"`` decodes
+-        it from ``z_base(u)``, so a sample counterfactual does not move it.
++        it from ``z_base(u)``, so a sample counterfactual does not move it. ``"fixed"``
++        (EXPERIMENTAL, scPDA-style) replaces the decoded background by a fixed per-protein,
++        per-batch mean: the lowest component of a 1-D Gaussian mixture on the raw counts
++        (:func:`~hdprovi.preprocessing.estimate_gmm_background`). Only for
++        ``protein_noise_model="totalvi"``; it zeroes the background prior terms and is
++        refused with the residual or protein-only latents, a panel mask and counterfactual decodes.
++    protein_background_floor
++        With ``protein_background_source="fixed"``: a lower bound for the GMM background mean.
++        ``None`` (default) applies none and raises if a mean is not positive, which happens on
++        low-count proteins where a mixture component collapses onto the zeros. No value is
++        suggested; scPDA has no floor.
++    protein_fore_scale
++        ``"decoder"`` (default) decodes the foreground scale per cell and protein.
++        ``"per_protein"`` (EXPERIMENTAL, scPDA-style) uses ``alpha_p = 1 + softplus(raw_p)``, one
++        learned value per protein, started at ``raw_p = 2``. Same restrictions as ``"fixed"``.
++    protein_fore_scale_penalty
++        Weight ``w`` of the scPDA penalty ``-w * sum_p log(alpha_p)`` per cell, which pushes the
++        two mixture components apart. Needs ``protein_fore_scale="per_protein"``. Default 0 (off).
++        scPDA uses 0.1 and tuned 0.03-0.3. The term is weighted by ``kl_weight`` and
++        ``protein_likelihood_weight`` like the background terms and enters ``kl_div_back_pro``.
+     protein_encoder_input
+         ``"raw"`` (default) or ``"ambient_zscore"``, which feeds the ``u`` encoder the
+         DSB step-I standardized protein counts (needs ``ambient_profile``). It made
+@@ -607,7 +627,7 @@ class HDProVI(EmbeddingMixin, TOTALVI):
+         batch_embedding_kwargs: dict | None = None,
+         spec_defaults: bool | None = None,
+         protein_noise_model: Literal["totalvi", "ambient", "ambient_isotype"] = "totalvi",
+-        protein_background_source: Literal["z", "z_base"] = "z",
++        protein_background_source: Literal["z", "z_base", "fixed"] = "z",
+         protein_encoder_input: Literal["raw", "ambient_zscore"] = "raw",
+         ambient_profile: AmbientProfile | None = None,
+         isotype_names: list[str] | None = None,
+@@ -618,6 +638,9 @@ class HDProVI(EmbeddingMixin, TOTALVI):
+         native_form: Literal["scale", "excess"] = "scale",
+         background_mixing_reg: float = 1e-3,
+         learn_ambient_profile: bool = False,
++        protein_fore_scale: Literal["decoder", "per_protein"] = "decoder",
++        protein_fore_scale_penalty: float = 0.0,
++        protein_background_floor: float | None = None,
+         **model_kwargs,
+     ) -> None:
+         # MrVI-matching encoder defaults. New models save the resolved True/False, so
+@@ -843,6 +866,9 @@ class HDProVI(EmbeddingMixin, TOTALVI):
+             native_form=native_form,
+             background_mixing_reg=background_mixing_reg,
+             learn_ambient_profile=learn_ambient_profile,
++            protein_fore_scale=protein_fore_scale,
++            protein_fore_scale_penalty=protein_fore_scale_penalty,
++            protein_background_floor=protein_background_floor,
+         )
+ 
+         registered_sample_key = self.adata_manager.registry.get("setup_args", {}).get("sample_key")
+@@ -1548,6 +1574,9 @@ class HDProVI(EmbeddingMixin, TOTALVI):
+         native_form="scale",
+         background_mixing_reg=1e-3,
+         learn_ambient_profile=False,
++        protein_fore_scale="decoder",
++        protein_fore_scale_penalty=0.0,
++        protein_background_floor=None,
+     ) -> None:
+         names = [str(n) for n in self.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names]
+         needs_profile = (
+@@ -1621,6 +1650,14 @@ class HDProVI(EmbeddingMixin, TOTALVI):
+             if unknown:
+                 raise ValueError(f"Isotype names not on the protein axis: {unknown}.")
+             isotype_mask = np.isin(names, [str(n) for n in isotype_names])
++        background_mean = None
++        if protein_background_floor is not None and protein_background_source != "fixed":
++            raise ValueError("protein_background_floor applies to protein_background_source='fixed' only.")
++        if protein_background_source == "fixed":
++            # scPDA: lowest GMM component of the raw counts, per protein and (our addition) per batch.
++            counts = np.asarray(self.adata_manager.get_from_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY), dtype=np.float64)
++            batch = np.asarray(self.adata_manager.get_from_registry(REGISTRY_KEYS.BATCH_KEY)).reshape(-1)
++            background_mean = estimate_gmm_background(counts, batch, floor=protein_background_floor)
+         self.module.configure_protein_noise(
+             protein_noise_model=protein_noise_model,
+             protein_background_source=protein_background_source,
+@@ -1636,6 +1673,9 @@ class HDProVI(EmbeddingMixin, TOTALVI):
+             background_mixing_reg=background_mixing_reg,
+             learn_ambient_profile=learn_ambient_profile,
+             ambient_droplet_counts=None if profile is None else getattr(profile, "droplet_counts", None),
++            protein_background_mean=background_mean,
++            protein_fore_scale=protein_fore_scale,
++            protein_fore_scale_penalty=protein_fore_scale_penalty,
+         )
+         self.isotype_names = (
+             None if isotype_mask is None else [n for n, m in zip(names, isotype_mask, strict=True) if m]
+diff --git a/src/hdprovi/_module.py b/src/hdprovi/_module.py
+index 680a102..d84b2ba 100644
+--- a/src/hdprovi/_module.py
++++ b/src/hdprovi/_module.py
+@@ -334,6 +334,9 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+         self.protein_noise_model = "totalvi"
+         self.protein_background_source = "z"
+         self.protein_encoder_input = "raw"
++        # scPDA-style constrained mixture (opt-in, see ``configure_protein_noise``)
++        self.protein_fore_scale = "decoder"
++        self.protein_fore_scale_penalty = 0.0
+         # Protein residual latent w (EXPERIMENTAL); read by ``_build_decoder`` below.
+         self.n_latent_protein_residual = int(n_latent_protein_residual)
+         self.protein_residual_heads = protein_residual_heads
+@@ -1140,6 +1143,10 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+             # prior no longer describes any term (ADR-0011).
+             kl_div_back_pro_full = torch.zeros_like(kl_div_back_pro_full)
+             lkl_protein_expressed = lkl_protein_expressed * self.target_mask
++        if self.protein_background_source == "fixed":
++            # The background mean is data, not a latent: no prior term describes it (scPDA).
++            kl_div_back_pro_full = torch.zeros_like(kl_div_back_pro_full)
++            lkl_back_pro_full = torch.zeros_like(lkl_back_pro_full)
+         if pro_batch_mask_minibatch is not None:
+             while pro_batch_mask_minibatch.ndim < kl_div_back_pro_full.ndim:
+                 pro_batch_mask_minibatch = pro_batch_mask_minibatch.unsqueeze(0)
+@@ -1151,6 +1158,14 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+         kl_div_back_pro = (
+             kl_div_back_pro_full.sum(dim=-1) + lkl_back_pro_full.sum(dim=-1) + lkl_protein_expressed.sum(dim=-1)
+         )
++        if self.protein_fore_scale_penalty > 0:
++            # scPDA: -lambda * mean_p(log alpha_p). Summed over proteins per cell, so the ratio to the
++            # summed protein NLL equals scPDA's ratio to its per-element mean NLL. Like the other
++            # terms here it is weighted by kl_weight * protein_likelihood_weight.
++            log_alpha = torch.log(py_["fore_scale"])
++            if pro_batch_mask_minibatch is not None:
++                log_alpha = pro_batch_mask_minibatch.bool() * log_alpha
++            kl_div_back_pro = kl_div_back_pro - self.protein_fore_scale_penalty * log_alpha.sum(dim=-1)
+ 
+         # loss() rebuilds the training loss from the per-cell terms below, so this
+         # scalar only keeps the LossOutput complete for direct callers.
+@@ -1274,8 +1289,12 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+         in stock TotalVI. Each cell adds ``-log p(efficiency)`` for its batch, so the shared
+         parameter's prior weight grows with the batch's cell count.
+         """
++        if self._scpda_active and "eps" not in inference_outputs:
++            raise NotImplementedError(
++                "protein_background_source='fixed' and protein_fore_scale='per_protein' need the hierarchy."
++            )
+         if "eps" in inference_outputs and (
+-            inference_outputs[MODULE_KEYS.Z_KEY].ndim > 2 or self.protein_noise_model != "totalvi"
++            inference_outputs[MODULE_KEYS.Z_KEY].ndim > 2 or self.protein_noise_model != "totalvi" or self._scpda_active
+         ):
+             loss_out = self._loss_with_mc_samples(
+                 tensors,
+@@ -1583,6 +1602,9 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+         background_mixing_reg: float = 1e-3,
+         learn_ambient_profile: bool = False,
+         ambient_droplet_counts: np.ndarray | None = None,
++        protein_background_mean: np.ndarray | None = None,
++        protein_fore_scale: str = "decoder",
++        protein_fore_scale_penalty: float = 0.0,
+     ) -> None:
+         """Switch on an opt-in protein noise model (ADR-0011).
+ 
+@@ -1598,22 +1620,62 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+         ``softmax(logits)`` per profile row, started at the given profile, and adds the
+         cell-free droplets' multinomial likelihood of their summed counts as a global
+         term (see :meth:`ambient_droplet_penalty`).
++
++        scPDA-style constrained mixture (EXPERIMENTAL, ``protein_noise_model="totalvi"`` only).
++        ``protein_background_source="fixed"`` replaces the decoded background by the fixed
++        ``protein_background_mean`` (``(n_batch, proteins)``, positive, observed-count scale):
++        ``efficiency * rate_back`` equals it, and the background prior terms are zeroed.
++        ``protein_fore_scale="per_protein"`` replaces the decoder's per-cell foreground scale by
++        ``alpha_p = 1 + softplus(raw_p)``, one learned value per protein, started at
++        ``raw_p = 2`` (scPDA's ``alpha_init``). ``protein_fore_scale_penalty`` ``w`` adds
++        ``-w * sum_p log(alpha_p)`` per cell (scPDA's ``-w * mean_p log alpha``, summed instead of
++        averaged so its ratio to the summed protein NLL is unchanged); it needs ``"per_protein"``.
+         """
++        if protein_fore_scale not in {"decoder", "per_protein"}:
++            raise ValueError("protein_fore_scale must be 'decoder' or 'per_protein'.")
++        if not (np.isfinite(protein_fore_scale_penalty) and protein_fore_scale_penalty >= 0):
++            raise ValueError("protein_fore_scale_penalty must be finite and >= 0.")
++        if protein_fore_scale_penalty > 0 and protein_fore_scale != "per_protein":
++            raise ValueError("protein_fore_scale_penalty > 0 needs protein_fore_scale='per_protein'.")
++        scpda = protein_background_source == "fixed" or protein_fore_scale != "decoder"
++        if scpda and protein_noise_model != "totalvi":
++            raise ValueError("protein_background_source='fixed' and protein_fore_scale='per_protein' need 'totalvi'.")
++        if scpda and (self.n_latent_protein_only > 0 or self.protein_batch_mask is not None):
++            raise NotImplementedError(
++                "The scPDA-style options are not implemented with a protein-only latent or a panel mask."
++            )
++        if protein_background_source == "fixed":
++            if protein_background_mean is None:
++                raise ValueError("protein_background_source='fixed' needs protein_background_mean.")
++            fixed = np.asarray(protein_background_mean, dtype=np.float32)
++            if fixed.shape != (self.n_batch, self.n_input_proteins):
++                raise ValueError(
++                    f"protein_background_mean must be (n_batch, proteins) = {(self.n_batch, self.n_input_proteins)}; "
++                    f"got {fixed.shape}."
++                )
++            if not (np.all(np.isfinite(fixed)) and fixed.min() > 0):
++                raise ValueError("protein_background_mean must be finite and positive.")
++        elif protein_background_mean is not None:
++            raise ValueError("protein_background_mean applies to protein_background_source='fixed' only.")
+         if learn_ambient_profile and protein_noise_model == "totalvi":
+             raise ValueError("learn_ambient_profile needs protein_noise_model 'ambient' or 'ambient_isotype'.")
+         if protein_noise_model not in {"totalvi", "ambient", "ambient_isotype"}:
+             raise ValueError("protein_noise_model must be 'totalvi', 'ambient' or 'ambient_isotype'.")
+-        if protein_background_source not in {"z", "z_base"}:
+-            raise ValueError("protein_background_source must be 'z' or 'z_base'.")
++        if protein_background_source not in {"z", "z_base", "fixed"}:
++            raise ValueError("protein_background_source must be 'z', 'z_base' or 'fixed'.")
+         if protein_encoder_input not in {"raw", "ambient_zscore"}:
+             raise ValueError("protein_encoder_input must be 'raw' or 'ambient_zscore'.")
+         non_default = (
+-            protein_noise_model != "totalvi" or protein_background_source != "z" or protein_encoder_input != "raw"
++            protein_noise_model != "totalvi"
++            or protein_background_source != "z"
++            or protein_encoder_input != "raw"
++            or protein_fore_scale != "decoder"
+         )
+         residual_unsupported = (
+             protein_noise_model not in {"totalvi", "ambient_isotype"}
+             or protein_background_source != "z"
+             or protein_encoder_input != "raw"
++            or protein_fore_scale != "decoder"
+         )
+         if residual_unsupported and self.n_latent_protein_residual > 0:
+             raise NotImplementedError(
+@@ -1659,6 +1721,12 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+         self.protein_noise_model = protein_noise_model
+         self.protein_background_source = protein_background_source
+         self.protein_encoder_input = protein_encoder_input
++        self.protein_fore_scale = protein_fore_scale
++        self.protein_fore_scale_penalty = float(protein_fore_scale_penalty)
++        if protein_background_source == "fixed":
++            self.register_buffer("fixed_background_mean", torch.as_tensor(fixed))
++        if protein_fore_scale == "per_protein":
++            self.fore_scale_raw = nn.Parameter(torch.full((P,), 2.0))
+ 
+         if protein_noise_model != "totalvi":
+             if ambient_profile is None:
+@@ -2079,11 +2147,20 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+             kl = kl + kl_divergence(qh, Normal(torch.zeros_like(qh.loc), torch.ones_like(qh.scale))).sum(dim=-1)
+         return kl
+ 
++    @property
++    def _scpda_active(self) -> bool:
++        """True when the scPDA-style fixed background or per-protein foreground scale is on."""
++        return (
++            getattr(self, "protein_background_source", "z") == "fixed"
++            or getattr(self, "protein_fore_scale", "decoder") != "decoder"
++        )
++
+     def _require_default_protein_model(self, what: str) -> None:
+         if (
+             getattr(self, "protein_noise_model", "totalvi") != "totalvi"
+             or getattr(self, "protein_background_source", "z") != "z"
+             or getattr(self, "protein_encoder_input", "raw") != "raw"
++            or getattr(self, "protein_fore_scale", "decoder") != "decoder"
+         ):
+             raise NotImplementedError(f"{what} is not implemented for the opt-in ADR-0011 protein noise models yet.")
+ 
+@@ -2198,9 +2275,22 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+             for bn, saved in bn_state:
+                 for name, value in saved.items():
+                     getattr(bn, name).copy_(value)
+-        if mode == "totalvi" and source == "z":
++        per_protein = getattr(self, "protein_fore_scale", "decoder") == "per_protein"
++        if mode == "totalvi" and source == "z" and not per_protein:
+             return out
+         py_ = out["py_"]
++        b_idx = batch_index if transform_batch is None else torch.full_like(batch_index, int(transform_batch))
++        if per_protein:
++            # scPDA: alpha_p = 1 + softplus(raw_p) > 1, one value per protein.
++            py_["fore_scale"] = (1.0 + F.softplus(self.fore_scale_raw)).expand_as(py_["fore_scale"])
++        if source == "fixed":
++            # scPDA: the background component mean is data. The efficiency multiplies it again in the
++            # likelihood, so divide it out here; efficiency * rate_back is then exactly the fixed mean.
++            fixed = self.fixed_background_mean[b_idx.reshape(-1).to(torch.long)]
++            rate_back = (fixed / out["per_batch_efficiency"]).expand_as(py_["rate_back"])
++            py_["rate_back"] = rate_back
++            py_["back_alpha"] = torch.log(rate_back)
++            py_["back_beta"] = torch.full_like(rate_back, 1e-8)
+         if source == "z_base":
+             if z_base is None:
+                 raise NotImplementedError("protein_background_source='z_base' needs z_base from inference.")
+@@ -2209,10 +2299,11 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+             py_.update(self._background_head(z_base, batch_index, cont_covs, cat_covs, transform_batch))
+         fore_scale = py_["fore_scale"]
+         back_mean = torch.exp(py_["back_alpha"] + 0.5 * py_["back_beta"].square())
+-        b_idx = batch_index if transform_batch is None else torch.full_like(batch_index, int(transform_batch))
+         zeros = torch.zeros_like(fore_scale)
+         if mode == "totalvi":
+             py_["rate_fore"] = py_["rate_back"] * fore_scale
++            if source == "fixed" or per_protein:
++                py_["scale"] = F.normalize((1.0 - torch.sigmoid(py_["mixing"])) * py_["rate_fore"], p=1, dim=-1)
+             ambient, nonspecific, native = zeros, back_mean, back_mean * (fore_scale - 1.0)
+         else:
+             if log_c is None:
+diff --git a/src/hdprovi/preprocessing.py b/src/hdprovi/preprocessing.py
+index de200c3..bccd714 100644
+--- a/src/hdprovi/preprocessing.py
++++ b/src/hdprovi/preprocessing.py
+@@ -1,5 +1,6 @@
+ """Public preprocessing helpers for HDProVI (ADR-0011)."""
+ 
+ from ._ambient import AmbientProfile, estimate_adt_ambient, feature_digest
++from ._background import estimate_gmm_background
+ 
+-__all__ = ["AmbientProfile", "estimate_adt_ambient", "feature_digest"]
++__all__ = ["AmbientProfile", "estimate_adt_ambient", "estimate_gmm_background", "feature_digest"]

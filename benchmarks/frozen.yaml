@@ -1,7 +1,7 @@
 # Frozen design of the default-configuration benchmark.
 # Committed before any new score was read. Change only for a logged bug fix, with a new run_id.
 # Choices and their evidence: benchmarks/decisions.tsv.
-run_id: default-20261208-a
+run_id: default-20261208-b   # b: simulation guards skip the planted absent targets (decisions.tsv F1)
 
 package_sha: db18ad6   # src/ is unchanged between db18ad6 and this commit
 patched_packages:      # one clone per patch, applied to db18ad6; sha256 logged in each fit_info
@@ -91,6 +91,7 @@ guards:
   dead: "metrics.dead_proteins is empty in every fit (max native < 1e-3)"
   flat: "mean count of metrics.flat_proteins is not above the reference's on that data set"
   auroc: "mean lineage AUROC over seeds is at least raw's on that data set"
+  sim_absent: "on the simulation, dead and flat skip truth absent_targets (no cell carries them)"
   collapse: "simulation: RNA donor-program slope of z (ADR-0012 scorer) is at least 0.3 in every fit"
 
 comparison:

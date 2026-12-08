@@ -23,3 +23,7 @@ D7	Plan v3 and the candidate search are not continued	evaluation plan D7; goal t
 D8	Owner study capture check is not part of this run	private data excluded by the goal	user (goal)	-
 D9	SBC is not rerun	outside the three axes; the guide already states the failure	lead (G392)	-
 D10	protein_fore_scale enters src only if it wins	evaluation plan D10	lead (G392)	-
+F1	Bug fix before any score: dead and flat guards skip the simulation's planted absent targets; run_id b	an arm that correctly zeroes a protein no cell carries would fail dead=0; found by the build skeptic	lead (G392)	revert run_id and score.py edit
+M4	10x and holdout masks = RNA_CONTRASTS positives and negatives	frozen.yaml names them for mule, pdc101, holdout only	lead (G392)	edit score.py
+B7	Simulation dsb uses every non-cell droplet; holdout dsb uses the 10x vignette gate; simulation scAR uses per-well estimate_adt_ambient defaults	each method's own convention; gate inherited from 05_dsb-inputs.py	lead (G392)	edit run_baselines.py
+B8	ambient_pkg is refitted rather than linked from default_choice_20261207	old kwargs lack isotype_names, so they differ from frozen.yaml	lead (G392)	link the old fits
