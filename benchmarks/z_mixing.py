@@ -47,10 +47,11 @@ LINEAGES = ["CD4 T", "CD8 T", "B", "NK", "classical mono"]  # the large groups o
 def run_seed(seed: int) -> None:
     """Fit the split-sample model, then score it and the saved ordinary model."""
     import anndata as ad
-    import hdprovi
     import metrics as m
     import scvi
     import yaml
+
+    import hdprovi
 
     frozen = yaml.safe_load((HERE / "frozen.yaml").read_text())
     adata = ad.read_h5ad(DATA)
@@ -70,7 +71,7 @@ def run_seed(seed: int) -> None:
     latents = {}
     for name, give_z in (("u", False), ("z", True)):
         values = model.get_latent_representation(give_z=give_z)
-        latents["split", name] = pd.DataFrame(values, index=adata.obs_names).rename(columns=lambda i: f"{name}{i}")
+        latents["split", name] = pd.DataFrame(values, index=adata.obs_names).add_prefix(name)
         latents["split", name].to_parquet(out / f"{name}.parquet")
     pd.DataFrame({"half": half}, index=adata.obs_names).to_parquet(out / "half.parquet")
 
@@ -88,8 +89,10 @@ def run_seed(seed: int) -> None:
     rows = []
     for group in LINEAGES:
         use = stained & (lineage == group)
-        shuffled = pd.Series(donor[use]).groupby(run[use]).transform(
-            lambda s: np.random.default_rng(seed).permutation(s.to_numpy())
+        shuffled = (
+            pd.Series(donor[use])
+            .groupby(run[use])
+            .transform(lambda s: np.random.default_rng(seed).permutation(s.to_numpy()))
         )
         for latent in ("u", "z"):
             real = latents["real", latent].to_numpy()[use]
