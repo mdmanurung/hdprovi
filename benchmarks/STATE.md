@@ -27,6 +27,12 @@ Goal spec: `plans/GOAL_PROMPT_2026-12-08.md`. Read it and this file first after 
 - Then fit the searched arms on the development sets (5 seeds), score all 10 development sets, `decide.py development`. Holdout only after that.
 - auto-optimize-code: permission noted, not applied (decisions T4).
 
+## Carried in from HANDOFF.md (user request)
+- Published scPDA and DecontPro matrices linked (28). Decisions H1-H4.
+- To submit when the queue allows: d063 fits `sbatch --array=1-10%3 benchmarks/fit_array.sbatch <work>/fit_list_d063.txt`.
+- After the fits: prior-gate readout on mule and pdc101 (script to write: benchmarks/readouts.py), reported beside native.
+- G15 job 26240420 (another session): read `$T/ws/G_latent_umap/figures/top5/adt_fragmentation.png` and `tables/adt_fragmentation.tsv` when done; cite in the report.
+
 ## Done (continued)
 - de3ab9d frozen design; decide.py + figures.py committed.
 
