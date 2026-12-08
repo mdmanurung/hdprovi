@@ -39,7 +39,7 @@ FAMILY_COLOURS = {  # keyed by label; an unknown arm raises
     "scAR": "#D55E00",
     "dsb": "#8C564B",
 }
-BASE_SHAPES = {"package defaults": "o", "tuned settings": "^", "baseline": "s"}
+BASE_SHAPES = {"package defaults": "o", "tuned settings": "^", "searched settings": "D", "baseline": "s"}
 BASELINES = {"raw": "raw", "totalvi_scvitools": "totalVI (scvi-tools)", "scvi": "scVI", "scar": "scAR", "dsb": "dsb"}
 DATASETS = {
     "sim_realistic_s301": "sim realistic 301",
@@ -80,7 +80,11 @@ def label_arms(results: pd.DataFrame) -> pd.DataFrame:
     names = results["arm"].drop_duplicates()
     family = {a: BASELINES.get(a, a.rsplit("_", 1)[0]) for a in names}
     base = {
-        a: "baseline" if a in BASELINES else {"pkg": "package defaults", "tuned": "tuned settings"}[a.rsplit("_", 1)[1]]
+        a: "baseline"
+        if a in BASELINES
+        else {"pkg": "package defaults", "tuned": "tuned settings", "searched": "searched settings"}[
+            a.rsplit("_", 1)[1]
+        ]
         for a in names
     }
     unknown = set(family.values()) - set(FAMILY_COLOURS)

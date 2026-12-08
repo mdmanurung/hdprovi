@@ -27,3 +27,8 @@ F1	Bug fix before any score: dead and flat guards skip the simulation's planted 
 M4	10x and holdout masks = RNA_CONTRASTS positives and negatives	frozen.yaml names them for mule, pdc101, holdout only	lead (G392)	edit score.py
 B7	Simulation dsb uses every non-cell droplet; holdout dsb uses the 10x vignette gate; simulation scAR uses per-well estimate_adt_ambient defaults	each method's own convention; gate inherited from 05_dsb-inputs.py	lead (G392)	edit run_baselines.py
 B8	ambient_pkg is refitted rather than linked from default_choice_20261207	old kwargs lack isotype_names, so they differ from frozen.yaml	lead (G392)	link the old fits
+T1	Search stage added: 10 settings per noise family on tuning-only simulation seeds 401 and 402; run_id c	user message 'Allow tusoskill and autooptimize' (2026-12-08); goal rule 3 allows tuning on unused simulation seeds; no score existed	user + lead (G392)	drop base searched and rerun decide.py
+T2	Search space = existing constructor and train() arguments, identical for all families	equal tuning budget; new model code belongs in a separate change (D10)	lead (G392)	edit search.factors
+T3	Tie order pkg, tuned, searched	a tie should not favour the setting that had more search	lead (G392)	edit decide.BASES
+T4	auto-optimize-code is not run	its own text excludes improving model accuracy, and its first step needs a user interview	lead (G392)	run it later for fit speed
+T5	Holdout waits until the searched arms are in the development verdict	one scoring of the held-out set must confirm the final choice	lead (G392)	-

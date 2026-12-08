@@ -1,7 +1,7 @@
 # Frozen design of the default-configuration benchmark.
 # Committed before any new score was read. Change only for a logged bug fix, with a new run_id.
 # Choices and their evidence: benchmarks/decisions.tsv.
-run_id: default-20261208-b   # b: simulation guards skip the planted absent targets (decisions.tsv F1)
+run_id: default-20261208-c   # b: sim guards skip planted absent targets (F1); c: search stage added (T1), no score read
 
 package_sha: db18ad6   # src/ is unchanged between db18ad6 and this commit
 patched_packages:      # one clone per patch, applied to db18ad6; sha256 logged in each fit_info
@@ -13,11 +13,13 @@ train_kwargs: {}       # package defaults for every arm; epochs and final KL wei
 
 setup_anndata: {protein_expression_obsm_key: protein, sample_key: sample, batch_key: batch}
 
-bases:                 # every noise arm gets both bases: the same tuning budget of two settings
+bases:                 # every noise arm gets the same bases, so the same tuning budget
   pkg: {}
   tuned: {protein_likelihood_weight: 20.0, n_latent: 10, kl_z_weight: 0.1, use_batch_norm: both, use_layer_norm: none}
 
-noise_arms:            # candidate = noise arm x base (10 candidates)
+  searched: {}         # best feasible setting of the search stage, from benchmarks/searched.json
+
+noise_arms:            # candidate = noise arm x base
   totalvi:         {droplets: false, kwargs: {protein_noise_model: totalvi}}
   fore_scale:      {droplets: false, package: fore_scale, kwargs: {protein_noise_model: totalvi, protein_fore_scale: per_protein, protein_fore_scale_penalty: 0.1}}
   ambient:         {droplets: true, kwargs: {protein_noise_model: ambient}, ambient_profile: pooled, isotype_names: true}
@@ -116,4 +118,28 @@ rule: >
      least one denoising difference above zero. If it fails, the reference stays.
   5. If nothing is eligible, the reference stays and the report states a negative result.
 
-budget: {gpu_hours_cap: 60, planned_hours: 31, gpu: gpu-mig-24g}
+budget: {gpu_hours_cap: 60, planned_hours: 45, gpu: gpu-mig-24g}
+
+search:   # added 2026-12-08 on the user's permission to use tusoskill, before any score was read
+  training_seed: 20261107
+  tuning_data:         # new data seeds; they score nothing else
+    realistic: {data_seed: 401}
+    stress: {data_seed: 402}
+  factors:             # existing model and train() arguments only; no new model code
+    plw5: {init: {protein_likelihood_weight: 5.0}}
+    plw20: {init: {protein_likelihood_weight: 20.0}}
+    plw50: {init: {protein_likelihood_weight: 50.0}}
+    norm_batch: {init: {use_batch_norm: both, use_layer_norm: none}}
+    norm_both: {init: {use_batch_norm: both, use_layer_norm: both}}
+    small_z: {init: {n_latent: 10, kl_z_weight: 0.1}}
+    kl_z_half: {init: {kl_z_weight: 0.5}}
+    kl_warm50: {train: {n_epochs_kl_warmup: 50}}
+    u20: {init: {n_latent_u: 20}}
+  round1: [plw5, plw20, norm_batch, small_z, kl_warm50]   # one factor each
+  round2: "pairs and triple of the three best round-1 factors, then best+fourth; duplicates filled from fallback"
+  fallback: [plw50, u20, kl_z_half, norm_both]
+  iterations: 50       # 5 families x 10 settings
+  objective: "mean over the two tuning sets of (removal + positive_score) / 2"
+  feasible: "no dead protein, z slope >= 0.3 on both sets, and no latent or denoising mean below totalvi defaults minus its margin"
+  select: "per family the feasible setting with the largest objective; none feasible means no searched arm"
+  holdout: "scored once, after the searched arms are in the development verdict"

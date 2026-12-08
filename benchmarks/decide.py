@@ -30,7 +30,7 @@ SCORES = Path("/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/bench_default_2
 LATENT = ["scib_batch", "scib_bio", "mixing"]
 DENOISE = ["removal", "positive_score"]
 SIM = "sim"  # the four simulation data sets count as one development set
-BASES = ("pkg", "tuned")
+BASES = ("pkg", "tuned", "searched")  # tie order: less search first
 
 
 def pool_simulation(results: pd.DataFrame) -> pd.DataFrame:

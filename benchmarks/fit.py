@@ -62,11 +62,25 @@ def config_sha(init_kwargs, train_kwargs):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def base_settings(arm):
+    """Model and train() arguments that the arm's base adds to its noise model.
+
+    pkg and tuned come from frozen.yaml, searched from benchmarks/searched.json, and
+    the tuning settings t00.. of the search stage from <work>/tuso/configs.json.
+    """
+    noise_arm, base = arm.rsplit("_", 1)
+    if base in ("pkg", "tuned"):
+        return {"init": FROZEN["bases"][base], "train": {}}
+    if base == "searched":
+        return json.loads((HERE / "searched.json").read_text())[noise_arm]
+    return json.loads((WORK / "tuso/configs.json").read_text())[arm]
+
+
 def candidate_kwargs(arm, key, ambient_sha):
     """Return (clone name, model arguments in JSON form) of a candidate on a data set."""
     noise_arm, base = arm.rsplit("_", 1)
     spec = FROZEN["noise_arms"][noise_arm]
-    init = dict(spec["kwargs"]) | FROZEN["bases"][base]
+    init = dict(spec["kwargs"]) | base_settings(arm)["init"]
     if "ambient_profile" in spec:
         init["ambient_profile"] = {"pooled_sha256": ambient_sha}
     if spec.get("isotype_names"):
@@ -114,7 +128,9 @@ def main():
     arm, key, seed = sys.argv[1], sys.argv[2], int(sys.argv[3])
     smoke = "--smoke" in sys.argv[4:]
     is_sim = key.startswith("sim_")
-    out = WORK / ("smoke" if smoke else "fits") / arm / key / f"s{seed}"
+    # Tuning fits live apart, so score.py never sees them.
+    root = "smoke" if smoke else "tune" if key.startswith("sim_tune_") else "fits"
+    out = WORK / root / arm / key / f"s{seed}"
     if out.exists():
         raise FileExistsError(f"{out} exists; a fit folder is never overwritten")
 
@@ -132,6 +148,8 @@ def main():
             raise ValueError(f"{key}: data or ambient file differs from frozen.yaml")
     adata = ad.read_h5ad(data_path)
     train = dict(FROZEN["train_kwargs"])
+    if arm not in BASELINES:
+        train |= base_settings(arm)["train"]
     if smoke:
         train["max_epochs"] = SMOKE_EPOCHS
         if not is_sim:  # whole samples: the first one of each batch
