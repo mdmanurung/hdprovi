@@ -192,15 +192,16 @@ implemented sample-conditioning paths, but this software property alone does
 not establish biological disentanglement. Use `z` for registered-sample model
 transformations and local sample distances.
 
-`z` separates donors far more than totalVI does, and part of that separation is not real.
-Donor mixing inside a run is 1 when donors are mixed and 0 when they are separate. On one
-CITE-seq set (21 donors, 2 runs, defaults, median of 5 seeds) it was 0.08 to 0.18 in `z`,
-0.49 to 0.69 in totalVI with the run as batch key, and 0.88 to 0.96 in `u`. Upstream MrVI
-behaves the same (`z` 0.07 to 0.10). In a simulation, `z` separated donors (0.00 to 0.06)
-even in cell types with no planted donor effect, where totalVI mixed them (1.00). So donor
-patches in `z` are not evidence of a donor difference. Do not cluster cell types or draw
-cell-type UMAPs on `z`; use `u`. Figure for the CITE-seq set:
-`reviews/2026-12-08-default-benchmark/figures/z_mixing.png`.
+`z` is for comparing samples within one cell, as in MrVI; it is not a map of all cells. Draw
+cell maps and cluster on `u`. `z` separates donors far more than totalVI does. Donor mixing
+inside a run is 1 when donors are mixed and 0 when they are separate. On one CITE-seq set
+(21 donors, 2 runs, defaults, median of 5 seeds) it was 0.08 to 0.18 in `z`, 0.49 to 0.69 in
+totalVI with the run as batch key, and 0.88 to 0.96 in `u`. Upstream MrVI behaves the same
+(`z` 0.07 to 0.10). In a simulation, `z` separated donors (0.00 to 0.06) even in cell types
+with no planted donor effect, so donor patches in `z` are not evidence of a donor
+difference. HDProVI keeps MrVI's design and default prior. A tighter prior on the donor
+residual (`z_u_prior_scale=-2.0`) mixed donors like totalVI in a one-seed screen; it is not
+validated. Figure: `reviews/2026-12-08-default-benchmark/figures/z_mixing.png`.
 
 ### Sample-level embedding (GloScope)
 

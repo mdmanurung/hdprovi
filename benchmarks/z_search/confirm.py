@@ -5,7 +5,7 @@ Purpose: the extra finalist checks of card.yaml (halves, scIB of u, removal and
 Run:     confirm.py export                 (GPU: read-outs of the f002 fits)
          confirm.py halves <seed>          (GPU: split-donor fit with the candidate setting)
          confirm.py score <dataset>        (score.py on a mirror of the work folder)
-         confirm.py distances              (GPU: sample distances on the four simulations)
+         confirm.py distances [default]    (GPU: sample distances on the four simulations; default arm only)
 Inputs:  <work>/tuso_z/candidates/f002/<set>_s<seed>/model/; <work>/fits/totalvi_pkg/; frozen.yaml
 Outputs: <work>/tuso_z/confirm/fits/zprior2/<set>/s<seed>/{native,latent_u}.parquet, fit_info.json
          <work>/tuso_z/confirm/halves_s<seed>.tsv
@@ -107,7 +107,7 @@ def halves(seed: int) -> None:
     pd.DataFrame(rows).to_csv(ROOT / f"halves_s{seed}.tsv", sep="\t", index=False)
 
 
-def distances() -> None:
+def distances(default_only: bool) -> None:
     """Do sample distances follow the planted donor effects, and stay small elsewhere?"""
     import pickle
 
@@ -131,6 +131,8 @@ def distances() -> None:
                 "totalvi_pkg": WORK / "fits/totalvi_pkg" / key / f"s{seed}" / "model",
                 "zprior2": WORK / "tuso_z/candidates/f002" / f"{key}_s{seed}" / "model",
             }
+            if default_only:
+                fits.pop("zprior2")
             for arm, folder in fits.items():
                 model = hdprovi.HDProVI.load(str(folder), adata=adata.copy())
                 d = model.get_local_sample_distances(groupby="cell_type", keep_cell=False)["cell_type_distances"]
@@ -144,7 +146,9 @@ def distances() -> None:
                 }
                 rows += [{"set": key, "seed": seed, "arm": arm, "quantity": q, "value": v} for q, v in values.items()]
     ROOT.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(rows).to_csv(ROOT / "distances.tsv", sep="\t", index=False)
+    pd.DataFrame(rows).to_csv(
+        ROOT / ("distances_default.tsv" if default_only else "distances.tsv"), sep="\t", index=False
+    )
 
 
 def score(dataset: str) -> None:
@@ -167,7 +171,7 @@ if __name__ == "__main__":
     if step == "export":
         export()
     elif step == "distances":
-        distances()
+        distances(sys.argv[2:] == ["default"])
     elif step == "halves":
         halves(int(sys.argv[2]))
     else:
