@@ -85,8 +85,9 @@ def saved() -> None:
             model = hdprovi.HDProVI.load(str(fit / "model"), adata=adata.copy())
             u = model.get_latent_representation(give_z=False)
             z = model.get_latent_representation(give_z=True)
-            weight = model.module.qz.fc.weight.detach().cpu().numpy()
-            base = u @ weight.T + model.module.qz.fc.bias.detach().cpu().numpy()
+            fc = model.module.qz.fc  # None when u and z have the same size: z_base = u
+            weight = np.eye(u.shape[1]) if fc is None else fc.weight.detach().cpu().numpy()
+            base = u if fc is None else u @ weight.T + fc.bias.detach().cpu().numpy()
             eps = z - base
             basis = np.linalg.qr(weight)[0]  # orthonormal columns spanning fc(u)
             inside = eps @ basis @ basis.T
