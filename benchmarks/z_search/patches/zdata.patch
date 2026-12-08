@@ -1,0 +1,60 @@
+diff --git a/src/hdprovi/_model.py b/src/hdprovi/_model.py
+index e07bfed..29404bb 100644
+--- a/src/hdprovi/_model.py
++++ b/src/hdprovi/_model.py
+@@ -2793,7 +2793,9 @@ class HDProVI(EmbeddingMixin, TOTALVI):
+                     # When give_mean=False, out[Z_KEY] is already z_base + eps from
+                     # the reparameterised sample.  When give_mean=True we re-run qz
+                     # with u_mean so the returned z uses the posterior mean of u.
+-                    if give_mean:
++                    if give_mean and "z_data_qz" in out:
++                        rep = out["z_data_qz"].loc
++                    elif give_mean:
+                         sample_index = inf_inputs["sample_index"]
+                         u_mean = out["qz"].loc
+                         with torch.inference_mode():
+diff --git a/src/hdprovi/_module.py b/src/hdprovi/_module.py
+index 680a102..a712cf8 100644
+--- a/src/hdprovi/_module.py
++++ b/src/hdprovi/_module.py
+@@ -2,6 +2,8 @@
+ 
+ from __future__ import annotations
+ 
++import os
++
+ import contextlib
+ import inspect
+ import math
+@@ -964,6 +966,8 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+             cont_covs=cont_covs,
+             cat_covs=cat_covs,
+         )
++        # z search 'zdata': keep totalVI's data-driven q(z | x); u and the donor shift only set its prior.
++        z_data_qz, z_data = out[MODULE_KEYS.QZ_KEY], out[MODULE_KEYS.Z_KEY]
+ 
+         if self.n_latent_protein_residual > 0:
+             # q(w | y): protein counts only, plus the real donor when protein_residual_encoder_input is
+@@ -1027,6 +1031,12 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+             out["eps_centered_all"] = eps_centered_all
+             out["z_all"] = z_all
+ 
++        if self.hierarchy_mode != "legacy":
++            raise ValueError("zdata supports hierarchy_mode='legacy' only")
++        eps_real = eps if cf_sample is None else self.qz(u, sample_index)[1]
++        out["z_data_qz"] = z_data_qz
++        out["z_prior"] = z_base + eps_real
++        z = z_data + (eps - eps_real)  # a donor swap moves the cell by the change of the shift
+         out[MODULE_KEYS.Z_KEY] = z
+         out["u"] = u
+         out["z_base"] = z_base
+@@ -1363,6 +1373,9 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+                     kl_z = kl_z.mean(dim=0)
+         else:
+             kl_z = torch.zeros_like(kl_u)
++        sigma = math.exp(float(os.environ.get("ZDATA_LOG_SIGMA", "0")))
++        kl_zdata = kl_divergence(inference_outputs["z_data_qz"], Normal(inference_outputs["z_prior"], sigma)).sum(dim=-1)
++        kl_z = kl_z + (kl_zdata.mean(dim=0) if kl_zdata.ndim > 1 else kl_zdata)
+ 
+         # Update kl_local: kl_div_z now = kl_u_weight*kl_u + kl_z_weight*kl_z
+         kl_local = dict(loss_out.kl_local)

@@ -1,0 +1,5 @@
+CLONE=db18ad6_zspan c014 --init '{}'
+CLONE=db18ad6_zspan c015 --init '{"z_u_prior_scale": -1.0}'
+CLONE=db18ad6_zdata c016 --init '{}'
+CLONE=db18ad6_zdata c017 --log-sigma -1
+CLONE=db18ad6_zdata c018 --init '{"z_u_prior_scale": -1.0}'

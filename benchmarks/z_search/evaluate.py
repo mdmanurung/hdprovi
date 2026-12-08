@@ -15,6 +15,7 @@ Outputs: <work>/tuso_z/candidates/<id>/<set>_s<seed>/model/     new fits
 
 import argparse
 import json
+import os
 import pickle
 import sys
 from pathlib import Path
@@ -130,8 +131,10 @@ def main() -> None:
     p.add_argument("--train", default="{}")
     p.add_argument("--alpha", type=float, default=1.0)
     p.add_argument("--reuse")
+    p.add_argument("--log-sigma", default="0")  # zdata clone only: log SD of p(z | u, sample)
     p.add_argument("--stage", default="screening", choices=["screening", "finalists"])
     args = p.parse_args()
+    os.environ["ZDATA_LOG_SIGMA"] = args.log_sigma
     stage = CARD[args.stage]
     sim_seeds = stage.get("sim_seeds", stage["mule_seeds"])
     target = CARD["primary"]["target"]
