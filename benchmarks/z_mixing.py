@@ -17,14 +17,21 @@ Score: metrics.capture_mixing_within_donor, observed over expected share of
 neighbours from another sample, with neighbours searched inside one lineage.
 1 is fully mixed, 0 fully separated.
 
-Reading, fixed before any score was computed:
-  halves   two halves of one donor. z within 0.05 of 1 on every lineage means the
-           sample residual does not make up differences between equal populations.
-           Below that, z separation between donors cannot be read as biology.
-  donors   different donors of one run. Below 1 in z and above in u means z keeps
-           a donor difference that u removes. It does not say whether the
-           difference is biology or donor-level staining.
-  shuffled donor labels permuted inside run and lineage; must read near 1.
+Reading, fixed before any score was read (narrowed after a two-agent review):
+  Every rule uses the median of the 5 seeds, per lineage.
+  halves   two halves of one donor, u and z each against 1 (not against each
+           other: the score depends on how far apart donors sit). Within 0.05 of 1:
+           this 15-neighbour score found no separation of equal populations above
+           0.05. It is blind to shifts below about half a within-group SD (null SD
+           of one seed 0.011 to 0.019). Lower: the model separates identical
+           populations by that much; donor separation of a similar size is not
+           interpreted.
+  donors   different donors of one run. Below 1: donors are not interchangeable
+           within the lineage. Biology, subset mix inside the coarse lineage and
+           staining stay possible.
+  z_base   z = fc(u) + shift (u has 10 dimensions, z 30). Only the gap between
+           "z before the shift" = fc(u) and z is put down to the donor shift.
+  shuffled checks the score only; it says nothing about the model.
 
 Yardsticks (added before any score was read): the design intent is that z looks
 like totalVI with the run as batch key, and u like totalVI with the donor as
@@ -124,6 +131,7 @@ def run_reference(seed: int) -> None:
     import anndata as ad
     import metrics as m
     import scvi
+    import torch
 
     adata = ad.read_h5ad(DATA)
     scvi.settings.seed = seed
@@ -141,10 +149,23 @@ def run_reference(seed: int) -> None:
     donor = obs["sample"].astype(str).to_numpy()
     lineage = obs["celltypist"].astype(str).map(m.RNA_GROUPS).fillna("other").to_numpy()
     run = obs["batch"].astype(str).to_numpy()
+    # z before the donor shift: the saved model's linear map of its own u
+    fit = WORK / "fits/totalvi_pkg/mule" / f"s{seed}"
+    state = torch.load(fit / "model/model.pt", map_location="cpu", weights_only=False)["model_state_dict"]
+    u = pd.read_parquet(fit / "latent_u.parquet").loc[adata.obs_names]
+    z_base = pd.DataFrame(
+        u.to_numpy(np.float32) @ state["qz.fc.weight"].numpy().T + state["qz.fc.bias"].numpy(), index=adata.obs_names
+    )
+    latents = {
+        "totalVI, donor key": donor_key,
+        "totalVI, run key": run_key.loc[adata.obs_names],
+        "z before the shift": z_base,
+    }
+
     rows = []
     for group in LINEAGES:
         use = (donor != "unstained") & (lineage == group)
-        for latent, frame in (("totalVI, donor key", donor_key), ("totalVI, run key", run_key.loc[adata.obs_names])):
+        for latent, frame in latents.items():
             v = m.capture_mixing_within_donor(frame.to_numpy()[use], run[use], donor[use], lineage[use])
             rows.append(
                 {"seed": seed, "lineage": group, "latent": latent, "test": "donors", "mixing": v, "cells": use.sum()}
@@ -168,9 +189,9 @@ def plot() -> None:
         test=pd.Categorical(scores["test"].map(titles), categories=list(titles.values())),
         lineage=pd.Categorical(scores["lineage"], categories=LINEAGES[::-1]),
     )
-    keys = ["u", "totalVI, donor key", "z", "totalVI, run key"]
-    colours = dict(zip(keys, ["#0072B2", "#56B4E9", "#D55E00", "#E69F00"], strict=True))
-    shapes = dict(zip(keys, ["o", "x", "^", "+"], strict=True))
+    keys = ["u", "totalVI, donor key", "z", "totalVI, run key", "z before the shift"]
+    colours = dict(zip(keys, ["#0072B2", "#56B4E9", "#D55E00", "#E69F00", "#009E73"], strict=True))
+    shapes = dict(zip(keys, ["o", "x", "^", "+", "s"], strict=True))
     d["latent"] = pd.Categorical(d["latent"], categories=keys)
     fig = (
         p9.ggplot(d, p9.aes("mixing", "lineage", colour="latent", shape="latent"))
