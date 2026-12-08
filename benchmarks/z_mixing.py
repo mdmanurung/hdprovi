@@ -25,6 +25,15 @@ Reading, fixed before any score was computed:
            a donor difference that u removes. It does not say whether the
            difference is biology or donor-level staining.
   shuffled donor labels permuted inside run and lineage; must read near 1.
+
+Yardsticks (added before any score was read): the design intent is that z looks
+like totalVI with the run as batch key, and u like totalVI with the donor as
+batch key. On the donors test, "looks like" means within 0.05 (the frozen mixing
+floor) of the yardstick on every lineage, as the median of the 5 seeds.
+    <env>: sbatch benchmarks/z_mixing.sbatch reference
+    inputs: <work>/fits/totalvi_scvitools/mule/s<seed>/latent_u.parquet (run key)
+    outputs: <work>/z_mixing/s<seed>_donorkey/latent.parquet
+             <work>/z_mixing/reference_s<seed>.tsv
 """
 
 import sys
@@ -110,11 +119,45 @@ def run_seed(seed: int) -> None:
     pd.DataFrame(rows).to_csv(OUT / f"scores_s{seed}.tsv", sep="\t", index=False)
 
 
+def run_reference(seed: int) -> None:
+    """Score totalVI with the run as batch key (saved) and with the donor (fitted)."""
+    import anndata as ad
+    import metrics as m
+    import scvi
+
+    adata = ad.read_h5ad(DATA)
+    scvi.settings.seed = seed
+    by_donor = adata.copy()
+    scvi.model.TOTALVI.setup_anndata(by_donor, protein_expression_obsm_key="protein", batch_key="sample")
+    model = scvi.model.TOTALVI(by_donor)
+    model.train()
+    out = OUT / f"s{seed}_donorkey"
+    out.mkdir(parents=True)
+    donor_key = pd.DataFrame(model.get_latent_representation(), index=adata.obs_names).add_prefix("u")
+    donor_key.to_parquet(out / "latent.parquet")
+    run_key = pd.read_parquet(WORK / "fits/totalvi_scvitools/mule" / f"s{seed}" / "latent_u.parquet")
+
+    obs = adata.obs
+    donor = obs["sample"].astype(str).to_numpy()
+    lineage = obs["celltypist"].astype(str).map(m.RNA_GROUPS).fillna("other").to_numpy()
+    run = obs["batch"].astype(str).to_numpy()
+    rows = []
+    for group in LINEAGES:
+        use = (donor != "unstained") & (lineage == group)
+        for latent, frame in (("totalVI, donor key", donor_key), ("totalVI, run key", run_key.loc[adata.obs_names])):
+            v = m.capture_mixing_within_donor(frame.to_numpy()[use], run[use], donor[use], lineage[use])
+            rows.append(
+                {"seed": seed, "lineage": group, "latent": latent, "test": "donors", "mixing": v, "cells": use.sum()}
+            )
+    pd.DataFrame(rows).to_csv(OUT / f"reference_s{seed}.tsv", sep="\t", index=False)
+
+
 def plot() -> None:
     """One panel per test; lineages down the y axis; one point per seed."""
     import plotnine as p9
 
-    scores = pd.concat([pd.read_csv(OUT / f"scores_s{s}.tsv", sep="\t") for s in SEEDS])
+    names = [f"{kind}_s{s}.tsv" for kind in ("scores", "reference") for s in SEEDS]
+    scores = pd.concat([pd.read_csv(OUT / name, sep="\t") for name in names])
     scores.to_csv(REVIEW / "z_mixing.tsv", sep="\t", index=False, float_format="%.4f")
     titles = {
         "donors": "different donors, same run",
@@ -125,12 +168,17 @@ def plot() -> None:
         test=pd.Categorical(scores["test"].map(titles), categories=list(titles.values())),
         lineage=pd.Categorical(scores["lineage"], categories=LINEAGES[::-1]),
     )
+    keys = ["u", "totalVI, donor key", "z", "totalVI, run key"]
+    colours = dict(zip(keys, ["#0072B2", "#56B4E9", "#D55E00", "#E69F00"], strict=True))
+    shapes = dict(zip(keys, ["o", "x", "^", "+"], strict=True))
+    d["latent"] = pd.Categorical(d["latent"], categories=keys)
     fig = (
         p9.ggplot(d, p9.aes("mixing", "lineage", colour="latent", shape="latent"))
         + p9.geom_vline(xintercept=1, linetype="dashed", size=0.3)
         + p9.geom_point(size=1.8, alpha=0.7)
         + p9.facet_wrap("test", nrow=1)
-        + p9.scale_colour_manual({"u": "#0072B2", "z": "#D55E00"})
+        + p9.scale_colour_manual(colours)
+        + p9.scale_shape_manual(shapes)
         + p9.scale_x_continuous(limits=(0, max(1.1, d["mixing"].max() + 0.02)))
         + p9.labs(x="mixing (observed / expected other-sample neighbours; 1 = mixed)", y="")
         + p9.theme_classic(base_size=7)
@@ -144,4 +192,9 @@ def plot() -> None:
 
 
 if __name__ == "__main__":
-    plot() if sys.argv[1] == "plot" else run_seed(int(sys.argv[1]))
+    if sys.argv[1] == "plot":
+        plot()
+    elif sys.argv[1] == "reference":
+        run_reference(int(sys.argv[2]))
+    else:
+        run_seed(int(sys.argv[1]))
