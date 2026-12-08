@@ -50,3 +50,4 @@ Goal spec: `plans/GOAL_PROMPT_2026-12-08.md`. Read it and this file first after 
 3. Only then: holdout fits (totalvi_pkg, chosen, totalvi_scvitools, scvi x 5 seeds), run_baselines_cpu.sbatch holdout, then scAR, score holdout, `decide.py holdout`.
 4. `<scvi-test env>/bin/python benchmarks/figures.py`; report; ADR; guide; skeptic review; pytest, ruff, docs build.
 - Probe jobs 26240184-9 completed.
+- z mixing (user question, decisions Z1-Z3): done. docs/reviews/2026-12-08-default-benchmark/{z_mixing.tsv,figures/z_mixing.png}. u matches totalVI donor key (within .015); z does not match totalVI run key (.08-.18 vs .49-.69); residual makes the separation; halves mix. Goes into report limits; guide updated.
