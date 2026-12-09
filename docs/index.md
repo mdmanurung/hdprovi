@@ -8,6 +8,7 @@
 
 installation.md
 user_guide.md
+ambient_isotype.md
 ```
 
 ```{toctree}
