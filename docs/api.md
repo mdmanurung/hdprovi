@@ -24,4 +24,5 @@
 
     AmbientProfile
     estimate_adt_ambient
+    feature_digest
 ```
