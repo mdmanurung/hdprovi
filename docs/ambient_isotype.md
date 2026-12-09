@@ -11,26 +11,26 @@ Each protein count is background or foreground. The background has two parts: am
 ## The model as a plate diagram
 
 ```{figure} _static/plate_ambient-isotype.svg
-:alt: Plate diagram of the ambient_isotype protein model. The sample-aware latent z gives the background weight pi and the native signal S. The ambient part A is a per-cell burden times the empty-droplet profile. The nonspecific part N comes from a per-cell factor h, a per-batch offset and a per-protein loading. The count y is a mixture shaped by the efficiency e and the dispersion theta.
+:alt: Plate diagram of the ambient_isotype protein model. The sample-aware latent z and the batch give the background weight pi and the native signal S. The ambient part A is a per-cell burden times the empty-droplet profile. The nonspecific part N comes from a per-cell factor h, a per-batch offset and a per-protein loading. The count y is a mixture of two negative binomials scaled by the efficiency e, with dispersion theta. Three encoders infer z, the burden and h.
 :width: 100%
 
-Generative model for the count $y_{cp}$ of protein $p$ in cell $c$. Arrows run from parent to child. Plates repeat what they hold: over cells ($c$), proteins ($p$) and batch by protein ($b, p$). The batch $b = b(c)$ is the batch of cell $c$.
+Generative model for the count $y_{cp}$ of protein $p$ in cell $c$. Arrows run from parent to child. Plates repeat what they hold: over cells ($c$), proteins ($p$) and batch by protein ($b, p$). The batch $b = b(c)$ is the batch of cell $c$. Dashed circles are functions of their parents, and the efficiency $e$ carries a LogNormal(0, 1) penalty. The panel below the diagram lists the three encoders that give the approximate posteriors of $z$, $\log c$ and $h$.
 ```
 
 ## Symbols
 
-| Symbol | Meaning | Source |
-|---|---|---|
-| $y_{cp}$ | observed count | data |
-| $z_c$ | sample-aware latent of the cell | HDProVI hierarchy |
-| $a_{bp}$ | ambient profile: share of protein $p$ among ambient counts in batch $b$ | empty droplets (`estimate_adt_ambient`) |
-| $c_c$ | ambient burden of the cell, a scale on the profile | inferred |
-| $h_c$ | nuisance factor of the cell, from the isotype controls | inferred |
-| $\eta_{bp}$, $\Lambda_p$ | per-batch offset and per-protein loading of the nonspecific term | learned |
-| $\alpha_{cp}$, $f_{cp}$, $\pi_{cp}$ | decoder outputs from $z_c$ and batch: log background level, foreground scale ($f \ge 1$), background weight | learned |
-| $m_p$ | 1 for a target protein, 0 for an isotype control | `isotype_names` |
-| $e_{bp}$ | per-batch efficiency of protein $p$ | learned |
-| $\theta_p$ | negative binomial dispersion | learned |
+  | Symbol                              | Meaning                                                                                                     | Source                                  |
+  | ----------------------------------- | ----------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+  | $y_{cp}$                            | observed count                                                                                              | data                                    |
+  | $z_c$                               | sample-aware latent of the cell                                                                             | HDProVI hierarchy                       |
+  | $a_{bp}$                            | ambient profile: share of protein $p$ among ambient counts in batch $b$                                     | empty droplets (`estimate_adt_ambient`) |
+  | $c_c$                               | ambient burden of the cell, a scale on the profile                                                          | inferred                                |
+  | $h_c$                               | nuisance factor of the cell, from the isotype controls                                                      | inferred                                |
+  | $\eta_{bp}$, $\Lambda_p$            | per-batch offset and per-protein loading of the nonspecific term                                            | learned                                 |
+  | $\alpha_{cp}$, $f_{cp}$, $\pi_{cp}$ | decoder outputs from $z_c$ and batch: log background level, foreground scale ($f \ge 1$), background weight | learned                                 |
+  | $m_p$                               | 1 for a target protein, 0 for an isotype control                                                            | `isotype_names`                         |
+  | $e_{bp}$                            | per-batch efficiency of protein $p$                                                                         | learned                                 |
+  | $\theta_p$                          | negative binomial dispersion                                                                                | learned                                 |
 
 ## Generative model
 
