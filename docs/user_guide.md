@@ -9,7 +9,7 @@ HDProVI models CITE-seq RNA and protein counts together with a sample-aware late
 :alt: Schematic of the HDProVI architecture, from counts and sample label through u and z to the RNA and protein likelihoods.
 :width: 100%
 
-The encoder reads RNA counts, protein counts and the sample label and gives `u`. An attention block over `u` and a learned sample embedding gives the residual `eps`. The totalVI decoder reads `z`, batch and library size. The dashed box applies only with `protein_noise_model="ambient"` or `"ambient_isotype"`.
+The encoder reads RNA counts, protein counts and the sample label and gives `u`. An attention block over `u` and a learned sample embedding gives the residual `eps`. The totalVI decoder reads `z`, batch and library size. The box under Protein is the default `ambient_isotype` protein model. It needs an ambient profile and isotype names; without both the protein model is the totalVI mixture.
 ```
 
 ## Install
@@ -42,9 +42,11 @@ z = model.get_latent_representation(give_z=True)  # donor-aware
 
 `z` separates donors far more than totalVI does, as upstream MrVI does, also in cell types with no donor effect. Do not read a distance in `z` as a donor difference by itself.
 
-## Denoise proteins with empty droplets
+This fit has no ambient profile or isotype names, so the protein model is the totalVI mixture and a warning says so. The next section shows the default `ambient_isotype` path.
 
-The default `protein_noise_model="auto"` uses the `ambient_isotype` model when you give it two things: an ambient profile from the empty droplets and the names of the isotype controls. Without both it falls back to `totalvi` and warns.
+## Denoise proteins: the ambient isotype default
+
+The default protein model is `ambient_isotype`. The default `protein_noise_model="auto"` selects it when you give two things: an ambient profile from the empty droplets and the names of the isotype controls. Without both it falls back to `totalvi` and warns.
 
 ```python
 from hdprovi.preprocessing import estimate_adt_ambient
