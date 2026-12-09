@@ -1,12 +1,24 @@
 # How the ambient isotype model works
 
-`protein_noise_model="ambient_isotype"` is the default protein model when you pass an ambient profile and isotype names ([quickstart](user_guide.md)). This page gives its equations. It is experimental, and its denoising is not shown to beat dsb.
+`protein_noise_model="ambient_isotype"` splits the expected count of each protein into ambient, nonspecific and native parts. The default `protein_noise_model="auto"` selects it when you pass an ambient profile and isotype names ([quickstart](user_guide.md)). This page explains how it works and gives its equations. It is experimental, and its denoising is not shown to beat dsb.
 
-Each protein count is background or foreground. The background has two parts: ambient antibody that floats free in the droplet, and nonspecific binding to the cell. The foreground adds the real (native) signal on top.
+````{admonition} Key features
+:class: tip
 
-- The ambient part uses the antibody mix measured in empty droplets, as scAR {cite:p}`Sheng_2022` does.
-- The nonspecific part is driven by the isotype controls, as in dsb {cite:p}`Mule_2022`.
-- The mixture and the decoder are those of totalVI {cite:p}`Gayoso_2021`.
+- **Three named parts of the expected count.** The fitted mean of each protein in each cell is ambient antibody, nonspecific binding or native signal. Each part is returned per cell and protein.
+- **Ambient profile from empty droplets.** The ambient part scales a measured antibody mix by a per-cell burden, as scAR {cite:p}`Sheng_2022` does.
+- **Nonspecific binding from isotype controls.** A per-cell factor $h$ comes from the isotype counts and the log total ADT count of the cell. It sets the nonspecific term, in the spirit of dsb {cite:p}`Mule_2022`.
+- **Foreground probability.** Each target protein in each cell gets $1-\pi$, the weight on real signal. The quickstart shows a gated readout that multiplies the counts by it.
+- **Automatic choice with a safe fallback.** With `protein_noise_model="auto"` the model uses this mode when both inputs are given. Otherwise it uses `totalvi` and warns.
+````
+
+In words: each protein count comes from a background or a foreground component. The background has two parts, ambient antibody that floats free in the droplet and nonspecific binding to the cell. The foreground adds the native signal on top. The mixture follows totalVI {cite:p}`Gayoso_2021`. The native signal is built differently (step 2).
+
+Here $e$ is the efficiency, $A$ the ambient part, $N$ the nonspecific part and $S$ the native signal:
+
+$$
+\text{count} \;\sim\; \text{background}\,\big(e\,(A+N)\big) \;\text{or}\; \text{foreground}\,\big(e\,(A+N+S)\big)
+$$
 
 ## The model as a plate diagram
 
@@ -18,6 +30,8 @@ Generative model for the count $y_{cp}$ of protein $p$ in cell $c$. Arrows run f
 ```
 
 ## Symbols
+
+Read the table once, then use it as a lookup for the equations below.
 
   | Symbol                              | Meaning                                                                                                     | Source                                  |
   | ----------------------------------- | ----------------------------------------------------------------------------------------------------------- | --------------------------------------- |
@@ -34,13 +48,15 @@ Generative model for the count $y_{cp}$ of protein $p$ in cell $c$. Arrows run f
 
 ## Generative model
 
-For cell $c$ in batch $b$ and protein $p$:
+The model has four steps for cell $c$ in batch $b$ and protein $p$.
+
+**Step 1. Draw the per-cell variables.**
 
 $$
 \log c_c \sim \mathcal{N}(0,\, 2^2), \qquad h_c \sim \mathcal{N}(0,\, I)
 $$
 
-The three parts of the mean:
+**Step 2. Build the three parts of the mean.**
 
 $$
 A_{cp} = c_c\, a_{bp}, \qquad
@@ -48,21 +64,21 @@ N_{cp} = \operatorname{softplus}\!\big(\eta_{bp} + \Lambda_p^{\top} h_c\big), \q
 S_{cp} = m_p\, e^{\alpha_{cp}}\, f_{cp}
 $$
 
-The two mixture components, which share the efficiency $e_{bp}$:
+**Step 3. Form the two mixture means.** Both share the efficiency $e_{bp}$.
 
 $$
 \mu^{\text{bg}}_{cp} = e_{bp}\,(A_{cp} + N_{cp}), \qquad
 \mu^{\text{fg}}_{cp} = e_{bp}\,(A_{cp} + N_{cp} + S_{cp})
 $$
 
-The count is a two-component negative binomial (NB) mixture with mean and dispersion $\theta_p$:
+**Step 4. Draw the count** from a two-component negative binomial (NB) mixture with dispersion $\theta_p$:
 
 $$
 y_{cp} \sim \pi_{cp}\, \mathrm{NB}\!\big(\mu^{\text{bg}}_{cp},\, \theta_p\big)
  + (1 - \pi_{cp})\, \mathrm{NB}\!\big(\mu^{\text{fg}}_{cp},\, \theta_p\big)
 $$
 
-Three consequences follow from these equations:
+### What follows from the equations
 
 1. **Isotype controls are background only.** For them $m_p = 0$, so $S_{cp} = 0$ and both components have the same mean. Their mixing weight does not change the likelihood and is not identified.
 2. **Native signal is the excess of the foreground over the background.** Only $S$ is native. $A$ and $N$ are removed.
@@ -72,9 +88,9 @@ The prior on $\log c$ is `ambient_burden_prior=(0.0, 2.0)`, a mean and a standar
 
 ## How it is fitted
 
-Two small encoders add to the HDProVI encoder:
+Two small encoders sit next to the HDProVI encoder, as the panel under the diagram shows:
 
-- A **burden encoder** reads the protein counts of the cell and gives $q(\log c_c \mid y_c)$.
+- A **burden encoder** reads the log1p protein counts and the log total of the cell and gives $q(\log c_c \mid y_c)$.
 - An **isotype encoder** reads the isotype control counts and the log total ADT count of the cell and gives $q(h_c \mid \text{isotypes}, \log \textstyle\sum_p y_{cp})$.
 
 Training maximises the HDProVI evidence lower bound. In this mode the loss gains two terms, $\mathrm{KL}\big(q(\log c)\,\|\,\mathcal{N}(0, 2^2)\big)$ and $\mathrm{KL}\big(q(h)\,\|\,\mathcal{N}(0, I)\big)$, and the totalVI prior on the background level is not used. A small penalty (`background_mixing_reg`, $10^{-3}$) pulls the mixing logit toward the background, as in totalVI.
@@ -97,6 +113,6 @@ A readout that keeps the measured counts where the model is confident the signal
 
 ## Limits
 
-- Where the fit cannot tell $S$ from $N$, the split between native and nonspecific is not identified either.
+- Where the fit cannot tell $S$ from $N$, native and nonspecific are not separately identified.
 - The model was tested on panels of 14 to 137 antibodies with 2 to 4 isotype controls. A held-out isotype control was cleaned in only 0 to 22% of cells in four 10x sets.
 - On the benchmark's held-out set the model left more flat proteins than `totalvi` (3.2 against 1.0). Check proteins with low counts. See ADR-0011 for the design and ADR-0015 for the default.
