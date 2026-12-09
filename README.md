@@ -19,7 +19,7 @@ It builds on [scvi-tools][] (>= 1.5.2).
 
 1.0.0 is the first stable release. The model, training and the latent readouts are stable. The donor-level differential abundance test (`differential_abundance_test`) has a stable interface, but its type-I error was checked in one null setting only and fell just below the preregistered band (see below). The ambient protein noise models are experimental: the default `protein_noise_model="auto"` uses `"ambient_isotype"` only when you pass both an ambient profile and isotype names, and otherwise `"totalvi"` with a warning. Every other option the [changelog][] marks EXPERIMENTAL is experimental too, and its default leaves it inactive: `protein_likelihood_weight`. Its arguments and outputs can change in a later release. A benchmark paper is in preparation. Cite the software with `CITATION.cff`.
 
-Read “Calibration limits in 1.0.0” in the user guide (`docs/user_guide.md`) before you report posterior widths, DA p-values or ambient-model denoising: the posterior widths of `u` and `z` are overconfident in simulation, and the DA test is not shown to be calibrated beyond one null setting.
+Read “Calibration limits in 1.0.0” in the quickstart (`docs/user_guide.md`) before you report posterior widths, DA p-values or ambient-model denoising: the posterior widths of `u` and `z` are overconfident in simulation, and the DA test is not shown to be calibrated beyond one null setting.
 
 ## Installation
 
@@ -118,7 +118,7 @@ u = model.get_latent_representation()  # cell state (default); donor information
 z = model.get_latent_representation(give_z=True)  # cell state with the sample residual
 ```
 
-With empty droplets, fit the ambient protein noise model with one pooled profile. Use `protein_noise_model="ambient_isotype"` when the panel has isotype controls, and `"ambient"` when it does not:
+With empty droplets and isotype controls, pass a pooled ambient profile and the isotype names. The default `protein_noise_model="auto"` then fits `ambient_isotype`. Without isotype controls, set `protein_noise_model="ambient"`:
 
 ```python
 from hdprovi.preprocessing import estimate_adt_ambient
@@ -127,7 +127,6 @@ profile = estimate_adt_ambient(raw_counts, raw_barcodes, cell_barcodes, feature_
 model = HDProVI(
     adata,
     sample_key="donor_timepoint",
-    protein_noise_model="ambient_isotype",
     ambient_profile=profile,
     isotype_names=isotype_names,
 )
@@ -135,10 +134,9 @@ model.train()
 native = model.get_protein_noise_decomposition()["native"]  # denoised protein counts
 ```
 
-The user guide section “Ambient protein noise: recommended setup with empty droplets” gives the evidence, the dead-protein check and the options to leave off. The ambient protein noise models are experimental in 1.0.0.
+The [quickstart][] gives the benchmark evidence, the check for proteins the fit switches off and the calibration limits. The ambient protein noise models are experimental in 1.0.0.
 
-The [user guide][] covers priors, counterfactual samples and the statistical APIs.
-The [API reference][] lists every method.
+The [API reference][] lists every method and argument.
 
 ## Release notes and bugs
 
@@ -169,6 +167,6 @@ BSD 3-Clause. The code derives from the scvi-tools TOTALVI and MrVI implementati
 [tests]: https://github.com/mdmanurung/hdprovi/actions/workflows/test.yaml
 [documentation]: https://hdprovi.readthedocs.io
 [installation]: https://hdprovi.readthedocs.io/page/installation.html
-[user guide]: https://hdprovi.readthedocs.io/page/user_guide.html
+[quickstart]: https://hdprovi.readthedocs.io/page/user_guide.html
 [changelog]: https://hdprovi.readthedocs.io/page/changelog.html
 [api reference]: https://hdprovi.readthedocs.io/page/api.html

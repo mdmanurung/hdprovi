@@ -195,7 +195,7 @@ forest = (
 for suffix in ("png", "pdf"):
     forest.save(REVIEW / f"figures/fore_vs_ambient.{suffix}", dpi=300, verbose=False)
 
-# Spread of signal inside the reference lineage, Mule ---------------------------
+# Spread of signal inside the reference lineage, Mule --------------------------
 POSITIVE = {"CD4": "CD4 T", "CD8": "CD8 T", "CD19": "B", "CD20": "B", "CD161": "other T", "CD28": "CD4 T"}
 POSITIVE |= {"CD56": "NK", "CD64": "classical mono", "CD11b": "classical mono", "CD14": "classical mono"}
 print(table.pivot_table(index=["metric", "dataset"], columns="arm", values="difference").round(3).to_string())
