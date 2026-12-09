@@ -183,26 +183,6 @@ class HDProVI(TOTALVI):
         ``"sample_conditioned"`` preserves the historical encoder.
         ``"sample_blind"`` bypasses conditional-normalization affine embeddings
         and the explicit sample embedding without changing checkpoint topology.
-    sample_embedding_prior_scale
-        ``None`` (default) is off and leaves loss and parameters unchanged. A positive
-        ``sigma`` adds the Gaussian shrinkage log-prior
-        ``sum_s ||e_s - mean_s e_s||^2 / (2 sigma^2)`` on the per-sample embedding table
-        that feeds ``eps`` (``module.qz.embedding``), so ``eps`` cannot fit arbitrary
-        per-sample offsets without data support. Centring on the across-sample mean leaves a
-        shared offset unpenalised. The sum is a global term: the loss (a per-cell mean) gains
-        ``penalty / n_cells``, with ``n_cells`` the number of cells in the registered AnnData,
-        so the penalty is not multiplied by the batch size and is not annealed by
-        ``kl_weight``. With the legacy ``scale_observations=True`` each cell's data term is
-        also divided by its donor's cell count while the penalty is not, so one ``sigma``
-        shrinks relatively more strongly, by about the donor's cell count, than without it (``hierarchy_mode="centered_v2"`` weights average
-        to 1 and are unaffected). The validation metric ``elbo_validation`` reports the
-        penalty as ``kl_global / n_obs_validation`` (the scvi-tools convention), about
-        ``n_cells / n_obs_validation`` times its per-cell size in the loss, and
-        :meth:`get_elbo` leaves it out.
-    u_encoder_sample_embedding_prior_scale
-        Same prior with its own ``sigma`` on the u-encoder sample tables (``qu.sample_embed``
-        and the gamma/beta tables of both conditional normalisations). Requires
-        ``u_encoder_mode="sample_conditioned"``. ``None`` (default) is off.
     kl_u_weight
         Static scalar weight applied to ``KL(q_u ‖ p_u)`` before the global
         ``kl_weight`` annealing.  Default ``1.0`` preserves prior behaviour.
@@ -363,8 +343,6 @@ class HDProVI(TOTALVI):
         hierarchy_mode: Literal["legacy", "centered_v2"] = "legacy",
         u_encoder_mode: Literal["sample_conditioned", "sample_blind"] = "sample_conditioned",
         scale_observations: bool = False,
-        sample_embedding_prior_scale: float | None = None,
-        u_encoder_sample_embedding_prior_scale: float | None = None,
         kl_u_weight: float = 1.0,
         kl_z_weight: float = 1.0,
         residual_prior_mode: Literal["raw_mean", "factual"] = "raw_mean",
@@ -540,12 +518,6 @@ class HDProVI(TOTALVI):
             n_labels=self.summary_stats.get("n_labels", 0),
             prior_centroids=None,
             freeze_prior_after_init=False,
-        )
-
-        self.module._set_sample_embedding_prior(
-            sample_embedding_prior_scale,
-            u_encoder_sample_embedding_prior_scale,
-            float(n_obs_per_sample.sum()),
         )
 
         self._configure_protein_noise(
@@ -807,21 +779,6 @@ class HDProVI(TOTALVI):
         finally:
             _LOADING_CHECKPOINT.reset(token)
         model._check_feature_names(model.adata)
-        module = model.module
-        if (
-            module.sample_embedding_prior_scale is not None or module.u_encoder_sample_embedding_prior_scale is not None
-        ) and module.n_obs_per_sample is not None:
-            n_trained = float(module.n_obs_per_sample.sum())
-            if abs(n_trained - module._n_obs_total) > 0.5:
-                warnings.warn(
-                    "The loaded AnnData has "
-                    f"{module._n_obs_total:.0f} cells, but the checkpoint was trained on "
-                    f"{n_trained:.0f}. The sample-embedding penalty is divided by the cell "
-                    "count of the AnnData passed to load, so continued training uses a "
-                    "different penalty strength than the original run.",
-                    UserWarning,
-                    stacklevel=2,
-                )
         loaded_hierarchy_mode = model.hierarchy_mode
         loaded_u_encoder_mode = model.u_encoder_mode
         resolved_hierarchy_mode = loaded_hierarchy_mode if hierarchy_mode_override is None else hierarchy_mode_override
@@ -855,22 +812,6 @@ class HDProVI(TOTALVI):
         model.module.hierarchy_mode = resolved_hierarchy_mode
         model.module.u_encoder_mode = resolved_u_encoder_mode
         model.module.qu.u_encoder_mode = resolved_u_encoder_mode
-        if resolved_u_encoder_mode == "sample_blind" and module.u_encoder_sample_embedding_prior_scale is not None:
-            # The sample_blind encoder has no tables for this penalty, and the
-            # constructor rejects the pair, so drop the penalty from the module and from
-            # init_params_ (a re-saved checkpoint would otherwise fail to load).
-            warnings.warn(
-                "u_encoder_mode_override='sample_blind' removes the u-encoder sample "
-                "tables, so u_encoder_sample_embedding_prior_scale="
-                f"{module.u_encoder_sample_embedding_prior_scale} is switched off. "
-                "Continued training uses a different objective.",
-                UserWarning,
-                stacklevel=2,
-            )
-            module.u_encoder_sample_embedding_prior_scale = None
-            for group in model.init_params_.values():
-                if isinstance(group, dict) and ("u_encoder_sample_embedding_prior_scale" in group):
-                    group["u_encoder_sample_embedding_prior_scale"] = None
         if model._freeze_prior_after_init and model.vamp_training_indices_sha256_ is not None:
             model.module.u_vamp_pseudo.requires_grad_(False)
         model.init_params_["non_kwargs"]["hierarchy_mode"] = resolved_hierarchy_mode
