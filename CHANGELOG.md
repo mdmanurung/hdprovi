@@ -30,6 +30,11 @@
 
 ### Fixed
 
+- `get_latent_library_size` returns the observed RNA total when `use_observed_lib_size=True`; before, the default call returned an encoder output the loss never uses.
+- `get_normalized_expression(library_size=None)` means `1`; before it raised `TypeError`.
+- `get_feature_correlation_matrix` accepts `n_samples=1`, and under the ambient protein models it uses native counts only.
+- `get_protein_background_mean` averages `n_samples` draws (default 25); before it returned one draw.
+- `differential_abundance(sample_cov_keys=[<sample_key>])` no longer raises `AttributeError`.
 - Protein-only latent consistency KL (`protein_latent_consistency_weight > 0`) no longer enters `kl_local` or the ELBO: it
   stays in the annealed training loss and is logged as `kl_zp_consistency`, so `elbo_validation` and early stopping do not
   change when it is enabled. The estimand is the conditional KL averaged over `u`.

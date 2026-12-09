@@ -39,15 +39,16 @@ Checked 2026-12-06 on branch `release/1.0.0-hdprovi` (from `chore/rename-hdprovi
 
 R10 result, 2026-12-09, `src` and `tests` as at `e9acefa` (unchanged since): full suite 955 passed, 6 skipped. The GPU, CUDA and README skips then ran on a GPU node with the 10x files: 12 passed in those three files. The three remaining skips are pinned hashes that hold only on the recording machine. `ruff format --check src tests` is clean. `ruff check` is clean on tracked files; it reports errors only in the untracked `plans/` and `docs/reviews/2026-11-26T11-05-observed-adt/` folders (R14). The strict docs build succeeded.
 
-## Code issues found while writing the output table (not fixed)
+## Code issues found while writing the output table (fixed 2026-12-09)
 
-Found 2026-12-08 by reading code and 2-epoch fits on synthetic data. All come from inherited scvi-tools methods or their wrappers. The guide's table states the behaviour. Whether to fix them is yours.
+Found 2026-12-08 in inherited scvi-tools methods or their wrappers; fixed on the owner's decision.
+Each has a test in `tests/test_getters_1_0.py` that failed before the fix.
 
-1. `get_latent_library_size()` with the default `use_observed_lib_size=True` returns an encoder output the loss never uses.
-2. `get_normalized_expression(library_size=None)` raises `TypeError`.
-3. `get_feature_correlation_matrix` under the ambient models keeps ambient and nonspecific counts; `n_samples=1` raises.
-4. `get_protein_background_mean` returns one sampled rate, not a mean.
-5. `differential_abundance(sample_cov_keys=[<sample_key>])` raises `AttributeError`.
+1. `get_latent_library_size()` returned an encoder output the loss never uses.
+2. `get_normalized_expression(library_size=None)` raised `TypeError`.
+3. `get_feature_correlation_matrix` kept ambient and nonspecific counts under the ambient models, and `n_samples=1` raised.
+4. `get_protein_background_mean` returned one sampled rate.
+5. `differential_abundance(sample_cov_keys=[<sample_key>])` raised `AttributeError`.
 
 ## Outside this package
 

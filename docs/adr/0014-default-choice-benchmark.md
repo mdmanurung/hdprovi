@@ -35,7 +35,7 @@ chosen.
 
 - The result may change under different guards. A new test needs rules fixed in
   advance and data not used here.
-- `get_latent_representation()` still returns `z` by default, while upstream MrVI
-  returns `u`. This is an open owner choice.
+- On the owner's decision of 2026-12-09, `get_latent_representation()` returns `u`
+  by default, as upstream MrVI does.
 - Users who need donor mixing in `z` can set `z_u_prior_scale`; the tested value
   -2.0 passed one screening seed only.
