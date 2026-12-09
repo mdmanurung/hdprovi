@@ -15,7 +15,6 @@ from hdprovi._stats import differential_abundance
 from tests.test_hdprovi import _make_adata, _setup_and_train
 
 POSTERIOR_SCALE = 0.05  # per-cell posterior scale, far below neighbour spacing (~0.3)
-FLOOR = 0.4
 K = 50
 SAMPLES = ["a1", "a2", "b1", "b2"]
 
@@ -82,7 +81,6 @@ def _enrich(estimator, depleted, **kwargs):
 
 ESTIMATORS = {
     "knn": {"knn_k": K},
-    "scale_floor": {"scale_floor": FLOOR},
 }
 
 
@@ -102,12 +100,10 @@ def test_depletion_has_right_sign_and_size(estimator):
 
 
 def test_posterior_is_noise_dominated_on_the_null():
-    """Documented behaviour: small posterior scales give a null spread far above the others."""
+    """Documented behaviour: small posterior scales give a null spread far above knn."""
     posterior, _ = _enrich("posterior", depleted=False)
     knn, _ = _enrich("knn", depleted=False)
-    floor, _ = _enrich("scale_floor", depleted=False, scale_floor=FLOOR)
     assert np.std(posterior) > 5 * np.std(knn)
-    assert np.std(posterior) > 5 * np.std(floor)
 
 
 def test_knn_excludes_self_and_own_sample():
@@ -163,9 +159,6 @@ def test_default_equals_explicit_posterior_on_trained_model():
     ("kwargs", "match"),
     [
         ({"density_estimator": "kde"}, "must be 'posterior'"),
-        ({"density_estimator": "scale_floor"}, "needs scale_floor > 0"),
-        ({"density_estimator": "scale_floor", "scale_floor": -1.0}, "needs scale_floor > 0"),
-        ({"density_estimator": "posterior", "scale_floor": 0.4}, "only used with"),
         ({"density_estimator": "knn", "knn_k": 0}, "knn_k must be"),
         ({"density_estimator": "posterior", "knn_k": -3}, "knn_k must be"),
         ({"density_estimator": "knn", "n_mc_samples": 2}, "n_mc_samples=1"),
@@ -197,7 +190,7 @@ def test_default_outputs_match_pre_fix_golden():
     model, adata, _ = _stub_data(depleted=True, n_per_sample=60)
     golden = np.load(DEFAULT_GOLDEN)
     n_checked = 0
-    for est, kw in [("posterior", {}), ("scale_floor", {"scale_floor": FLOOR}), ("knn", {"knn_k": 20})]:
+    for est, kw in [("posterior", {}), ("knn", {"knn_k": 20})]:
         da = differential_abundance(
             model,
             adata=adata,
@@ -249,10 +242,9 @@ def _own_group_enrichment(estimator=None, donor_key=None, **kwargs):
     ("kwargs", "before_fix_nats"),
     [
         ({}, 89.4),
-        ({"estimator": "scale_floor", "scale_floor": FLOOR}, 12.3),
         ({"donor_key": True}, 51.7),
     ],
-    ids=["posterior", "scale_floor", "donor_key"],
+    ids=["posterior", "donor_key"],
 )
 def test_null_own_group_enrichment_is_centred_without_own_kernel(kwargs, before_fix_nats):
     # Before the fix: mean +before_fix_nats and ~100% of cells above 0.

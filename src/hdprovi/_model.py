@@ -39,7 +39,7 @@ from ._counterfactual import (
 )
 from ._counterfactual import get_counterfactual_latent as _get_counterfactual_latent
 from ._counterfactual import local_sample_enrichment as _local_sample_enrichment
-from ._module import HDProVAE, _check_posterior_options
+from ._module import HDProVAE
 from ._stats import (
     _as_indices,
     _differential_expression,
@@ -1346,9 +1346,6 @@ class HDProVI(TOTALVI):
         batch_size: int = 256,
         *,
         size_factor: Literal[None, "total_adt"] = None,
-        readout: Literal["decoder", "posterior"] = "decoder",
-        split: Literal["excess", "whole"] = "excess",
-        background: Literal["sampled", "lognormal_mean"] = "sampled",
     ) -> dict[str, pd.DataFrame]:
         """Expected protein components on the raw count scale (ADR-0011).
 
@@ -1365,7 +1362,7 @@ class HDProVI(TOTALVI):
         ----------
         size_factor
             ``None`` (default) leaves the output unchanged. ``"total_adt"`` divides
-            ``native``, ``ambient``, ``nonspecific`` and ``observed`` (those the readout returns) by each cell's size
+            ``native``, ``ambient``, ``nonspecific`` and ``observed`` by each cell's size
             factor: the cell's raw protein total (all registered proteins, isotype controls
             included, measured proteins only) over the median of that total across all
             cells of ``adata``, not only ``indices``. ``foreground_probability`` is
@@ -1373,66 +1370,17 @@ class HDProVI(TOTALVI):
             from noisy raw totals, so it re-adds per-cell depth noise and does not remove
             composition-driven differences (in PBMC 5' it cut a 3.45x run gap on CD3 to
             1.54x).
-        readout
-            ``"decoder"`` (default) leaves every output unchanged. ``"posterior"`` is
-            **EXPERIMENTAL**: it returns only ``native``, the posterior expected native count
-            given the observed counts ``y``, ``E[native | y, z]``, as the weighted mean over
-            ``n_samples`` draws of ``r * y * share``. Here ``r`` is the foreground
-            responsibility ``(1-pi) NB(y; m2) / [pi NB(y; m1) + (1-pi) NB(y; m2)]`` with
-            ``m1`` the background mean (efficiency included), ``m2 = m1 * f`` and
-            ``pi = sigmoid(mixing)``. The readout is at most ``y``. For
-            ``protein_noise_model="totalvi"`` and ``"ambient_isotype"``; ``"ambient"`` raises
-            ``NotImplementedError``. Under ``"ambient_isotype"`` the background mean is
-            ``m1 = eff (A + N)`` (ambient ``A = exp(log_c) a`` plus isotype nuisance
-            ``N = softplus(eta + h lambda)``), the foreground mean is ``m2 = m1 + eff S`` with ``S``
-            the native signal (zero for isotype controls), and only ``S`` is native. The readout per
-            draw is ``r * y * S / (A + N + S)`` (``split="excess"``) or ``r * y`` (``"whole"``):
-            ``y`` of a foreground cell splits into native and non-native Poisson parts in
-            proportion ``S : (A + N)``, so ``E[native | y] = y S / (A + N + S)``, and the
-            background component has no native part. The draws of ``c``, ``h`` and ``z``
-            come from the inference pass, one per draw.
-        split, background
-            Used only with ``readout="posterior"``, but always validated. No package default
-            exists for them: the defaults here only make the signature valid, and the P2.5
-            comparison tests all 4 combinations. ``split``: ``"excess"`` uses
-            ``share = (f-1)/f``, the package ``native`` definition; ``"whole"`` uses
-            ``share = 1`` (totalVI ``include_protein_background=False``). ``background``:
-            ``"sampled"`` uses the sampled background rate of each draw; ``"lognormal_mean"``
-            uses ``exp(alpha + beta^2/2)``, as ``protein_components`` does; it applies to
-            ``"totalvi"`` only and raises ``ValueError`` under ``"ambient_isotype"``, whose background
-            ``A + N`` has no lognormal rate (``"sampled"`` uses each draw of ``c`` and ``h``). The readout is the
-            plain mean over the ``n_samples`` draws of ``q(z)``. With ``use_map=True`` (the
-            default) ``eps`` is a point estimate, so the draws vary ``z`` only through ``u``.
         """
         self._check_if_trained(warn=False)
         if isinstance(n_samples, bool) or not isinstance(n_samples, (int, np.integer)) or n_samples < 1:
             raise ValueError(f"n_samples must be an integer >= 1; got {n_samples!r}.")
         if size_factor not in (None, "total_adt"):
             raise ValueError(f"size_factor must be None or 'total_adt'; got {size_factor!r}.")
-        if readout not in ("decoder", "posterior"):
-            raise ValueError(f"readout must be 'decoder' or 'posterior'; got {readout!r}.")
-        _check_posterior_options(split, background)
-        posterior = None
-        if readout == "posterior":
-            mode = self.module.protein_noise_model
-            if mode not in ("totalvi", "ambient_isotype"):
-                raise NotImplementedError(
-                    "readout='posterior' is only implemented for protein_noise_model='totalvi' "
-                    f"and 'ambient_isotype'; got {mode!r}."
-                )
-            if mode == "ambient_isotype" and background != "sampled":
-                raise ValueError(
-                    "background='lognormal_mean' applies to protein_noise_model='totalvi' only; "
-                    "use background='sampled' with 'ambient_isotype'."
-                )
-            posterior = {"split": split, "background": background}
-        return self._protein_decomposition(
-            adata, indices, n_samples, batch_size, size_factor=size_factor, posterior=posterior
-        )
+        return self._protein_decomposition(adata, indices, n_samples, batch_size, size_factor=size_factor)
 
     @torch.inference_mode()
     def _protein_decomposition(
-        self, adata, indices, n_samples, batch_size, drop_isotypes=True, size_factor=None, posterior=None
+        self, adata, indices, n_samples, batch_size, drop_isotypes=True, size_factor=None
     ) -> dict[str, pd.DataFrame]:
         """Body of :meth:`get_protein_noise_decomposition`, without the trained-model check."""
         adata = self._validate_anndata(adata)
@@ -1449,10 +1397,7 @@ class HDProVI(TOTALVI):
         chunks: dict[str, list] = {}
         with _eval_mode(self.module):
             for tensors in loader:
-                if posterior is None:
-                    out = self.module.protein_components(tensors, n_samples=n_samples)
-                else:
-                    out = {"native": self.module.protein_posterior_readout(tensors, n_samples=n_samples, **posterior)}
+                out = self.module.protein_components(tensors, n_samples=n_samples)
                 for key, value in out.items():
                     chunks.setdefault(key, []).append(value.cpu().numpy())
         index = adata.obs_names[indices]
@@ -1472,8 +1417,6 @@ class HDProVI(TOTALVI):
                     f"size_factor='total_adt': {int((factor == 0).sum())} requested cells have a raw protein total of 0."
                 )
             for key in ("native", "ambient", "nonspecific", "observed"):
-                if key not in result:  # the posterior readout returns ``native`` only
-                    continue
                 result[key] = result[key].div(factor, axis=0)
         return result
 
@@ -1519,9 +1462,8 @@ class HDProVI(TOTALVI):
         donor_key: str | None = None,
         batch_size: int = 128,
         n_mc_samples: int = 1,
-        density_estimator: Literal["posterior", "knn", "scale_floor"] = "posterior",
+        density_estimator: Literal["posterior", "knn"] = "posterior",
         knn_k: int = 50,
-        scale_floor: float | None = None,
     ) -> xr.Dataset:
         """Compute descriptive MrVI-style abundance scores over ``u``.
 
@@ -1558,22 +1500,17 @@ class HDProVI(TOTALVI):
             Default ``1`` is deterministic.
         density_estimator
             ``"posterior"`` (default, unchanged MrVI aggregated posterior), ``"knn"``
-            (neighbour-count density ratio in ``u``) or ``"scale_floor"`` (aggregated
-            posterior with kernel scales raised to ``scale_floor``). The non-default
-            estimators are opt-in calibrations for the noise of per-cell posterior
-            scales; see :func:`~hdprovi._stats.differential_abundance` for how each
+            (neighbour-count density ratio in ``u``). ``"knn"`` is an opt-in
+            calibration for the noise of per-cell posterior scales; see :func:`~hdprovi._stats.differential_abundance` for how each
             maps onto ``log_probs`` and the covariate outputs.
         knn_k
             Neighbours per query cell for ``"knn"``.
-        scale_floor
-            Minimum kernel scale for ``"scale_floor"`` (about 0.4 calibrated a
-            planted-effect test); ``None`` for the other estimators.
 
         Notes
         -----
         The scores are descriptive: they are not a test and carry no p-value. Under an
         equal-population null, ``"posterior"`` put about 60% of cells beyond a twofold
-        density ratio, while ``"knn"`` and ``"scale_floor"`` put almost none there
+        density ratio, while ``"knn"`` puts almost none there
         (``docs/reviews/2026-11-23/abundance_null.png``). For inference, use a
         donor-level test such as donor pseudobulk with edgeR or miloR.
         """
@@ -1607,7 +1544,6 @@ class HDProVI(TOTALVI):
             validated_sample_order=selected_samples,
             density_estimator=density_estimator,
             knn_k=knn_k,
-            scale_floor=scale_floor,
         )
         if density_estimator != "posterior":
             result.attrs["density_estimator"] = density_estimator
@@ -1626,9 +1562,8 @@ class HDProVI(TOTALVI):
         groupby: str,
         adata: AnnData | None = None,
         *,
-        density_estimator: Literal["knn", "scale_floor"],
+        density_estimator: Literal["knn"],
         knn_k: int = 50,
-        scale_floor: float | None = None,
         sample_subset: list[str] | None = None,
         batch_size: int = 128,
         min_samples_per_group: int = 8,
@@ -1655,9 +1590,9 @@ class HDProVI(TOTALVI):
         adata
             AnnData object. Defaults to the object used to initialise the model.
         density_estimator
-            ``"knn"`` or ``"scale_floor"``. ``"posterior"`` is refused: under an
+            ``"knn"``. ``"posterior"`` is refused: under an
             equal-population null it puts most cells beyond a twofold density ratio.
-        knn_k, scale_floor
+        knn_k
             As in :meth:`differential_abundance`.
         sample_subset
             Restrict to these samples.
@@ -1701,7 +1636,6 @@ class HDProVI(TOTALVI):
             validated_sample_order=selected_samples,
             density_estimator=density_estimator,
             knn_k=knn_k,
-            scale_floor=scale_floor,
             batch_size=batch_size,
             min_samples_per_group=min_samples_per_group,
             max_exact=max_exact,
@@ -2950,7 +2884,7 @@ class HDProVI(TOTALVI):
         k: int = 50,
         random_state: int | None = None,
         batch_size: int | None = None,
-        gmm_model: Literal["full", "vve"] = "full",
+        gmm_model: Literal["full"] = "full",
     ) -> xr.DataArray:
         """GloScope divergence between the cell distributions of every pair of samples.
 
@@ -2959,10 +2893,9 @@ class HDProVI(TOTALVI):
         reflects both cell-state composition and within-state sample shifts. This ports
         GloScope (Wang et al., Genome Biol 2024, doi:10.1186/s13059-024-03398-1); parity was
         checked against GloScope 1.4.0 and 2.0.1. ``dens="KNN"`` is the estimator with exact R
-        parity (verified on Mule to 1e-13). ``dens="GMM"`` does not match R GloScope. The default
+        parity (verified on Mule to 1e-13). ``dens="GMM"`` does not match R GloScope. The
         mixture (``gmm_model="full"``) is scikit-learn ``GaussianMixture`` with full covariance
-        (mclust ``VVV`` with k-means initialisation, not GloScope's ``VVE``). ``gmm_model="vve"``
-        is a clean-room VVE mixture (not R mclust; see ``hdprovi._gloscope``). As in R, the Monte Carlo component
+        (mclust ``VVV`` with k-means initialisation, not GloScope's ``VVE``). As in R, the Monte Carlo component
         counts follow the hard-classification shares of the sample's cells, and fresh draws
         are made for every sample pair and direction.
 
@@ -2993,11 +2926,7 @@ class HDProVI(TOTALVI):
         batch_size
             Minibatch size for encoding.
         gmm_model
-            Covariance model of the GMM. ``"full"`` (default): full covariances. ``"vve"``: varying
-            volume and shape with one shared orientation, as GloScope's VVE, by a clean-room
-            implementation. EXPERIMENTAL: it fails its parity gate against R mclust. On Mule (bench v4) it
-            picks G=20 in 100 of 100 fits and its divergences correlate with R at Pearson 0.852
-            (R against R: 0.897-0.952).
+            Covariance model of the GMM. ``"full"`` (default): full covariances.
 
         Returns
         -------

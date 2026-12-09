@@ -19,7 +19,7 @@ def _run_posterior(scale):
 
 
 def test_posterior_estimator_warns_when_scale_is_below_cell_spacing():
-    with pytest.warns(UserWarning, match="scale_floor"):
+    with pytest.warns(UserWarning, match="knn"):
         _run_posterior(StubModel.__init__.__defaults__[0])
 
 
