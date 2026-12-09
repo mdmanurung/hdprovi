@@ -24,7 +24,7 @@ The frozen verdict above stands. After it, the owner asked for `ambient_isotype`
 
 Held-out result, five seeds, differences from the default on the same seed (`figures/holdout_ambient.png`): removal +0.26 (0.76 against 0.50), Positive Score -0.03, scIB biology +0.005, scIB batch -0.006, capture mixing -0.007, lineage AUROC +0.02, proteins zeroed -1.0 (0 against 1.0), **proteins flat +2.2 (3.2 against 1.0)**. The flat count fails the frozen flat guard on this set too.
 
-The held-out table was rescored for this run; the default's numbers match the first scoring except kBET (up to 0.01, scIB batch up to 0.002). Earlier readouts, not part of the rule (`figures/droplets_readout.png`, `figures/coexpression.png`, `figures/fore_vs_ambient.png`): droplets help modestly, the gated output (raw counts times foreground probability) matters more, and `fore_scale` flattens signal inside positive cells (rank agreement with raw 0.37 against 0.84 for `ambient_isotype`).
+The held-out table was rescored for this run; the default’s numbers match the first scoring except kBET (up to 0.01, scIB batch up to 0.002). Earlier readouts, not part of the rule (`figures/droplets_readout.png`, `figures/coexpression.png`, `figures/fore_vs_ambient.png`): droplets help modestly, the gated output (raw counts times foreground probability) matters more, and `fore_scale` flattens signal inside positive cells (rank agreement with raw 0.37 against 0.84 for `ambient_isotype`).
 
 ## The question and the arms
 
