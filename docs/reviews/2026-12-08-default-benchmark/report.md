@@ -26,6 +26,16 @@ Held-out result, five seeds, differences from the default on the same seed (`fig
 
 The held-out table was rescored for this run; the default’s numbers match the first scoring except kBET (up to 0.01, scIB batch up to 0.002). Earlier readouts, not part of the rule (`figures/droplets_readout.png`, `figures/coexpression.png`, `figures/fore_vs_ambient.png`): droplets help modestly, the gated output (raw counts times foreground probability) matters more, and `fore_scale` flattens signal inside positive cells (rank agreement with raw 0.37 against 0.84 for `ambient_isotype`).
 
+## Descriptive comparisons after the verdict (Mulè and the real data sets)
+
+These plots were made after the frozen verdict, outside its rules, one training seed per method on Mulè unless noted. They describe; they decided nothing.
+
+- **Marker patterns** (`figures/marker_dotplots.png`, `figures/marker_violins.png`): raw, dsb, the default, `ambient_isotype`, scAR and the original scPDA show similar lineage patterns. The original DecontPro removes real signal (CD64, CD11b, CD31 vanish from monocytes). totalVI 1.5.2 keeps the most signal in negative cells.
+- **Marker pairs** (`figures/coexpression.png`, log1p counts, cells with at least 1 count of both): CD19 with CD14 is 12.8% for the default and 0.4% for `ambient_isotype`; CD19 with CD20, a real pair, stays near 11 to 12%. `fore_scale` collapses positive cells onto lines.
+- **`fore_scale` against `ambient_isotype`** (`figures/fore_vs_ambient.png`): `fore_scale` removes more on 5 of 6 real sets, but rank agreement with raw counts inside positive lineages is 0.37, against 0.84 for `ambient_isotype` and 0.79 for the default (median over 10 markers on Mulè). Positive Score only checks detection, so it missed this.
+- **Droplets and the gated output** (`figures/droplets_readout.png`): droplets help modestly. The gated readout (raw counts times foreground probability) removes 0.90 and 0.79 of the background for the droplet-free default on Mulè and PDC101, and 0.95 and 0.86 for `ambient_isotype`.
+- **`ambient_isotype` against scAR** (`figures/scar_vs_ambient.png`, 5 seeds, native counts): higher removal on 6 of 7 real sets (0.96 against 0.78 on Mulè, 0.76 against 0.36 on the held-out set), far lower on PDC101 (0.13 against 0.85). It zeroes no protein; scAR zeroes 8.4 per fit on Mulè. It has more flat proteins on the held-out set (3.2 against 0) and PDC101. scAR used its own defaults and per-batch profiles.
+
 ## The question and the arms
 
 Three axes: batch correction (scIB batch on `u`), biology conservation (scIB bio on `u`) and protein denoising (removal on negative cells, Positive Score on positive cells, from `native` counts).
@@ -100,6 +110,7 @@ A search over this behaviour (19 of a planned 50 iterations) found that `z_u_pri
   | Scores                                                                                 | `benchmarks/results.tsv`, `benchmarks/readout_scores.tsv`, `benchmarks/search_scores.tsv` |
   | Verdicts                                                                               | `benchmarks/verdicts/{latent,denoise,default,holdout}/verdict.json`                       |
   | Figures                                                                                | `figures/` beside this report                                                             |
+  | Marker plots, pairs, `fore_scale` and scAR comparisons, held-out `ambient_isotype`     | `benchmarks/marker_dotplots.py`, `coexpression.py`, `scar_vs_ambient.py`, `holdout_ambient.py` |
   | MrVI and simulation `z` numbers (work folder `mrtotalvi_bench/bench_default_20261208`) | `z_mixing/diagnose_mrvi_s*.tsv`, `tuso_z/candidates/f000/finalists.tsv`                   |
   | `z` work                                                                               | `benchmarks/z_mixing.py`, `benchmarks/z_diagnose.py`, `benchmarks/z_search/`              |
 

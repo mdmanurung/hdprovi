@@ -393,7 +393,7 @@ The evidence for each choice:
 
 - **The ambient model.** On the ADR-0012 simulation, native log1p RMSE fell from 0.77 with stock totalVI to 0.29 with `"ambient"` and a pooled profile. A shuffled or uniform profile still reached 0.38 to 0.39, so most of the gain comes from modelling ambient at all.
 - **Isotype controls.** On one macaque PBMC CITE-seq data set (137 ADTs, three training seeds), `"ambient_isotype"` switched off no protein, against 7 to 14 per seed for `"ambient"`. It recovered the published rhesus staining pattern of 18 of 30 antibodies at AUROC >= 0.8, against 7 to 9 for the totalVI protein output.
-- **One pooled profile.** Per-well profiles added nothing on the ADR-0012 stress seeds, and per-capture profiles changed no marker in the macaque data.
+- **One pooled profile.** Per-well profiles added nothing on the ADR-0012 stress seeds, and per-capture profiles changed no marker in the macaque data. The pooled choice follows scAR (ADR-0011 C4). A profile built from the "spongelet" droplet class of DecontPro (Yin et al. 2024) raised hidden IgG1 cleaning from 0.011 to 0.054 in an earlier exploratory run, which is still only 5% of the raw signal; it is not a package option.
 - **Two public data sets.** On the PBMC data of Mulè et al. 2022 (53,201 cells, 83 antibodies and 4 isotype controls, three seeds, pooled and per-batch profiles), `"ambient_isotype"` switched off no protein, against 8 to 17 for `"ambient"`. On the 10x Genomics PBMC 5k and 10k data (13,112 cells, 14 shared antibodies and 3 isotype controls), no mode switched off a protein. There, `"ambient"` left less CD14 signal on lymphocytes than `"ambient_isotype"` (off-lineage to on-lineage ratio of mean `native` about 0.003 against 0.02). Lineage-marker AUROC against RNA-only labels was about 0.95 for CD4 and CD8 in every mode on both data sets. With a small panel and few isotype controls, compare both modes on a few known markers before choosing.
 
 Leave these off. `seed_background_prior_from_ambient` and `protein_encoder_input="ambient_zscore"` made results worse on the ADR-0011 simulations. `learn_ambient_profile` gave no clear gain (see below). `native_form="excess"` did no better than the default in the macaque data.
@@ -437,6 +437,17 @@ With `f = m2 / m1` this is the totalVI form `r * y * (f-1)/f`. Each draw uses it
 here (the background `A + N` has no lognormal rate) and raises `ValueError`. The readout is a point estimate of the
 native count and carries no uncertainty beyond the draws. It inherits the model’s identification: where `S`
 and `N` are not separated by the fit, the share is not either.
+
+## Gated output: keep the observed counts where the foreground probability is high
+
+`native` is a model mean. A readout that keeps the measured counts is the observed protein count times the foreground probability. It is not a package getter; compute it from `get_protein_noise_decomposition`:
+
+```python
+probability = model.get_protein_noise_decomposition(n_samples=25)["foreground_probability"]
+gated = probability * adata.obsm["protein"].loc[probability.index, probability.columns]
+```
+
+In the default-choice benchmark this readout kept the rank order of the raw counts inside a positive lineage (rank agreement 1.0, against 0.84 for `native` of `"ambient_isotype"`). It removed 0.90 and 0.79 of the background on negative cells for `"totalvi"` on Mulè and PDC101, and 0.95 and 0.86 for `"ambient_isotype"`. These are descriptive results from two data sets and were not part of the frozen decision rule (benchmark report, `figures/droplets_readout.png`). An earlier run found that gated values split lineages into more protein clusters than raw or dsb values did, so check the clustering before you use them.
 
 ## Ambient protein noise: isotype outputs
 
