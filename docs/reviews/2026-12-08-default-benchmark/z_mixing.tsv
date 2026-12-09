@@ -1,0 +1,226 @@
+seed	lineage	latent	test	mixing	cells
+20261107	CD4 T	u	donors	0.9582	20809
+20261107	CD4 T	u	halves	0.9845	20809
+20261107	CD4 T	u	shuffled	1.0014	20809
+20261107	CD4 T	z	donors	0.1492	20809
+20261107	CD4 T	z	halves	0.9848	20809
+20261107	CD4 T	z	shuffled	1.0027	20809
+20261107	CD8 T	u	donors	0.8885	8199
+20261107	CD8 T	u	halves	0.9714	8199
+20261107	CD8 T	u	shuffled	1.0019	8199
+20261107	CD8 T	z	donors	0.1609	8199
+20261107	CD8 T	z	halves	0.9942	8199
+20261107	CD8 T	z	shuffled	1.0020	8199
+20261107	B	u	donors	0.9566	5826
+20261107	B	u	halves	0.9713	5826
+20261107	B	u	shuffled	1.0047	5826
+20261107	B	z	donors	0.1558	5826
+20261107	B	z	halves	0.9798	5826
+20261107	B	z	shuffled	1.0027	5826
+20261107	NK	u	donors	0.8786	7473
+20261107	NK	u	halves	0.9971	7473
+20261107	NK	u	shuffled	0.9956	7473
+20261107	NK	z	donors	0.1760	7473
+20261107	NK	z	halves	0.9959	7473
+20261107	NK	z	shuffled	0.9974	7473
+20261107	classical mono	u	donors	0.9480	6607
+20261107	classical mono	u	halves	0.9690	6607
+20261107	classical mono	u	shuffled	0.9981	6607
+20261107	classical mono	z	donors	0.0795	6607
+20261107	classical mono	z	halves	0.9853	6607
+20261107	classical mono	z	shuffled	0.9962	6607
+20261108	CD4 T	u	donors	0.9582	20809
+20261108	CD4 T	u	halves	0.9819	20809
+20261108	CD4 T	u	shuffled	1.0001	20809
+20261108	CD4 T	z	donors	0.1683	20809
+20261108	CD4 T	z	halves	0.9860	20809
+20261108	CD4 T	z	shuffled	1.0001	20809
+20261108	CD8 T	u	donors	0.8889	8199
+20261108	CD8 T	u	halves	0.9734	8199
+20261108	CD8 T	u	shuffled	0.9996	8199
+20261108	CD8 T	z	donors	0.1736	8199
+20261108	CD8 T	z	halves	0.9863	8199
+20261108	CD8 T	z	shuffled	1.0021	8199
+20261108	B	u	donors	0.9571	5826
+20261108	B	u	halves	0.9803	5826
+20261108	B	u	shuffled	1.0049	5826
+20261108	B	z	donors	0.2134	5826
+20261108	B	z	halves	0.9962	5826
+20261108	B	z	shuffled	0.9990	5826
+20261108	NK	u	donors	0.8761	7473
+20261108	NK	u	halves	0.9903	7473
+20261108	NK	u	shuffled	0.9969	7473
+20261108	NK	z	donors	0.1777	7473
+20261108	NK	z	halves	0.9996	7473
+20261108	NK	z	shuffled	0.9984	7473
+20261108	classical mono	u	donors	0.9541	6607
+20261108	classical mono	u	halves	0.9772	6607
+20261108	classical mono	u	shuffled	0.9996	6607
+20261108	classical mono	z	donors	0.0885	6607
+20261108	classical mono	z	halves	0.9816	6607
+20261108	classical mono	z	shuffled	1.0014	6607
+20261109	CD4 T	u	donors	0.9585	20809
+20261109	CD4 T	u	halves	0.9917	20809
+20261109	CD4 T	u	shuffled	1.0014	20809
+20261109	CD4 T	z	donors	0.1493	20809
+20261109	CD4 T	z	halves	0.9870	20809
+20261109	CD4 T	z	shuffled	1.0011	20809
+20261109	CD8 T	u	donors	0.8914	8199
+20261109	CD8 T	u	halves	0.9875	8199
+20261109	CD8 T	u	shuffled	1.0002	8199
+20261109	CD8 T	z	donors	0.1688	8199
+20261109	CD8 T	z	halves	0.9907	8199
+20261109	CD8 T	z	shuffled	1.0000	8199
+20261109	B	u	donors	0.9538	5826
+20261109	B	u	halves	0.9443	5826
+20261109	B	u	shuffled	0.9998	5826
+20261109	B	z	donors	0.1662	5826
+20261109	B	z	halves	0.9613	5826
+20261109	B	z	shuffled	1.0004	5826
+20261109	NK	u	donors	0.8819	7473
+20261109	NK	u	halves	0.9742	7473
+20261109	NK	u	shuffled	0.9983	7473
+20261109	NK	z	donors	0.1936	7473
+20261109	NK	z	halves	0.9850	7473
+20261109	NK	z	shuffled	1.0001	7473
+20261109	classical mono	u	donors	0.9505	6607
+20261109	classical mono	u	halves	0.9683	6607
+20261109	classical mono	u	shuffled	0.9992	6607
+20261109	classical mono	z	donors	0.0710	6607
+20261109	classical mono	z	halves	0.9789	6607
+20261109	classical mono	z	shuffled	0.9996	6607
+20261110	CD4 T	u	donors	0.9570	20809
+20261110	CD4 T	u	halves	0.9767	20809
+20261110	CD4 T	u	shuffled	1.0018	20809
+20261110	CD4 T	z	donors	0.1545	20809
+20261110	CD4 T	z	halves	0.9876	20809
+20261110	CD4 T	z	shuffled	0.9995	20809
+20261110	CD8 T	u	donors	0.8836	8199
+20261110	CD8 T	u	halves	0.9762	8199
+20261110	CD8 T	u	shuffled	1.0006	8199
+20261110	CD8 T	z	donors	0.1716	8199
+20261110	CD8 T	z	halves	0.9831	8199
+20261110	CD8 T	z	shuffled	1.0003	8199
+20261110	B	u	donors	0.9542	5826
+20261110	B	u	halves	0.9972	5826
+20261110	B	u	shuffled	0.9962	5826
+20261110	B	z	donors	0.1762	5826
+20261110	B	z	halves	0.9831	5826
+20261110	B	z	shuffled	0.9990	5826
+20261110	NK	u	donors	0.8759	7473
+20261110	NK	u	halves	0.9611	7473
+20261110	NK	u	shuffled	1.0013	7473
+20261110	NK	z	donors	0.1851	7473
+20261110	NK	z	halves	0.9846	7473
+20261110	NK	z	shuffled	0.9996	7473
+20261110	classical mono	u	donors	0.9466	6607
+20261110	classical mono	u	halves	0.9897	6607
+20261110	classical mono	u	shuffled	1.0031	6607
+20261110	classical mono	z	donors	0.1243	6607
+20261110	classical mono	z	halves	0.9867	6607
+20261110	classical mono	z	shuffled	1.0010	6607
+20261111	CD4 T	u	donors	0.9591	20809
+20261111	CD4 T	u	halves	0.9784	20809
+20261111	CD4 T	u	shuffled	1.0013	20809
+20261111	CD4 T	z	donors	0.1409	20809
+20261111	CD4 T	z	halves	0.9856	20809
+20261111	CD4 T	z	shuffled	1.0011	20809
+20261111	CD8 T	u	donors	0.8905	8199
+20261111	CD8 T	u	halves	0.9870	8199
+20261111	CD8 T	u	shuffled	1.0012	8199
+20261111	CD8 T	z	donors	0.1633	8199
+20261111	CD8 T	z	halves	0.9852	8199
+20261111	CD8 T	z	shuffled	1.0003	8199
+20261111	B	u	donors	0.9607	5826
+20261111	B	u	halves	0.9916	5826
+20261111	B	u	shuffled	0.9969	5826
+20261111	B	z	donors	0.1685	5826
+20261111	B	z	halves	0.9935	5826
+20261111	B	z	shuffled	0.9985	5826
+20261111	NK	u	donors	0.8827	7473
+20261111	NK	u	halves	0.9956	7473
+20261111	NK	u	shuffled	1.0017	7473
+20261111	NK	z	donors	0.1695	7473
+20261111	NK	z	halves	0.9837	7473
+20261111	NK	z	shuffled	1.0010	7473
+20261111	classical mono	u	donors	0.9567	6607
+20261111	classical mono	u	halves	0.9720	6607
+20261111	classical mono	u	shuffled	1.0016	6607
+20261111	classical mono	z	donors	0.0677	6607
+20261111	classical mono	z	halves	0.9890	6607
+20261111	classical mono	z	shuffled	1.0016	6607
+20261107	CD4 T	totalVI, donor key	donors	0.9539	20809
+20261107	CD4 T	totalVI, run key	donors	0.6895	20809
+20261107	CD4 T	z before the shift	donors	0.9612	20809
+20261107	CD8 T	totalVI, donor key	donors	0.8970	8199
+20261107	CD8 T	totalVI, run key	donors	0.6013	8199
+20261107	CD8 T	z before the shift	donors	0.8952	8199
+20261107	B	totalVI, donor key	donors	0.9492	5826
+20261107	B	totalVI, run key	donors	0.6772	5826
+20261107	B	z before the shift	donors	0.9589	5826
+20261107	NK	totalVI, donor key	donors	0.8810	7473
+20261107	NK	totalVI, run key	donors	0.6338	7473
+20261107	NK	z before the shift	donors	0.8878	7473
+20261107	classical mono	totalVI, donor key	donors	0.9360	6607
+20261107	classical mono	totalVI, run key	donors	0.4890	6607
+20261107	classical mono	z before the shift	donors	0.9477	6607
+20261108	CD4 T	totalVI, donor key	donors	0.9542	20809
+20261108	CD4 T	totalVI, run key	donors	0.6954	20809
+20261108	CD4 T	z before the shift	donors	0.9605	20809
+20261108	CD8 T	totalVI, donor key	donors	0.8935	8199
+20261108	CD8 T	totalVI, run key	donors	0.6018	8199
+20261108	CD8 T	z before the shift	donors	0.8969	8199
+20261108	B	totalVI, donor key	donors	0.9497	5826
+20261108	B	totalVI, run key	donors	0.6735	5826
+20261108	B	z before the shift	donors	0.9585	5826
+20261108	NK	totalVI, donor key	donors	0.8805	7473
+20261108	NK	totalVI, run key	donors	0.6264	7473
+20261108	NK	z before the shift	donors	0.8944	7473
+20261108	classical mono	totalVI, donor key	donors	0.9342	6607
+20261108	classical mono	totalVI, run key	donors	0.4877	6607
+20261108	classical mono	z before the shift	donors	0.9552	6607
+20261109	CD4 T	totalVI, donor key	donors	0.9563	20809
+20261109	CD4 T	totalVI, run key	donors	0.6902	20809
+20261109	CD4 T	z before the shift	donors	0.9632	20809
+20261109	CD8 T	totalVI, donor key	donors	0.8975	8199
+20261109	CD8 T	totalVI, run key	donors	0.5993	8199
+20261109	CD8 T	z before the shift	donors	0.9000	8199
+20261109	B	totalVI, donor key	donors	0.9513	5826
+20261109	B	totalVI, run key	donors	0.6673	5826
+20261109	B	z before the shift	donors	0.9589	5826
+20261109	NK	totalVI, donor key	donors	0.8797	7473
+20261109	NK	totalVI, run key	donors	0.6231	7473
+20261109	NK	z before the shift	donors	0.8914	7473
+20261109	classical mono	totalVI, donor key	donors	0.9380	6607
+20261109	classical mono	totalVI, run key	donors	0.4948	6607
+20261109	classical mono	z before the shift	donors	0.9497	6607
+20261110	CD4 T	totalVI, donor key	donors	0.9562	20809
+20261110	CD4 T	totalVI, run key	donors	0.6919	20809
+20261110	CD4 T	z before the shift	donors	0.9622	20809
+20261110	CD8 T	totalVI, donor key	donors	0.8952	8199
+20261110	CD8 T	totalVI, run key	donors	0.6023	8199
+20261110	CD8 T	z before the shift	donors	0.8978	8199
+20261110	B	totalVI, donor key	donors	0.9488	5826
+20261110	B	totalVI, run key	donors	0.6652	5826
+20261110	B	z before the shift	donors	0.9555	5826
+20261110	NK	totalVI, donor key	donors	0.8822	7473
+20261110	NK	totalVI, run key	donors	0.6400	7473
+20261110	NK	z before the shift	donors	0.8917	7473
+20261110	classical mono	totalVI, donor key	donors	0.9354	6607
+20261110	classical mono	totalVI, run key	donors	0.4868	6607
+20261110	classical mono	z before the shift	donors	0.9455	6607
+20261111	CD4 T	totalVI, donor key	donors	0.9577	20809
+20261111	CD4 T	totalVI, run key	donors	0.6868	20809
+20261111	CD4 T	z before the shift	donors	0.9612	20809
+20261111	CD8 T	totalVI, donor key	donors	0.8987	8199
+20261111	CD8 T	totalVI, run key	donors	0.6053	8199
+20261111	CD8 T	z before the shift	donors	0.8960	8199
+20261111	B	totalVI, donor key	donors	0.9486	5826
+20261111	B	totalVI, run key	donors	0.6873	5826
+20261111	B	z before the shift	donors	0.9627	5826
+20261111	NK	totalVI, donor key	donors	0.8860	7473
+20261111	NK	totalVI, run key	donors	0.6332	7473
+20261111	NK	z before the shift	donors	0.8912	7473
+20261111	classical mono	totalVI, donor key	donors	0.9352	6607
+20261111	classical mono	totalVI, run key	donors	0.5023	6607
+20261111	classical mono	z before the shift	donors	0.9562	6607

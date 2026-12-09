@@ -1,0 +1,9 @@
+metric	default	ambient_isotype	difference	sd
+lineage_auroc	0.9420	0.9624	0.0204	0.0035
+mixing	0.6569	0.6494	-0.0075	0.0051
+n_dead	1.0000	0.0000	-1.0000	0.7071
+n_flat	1.0000	3.2000	2.2000	1.6432
+positive_score	0.9564	0.9294	-0.0271	0.0071
+removal	0.4995	0.7579	0.2584	0.0404
+scib_batch	0.6451	0.6386	-0.0064	0.0062
+scib_bio	0.6208	0.6256	0.0048	0.0104

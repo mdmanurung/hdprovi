@@ -33,6 +33,8 @@ _ESTIMAND_ATTRS = (
     "group_key",
     "contrast",
     "donor_key",
+    "group_assignment",
+    "donor_assignment",
     "specified_library_size",
     "marginal_reference",
     "reference_cells",
@@ -46,11 +48,14 @@ _LATER_SETTING_ATTRS = frozenset(_ESTIMAND_ATTRS[_ESTIMAND_ATTRS.index("specifie
 
 # Outputs that depend on a setting, and the attribute that records it. Results written
 # before the attribute existed lack it, so their settings cannot be compared.
-_SETTING_FOR_OUTPUT = {
-    "group_log_density": "group_key",
-    "log_ratio": "contrast",
-    "donor_log_ratio": "donor_key",
-}
+_SETTING_FOR_OUTPUT = (
+    ("group_log_density", "group_key"),
+    ("group_log_density", "group_assignment"),
+    ("log_ratio", "contrast"),
+    ("log_ratio", "group_assignment"),
+    ("donor_log_ratio", "donor_key"),
+    ("donor_log_ratio", "donor_assignment"),
+)
 
 
 # Raw latent-density variables: each seed's latent space has its own scale and orientation.
@@ -67,7 +72,9 @@ def combine_hdprovi_seed_results(
     (``ddof=1``). ``<name>_between_seed_sd`` includes posterior-draw noise: with ``D`` draws
     per seed, each within-seed mean carries a variance of about ``var_within / D`` that
     is not training variation. ``<name>_between_seed_sd_draw_corrected`` removes it:
-    ``sqrt(max(var_between - mean_over_seeds(var_within) / D, 0))``.
+    ``sqrt(max(var_between - mean_over_seeds(var_within) / D, 0))``. The correction assumes independent draws
+    across seeds; when two results share a ``random_state`` their draw noise is shared and it is NaN. Results with no
+    ``random_state`` attribute are taken as independent.
 
     Raw latent densities (``log_density``, ``group_log_density``) have no between-seed
     summary: every seed has its own latent scale. Ratios and feature-space variables do.
@@ -112,7 +119,7 @@ def combine_hdprovi_seed_results(
         {
             setting
             for dataset in datasets
-            for output, setting in _SETTING_FOR_OUTPUT.items()
+            for output, setting in _SETTING_FOR_OUTPUT
             if output in dataset.data_vars and setting not in dataset.attrs
         }
         | {key for key in _LATER_SETTING_ATTRS if len({key in dataset.attrs for dataset in datasets}) > 1}
@@ -172,6 +179,17 @@ def combine_hdprovi_seed_results(
         combine_attrs="drop",
     )
     additions = {}
+    # Counterfactual noise is keyed by random_state, cell name and draw: equal random_state means shared draw noise.
+    random_states = [dataset.attrs.get("random_state") for dataset in datasets]
+    shared_stream = any(state is not None and random_states.count(state) > 1 for state in random_states)
+    if shared_stream:
+        warnings.warn(
+            "Some seed results share one random_state, so their posterior draws share noise. "
+            "The draw-corrected between-seed SD is NaN; use the ordinary between-seed SD, "
+            "or draw each seed with its own random_state.",
+            UserWarning,
+            stacklevel=2,
+        )
     skipped_latent: list[str] = []
     skipped_density: list[str] = []
     partial_variables: list[str] = []
@@ -222,7 +240,9 @@ def combine_hdprovi_seed_results(
         # Each within-seed mean carries draw noise of variance var_within / D; remove it.
         var_between = within_mean.var("training_seed", ddof=1)
         var_within = variable.var("draw", ddof=1).mean("training_seed")
-        additions[corrected_sd_name] = np.sqrt((var_between - var_within / variable.sizes["draw"]).clip(min=0))
+        corrected = np.sqrt((var_between - var_within / variable.sizes["draw"]).clip(min=0))
+        # With one shared draw stream the seeds' draw noise is correlated, so the subtraction is not valid.
+        additions[corrected_sd_name] = corrected.where(not shared_stream)
         n_partial = int((within_mean.isnull().any("training_seed") & within_mean.notnull().any("training_seed")).sum())
         if n_partial:
             partial_variables.append(f"{variable_name} ({n_partial})")
@@ -248,6 +268,7 @@ def combine_hdprovi_seed_results(
     combined.attrs["between_seed_skipped_density_variables"] = ",".join(skipped_density)
     combined.attrs["between_seed_sd_note"] = (
         "<name>_between_seed_sd includes posterior-draw noise; <name>_between_seed_sd_draw_corrected "
-        "subtracts mean_over_seeds(within-seed draw variance) / n_draws from the between-seed variance, floored at 0"
+        "subtracts mean_over_seeds(within-seed draw variance) / n_draws from the between-seed variance, floored at 0; "
+        "it is NaN when seeds share one random_state"
     )
     return combined

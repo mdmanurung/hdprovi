@@ -1,0 +1,74 @@
+{
+ "run_id": "default-20261208-c",
+ "chosen_on_development": "totalvi_pkg",
+ "confirmed": null,
+ "final_default": "totalvi_pkg",
+ "arms": {
+  "totalvi_pkg": {
+   "scib_batch": {
+    "difference": 0.0,
+    "sd": 0.0,
+    "floor": 0.02,
+    "status": "same",
+    "per_dataset": {
+     "holdout": 0.0
+    },
+    "veto": []
+   },
+   "scib_bio": {
+    "difference": 0.0,
+    "sd": 0.0,
+    "floor": 0.02,
+    "status": "same",
+    "per_dataset": {
+     "holdout": 0.0
+    },
+    "veto": []
+   },
+   "mixing": {
+    "difference": 0.0,
+    "sd": 0.0,
+    "floor": 0.05,
+    "status": "same",
+    "per_dataset": {
+     "holdout": 0.0
+    },
+    "veto": []
+   },
+   "removal": {
+    "difference": 0.0,
+    "sd": 0.0,
+    "floor": 0.05,
+    "status": "same",
+    "per_dataset": {
+     "holdout": 0.0
+    },
+    "veto": []
+   },
+   "positive_score": {
+    "difference": 0.0,
+    "sd": 0.0,
+    "floor": 0.05,
+    "status": "same",
+    "per_dataset": {
+     "holdout": 0.0
+    },
+    "veto": []
+   }
+  },
+  "totalvi_tuned": {},
+  "totalvi_searched": {},
+  "fore_scale_pkg": {},
+  "fore_scale_tuned": {},
+  "fore_scale_searched": {},
+  "ambient_pkg": {},
+  "ambient_tuned": {},
+  "ambient_searched": {},
+  "ambient_isotype_pkg": {},
+  "ambient_isotype_tuned": {},
+  "ambient_isotype_searched": {},
+  "decontpro_pkg": {},
+  "decontpro_tuned": {},
+  "decontpro_searched": {}
+ }
+}

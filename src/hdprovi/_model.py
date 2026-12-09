@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import sys
 import warnings
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -69,6 +70,27 @@ if TYPE_CHECKING:
 _LOADING_CHECKPOINT: ContextVar[bool] = ContextVar("hdprovi_loading_checkpoint", default=False)
 # Checkpoints written before the rename record this class name; see docs/migration.md.
 _LEGACY_MODEL_NAMES: tuple[str, ...] = ("MrTotalVI",)
+# Checkpoints written before the rename pickle classes (an ambient profile) under the old package name.
+_LEGACY_MODULE_NAMES: tuple[str, ...] = ("mrtotalvi",)
+
+
+@contextmanager
+def _legacy_module_aliases():
+    """Resolve the pre-rename package name to this package while a checkpoint unpickles; nothing stays afterwards."""
+    added = []
+    for legacy in _LEGACY_MODULE_NAMES:
+        for name, module in list(sys.modules.items()):
+            if name == "hdprovi" or name.startswith("hdprovi."):
+                alias = legacy + name[len("hdprovi") :]
+                if alias not in sys.modules:
+                    sys.modules[alias] = module
+                    added.append(alias)
+    try:
+        yield
+    finally:
+        for alias in added:
+            sys.modules.pop(alias, None)
+
 
 DEFAULT_QZ_KWARGS: dict = {"stop_gradients_mlp": True, "dropout_rate": 0.03}
 DEFAULT_QU_KWARGS: dict = {"n_layers": 2}
@@ -445,12 +467,14 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         Keyword arguments passed to :class:`~scvi.nn.Embedding` when
         ``batch_representation="embedding"``, e.g. ``{"embedding_dim": 5}``.
     protein_noise_model
-        Protein likelihood (ADR-0011). ``"totalvi"`` (default) keeps the stock totalVI
-        mixture. ``"ambient"`` adds a free-ambient term ``A = c * a`` (``a`` the ambient
+        Protein likelihood (ADR-0011, ADR-0015). ``"auto"`` (default) uses ``"ambient_isotype"`` when
+        both ``ambient_profile`` and ``isotype_names`` are given, and otherwise ``"totalvi"`` with a
+        :class:`UserWarning` that names what is missing. The resolved value is saved, so a loaded model
+        never re-decides. ``"totalvi"`` keeps the stock totalVI mixture. ``"ambient"`` adds a free-ambient term ``A = c * a`` (``a`` the ambient
         composition, ``c`` a per-cell burden) to both mixture means. ``"ambient_isotype"``
         replaces the decoded background with ``A`` plus a nonspecific term driven by the
         isotype controls, fits the isotype controls with background only, and drops the
-        totalVI background prior. Both opt-in modes need ``ambient_profile``;
+        totalVI background prior. Both ambient modes need ``ambient_profile``;
         ``"ambient_isotype"`` also needs ``isotype_names``. Both are EXPERIMENTAL: they
         were tested on panels of 14-137 antibodies with 2-4 isotype controls, and a
         held-out isotype control was cleaned in only 0-22% of cells in four 10x sets.
@@ -584,7 +608,7 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         batch_representation: Literal["one-hot", "embedding"] = "one-hot",
         batch_embedding_kwargs: dict | None = None,
         spec_defaults: bool | None = None,
-        protein_noise_model: Literal["totalvi", "ambient", "ambient_isotype"] = "totalvi",
+        protein_noise_model: Literal["auto", "totalvi", "ambient", "ambient_isotype"] = "auto",
         protein_background_source: Literal["z", "z_base"] = "z",
         protein_encoder_input: Literal["raw", "ambient_zscore"] = "raw",
         ambient_profile: AmbientProfile | None = None,
@@ -604,6 +628,7 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         if spec_defaults is None:
             spec_defaults = not _LOADING_CHECKPOINT.get()
         spec_defaults = bool(spec_defaults)
+        protein_noise_model = self._resolve_protein_noise_model(protein_noise_model, ambient_profile, isotype_names)
         if spec_defaults:
             qz_kwargs = {**DEFAULT_QZ_KWARGS, **(qz_kwargs or {})}
             # New models save the resolved qu_kwargs. During load, take the saved value as is:
@@ -988,6 +1013,25 @@ class HDProVI(EmbeddingMixin, TOTALVI):
             "See docs/user_guide.md (ArchesMixin / scArches surgery)."
         )
 
+    @classmethod
+    def setup_mudata(cls, *args, **kwargs):
+        """Not supported: MuData setup. Use :meth:`setup_anndata` with ``protein_expression_obsm_key``."""
+        raise NotImplementedError(
+            "HDProVI does not support setup_mudata (construction fails after it). "
+            "Use setup_anndata with the protein counts in obsm and protein_expression_obsm_key."
+        )
+
+    def get_likelihood_parameters(self, *args, **kwargs):
+        """Not supported: the inherited method does not describe this likelihood.
+
+        Use :meth:`get_protein_noise_decomposition` for protein, :meth:`get_normalized_expression` for RNA and
+        protein means, or :meth:`posterior_predictive_sample` for draws.
+        """
+        raise NotImplementedError(
+            "HDProVI does not support get_likelihood_parameters. Use get_protein_noise_decomposition, "
+            "get_normalized_expression or posterior_predictive_sample."
+        )
+
     def minify_adata(self, *args, **kwargs):
         """Not supported: minified AnnData needs latent keys HDProVI does not store."""
         raise NotImplementedError(
@@ -1028,13 +1072,14 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         bound = bound_call.arguments
         query = bound.get("adata")
         if query is not None:
-            _, trained_names, _, _ = _load_saved_files(
-                dir_path,
-                False,
-                prefix=bound.get("prefix"),
-                map_location="cpu",
-                backup_url=bound.get("backup_url"),
-            )
+            with _legacy_module_aliases():
+                _, trained_names, _, _ = _load_saved_files(
+                    dir_path,
+                    False,
+                    prefix=bound.get("prefix"),
+                    map_location="cpu",
+                    backup_url=bound.get("backup_url"),
+                )
             if trained_names is not None and list(query.var_names) != list(trained_names):
                 raise ValueError(
                     "adata.var_names do not match the genes the checkpoint was trained on; "
@@ -1047,7 +1092,8 @@ class HDProVI(EmbeddingMixin, TOTALVI):
             bound_call.arguments["allowed_classes_names_list"] = allowed + [
                 name for name in _LEGACY_MODEL_NAMES if name not in allowed
             ]
-            model = super().load(*bound_call.args, **bound_call.kwargs)
+            with _legacy_module_aliases():
+                model = super().load(*bound_call.args, **bound_call.kwargs)
         finally:
             _LOADING_CHECKPOINT.reset(token)
         model._check_feature_names(model.adata)
@@ -1490,6 +1536,27 @@ class HDProVI(EmbeddingMixin, TOTALVI):
     # ------------------------------------------------------------------
     # ADR-0011: ambient- and isotype-aware protein noise model
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _resolve_protein_noise_model(protein_noise_model: str, ambient_profile, isotype_names) -> str:
+        """Turn ``"auto"`` into ``"ambient_isotype"`` or ``"totalvi"`` (ADR-0015); pass other values through."""
+        if protein_noise_model != "auto":
+            return protein_noise_model
+        if ambient_profile is not None and isotype_names:
+            return "ambient_isotype"
+        missing = " and ".join(
+            name
+            for name, absent in (("ambient_profile", ambient_profile is None), ("isotype_names", not isotype_names))
+            if absent
+        )
+        warnings.warn(
+            f"protein_noise_model='auto' uses 'totalvi' because {missing} {'is' if ' and ' not in missing else 'are'} "
+            "not given. Pass ambient_profile and isotype_names to fit 'ambient_isotype', or set "
+            "protein_noise_model='totalvi' to silence this warning.",
+            UserWarning,
+            stacklevel=3,
+        )
+        return "totalvi"
 
     def _configure_protein_noise(
         self,
@@ -2458,19 +2525,22 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         With ``protein_noise_model`` ``"ambient"`` or ``"ambient_isotype"`` the protein
         output is the ``native`` component of :meth:`get_protein_noise_decomposition` (raw
         count scale, mean over ``n_samples`` draws) unless ``include_protein_background=True``,
-        which returns the full fitted mean as before. The native path does not support
-        ``transform_batch``, ``scale_protein``, ``sample_protein_mixing`` or
-        ``return_mean=False`` and raises ``NotImplementedError`` for them; pass
-        ``include_protein_background=True`` to use them. ``"totalvi"`` mode is unchanged.
+        which returns the count-scale total ``native + ambient + nonspecific`` (the ``observed``
+        component, batch efficiency included). Both paths come from the decomposition, which does
+        not support ``transform_batch``, ``scale_protein``, ``sample_protein_mixing`` or
+        ``return_mean=False``; they raise ``NotImplementedError``. ``"totalvi"`` mode is unchanged.
         For backed AnnData, rows come back in the requested order (upstream returns them
         sorted but labels them in request order). See
         :meth:`scvi.model.TOTALVI.get_normalized_expression`.
         """
         resolved = self.adata if adata is None else adata
+        if library_size is None:
+            library_size = 1  # upstream multiplies by None and raises TypeError
         if n_samples_overall is not None:
             # Same draw as upstream (with replacement); done here so backed data loads the drawn rows.
             indices = np.random.choice(_as_indices(resolved, indices), n_samples_overall)
-        native = self.module.protein_noise_model != "totalvi" and not kwargs.get("include_protein_background", False)
+        native = self.module.protein_noise_model != "totalvi"
+        component = "observed" if kwargs.get("include_protein_background", False) else "native"
         native_protein = None
         if native:
             unsupported = [
@@ -2485,13 +2555,13 @@ class HDProVI(EmbeddingMixin, TOTALVI):
             ]
             if unsupported:
                 raise NotImplementedError(
-                    f"With protein_noise_model={self.module.protein_noise_model!r} the protein output is the "
-                    f"native component, which does not support {unsupported}. Pass "
-                    "include_protein_background=True for the full fitted mean."
+                    f"With protein_noise_model={self.module.protein_noise_model!r} the protein output comes from "
+                    f"get_protein_noise_decomposition, which does not support {unsupported}. Call "
+                    "get_protein_noise_decomposition directly, or use protein_noise_model='totalvi'."
                 )
             # Drawn first, so the draws match a get_protein_noise_decomposition call under the same seed.
             native_protein = self._native_protein(
-                resolved, indices, protein_list, kwargs.get("n_samples", 1), kwargs.get("batch_size") or 256
+                resolved, indices, protein_list, kwargs.get("n_samples", 1), kwargs.get("batch_size") or 256, component
             )
         loader_indices, inverse = _loader_order(resolved, indices)
         request = dict(
@@ -2503,7 +2573,7 @@ class HDProVI(EmbeddingMixin, TOTALVI):
             **kwargs,
         )
         with _eval_mode(self.module):
-            library_arg = library_size if library_size is None or isinstance(library_size, str) else 1
+            library_arg = library_size if isinstance(library_size, str) else 1
             # Upstream indexes the protein-name tuple with a list when it builds DataFrames, so a
             # protein subset is requested as arrays and labelled here.
             frame_subset = (
@@ -2527,12 +2597,7 @@ class HDProVI(EmbeddingMixin, TOTALVI):
                 protein = pd.DataFrame(protein, columns=proteins, index=rows)
             else:
                 rna, protein = super().get_normalized_expression(library_size=library_arg, **request)
-            if (
-                library_arg == 1
-                and library_size is not None
-                and not isinstance(library_size, str)
-                and library_size != 1
-            ):
+            if library_arg == 1 and not isinstance(library_size, str) and library_size != 1:
                 rna = rna * library_size
         if inverse is not None:
             names = np.asarray(resolved.obs_names)[_as_indices(resolved, indices)]
@@ -2543,10 +2608,10 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         protein = self._isotype_nan(protein, protein_list)
         return rna, self._unavailable_nan(protein, resolved, indices, protein_list)
 
-    def _native_protein(self, adata, indices, protein_list, n_samples, batch_size):
-        """Native protein component as a frame with the registry columns, request order."""
+    def _native_protein(self, adata, indices, protein_list, n_samples, batch_size, component="native"):
+        """One decomposition component (``native``, or ``observed`` = native + ambient + nonspecific) as a frame."""
         # Isotype columns stay; `_isotype_nan` blanks them in "ambient_isotype" mode only.
-        native = self._protein_decomposition(adata, indices, n_samples, batch_size, drop_isotypes=False)["native"]
+        native = self._protein_decomposition(adata, indices, n_samples, batch_size, drop_isotypes=False)[component]
         names = np.asarray(self.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names)
         if protein_list is not None:
             names = names[np.isin(names, list(protein_list))]
@@ -2592,8 +2657,81 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         return self._unavailable_nan(out, resolved, indices, protein_list)
 
     def get_latent_library_size(self, adata=None, indices=None, **kwargs):
-        """TOTALVI ``get_latent_library_size`` with rows in the requested order on backed data."""
+        """Library size of each cell, with rows in the requested order on backed data.
+
+        With ``use_observed_lib_size=True`` (default) this is the observed RNA total,
+        which is what the loss uses, and ``give_mean`` has no effect. (The inherited
+        method returns the encoder's library posterior, which that model never trains.)
+        Otherwise see :meth:`scvi.model.TOTALVI.get_latent_library_size`.
+        """
+        if self.module.use_observed_lib_size:
+            kwargs["give_mean"] = False
         return self._in_request_order(super().get_latent_library_size, adata, indices, **kwargs)
+
+    @torch.inference_mode()
+    def get_protein_background_mean(self, adata=None, indices=None, batch_size=None, n_samples: int = 25):
+        """Protein background rate of each cell, averaged over ``n_samples`` posterior draws.
+
+        The inherited method returns the rate of a single draw.
+        """
+        adata = self._validate_anndata(adata)
+        loader = self._make_data_loader(adata=adata, indices=indices, batch_size=batch_size)
+        means = []
+        with _eval_mode(self.module):
+            for tensors in loader:
+                total = 0
+                for _ in range(n_samples):
+                    _, generative_outputs = self.module.forward(tensors, compute_loss=False)
+                    total = total + generative_outputs["py_"]["rate_back"]
+                means.append((total / n_samples).cpu().numpy())
+        return np.concatenate(means)
+
+    @torch.inference_mode()
+    def _get_denoised_samples(
+        self, adata=None, indices=None, n_samples=25, batch_size=64, rna_size_factor=1000, transform_batch=None
+    ):
+        """Denoised posterior predictive draws, shape ``(cells, features, n_samples)``.
+
+        Two faults of the inherited helper are fixed: ``n_samples=1`` raised, and under
+        the ambient models the protein draws kept ambient and nonspecific counts. They
+        now draw the ``native`` part only.
+        """
+        # one draw gives 2-D tensors upstream, so draw at least two and cut
+        draws = max(n_samples, 2)
+        if self.module.protein_noise_model == "totalvi":
+            upstream = super()._get_denoised_samples(
+                adata=adata,
+                indices=indices,
+                n_samples=draws,
+                batch_size=batch_size,
+                rna_size_factor=rna_size_factor,
+                transform_batch=transform_batch,
+            )
+            return upstream[:, :, :n_samples]
+
+        adata = self._validate_anndata(adata)
+        loader = self._make_data_loader(adata=adata, indices=indices, batch_size=batch_size)
+        chunks = []
+        for tensors in loader:
+            _, generative_outputs = self.module.forward(
+                tensors,
+                inference_kwargs={"n_samples": draws},
+                generative_kwargs={"transform_batch": transform_batch},
+                compute_loss=False,
+            )
+            px_, py_ = generative_outputs["px_"], generative_outputs["py_"]
+            native = py_["native_mean"]
+            rate = torch.cat((rna_size_factor * px_["scale"], native), dim=-1)
+            dispersion = torch.cat((px_["r"].expand_as(px_["scale"]), py_["r"].expand_as(native)), dim=-1).expand_as(
+                rate
+            )
+            # Gamma with mean `rate`; a rate of 0 (isotype controls) draws 0
+            data = torch.distributions.Gamma(dispersion.cpu(), 1.0).sample() * (rate / dispersion).cpu()
+            foreground = torch.distributions.Bernoulli(logits=-py_["mixing"]).sample().cpu()
+            n_genes = px_["scale"].shape[-1]
+            data[..., n_genes:] *= foreground
+            chunks.append(np.transpose(data.numpy(), (1, 2, 0)))
+        return np.concatenate(chunks, axis=0)[:, :, :n_samples]
 
     def posterior_predictive_sample(self, adata=None, indices=None, **kwargs):
         """TOTALVI ``posterior_predictive_sample`` with rows in the requested order on backed data."""
@@ -2685,7 +2823,7 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         indices: npt.ArrayLike | None = None,
         give_mean: bool = True,
         batch_size: int | None = None,
-        give_z: bool = True,
+        give_z: bool = False,
         **kwargs,
     ) -> npt.NDArray:
         """Compute the latent representation of the data.
@@ -2703,8 +2841,10 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         batch_size
             Minibatch size.
         give_z
-            If ``True`` (default), returns the sample-aware ``z = z_base + eps``
-            using the cell's actual donor index. If ``False``, returns ``u``.
+            If ``False`` (default, as in upstream MrVI), returns ``u``, the
+            representation for cell maps and clustering. If ``True``, returns the
+            sample-aware ``z = z_base + eps`` using the cell's actual donor index;
+            ``z`` separates donors strongly and is meant for per-cell sample comparisons.
             Under the legacy default encoder, ``u`` is sample-conditioned; it
             is sample-blind only when explicitly configured as such.
 

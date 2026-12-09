@@ -1,0 +1,403 @@
+diff --git a/src/hdprovi/_model.py b/src/hdprovi/_model.py
+index e07bfed..80c7825 100644
+--- a/src/hdprovi/_model.py
++++ b/src/hdprovi/_model.py
+@@ -40,7 +40,13 @@ from ._counterfactual import (
+ )
+ from ._counterfactual import get_counterfactual_latent as _get_counterfactual_latent
+ from ._counterfactual import local_sample_enrichment as _local_sample_enrichment
+-from ._module import PROTEIN_LATENT_INPUT_KEY, HDProVAE, _check_posterior_options
++from ._module import (
++    DECONTPRO_AMBIENT_PRIOR,
++    DECONTPRO_BACKGROUND_PRIOR,
++    PROTEIN_LATENT_INPUT_KEY,
++    HDProVAE,
++    _check_posterior_options,
++)
+ from ._stats import (
+     _as_indices,
+     _differential_expression,
+@@ -476,6 +482,21 @@ class HDProVI(EmbeddingMixin, TOTALVI):
+         ``"ambient_isotype"`` also needs ``isotype_names``. Both are EXPERIMENTAL: they
+         were tested on panels of 14-137 antibodies with 2-4 isotype controls, and a
+         held-out isotype control was cleaned in only 0-22% of cells in four 10x sets.
++        ``"decontpro"`` is **EXPERIMENTAL**: the DecontPro model (Yin et al. 2024) in the VAE. The count mean is
++        ``mu = L [(1-b_n) d eta_n + (1-b_n)(1-d) phi_n + b_n]`` with ``L`` the cell's observed protein total
++        (isotypes included), ``eta`` the pooled composition of the cell counts (or ``ambient_profile`` when
++        given), ``d`` a per-cell ambient fraction (amortised from the protein counts only), ``b_n`` a per-protein
++        background fraction in (0, 0.5) and ``phi`` the softmax of the decoder's ``back_alpha`` head, which reads
++        ``z`` (or ``z_p`` with ``n_latent_protein_only > 0`` and ``protein_latent_heads="all"``). The likelihood is
++        an NB with the per-protein dispersion. ``get_protein_noise_decomposition(readout="posterior")`` returns
++        DecontPro's output, ``y`` times the native share of ``lambda`` (only ``split="excess"``,
++        ``background="sampled"``); the default readout returns the model mean ``L (1-b)(1-d) phi`` as ``native``.
++    decontpro_ambient_prior
++        ``(loc, scale)`` of the normal prior on ``logit d`` for ``"decontpro"``; default ``(logit 0.05, 1.0)``,
++        from the DecontPro paper's median ambient fraction of about 5%.
++    decontpro_background_prior
++        ``(loc, scale)`` of the normal prior on ``c``, ``b_n = 0.5 sigmoid(c_n)``, for ``"decontpro"``; default
++        ``(logit 0.1, 1.0)``, a prior mean ``b = 0.05``.
+     protein_background_source
+         ``"z"`` (default) decodes the protein background from ``z``. ``"z_base"`` decodes
+         it from ``z_base(u)``, so a sample counterfactual does not move it.
+@@ -606,7 +627,7 @@ class HDProVI(EmbeddingMixin, TOTALVI):
+         batch_representation: Literal["one-hot", "embedding"] = "one-hot",
+         batch_embedding_kwargs: dict | None = None,
+         spec_defaults: bool | None = None,
+-        protein_noise_model: Literal["totalvi", "ambient", "ambient_isotype"] = "totalvi",
++        protein_noise_model: Literal["totalvi", "ambient", "ambient_isotype", "decontpro"] = "totalvi",
+         protein_background_source: Literal["z", "z_base"] = "z",
+         protein_encoder_input: Literal["raw", "ambient_zscore"] = "raw",
+         ambient_profile: AmbientProfile | None = None,
+@@ -618,6 +639,8 @@ class HDProVI(EmbeddingMixin, TOTALVI):
+         native_form: Literal["scale", "excess"] = "scale",
+         background_mixing_reg: float = 1e-3,
+         learn_ambient_profile: bool = False,
++        decontpro_ambient_prior: tuple[float, float] = DECONTPRO_AMBIENT_PRIOR,
++        decontpro_background_prior: tuple[float, float] = DECONTPRO_BACKGROUND_PRIOR,
+         **model_kwargs,
+     ) -> None:
+         # MrVI-matching encoder defaults. New models save the resolved True/False, so
+@@ -843,6 +866,8 @@ class HDProVI(EmbeddingMixin, TOTALVI):
+             native_form=native_form,
+             background_mixing_reg=background_mixing_reg,
+             learn_ambient_profile=learn_ambient_profile,
++            decontpro_ambient_prior=tuple(decontpro_ambient_prior),
++            decontpro_background_prior=tuple(decontpro_background_prior),
+         )
+ 
+         registered_sample_key = self.adata_manager.registry.get("setup_args", {}).get("sample_key")
+@@ -1548,8 +1573,26 @@ class HDProVI(EmbeddingMixin, TOTALVI):
+         native_form="scale",
+         background_mixing_reg=1e-3,
+         learn_ambient_profile=False,
++        decontpro_ambient_prior=None,
++        decontpro_background_prior=None,
+     ) -> None:
+         names = [str(n) for n in self.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names]
++        if protein_noise_model == "decontpro" and ambient_profile is None:
++            # DecontPro with ambient_counts = NULL: eta is the pooled composition of the cell counts,
++            # rowSums(counts) / sum(counts) (decontPro.R). Isotype columns are included.
++            pooled = np.asarray(
++                self.adata_manager.get_from_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY), dtype=np.float64
++            ).sum(axis=0)
++            ambient_profile = AmbientProfile(
++                feature_names=names,
++                profile=pooled / pooled.sum(),
++                log1p_mean=np.zeros(len(names)),
++                log1p_sd=np.ones(len(names)),
++                dsb_log_mean=np.zeros(len(names)),
++                dsb_log_sd=np.ones(len(names)),
++                n_cell_free=0,
++                settings={"source": "decontpro_cell_composition"},
++            )
+         needs_profile = (
+             protein_noise_model != "totalvi"
+             or protein_encoder_input != "raw"
+@@ -1636,6 +1679,14 @@ class HDProVI(EmbeddingMixin, TOTALVI):
+             background_mixing_reg=background_mixing_reg,
+             learn_ambient_profile=learn_ambient_profile,
+             ambient_droplet_counts=None if profile is None else getattr(profile, "droplet_counts", None),
++            **(
++                {}
++                if protein_noise_model != "decontpro"
++                else {
++                    "decontpro_ambient_prior": decontpro_ambient_prior,
++                    "decontpro_background_prior": decontpro_background_prior,
++                }
++            ),
+         )
+         self.isotype_names = (
+             None if isotype_mask is None else [n for n, m in zip(names, isotype_mask, strict=True) if m]
+@@ -1799,10 +1850,15 @@ class HDProVI(EmbeddingMixin, TOTALVI):
+         posterior = None
+         if readout == "posterior":
+             mode = self.module.protein_noise_model
+-            if mode not in ("totalvi", "ambient_isotype"):
++            if mode not in ("totalvi", "ambient_isotype", "decontpro"):
+                 raise NotImplementedError(
+-                    "readout='posterior' is only implemented for protein_noise_model='totalvi' "
+-                    f"and 'ambient_isotype'; got {mode!r}."
++                    "readout='posterior' is only implemented for protein_noise_model='totalvi', "
++                    f"'ambient_isotype' and 'decontpro'; got {mode!r}."
++                )
++            if mode == "decontpro" and (split != "excess" or background != "sampled"):
++                raise ValueError(
++                    "protein_noise_model='decontpro' has one posterior readout, y times the native share of lambda: "
++                    "use split='excess', background='sampled'."
+                 )
+             if mode == "ambient_isotype" and background != "sampled":
+                 raise ValueError(
+diff --git a/src/hdprovi/_module.py b/src/hdprovi/_module.py
+index 680a102..dfc2aa6 100644
+--- a/src/hdprovi/_module.py
++++ b/src/hdprovi/_module.py
+@@ -70,6 +70,12 @@ POSTERIOR_SPLITS = ("excess", "whole")
+ POSTERIOR_BACKGROUNDS = ("sampled", "lognormal_mean")
+ 
+ 
++# DecontPro (Yin et al. 2024, doi 10.1093/nar/gkad1032): median ambient fraction about 5% (prior mean of d on the logit
++# scale, sd 1), median background fraction about 5% of the count, b = 0.5 sigmoid(c) so the prior mean of c is logit(0.1).
++DECONTPRO_AMBIENT_PRIOR = (float(np.log(0.05 / 0.95)), 1.0)
++DECONTPRO_BACKGROUND_PRIOR = (float(np.log(0.1 / 0.9)), 1.0)
++
++
+ def _check_posterior_options(split, background) -> None:
+     """Raise ``ValueError`` for an option outside the posterior readout's allowed values."""
+     for name, value, allowed in (
+@@ -1140,6 +1146,10 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+             # prior no longer describes any term (ADR-0011).
+             kl_div_back_pro_full = torch.zeros_like(kl_div_back_pro_full)
+             lkl_protein_expressed = lkl_protein_expressed * self.target_mask
++        elif self.protein_noise_model == "decontpro":
++            # One NB, no gate and no totalVI background: neither prior describes any term.
++            kl_div_back_pro_full = torch.zeros_like(kl_div_back_pro_full)
++            lkl_protein_expressed = torch.zeros_like(lkl_protein_expressed)
+         if pro_batch_mask_minibatch is not None:
+             while pro_batch_mask_minibatch.ndim < kl_div_back_pro_full.ndim:
+                 pro_batch_mask_minibatch = pro_batch_mask_minibatch.unsqueeze(0)
+@@ -1460,6 +1470,9 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+         droplet = self.ambient_droplet_penalty()
+         if droplet is not None:
+             penalty = droplet if penalty is None else penalty + droplet
++        decontpro = self.decontpro_prior_penalty()
++        if decontpro is not None:
++            penalty = decontpro if penalty is None else penalty + decontpro
+         # With donor weighting, elbo_validation stays cell-weighted (it is the early-stopping
+         # monitor). Log the loss the module trains on as a second, donor-balanced metric;
+         # scvi logs it as donor_balanced_loss_<train|validation>.
+@@ -1583,6 +1596,8 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+         background_mixing_reg: float = 1e-3,
+         learn_ambient_profile: bool = False,
+         ambient_droplet_counts: np.ndarray | None = None,
++        decontpro_ambient_prior: tuple[float, float] = DECONTPRO_AMBIENT_PRIOR,
++        decontpro_background_prior: tuple[float, float] = DECONTPRO_BACKGROUND_PRIOR,
+     ) -> None:
+         """Switch on an opt-in protein noise model (ADR-0011).
+ 
+@@ -1598,11 +1613,39 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+         ``softmax(logits)`` per profile row, started at the given profile, and adds the
+         cell-free droplets' multinomial likelihood of their summed counts as a global
+         term (see :meth:`ambient_droplet_penalty`).
++
++        ``"decontpro"`` (EXPERIMENTAL) is the DecontPro protein model (Yin et al. 2024) inside the VAE. The count
++        mean of protein ``n`` in a cell is ``mu = L [(1-b_n) d eta_n + (1-b_n)(1-d) phi_n + b_n]``, ``L`` the cell's
++        observed protein total (isotypes included), ``eta`` the ambient composition (``ambient_profile``), ``d`` the
++        cell's ambient fraction with ``q(logit d | y)`` a logit-normal from the protein counts only and prior
++        ``N(decontpro_ambient_prior)`` on the logit scale, ``b_n = 0.5 sigmoid(c_n)`` the protein's background
++        fraction with a point estimate ``c_n`` and prior ``N(decontpro_background_prior)``, and ``phi = softmax`` of
++        the decoder's ``back_alpha`` head (it reads ``z``, or ``z_p`` with ``n_latent_protein_only > 0`` and
++        ``protein_latent_heads="all"``). The likelihood is one NB with the per-protein dispersion (the mixture of
++        the parent loss with equal means). The efficiency is fixed at 1. Readouts: ``protein_components`` gives the
++        model mean ``L (1-b)(1-d) phi`` as ``native``; ``protein_posterior_readout`` gives DecontPro's output
++        ``y * native share of lambda``. ``eta`` is ``ambient_profile`` when given; else the pooled composition of the cell counts, ``rowSums / sum``, as
++        ``decontPro.R`` does with ``ambient_counts = NULL``. ``c_n`` starts at its prior mean and the encoder's mean output
++        starts at the ambient prior mean (start values, not priors). The ``c_n`` prior penalty is scaled by
++        ``protein_likelihood_weight``, like the nuisance KL of the protein block. ``ambient_burden_prior`` is not used: the ambient prior is
++        ``decontpro_ambient_prior``. A cell with ``L = 0`` has mean 0.
+         """
++        if protein_noise_model == "decontpro":
++            if tuple(ambient_burden_prior) != (0.0, 2.0):
++                raise ValueError("ambient_burden_prior is not used by 'decontpro'; set decontpro_ambient_prior.")
++            if self.protein_batch_mask is not None:
++                raise NotImplementedError("protein_noise_model='decontpro' needs one panel (no protein batch mask).")
++            if self.n_latent_protein_residual > 0:
++                raise NotImplementedError("protein_noise_model='decontpro' does not support the residual latent w.")
++            if protein_background_source != "z" or protein_encoder_input != "raw":
++                raise NotImplementedError("protein_noise_model='decontpro' needs source 'z' and encoder input 'raw'.")
++            for name, prior in (("ambient", decontpro_ambient_prior), ("background", decontpro_background_prior)):
++                if not (len(prior) == 2 and np.isfinite(prior).all() and prior[1] > 0):
++                    raise ValueError(f"decontpro_{name}_prior must be a finite (loc, scale) with scale > 0.")
+         if learn_ambient_profile and protein_noise_model == "totalvi":
+             raise ValueError("learn_ambient_profile needs protein_noise_model 'ambient' or 'ambient_isotype'.")
+-        if protein_noise_model not in {"totalvi", "ambient", "ambient_isotype"}:
+-            raise ValueError("protein_noise_model must be 'totalvi', 'ambient' or 'ambient_isotype'.")
++        if protein_noise_model not in {"totalvi", "ambient", "ambient_isotype", "decontpro"}:
++            raise ValueError("protein_noise_model must be 'totalvi', 'ambient', 'ambient_isotype' or 'decontpro'.")
+         if protein_background_source not in {"z", "z_base"}:
+             raise ValueError("protein_background_source must be 'z' or 'z_base'.")
+         if protein_encoder_input not in {"raw", "ambient_zscore"}:
+@@ -1623,10 +1666,14 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+                 f"{protein_background_source!r}, protein_encoder_input={protein_encoder_input!r}."
+             )
+         if self.n_latent_protein_only > 0:
+-            if protein_noise_model not in {"totalvi", "ambient_isotype"}:
++            if protein_noise_model not in {"totalvi", "ambient_isotype", "decontpro"}:
+                 raise NotImplementedError(
+-                    "n_latent_protein_only > 0 is only implemented for protein_noise_model='totalvi' or "
+-                    f"'ambient_isotype'; got {protein_noise_model!r}."
++                    "n_latent_protein_only > 0 is only implemented for protein_noise_model='totalvi', "
++                    f"'ambient_isotype' or 'decontpro'; got {protein_noise_model!r}."
++                )
++            if protein_noise_model == "decontpro" and self.protein_latent_heads != "all":
++                raise ValueError(
++                    "'decontpro' reads its native logits from the back head: use protein_latent_heads='all'."
+                 )
+             if protein_background_source == "z_base" and self.protein_latent_heads == "all":
+                 raise ValueError(
+@@ -1690,6 +1737,9 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+                 self.register_buffer("ambient_droplet_counts", torch.as_tensor(counts, dtype=torch.float64))
+                 self.register_buffer("ambient_droplet_entropy", torch.tensor(float(entropy_term), dtype=torch.float64))
+                 self.ambient_logits = nn.Parameter(torch.log(torch.as_tensor(profile).clamp(min=1e-8)))
++            if protein_noise_model == "decontpro":
++                # q(logit d | y) is the nuisance encoder's q(log c | y); its prior is the ambient-fraction prior.
++                ambient_burden_prior = decontpro_ambient_prior
+             loc, scale = ambient_burden_prior
+             if not (np.isfinite(loc) and np.isfinite(scale) and scale > 0):
+                 raise ValueError("ambient_burden_prior must be a finite (loc, scale) with scale > 0.")
+@@ -1711,6 +1761,14 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+             self.nuisance_encoder = AmbientNuisanceEncoder(
+                 P, n_isotypes=n_iso, n_nuisance=int(n_nuisance), h_input=nuisance_h_input, n_batch=self.n_batch
+             )
++            if protein_noise_model == "decontpro":
++                bg_loc, bg_scale = (float(v) for v in decontpro_background_prior)
++                self.decontpro_background_prior = (bg_loc, bg_scale)
++                # Start at the prior means (a start value, not a prior): c_n at its prior mean, and the encoder's
++                # mean output at the ambient prior mean, so every cell starts at the prior fraction.
++                self.decontpro_c = nn.Parameter(torch.full((P,), bg_loc))
++                with torch.no_grad():
++                    self.nuisance_encoder.c_net[-1].bias[0] = float(loc)
+ 
+         zp_zscore = self.n_latent_protein_only > 0 and self.protein_latent_encoder_input == "ambient_zscore"
+         if protein_encoder_input == "ambient_zscore" or zp_zscore:
+@@ -2096,6 +2154,9 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+             base["z_base"] = inference_outputs.get("z_base")
+             base["log_c"] = inference_outputs.get("log_c")
+             base["h"] = inference_outputs.get("h")
++        if getattr(self, "protein_noise_model", "totalvi") == "decontpro":
++            # DecontPro's OC: the observed total protein count of the cell, isotype controls included.
++            base["protein_total"] = tensors[REGISTRY_KEYS.PROTEIN_EXP_KEY].sum(dim=-1, keepdim=True)
+         if self.n_latent_protein_residual > 0:
+             # The cell's own draw of q(w): factual decodes read it. Counterfactual and DE decodes
+             # never pass it, so they read w = 0.
+@@ -2163,6 +2224,64 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+         rate_back = torch.exp(Normal(alpha, beta).rsample())
+         return {"back_alpha": alpha, "back_beta": beta, "rate_back": rate_back}
+ 
++    def decontpro_parts(
++        self, native_logits: torch.Tensor, log_c: torch.Tensor, b_idx: torch.Tensor | None = None
++    ) -> dict[str, torch.Tensor]:
++        r"""Shares of the DecontPro rate, per cell and protein (``protein_noise_model="decontpro"``).
++
++        With ``d = sigmoid(log_c)`` the cell's ambient fraction, ``b = 0.5 sigmoid(c)`` the protein's
++        background fraction, ``eta`` the ambient composition and ``phi = softmax(native_logits)``:
++
++        .. math::
++            \lambda = \underbrace{(1-b) d \eta}_{\text{ambient}}
++                     + \underbrace{(1-b)(1-d) \phi}_{\text{native}} + \underbrace{b}_{\text{background}}.
++
++        Returns ``ambient``, ``native``, ``background`` and their sum ``lam``. The count mean is
++        ``L * lam`` (Yin et al. 2024, ``shrinkage.stan``).
++        """
++        phi = torch.softmax(native_logits, dim=-1)
++        d = torch.sigmoid(log_c)
++        b = 0.5 * torch.sigmoid(self.decontpro_c)
++        eta = self._context_rows(self.ambient_composition(), b_idx)
++        ambient = (1.0 - b) * d * eta
++        native = (1.0 - b) * (1.0 - d) * phi
++        background = b.expand_as(native)
++        return {"ambient": ambient, "native": native, "background": background, "lam": ambient + native + background}
++
++    def _decontpro_generative(self, out, py_, log_c, protein_total, b_idx):
++        """Fill ``py_`` for ``protein_noise_model="decontpro"`` and return ``out``.
++
++        The protein mean is ``mu = L * lam`` for both mixture components, so the NB mixture of the parent loss
++        is one NB with the per-protein dispersion ``r``. The efficiency is fixed at 1: the DecontPro mean has no
++        efficiency factor. The ``back_alpha`` head is the native logit head (``phi = softmax``); the other heads
++        are unused.
++        """
++        if log_c is None or protein_total is None:
++            raise NotImplementedError("protein_noise_model='decontpro' needs log_c and the protein total.")
++        parts = self.decontpro_parts(py_["back_alpha"], log_c, b_idx)
++        total = protein_total.clamp_min(0.0)
++        mu = total * parts["lam"]
++        py_["rate_back"] = mu
++        py_["rate_fore"] = mu
++        py_["ambient_mean"] = total * parts["ambient"]
++        py_["nonspecific_mean"] = total * parts["background"]
++        py_["native_mean"] = total * parts["native"]
++        py_["scale"] = F.normalize(py_["native_mean"], p=1, dim=-1)
++        out["per_batch_efficiency"] = torch.ones_like(out["per_batch_efficiency"])
++        out["py_norm_"] = dict(py_)
++        return out
++
++    def decontpro_prior_penalty(self) -> torch.Tensor | None:
++        r"""Negative log prior of the background logits ``c``, ``\sum_n (c_n-\mu)^2/(2\sigma^2)``, or ``None`` if off.
++
++        Full-data term, added once to the objective. It is scaled by ``protein_likelihood_weight`` like
++        the nuisance KL of the protein block.
++        """
++        if getattr(self, "protein_noise_model", "totalvi") != "decontpro":
++            return None
++        loc, scale = self.decontpro_background_prior
++        return self.protein_likelihood_weight * ((self.decontpro_c - loc) ** 2).sum() / (2.0 * scale**2)
++
+     def generative(
+         self,
+         z,
+@@ -2178,12 +2297,14 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+         h=None,
+         w=None,
+         zp=None,
++        protein_total=None,
+     ):
+         """TOTALVAE generative step, extended by the opt-in ADR-0011 protein model.
+ 
+         ``w`` is the protein residual latent (only with ``n_latent_protein_residual > 0``). ``None``
+         decodes at ``w = 0``, which is what counterfactual and DE decodes use. ``zp`` is the
+         protein-only latent (only with ``n_latent_protein_only > 0``); the decode needs it.
++        ``protein_total`` is the cell's observed protein total ``L`` (``protein_noise_model="decontpro"``).
+         """
+         mode = getattr(self, "protein_noise_model", "totalvi")
+         source = getattr(self, "protein_background_source", "z")
+@@ -2211,6 +2332,8 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+         back_mean = torch.exp(py_["back_alpha"] + 0.5 * py_["back_beta"].square())
+         b_idx = batch_index if transform_batch is None else torch.full_like(batch_index, int(transform_batch))
+         zeros = torch.zeros_like(fore_scale)
++        if mode == "decontpro":
++            return self._decontpro_generative(out, py_, log_c, protein_total, b_idx)
+         if mode == "totalvi":
+             py_["rate_fore"] = py_["rate_back"] * fore_scale
+             ambient, nonspecific, native = zeros, back_mean, back_mean * (fore_scale - 1.0)
+@@ -2266,7 +2389,10 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+                 "nonspecific_mean": back_mean,
+                 "native_mean": back_mean * (py_["fore_scale"] - 1.0),
+             }
+-        fg = 1.0 - torch.sigmoid(py_["mixing"])
++        # DecontPro has one NB, no foreground gate: every component counts in full.
++        fg = torch.ones_like(py_["native_mean"]) if self.protein_noise_model == "decontpro" else None
++        if fg is None:
++            fg = 1.0 - torch.sigmoid(py_["mixing"])
+         res = {
+             "native": eff * fg * py_["native_mean"],
+             "ambient": eff * py_["ambient_mean"].expand_as(fg),
+@@ -2311,11 +2437,13 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+         """
+         _check_posterior_options(split, background)
+         mode = self.protein_noise_model
+-        if mode not in ("totalvi", "ambient_isotype"):
++        if mode not in ("totalvi", "ambient_isotype", "decontpro"):
+             raise NotImplementedError(
+-                "The posterior protein readout is only implemented for protein_noise_model='totalvi' "
+-                f"and 'ambient_isotype'; got {mode!r}."
++                "The posterior protein readout is only implemented for protein_noise_model='totalvi', "
++                f"'ambient_isotype' and 'decontpro'; got {mode!r}."
+             )
++        if mode == "decontpro" and (split != "excess" or background != "sampled"):
++            raise ValueError("protein_noise_model='decontpro' has one readout: split='excess', background='sampled'.")
+         if mode == "ambient_isotype" and background != "sampled":
+             raise ValueError(
+                 "background='lognormal_mean' applies to protein_noise_model='totalvi' only: under "
+@@ -2328,6 +2456,13 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+         gen_out = self.generative(**self._get_generative_input(tensors, inf_out))
+         py_, eff = gen_out["py_"], gen_out["per_batch_efficiency"]
+         y = tensors[REGISTRY_KEYS.PROTEIN_EXP_KEY]
++        if mode == "decontpro":
++            # DecontPro form: y times the native share of lambda, one value per draw of (z, d).
++            share = py_["native_mean"] / (py_["native_mean"] + py_["ambient_mean"] + py_["nonspecific_mean"]).clamp_min(
++                1e-30
++            )
++            res = y * share
++            return res.mean(dim=0) if res.ndim == 3 else res
+         if mode == "ambient_isotype":
+             # rate_back = A + N and native_mean = S, both before the efficiency.
+             res, _, _ = _posterior_native_additive(

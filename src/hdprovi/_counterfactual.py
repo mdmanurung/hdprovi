@@ -58,6 +58,12 @@ def _as_indices(adata, indices, *, name: str) -> np.ndarray:
     return result
 
 
+def _assignment_digest(samples, values) -> str:
+    """Short sha256 of a sample-to-value assignment (for example sample to group), independent of sample order."""
+    pairs = sorted(f"{sample}\t{value}" for sample, value in zip(samples, values, strict=True))
+    return _settings_digest(np.asarray(pairs, dtype=object))
+
+
 def _settings_digest(values) -> str:
     """Short sha256 of a setting (cell names or numbers) for result attrs; "" for None."""
     if values is None:
@@ -2074,6 +2080,7 @@ def local_sample_enrichment(
     }
 
     group_values = None
+    donor_values = None
     group_order = None
     if group_key is not None:
         group_values = _sample_covariate_values(
@@ -2192,6 +2199,9 @@ def local_sample_enrichment(
             "group_key": "" if group_key is None else str(group_key),
             "contrast": json.dumps([] if contrast is None else [str(value) for value in contrast]),
             "donor_key": "" if donor_key is None else str(donor_key),
+            # The key names and contrast labels do not fix which sample sits in which group or donor.
+            "group_assignment": "" if group_values is None else _assignment_digest(target_labels, group_values),
+            "donor_assignment": "" if donor_values is None else _assignment_digest(target_labels, donor_values),
             "reference_cells": _settings_digest(reference_names),
             "max_reference_cells_per_sample": (
                 "" if max_reference_cells_per_sample is None else str(int(max_reference_cells_per_sample))

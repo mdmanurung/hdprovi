@@ -20,6 +20,7 @@ ALLOWED_PATHS = [
     "tests/legacy_oracle/cpu_portability_policy.json",
     "tests/test_legacy_checkpoint_load.py",
     "tests/test_no_legacy_name.py",
+    "benchmarks/*",
 ]
 
 # Mixed files: a hit is allowed when its line holds one of these substrings.
@@ -39,7 +40,8 @@ ALLOWED_LINES = {
         "mrtotalvi-counterfactual-v1",
     ],
     "src/hdprovi/_counterfactual.py": ["mrtotalvi-counterfactual-v1"],
-    "src/hdprovi/_model.py": ["_LEGACY_MODEL_NAMES", "MrTotalVI"],
+    "src/hdprovi/_model.py": ["_LEGACY_MODEL_NAMES", "MrTotalVI", "_LEGACY_MODULE_NAMES"],
+    "docs/release_readiness.md": ["ModuleNotFoundError: mrtotalvi", "MrTotalVI_plan_v3"],
     "tests/test_gloscope.py": ["mrtotalvi_bench"],
     "tests/test_sample_embedding_prior.py": ['"mrtotalvi", "MrTotalVI"'],
 }

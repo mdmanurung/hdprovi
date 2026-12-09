@@ -34,7 +34,7 @@ html_static_path = ["_static"]
 html_css_files = ["css/custom.css"]
 
 # Review notes and their scripts are working records, not part of the site.
-exclude_patterns = ["_build", "reviews/**"]
+exclude_patterns = ["_build", "reviews/**", "release_readiness.md"]
 # ADR-0008 links a local .scratch file that is not in the repo.
 suppress_warnings = ["myst.xref_missing"]
 

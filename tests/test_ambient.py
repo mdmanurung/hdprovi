@@ -338,3 +338,18 @@ def test_decomposition_drops_isotypes_with_integer_protein_names(sim):
     for frame in out.values():
         assert not set(map(str, frame.columns)) & set(iso)
         assert frame.shape[1] == len(old) - len(iso)
+
+
+def test_fractional_counts_are_refused_like_setup_anndata(sim):
+    """500.002 per droplet is 0.002 off an integer: the shared raw-count validator refuses it (atol 1e-8)."""
+    adata, _, empties, _ = sim
+    raw = empties["raw_counts"].tocsr().astype(np.float64)
+    raw.data[0] = 500.002  # the review's case: inside np.allclose's default rtol (5e-3) but not an integer count
+    with pytest.raises(ValueError, match="integer counts"):
+        estimate_adt_ambient(
+            raw,
+            empties["raw_barcodes"],
+            adata.obs_names,
+            empties["feature_names"],
+            adt_features=empties["adt_features"],
+        )

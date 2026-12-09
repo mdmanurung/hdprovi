@@ -1,6 +1,12 @@
 # Changelog
 
-## 1.0.0 (DATE: set when the tag is cut)
+## 1.0.0 (2026-12-09)
+
+### Changed
+
+- `get_latent_representation()` returns `u` by default (`give_z=False`), as upstream MrVI does. Pass `give_z=True` for `z`. Release candidates returned `z`.
+
+- `protein_noise_model` defaults to `"auto"`: `"ambient_isotype"` when you pass both `ambient_profile` and `isotype_names`, otherwise `"totalvi"` with a `UserWarning` that names what is missing. Set `protein_noise_model="totalvi"` to keep the old behaviour without the warning. The resolved mode is saved, so loaded models and old checkpoints do not change (ADR-0015, owner decision).
 
 ### Renamed
 
@@ -10,15 +16,27 @@
 - Checkpoints saved as `MrTotalVI` still load with `HDProVI.load`.
 - There is no `mrtotalvi` alias package. Update installs and imports; see the [migration notes](https://hdprovi.readthedocs.io/page/migration.html).
 
+### Defaults
+
+- The benchmark on batch correction, biology conservation and protein denoising found no eligible alternative to `"totalvi"` under its frozen rules (ADR-0014). The owner chose `"auto"` for `protein_noise_model` all the same (ADR-0015). Other defaults did not change.
+
 ### Known limits
 
+- `z` separates donors far more than totalVI does, as upstream MrVI does, also in simulated cell types with no donor effect. Use `u` for cell maps.
+- Sample distances cannot be compared between cell types: simulated cell types with no donor effect got distances 0.80 times as large as those with one.
+- The default zeroes some proteins on some data sets (6 to 50 proteins on Mulè and PDC101, 0 to 2 on one 10x set).
 - Posterior widths of `u` and `z` are overconfident in simulation (SBC: 130 of 130 `u` and 379 of 390 `z` ECDFs outside the band, U-shaped ranks). Caveats: random-init decoder, 480 cells per fit, mean-field Gaussian. The default model (`totalvi`) did worse in the same run (130 of 130 `u` and 390 of 390 `z` outside the band). Do not read them as calibrated.
 - The donor-level DA test (`density_estimator="knn"`) rejected in 0.034 of 1000 beta-binomial null sets at a nominal 0.05 (95% interval 0.024 to 0.047; 8 against 8 donors). It is slightly conservative with no inflation seen, and not shown to be calibrated beyond that setting.
-- The ambient protein models are experimental and not shown to beat dsb. Protein defaults stay `"totalvi"`.
+- The ambient protein models are experimental and not shown to beat dsb. On the held-out set `"ambient_isotype"` removed more background than `"totalvi"` (0.76 against 0.50) but left 3.2 flat proteins against 1.0, which fails the frozen flat-protein guard (ADR-0015).
 - See "Calibration limits in 1.0.0" in the user guide.
 
 ### Fixed
 
+- `get_latent_library_size` returns the observed RNA total when `use_observed_lib_size=True`; before, the default call returned an encoder output the loss never uses.
+- `get_normalized_expression(library_size=None)` means `1`; before it raised `TypeError`.
+- `get_feature_correlation_matrix` accepts `n_samples=1`, and under the ambient protein models it uses native counts only.
+- `get_protein_background_mean` averages `n_samples` draws (default 25); before it returned one draw.
+- `differential_abundance(sample_cov_keys=[<sample_key>])` no longer raises `AttributeError`.
 - Protein-only latent consistency KL (`protein_latent_consistency_weight > 0`) no longer enters `kl_local` or the ELBO: it
   stays in the annealed training loss and is logged as `kl_zp_consistency`, so `elbo_validation` and early stopping do not
   change when it is enabled. The estimand is the conditional KL averaged over `u`.
@@ -27,8 +45,34 @@
   `differential_expression` (it raises) for these decodes.
 - `get_protein_noise_decomposition(readout="posterior", size_factor="total_adt")` raised `KeyError('ambient')`; only
   returned count components are scaled.
+- `combine_hdprovi_seed_results` now compares the effective sample-to-group and sample-to-donor assignments
+  (attrs `group_assignment` and `donor_assignment`, a digest independent of sample order) on top of the key
+  names and contrast labels. Before, swapping the condition of the two samples of one donor in a seed's
+  enrichment result flipped that donor's log ratio and still combined. Results saved before this change lack
+  the attrs and still combine with the existing warning that the settings cannot be checked.
+- `combine_hdprovi_seed_results`: `<name>_between_seed_sd_draw_corrected` is NaN, with a warning, when two seed results
+  share one `random_state`. Counterfactual draws are keyed by `random_state`, cell and draw, so equal values share draw
+  noise and the subtraction removed real between-seed variation (draws [1, 3] and [2, 4]: ordinary SD 0.7071, corrected
+  SD 0). Results with no recorded `random_state` are taken as independent. The ordinary SD is unchanged.
+- `HDProVI.load` reads checkpoints saved by the old package that carry an ambient profile. Their file pickles the class
+  `AmbientProfile` under the old package name, so loading raised `ModuleNotFoundError`. `load` now maps the old
+  module path to `hdprovi` while it unpickles and removes the mapping afterwards; no alias package is installed.
+- `HDProVI.setup_mudata` and `HDProVI.get_likelihood_parameters` raise `NotImplementedError` that names the supported call.
+  Before, `setup_mudata` completed and construction then failed with `AttributeError: "'n_sample'"`, and
+  `get_likelihood_parameters` raised a bare `NotImplementedError`. The installation guide no longer lists the `lamin`
+  extra: the datamodule refuses a lamindb backend (the extra stays in `pyproject.toml`).
+- `estimate_adt_ambient` refuses fractional counts with the same tolerance as `setup_anndata` (absolute
+  `1e-8`). Before, `np.allclose`'s default relative tolerance let `500.002` through as a count.
 
 ### Changed
+
+- With `protein_noise_model` `"ambient"` or `"ambient_isotype"`, `get_normalized_expression(include_protein_background=True)`
+  now returns the count-scale total `native + ambient + nonspecific` (`observed` of
+  `get_protein_noise_decomposition`, batch efficiency included). Before, it returned a fitted mean without the batch
+  efficiency, a median 2.46x the decomposition's `observed` on the seed-101 isotype checkpoint. The options
+  `transform_batch`, `scale_protein`, `sample_protein_mixing` and `return_mean=False` raised only on the native
+  path and worked on the old mean; they now raise `NotImplementedError` in both paths (use
+  `get_protein_noise_decomposition`). `"totalvi"` mode is unchanged.
 
 - With `protein_latent_prior="mog"` the logged KL is `kl_zp_mc_estimate`, a Monte-Carlo estimate. New
   `protein_latent_mog_kl_draws` (default 64) sets how many draws per cell are averaged, always (also with free
@@ -48,7 +92,8 @@
   `protein_latent_heads` read the latent (foreground and mixing; with `"all"` also the background head). Under
   `"ambient_isotype"` that head sets the scale of the native signal, `S = exp(alpha) f`, and no prior regularises it
   (the totalVI background prior is off), so it is not the totalVI background rate. The encoders `q(w | y)` and
-  `q(z_p | y)` read every protein column, isotype controls and the total included, while the `h` encoder reads isotypes only;
+  `q(z_p | y)` read every protein column, isotype controls and the total included, while the `h` encoder reads the isotype columns and the log total of all proteins (a one-hot batch with
+  `nuisance_h_input="isotypes_batch"`);
   the `c` and `h` encoders do not read the latent. `get_protein_noise_decomposition` and
   `get_normalized_expression` decode each cell's own `w` or `z_p`. `"ambient"` still raises `NotImplementedError`, as do
   `protein_background_source="z_base"` or `protein_encoder_input="ambient_zscore"` with `w`. The counterfactual decode

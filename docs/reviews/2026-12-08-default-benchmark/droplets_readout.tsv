@@ -1,0 +1,19 @@
+arm	dataset	positive_score	removal	output	method	droplets
+ambient_isotype_pkg	Mule	0.9691	0.9559	native	ambient_isotype	needs droplets
+ambient_isotype_pkg	PDC101	0.9964	0.1257	native	ambient_isotype	needs droplets
+decontpro_original	Mule	0.3255	0.9961	native	DecontPro	no droplets
+decontpro_original	PDC101	0.0001	0.9995	native	DecontPro	no droplets
+fore_scale_pkg	Mule	0.9810	0.9943	native	fore_scale	no droplets
+fore_scale_pkg	PDC101	0.9956	0.4110	native	fore_scale	no droplets
+scar	Mule	0.9291	0.7776	native	scAR	needs droplets
+scar	PDC101	0.9980	0.8513	native	scAR	needs droplets
+scpda_original	Mule	0.9236	0.9630	native	scPDA	no droplets
+scpda_original	PDC101	0.8990	0.3306	native	scPDA	no droplets
+totalvi_pkg	Mule	0.9477	0.8725	native	default	no droplets
+totalvi_pkg	PDC101	0.9960	-0.0076	native	default	no droplets
+ambient_isotype_pkg	Mule	0.9361	0.9497	gated	ambient_isotype	needs droplets
+ambient_isotype_pkg	PDC101	0.9789	0.8619	gated	ambient_isotype	needs droplets
+fore_scale_pkg	Mule	0.9214	0.9996	gated	fore_scale	no droplets
+fore_scale_pkg	PDC101	0.9759	0.9297	gated	fore_scale	no droplets
+totalvi_pkg	Mule	0.9177	0.9025	gated	default	no droplets
+totalvi_pkg	PDC101	0.9788	0.7933	gated	default	no droplets

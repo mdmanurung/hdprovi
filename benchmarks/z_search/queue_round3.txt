@@ -1,0 +1,2 @@
+CLONE=db18ad6_zspan c021 --init '{"z_u_prior_scale": -1.5}'
+CLONE=db18ad6_zspan c022 --init '{"z_u_prior_scale": -2.0}'

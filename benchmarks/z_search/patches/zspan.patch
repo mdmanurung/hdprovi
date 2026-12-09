@@ -1,0 +1,28 @@
+diff --git a/src/hdprovi/_components.py b/src/hdprovi/_components.py
+index 13730c2..35f2505 100644
+--- a/src/hdprovi/_components.py
++++ b/src/hdprovi/_components.py
+@@ -1147,10 +1147,14 @@ class EncoderUZ(nn.Module):
+         self.layer_norm_embed = nn.LayerNorm(self.n_latent_sample, eps=1e-6)
+ 
+         n_outs = 1 if self.use_map else 2
++        # z search 'zspan': with a u-to-z map the donor shift is computed in u's dimensions and mapped,
++        # so z = fc(u + shift) and the shift cannot leave the span of fc.
++        if n_latent_u is not None and not use_map:
++            raise ValueError("zspan supports use_map=True only")
+         self.attention_block = AttentionBlock(
+             query_dim=self.n_latent_u,
+             kv_dim=self.n_latent_sample,
+-            out_dim=n_outs * self.n_latent,
++            out_dim=n_outs * (self.n_latent if n_latent_u is None else self.n_latent_u),
+             outerprod_dim=self.n_latent_sample,
+             n_channels=self.n_channels,
+             n_heads=self.n_heads,
+@@ -1223,6 +1227,7 @@ class EncoderUZ(nn.Module):
+             residual = eps_dist.loc if deterministic else eps_dist.rsample()
+ 
+         if self.fc is not None:
++            residual = residual @ self.fc.weight.T
+             z_base = self.fc(u_stop)
+             return z_base, residual, eps_dist
+         else:

@@ -1647,6 +1647,8 @@ def test_local_sample_enrichment_self_exclusion_singletons_and_group_logmeanexp(
     )
     assert "log_density_posterior_mean" in grouped
     assert grouped.attrs["interpretation"].endswith("non-causal")
+    assert len(grouped.attrs["group_assignment"]) == 16
+    assert len(grouped.attrs["donor_assignment"]) == 16
 
     with pytest.raises(ValueError, match="exactly one numerator"):
         model.local_sample_enrichment(
@@ -1829,3 +1831,76 @@ def test_centered_de_fails_closed_and_da_always_warns(monkeypatch):
         )
     with pytest.warns(UserWarning, match="descriptive, non-inferential"):
         assert legacy.differential_abundance() is sentinel
+
+
+def _enrichment_like(group_assignment, donor_assignment):
+    import xarray as xr
+
+    return xr.Dataset(
+        {"log_ratio": (("draw", "cell_name"), np.ones((2, 2), dtype=np.float32))},
+        coords={"draw": [0, 1], "cell_name": ["a", "b"]},
+        attrs={
+            "schema_version": "test-schema",
+            "group_key": "condition",
+            "contrast": '["treated", "control"]',
+            "donor_key": "donor",
+            "group_assignment": group_assignment,
+            "donor_assignment": donor_assignment,
+        },
+    )
+
+
+def test_combine_hdprovi_seed_results_rejects_changed_sample_assignment():
+    """Same key names and contrast labels, but a swapped condition within one donor pair, must not combine."""
+    from hdprovi._counterfactual import _assignment_digest
+
+    samples = ["s0", "s1", "s2", "s3"]
+    groups = ["treated", "control", "treated", "control"]
+    swapped = ["control", "treated", "treated", "control"]
+    donors = ["d0", "d0", "d1", "d1"]
+    first = _enrichment_like(_assignment_digest(samples, groups), _assignment_digest(samples, donors))
+    same = _enrichment_like(
+        _assignment_digest(samples[::-1], groups[::-1]),  # sample order must not matter
+        _assignment_digest(samples[::-1], donors[::-1]),
+    )
+    combine_hdprovi_seed_results({0: first, 1: same})
+
+    other = _enrichment_like(_assignment_digest(samples, swapped), _assignment_digest(samples, donors))
+    with pytest.raises(ValueError, match="different estimands"):
+        combine_hdprovi_seed_results({0: first, 1: other})
+
+
+def _draws_dataset(draws, random_state):
+    import xarray as xr
+
+    attrs = {"schema_version": "test-schema"}
+    if random_state is not None:
+        attrs["random_state"] = random_state
+    return xr.Dataset(
+        {"value": (("draw", "cell_name"), np.asarray(draws, dtype=np.float32).reshape(-1, 1))},
+        coords={"draw": [0, 1], "cell_name": ["a"]},
+        attrs=attrs,
+    )
+
+
+def test_combine_hdprovi_seed_results_corrected_sd_is_nan_for_a_shared_draw_stream():
+    """Seeds drawn with one random_state share draw noise, so the draw correction does not apply."""
+    first = _draws_dataset([1.0, 3.0], random_state=7)
+    second = _draws_dataset([2.0, 4.0], random_state=7)
+    with pytest.warns(UserWarning, match="share one random_state"):
+        result = combine_hdprovi_seed_results({0: first, 1: second})
+    # Independent expectation: means 2 and 3 differ by 1, so the SD of the two means is 1 / sqrt(2).
+    np.testing.assert_allclose(result["value_between_seed_sd"], 1.0 / np.sqrt(2.0), rtol=1e-6)
+    assert np.isnan(result["value_between_seed_sd_draw_corrected"]).all()
+
+
+def test_combine_hdprovi_seed_results_corrected_sd_is_kept_for_independent_streams():
+    first = _draws_dataset([1.0, 3.0], random_state=7)
+    second = _draws_dataset([2.0, 4.0], random_state=8)
+    result = combine_hdprovi_seed_results({0: first, 1: second})
+    # Hand calculation: var_between = 0.5; var_within = 2 per seed over D = 2 draws, so 0.5 - 2 / 2 < 0 and the floor gives 0.
+    np.testing.assert_allclose(result["value_between_seed_sd_draw_corrected"], 0.0, atol=1e-7)
+    third = _draws_dataset([10.0, 12.0], random_state=9)
+    wide = combine_hdprovi_seed_results({0: first, 1: third})
+    # means 2 and 11: var_between = 40.5; var_within = 2; corrected variance = 40.5 - 2 / 2 = 39.5
+    np.testing.assert_allclose(wide["value_between_seed_sd_draw_corrected"], np.sqrt(39.5), rtol=1e-6)
