@@ -33,11 +33,11 @@ Checked 2026-12-06 on branch `release/1.0.0-hdprovi` (from `chore/rename-hdprovi
 
 | ID | Item | Owner | Check that can fail | Status |
 |---|---|---|---|---|
-| R10 | Full test suite on the final head. | agent | `pytest` passes with only the CUDA skips; `ruff check` and `ruff format --check src tests` clean. | see the line below |
+| R10 | Full test suite on the final head. | agent | `pytest` passes with only the CUDA skips; `ruff check` and `ruff format --check src tests` clean. | closed 2026-12-09, see below |
 | R13 | Guide and API text for output scales (review documentation item 2): one output table per getter, units and draws. | agent, done 2026-12-08 | Section "Output scales" of `docs/user_guide.md` lists every public getter once. Other sections still mention units in prose. | closed |
 | R14 | `docs/reviews/2026-11-26T11-05-observed-adt/scripts/*.py` fail `ruff format --check`. They are untracked files, not part of the package. | you | none | open |
 
-R10 result on `HEAD` (recorded when the run finished): see the end of this file.
+R10 result, 2026-12-09, `src` and `tests` as at `e9acefa` (unchanged since): full suite 955 passed, 6 skipped. The GPU, CUDA and README skips then ran on a GPU node with the 10x files: 12 passed in those three files. The three remaining skips are pinned hashes that hold only on the recording machine. `ruff format --check src tests` is clean. `ruff check` is clean on tracked files; it reports errors only in the untracked `plans/` and `docs/reviews/2026-11-26T11-05-observed-adt/` folders (R14). The strict docs build succeeded.
 
 ## Code issues found while writing the output table (not fixed)
 
