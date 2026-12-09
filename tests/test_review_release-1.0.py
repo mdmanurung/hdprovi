@@ -57,16 +57,15 @@ def _protein_names(model):
 
 
 # ----------------------------------------------------------------------------
-# A1 - z_base background head under batch embeddings
+# A1 - z_base background head
 # ----------------------------------------------------------------------------
 
 
-def test_a1_zbase_background_head_with_batch_embedding_trains(sim):
+def test_a1_zbase_background_head_trains(sim):
     model, _ = _model(
         sim,
         protein_noise_model="ambient",
         protein_background_source="z_base",
-        batch_representation="embedding",
     )
     model.train(max_epochs=1, accelerator="cpu", batch_size=64)
     native = model.get_protein_noise_decomposition(n_samples=2)["native"]

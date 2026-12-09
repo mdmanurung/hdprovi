@@ -232,7 +232,6 @@ def _encode_u_params(model, adata, indices: np.ndarray, batch_size: int):
                     batch_index=qu_batch_index,
                     cont_covs=inputs.get("cont_covs") if qu_covs else None,
                     cat_covs=inputs.get("cat_covs") if qu_covs else None,
-                    batch_rep=model.module._batch_representation_for(qu_batch_index),
                 )
                 locs.append(qu.loc.detach().cpu())
                 scales.append(qu.scale.detach().cpu())

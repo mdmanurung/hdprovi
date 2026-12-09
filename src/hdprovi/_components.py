@@ -386,19 +386,11 @@ def _covariate_n_input(
     n_continuous_cov: int,
     n_cats_per_cov: list[int],
     encode_covariates: bool,
-    batch_dim: int | None = None,
 ) -> int:
-    """Width contributed by covariates to an encoder's first linear layer.
-
-    ``batch_dim`` selects how batch is represented. ``None`` (default) means the
-    one-hot representation, which contributes ``n_batch`` columns. An integer means
-    a learned embedding of that dimensionality is used instead, contributing
-    ``batch_dim`` columns regardless of how many batches exist.
-    """
+    """Width contributed by covariates to an encoder's first linear layer."""
     if not encode_covariates:
         return 0
-    batch_width = int(n_batch) if batch_dim is None else int(batch_dim)
-    return batch_width + int(n_continuous_cov) + int(sum(n_cats_per_cov))
+    return int(n_batch) + int(n_continuous_cov) + int(sum(n_cats_per_cov))
 
 
 def _append_covariates(
@@ -411,24 +403,14 @@ def _append_covariates(
     n_continuous_cov: int,
     n_cats_per_cov: list[int],
     encode_covariates: bool,
-    batch_rep: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Concatenate registered covariates onto an encoder input.
-
-    ``batch_rep`` is an optional pre-computed batch representation of shape
-    ``(batch, batch_dim)``, produced by the owning module's embedding table. When
-    given it replaces the one-hot encoding of ``batch_index``; the module owns the
-    embedding so that a single table is shared across every encoder rather than
-    duplicated per encoder.
-    """
+    """Concatenate registered covariates onto an encoder input."""
     if not encode_covariates:
         return x
 
     covariates: list[torch.Tensor] = []
     if n_batch > 0:
-        if batch_rep is not None:
-            covariates.append(batch_rep.to(x.dtype))
-        elif batch_index is None:
+        if batch_index is None:
             raise ValueError("batch_index is required when encode_covariates=True.")
         else:
             covariates.append(F.one_hot(batch_index.squeeze(-1).to(torch.int64), n_batch).float())
@@ -447,77 +429,6 @@ def _append_covariates(
     if covariates:
         return torch.cat([x, *covariates], dim=-1)
     return x
-
-
-class BatchEmbeddingDecoderAdapter(nn.Module):
-    """Feed a learned batch embedding to a decoder built without a batch category.
-
-    :class:`~scvi.nn.DecoderTOTALVI` conditions on batch by one-hot encoding it inside
-    every :class:`~scvi.nn.FCLayers` block, so switching to an embedding means the
-    decoder must instead be built with the batch category removed and its input widened
-    by ``batch_dim``. This adapter owns that translation: it keeps the original
-    ``(decoder_input, size_factor, batch_index, *cat_covs)`` call signature, so the single
-    decoder call site in :meth:`~scvi.module.TOTALVAE.generative` needs no change, and
-    concatenates the embedding onto ``decoder_input`` before delegating.
-
-    Attribute access falls through to the wrapped decoder, so callers that reach for
-    sub-networks (``px_decoder``, ``py_back_decoder``, ...) still find them — but those
-    callers must pre-apply :meth:`batch_input` and drop ``batch_index`` from the
-    categorical arguments, since the wrapped decoder no longer expects it.
-
-    Parameters
-    ----------
-    decoder
-        The decoder to wrap, built with the batch category removed from ``n_cat_list``
-        and its input width increased by ``batch_dim``.
-    embedder
-        Callable mapping a ``(batch, 1)`` integer ``batch_index`` to a
-        ``(batch, batch_dim)`` representation, normally the owning module's
-        :meth:`~scvi.module.base.EmbeddingModuleMixin.compute_embedding`.
-    """
-
-    def __init__(
-        self,
-        decoder: nn.Module,
-        embedder: Callable[[torch.Tensor], torch.Tensor],
-    ):
-        super().__init__()
-        self.decoder = decoder
-        self._embedder = embedder
-
-    def batch_input(
-        self,
-        decoder_input: torch.Tensor,
-        batch_index: torch.Tensor,
-    ) -> torch.Tensor:
-        """Concatenate the batch embedding onto a decoder input."""
-        rep = self._embedder(batch_index).to(decoder_input.dtype)
-        # `n_samples > 1` gives a leading Monte-Carlo dimension on the latent but not on
-        # the batch index, so broadcast the representation across it.
-        while rep.dim() < decoder_input.dim():
-            rep = rep.unsqueeze(0).expand(decoder_input.size(0), *rep.shape)
-        return torch.cat([decoder_input, rep], dim=-1)
-
-    def forward(
-        self,
-        decoder_input: torch.Tensor,
-        size_factor: torch.Tensor,
-        batch_index: torch.Tensor,
-        *cat_list: torch.Tensor,
-    ):
-        return self.decoder(
-            self.batch_input(decoder_input, batch_index),
-            size_factor,
-            *cat_list,
-        )
-
-    def __getattr__(self, name: str):
-        try:
-            return super().__getattr__(name)
-        except AttributeError:
-            if name == "decoder":
-                raise
-            return getattr(super().__getattr__("decoder"), name)
 
 
 class ConditionalNormalization(nn.Module):
@@ -629,7 +540,6 @@ class EncoderXU_TotalVI(nn.Module):
         n_continuous_cov: int = 0,
         n_cats_per_cov: Iterable[int] | None = None,
         encode_covariates: bool = False,
-        batch_dim: int | None = None,
         n_hidden: int = 128,
         n_layers: int = 1,
         activation: Callable[[torch.Tensor], torch.Tensor] = _gelu,
@@ -643,7 +553,6 @@ class EncoderXU_TotalVI(nn.Module):
         self.n_continuous_cov = int(n_continuous_cov)
         self.n_cats_per_cov = list(n_cats_per_cov or [])
         self.encode_covariates = bool(encode_covariates)
-        self.batch_dim = None if batch_dim is None else int(batch_dim)
         n_input = (
             n_input_genes
             + n_input_proteins
@@ -652,7 +561,6 @@ class EncoderXU_TotalVI(nn.Module):
                 self.n_continuous_cov,
                 self.n_cats_per_cov,
                 self.encode_covariates,
-                batch_dim=self.batch_dim,
             )
         )
 
@@ -675,7 +583,6 @@ class EncoderXU_TotalVI(nn.Module):
         batch_index: torch.Tensor | None = None,
         cont_covs: torch.Tensor | None = None,
         cat_covs: torch.Tensor | None = None,
-        batch_rep: torch.Tensor | None = None,
     ) -> Normal:
         """Compute the configured sample-conditioned or sample-blind ``u`` distribution.
 
@@ -687,10 +594,6 @@ class EncoderXU_TotalVI(nn.Module):
             Raw protein count matrix, shape ``(batch, n_input_proteins)``.
         sample_covariate
             Integer donor index, shape ``(batch,)`` or ``(batch, 1)``.
-        batch_rep
-            Pre-computed batch embedding of shape ``(batch, batch_dim)``, supplied by the
-            owning module when ``batch_representation="embedding"``. Replaces the one-hot
-            encoding of ``batch_index``.
 
         Returns
         -------
@@ -713,7 +616,6 @@ class EncoderXU_TotalVI(nn.Module):
             n_continuous_cov=self.n_continuous_cov,
             n_cats_per_cov=self.n_cats_per_cov,
             encode_covariates=self.encode_covariates,
-            batch_rep=batch_rep,
         )
         x = self.fc1(x)
         if self.u_encoder_mode == "sample_blind":

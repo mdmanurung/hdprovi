@@ -18,7 +18,6 @@ from scvi.data import AnnDataManager, fields
 from scvi.data._utils import _check_if_view
 from scvi.model._totalvi import TOTALVI
 from scvi.model._utils import _get_var_names_from_manager, get_max_epochs_heuristic
-from scvi.model.base import EmbeddingMixin
 from scvi.model.base._save_load import _load_saved_files
 from scvi.module._constants import MODULE_KEYS
 from scvi.utils import setup_anndata_dsp
@@ -108,7 +107,7 @@ def _eval_mode(module):
         module.train(was_training)
 
 
-class HDProVI(EmbeddingMixin, TOTALVI):
+class HDProVI(TOTALVI):
     """TotalVI with an MrVI-style hierarchical donor latent space.
 
     Grafts MrVI's per-sample attention residual onto TotalVI, enabling cell-
@@ -283,21 +282,6 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         with batch statistics.
     use_layer_norm
         Where to apply layer normalisation.  Defaults to ``"both"``.
-    batch_representation
-        How the batch covariate is fed to the networks.  ``"one-hot"`` (default) is the
-        historical behaviour and is bit-for-bit unchanged.  ``"embedding"`` replaces the
-        one-hot encoding with a single learned embedding table shared by the u-encoder and
-        the decoder, so their input width grows by the embedding dimension rather than by
-        ``n_batch`` — useful when there are many batches.  Per-batch parameter tables
-        (dispersion, per-batch efficiency, protein background prior, library-size priors)
-        remain one-hot indexed in both modes, matching :class:`~scvi.module.VAE`.
-        Retrieve the learned vectors with :meth:`get_batch_representation`.
-
-        ``EXPERIMENTAL``: existing checkpoints are unaffected, but ``"embedding"`` changes
-        the architecture, so a model trained with it cannot be loaded as ``"one-hot"``.
-    batch_embedding_kwargs
-        Keyword arguments passed to :class:`~scvi.nn.Embedding` when
-        ``batch_representation="embedding"``, e.g. ``{"embedding_dim": 5}``.
     protein_noise_model
         Protein likelihood (ADR-0011, ADR-0015). ``"auto"`` (default) uses ``"ambient_isotype"`` when
         both ``ambient_profile`` and ``isotype_names`` are given, and otherwise ``"totalvi"`` with a
@@ -415,8 +399,6 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         freeze_prior_after_init: bool = False,
         use_batch_norm: Literal["encoder", "decoder", "none", "both"] = "none",
         use_layer_norm: Literal["encoder", "decoder", "none", "both"] = "both",
-        batch_representation: Literal["one-hot", "embedding"] = "one-hot",
-        batch_embedding_kwargs: dict | None = None,
         spec_defaults: bool | None = None,
         protein_noise_model: Literal["auto", "totalvi", "ambient", "ambient_isotype"] = "auto",
         protein_background_source: Literal["z", "z_base"] = "z",
@@ -552,8 +534,6 @@ class HDProVI(EmbeddingMixin, TOTALVI):
             protein_likelihood_weight=protein_likelihood_weight,
             use_batch_norm=use_batch_norm,
             use_layer_norm=use_layer_norm,
-            batch_representation=batch_representation,
-            batch_embedding_kwargs=batch_embedding_kwargs,
             **model_kwargs,
         )
 

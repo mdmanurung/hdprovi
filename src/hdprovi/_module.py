@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 import math
 
 import numpy as np
@@ -13,13 +12,11 @@ from scvi import REGISTRY_KEYS
 from scvi.distributions._negative_binomial import log_nb_positive
 from scvi.module._constants import MODULE_KEYS
 from scvi.module._totalvae import TOTALVAE
-from scvi.module.base import EmbeddingModuleMixin, LossOutput, auto_move_data
-from scvi.nn import DecoderTOTALVI
+from scvi.module.base import LossOutput, auto_move_data
 from torch.distributions import Normal, kl_divergence
 
 from ._components import (
     AmbientNuisanceEncoder,
-    BatchEmbeddingDecoderAdapter,
     EncoderUZ,
     EncoderXU_TotalVI,
     init_u_prior,
@@ -119,7 +116,7 @@ def _posterior_native_additive(y, m_back, m_native, theta, mixing, split):
     return resp * y * share, resp, log_lik
 
 
-class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
+class HDProVAE(TOTALVAE):
     r"""TotalVI VAE with an MrVI-style u→z hierarchical latent space.
 
     Grafts MrVI's hierarchical design onto TotalVI as faithfully as the
@@ -140,10 +137,7 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
     The decoder input is ``z`` with ``n_latent`` dimensions, as in stock TotalVI, so
     the hierarchy itself needs no decoder changes. With ``n_latent_u=None`` (the module
     default) ``z_base = u``; the model default ``n_latent_u=10`` projects ``u`` to
-    ``n_latent`` inside :class:`~._components.EncoderUZ`. Setting ``batch_representation="embedding"`` is
-    separate and does change the decoder: it is rebuilt without the batch category,
-    widened by the embedding dimension, and wrapped in
-    :class:`~._components.BatchEmbeddingDecoderAdapter`. See that parameter.
+    ``n_latent`` inside :class:`~._components.EncoderUZ`.
 
     Two-level KL loss:
 
@@ -173,18 +167,6 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
     u_encoder_mode
         ``"sample_conditioned"`` preserves historical execution;
         ``"sample_blind"`` bypasses biological sample-conditioning parameters.
-    batch_representation
-        ``"one-hot"`` (default) preserves historical execution: batch is one-hot encoded
-        into the u-encoder input and into every decoder :class:`~scvi.nn.FCLayers` block.
-        ``"embedding"`` replaces both with a single learned embedding table, so the input
-        width grows by ``batch_embedding_kwargs["embedding_dim"]`` instead of by
-        ``n_batch``. Useful when the number of batches is large. Per-batch *parameter
-        tables* — gene/protein dispersion, ``log_per_batch_efficiency``, the protein
-        background prior and the library-size priors — stay one-hot indexed either way,
-        matching :class:`~scvi.module.VAE`.
-    batch_embedding_kwargs
-        Keyword arguments passed to :class:`~scvi.nn.Embedding` when
-        ``batch_representation="embedding"``, e.g. ``{"embedding_dim": 5}``.
     **kwargs
         All remaining keyword arguments forwarded verbatim to
         :class:`~scvi.module._totalvae.TOTALVAE`.
@@ -223,8 +205,6 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
         residual_prior_mode: str = "raw_mean",
         anneal_protein_likelihood: bool = True,
         protein_likelihood_weight: float = 1.0,
-        batch_representation: str = "one-hot",
-        batch_embedding_kwargs: dict | None = None,
         u_invariance_weight: float = 0.0,
         u_invariance_mode: str = "counterfactual",
         sample_embedding_prior_post_ln: bool = False,
@@ -333,15 +313,6 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
         self.u_encoder_sample_embedding_prior_scale: float | None = None
         self._n_obs_total: float | None = None
 
-        self.batch_representation = batch_representation
-        self._batch_dim: int | None = None
-        if batch_representation == "embedding":
-            self.init_embedding(REGISTRY_KEYS.BATCH_KEY, self.n_batch, **(batch_embedding_kwargs or {}))
-            self._batch_dim = self.get_embedding(REGISTRY_KEYS.BATCH_KEY).embedding_dim
-            self._rebuild_decoder_for_batch_embedding(self._batch_dim, kwargs)
-        elif batch_representation != "one-hot":
-            raise ValueError("`batch_representation` must be one of 'one-hot', 'embedding'.")
-
         if n_sample > 0:
             self._setup_hierarchy(
                 n_sample,
@@ -349,74 +320,6 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
                 z_u_prior_scale,
                 learn_z_u_prior_scale,
             )
-
-    # ------------------------------------------------------------------
-    # Batch representation
-    # ------------------------------------------------------------------
-
-    def _rebuild_decoder_for_batch_embedding(self, batch_dim: int, kwargs: dict) -> None:
-        """Replace the inherited decoder with one that takes a batch embedding.
-
-        :class:`~scvi.module.TOTALVAE` builds its decoder with the batch as a one-hot
-        category. Under ``batch_representation="embedding"`` the batch category is dropped
-        and the decoder input is widened by ``batch_dim`` instead, then wrapped in
-        :class:`~._components.BatchEmbeddingDecoderAdapter` so the call site in
-        :meth:`~scvi.module.TOTALVAE.generative` is unchanged.
-
-        Only the decoder's *conditioning* moves to the embedding. The per-batch parameter
-        tables — gene/protein dispersion, ``log_per_batch_efficiency``, the protein
-        background prior and the library-size priors — remain indexed by one-hot batch,
-        matching :class:`~scvi.module.VAE`, since those are lookup tables rather than
-        network inputs.
-
-        Defaults are read from :meth:`~scvi.module.TOTALVAE.__init__`'s own signature
-        rather than restated here, so this stays correct if the parent's defaults change.
-        """
-        decoder = self._build_decoder(batch_dim, kwargs)
-        self.decoder = BatchEmbeddingDecoderAdapter(
-            decoder,
-            lambda batch_index: self.compute_embedding(REGISTRY_KEYS.BATCH_KEY, batch_index),
-        )
-
-    @staticmethod
-    def _decoder_arg(name: str, kwargs: dict):
-        """A TOTALVAE constructor argument: the caller's value, else the parent's own default."""
-        if name in kwargs:
-            return kwargs[name]
-        return inspect.signature(TOTALVAE.__init__).parameters[name].default
-
-    def _build_decoder(self, batch_dim: int | None, kwargs: dict) -> DecoderTOTALVI:
-        """Build the decoder as :class:`~scvi.module.TOTALVAE` does, for one-hot or embedded batch.
-
-        ``batch_dim=None`` keeps the batch as a one-hot category of every layer. An integer widens
-        the input by the embedding size and drops the batch category.
-        """
-        _arg = lambda name: self._decoder_arg(name, kwargs)
-        n_cats_per_cov = _arg("n_cats_per_cov")
-        use_batch_norm = _arg("use_batch_norm")
-        use_layer_norm = _arg("use_layer_norm")
-        cat_list = list([] if n_cats_per_cov is None else n_cats_per_cov)
-        if batch_dim is None:
-            cat_list = [self.n_batch, *cat_list]
-        return DecoderTOTALVI(
-            _arg("n_latent") + _arg("n_continuous_cov") + (batch_dim or 0),
-            self.n_input_genes,
-            self.n_input_proteins,
-            n_layers=_arg("n_layers_decoder"),
-            n_cat_list=cat_list,
-            n_hidden=_arg("n_hidden"),
-            dropout_rate=_arg("dropout_rate_decoder"),
-            use_batch_norm=use_batch_norm in ("decoder", "both"),
-            use_layer_norm=use_layer_norm in ("decoder", "both"),
-            scale_activation="softplus" if _arg("use_size_factor_key") else "softmax",
-            **(_arg("extra_decoder_kwargs") or {}),
-        )
-
-    def _batch_representation_for(self, batch_index: torch.Tensor | None) -> torch.Tensor | None:
-        """Embedding for ``batch_index``, or ``None`` when batch is one-hot encoded."""
-        if getattr(self, "_batch_dim", None) is None or batch_index is None:
-            return None
-        return self.compute_embedding(REGISTRY_KEYS.BATCH_KEY, batch_index)
 
     # ------------------------------------------------------------------
     # Hierarchy setup
@@ -511,7 +414,6 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
             n_continuous_cov=self.n_continuous_cov,
             n_cats_per_cov=self.n_cats_per_cov,
             encode_covariates=self.qu_encode_covariates,
-            batch_dim=getattr(self, "_batch_dim", None),
             **self.qu_kwargs,
         )
 
@@ -642,13 +544,7 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
         y_p = pseudo[:, self.n_input_genes :]
         sample_idx = torch.zeros(K, 1, device=pseudo.device, dtype=torch.long)
         batch_idx = torch.zeros(K, 1, device=pseudo.device, dtype=torch.long) if self.qu_encode_covariates else None
-        return self.qu(
-            x_p,
-            y_p,
-            sample_idx,
-            batch_index=batch_idx,
-            batch_rep=self._batch_representation_for(batch_idx),
-        )
+        return self.qu(x_p, y_p, sample_idx, batch_index=batch_idx)
 
     # ------------------------------------------------------------------
     # DataLoader → inference plumbing
@@ -806,7 +702,6 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
             batch_index=qu_batch_index,
             cont_covs=cont_covs if self.qu_encode_covariates else None,
             cat_covs=cat_covs if self.qu_encode_covariates else None,
-            batch_rep=self._batch_representation_for(qu_batch_index),
         )  # Normal: params (batch, n_latent_u)
         if n_samples > 1:
             u = qu.rsample((n_samples,))  # (n_samples, batch, n_latent)
@@ -1315,7 +1210,6 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
                 batch_index=qu_batch_index,
                 cont_covs=cont_covs if self.qu_encode_covariates else None,
                 cat_covs=cat_covs if self.qu_encode_covariates else None,
-                batch_rep=self._batch_representation_for(qu_batch_index),
             ).loc
             for rna, protein in decoded
         ]
@@ -1562,13 +1456,7 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
         if transform_batch is not None:
             batch_index = torch.ones_like(batch_index) * transform_batch
         dec = self.decoder
-        # Under `batch_representation="embedding"` the batch enters through `decoder_input`
-        # (see `_deterministic_decoder_parameters`), not as a categorical argument.
-        if isinstance(dec, BatchEmbeddingDecoderAdapter):
-            decoder_input = dec.batch_input(decoder_input, batch_index)
-            cat_list = categorical_input
-        else:
-            cat_list = (batch_index, *categorical_input)
+        cat_list = (batch_index, *categorical_input)
         back = dec.py_back_decoder(decoder_input, *cat_list)
         back_cat_z = torch.cat([back, decoder_input], dim=-1)
         alpha = dec.py_back_mean_log_alpha(back_cat_z, *cat_list)
@@ -1769,15 +1657,7 @@ class HDProVAE(EmbeddingModuleMixin, TOTALVAE):
             decoder_input = torch.cat([z, cont_covs], dim=-1)
         categorical_input = tuple(torch.split(cat_covs, 1, dim=1)) if cat_covs is not None else ()
         decoder = self.decoder
-
-        # Under `batch_representation="embedding"` the wrapped decoder was built without
-        # the batch category, so the embedding is folded into `decoder_input` here and
-        # `batch_index` is dropped from the categorical arguments.
-        if isinstance(decoder, BatchEmbeddingDecoderAdapter):
-            decoder_input = decoder.batch_input(decoder_input, batch_index)
-            conditioning = categorical_input
-        else:
-            conditioning = (batch_index, *categorical_input)
+        conditioning = (batch_index, *categorical_input)
 
         px = decoder.px_decoder(decoder_input, *conditioning)
         px_cat_z = torch.cat([px, decoder_input], dim=-1)
