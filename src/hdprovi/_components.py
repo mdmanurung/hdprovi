@@ -601,12 +601,7 @@ class EncoderXU_TotalVI(nn.Module):
             Distribution over ``u`` with parameters of shape
             ``(batch, n_latent)``.
         """
-        if getattr(self, "protein_input_pretransformed", False):
-            # ADR-0011 PR 4: the caller already z-scored the protein block; it may be
-            # negative and must not pass through log1p a second time.
-            x = torch.cat([torch.log1p(x_rna), x_protein], dim=-1)
-        else:
-            x = torch.log1p(torch.cat([x_rna, x_protein], dim=-1))
+        x = torch.log1p(torch.cat([x_rna, x_protein], dim=-1))
         x = _append_covariates(
             x,
             batch_index=batch_index,
@@ -1138,9 +1133,7 @@ class AmbientNuisanceEncoder(nn.Module):
     ``q(h | y_iso) = Normal`` from the isotype block only, so ``h`` is identified by the
     controls rather than by target proteins.
 
-    ``h_input="isotypes_total"`` (default) adds the log total over all proteins to the
-    isotype block; ``"isotypes_batch"`` adds a one-hot batch instead, so target counts
-    cannot reach ``h``.
+    The isotype block is joined by the log total over all proteins.
     """
 
     def __init__(
@@ -1149,39 +1142,26 @@ class AmbientNuisanceEncoder(nn.Module):
         n_isotypes: int = 0,
         n_nuisance: int = 1,
         n_hidden: int = 64,
-        h_input: str = "isotypes_total",
-        n_batch: int = 1,
     ):
         super().__init__()
-        self.h_input = h_input
-        self.n_batch = max(int(n_batch), 1)
         self.c_net = nn.Sequential(nn.Linear(n_proteins + 1, n_hidden), nn.GELU(), nn.Linear(n_hidden, 2))
         self.n_isotypes = int(n_isotypes)
         self.n_nuisance = int(n_nuisance)
         if self.n_isotypes > 0:
             self.h_net = nn.Sequential(
-                nn.Linear(self.n_isotypes + (self.n_batch if h_input == "isotypes_batch" else 1), n_hidden),
+                nn.Linear(self.n_isotypes + 1, n_hidden),
                 nn.GELU(),
                 nn.Linear(n_hidden, 2 * self.n_nuisance),
             )
 
-    def forward(
-        self, y: torch.Tensor, isotype_index: torch.Tensor | None = None, batch_index: torch.Tensor | None = None
-    ):
+    def forward(self, y: torch.Tensor, isotype_index: torch.Tensor | None = None):
         log_total = torch.log1p(y.sum(dim=-1, keepdim=True))
         c_out = self.c_net(torch.cat([torch.log1p(y), log_total], dim=-1))
         qc = Normal(c_out[..., :1], F.softplus(c_out[..., 1:]) + 1e-4)
         qh = None
         if self.n_isotypes > 0:
             y_iso = y[..., isotype_index]
-            if self.h_input == "isotypes_batch":
-                if batch_index is None:
-                    raise ValueError("h_input='isotypes_batch' needs batch_index.")
-                extra = F.one_hot(batch_index.reshape(-1).long(), self.n_batch).to(y.dtype)
-                extra = extra.expand(*y_iso.shape[:-1], self.n_batch)
-            else:
-                extra = log_total
-            h_out = self.h_net(torch.cat([torch.log1p(y_iso), extra], dim=-1))
+            h_out = self.h_net(torch.cat([torch.log1p(y_iso), log_total], dim=-1))
             k = self.n_nuisance
             qh = Normal(h_out[..., :k], F.softplus(h_out[..., k:]) + 1e-4)
         return qc, qh

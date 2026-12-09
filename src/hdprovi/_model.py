@@ -297,10 +297,6 @@ class HDProVI(TOTALVI):
     protein_background_source
         ``"z"`` (default) decodes the protein background from ``z``. ``"z_base"`` decodes
         it from ``z_base(u)``, so a sample counterfactual does not move it.
-    protein_encoder_input
-        ``"raw"`` (default) or ``"ambient_zscore"``, which feeds the ``u`` encoder the
-        DSB step-I standardized protein counts (needs ``ambient_profile``). It made
-        results worse on the ADR-0011 simulations.
     ambient_profile
         An :class:`~hdprovi.preprocessing.AmbientProfile` from
         :func:`~hdprovi.preprocessing.estimate_adt_ambient`, or a dict of one profile per
@@ -309,34 +305,13 @@ class HDProVI(TOTALVI):
         Names of the isotype-control features on the protein axis. Required by
         ``protein_noise_model="ambient_isotype"``; their outputs are ``NaN`` or dropped
         (see the user guide).
-    seed_background_prior_from_ambient
-        Seed the learnable totalVI background prior per protein from the empty-droplet
-        ``log1p`` mean and SD; training may still move it. Needs one pooled profile. It
-        made results worse on the ADR-0011 simulations.
     ambient_burden_prior
         ``(loc, scale)`` of the normal prior on the log free-ambient burden ``log c``.
     n_nuisance
         Dimension of the per-cell nonspecific-binding latent in
         ``protein_noise_model="ambient_isotype"``.
-    nuisance_h_input
-        ``EXPERIMENTAL``. Inputs of the encoder for ``h`` in ``"ambient_isotype"``, besides the
-        isotype counts: ``"isotypes_total"`` (default) the log total over all proteins,
-        ``"isotypes_batch"`` a one-hot batch, so target counts cannot reach ``h``. In a public
-        CITE-seq benchmark (five data sets, IgG1 control hidden, 3 seeds each), ``"isotypes_batch"``
-        did not clean the hidden control better in four 10x sets and did worse on Mule 2022, so
-        keep the default.
-    native_form
-        Native signal in ``"ambient_isotype"``: ``"scale"`` (default) ``S = exp(alpha) f``,
-        or ``"excess"`` ``S = exp(alpha) (f - 1)``.
     background_mixing_reg
         Weight of totalVI's background-mixing pull in the opt-in modes.
-    learn_ambient_profile
-        ``EXPERIMENTAL``. Learn the ambient composition as ``softmax(logits)``, started
-        at ``ambient_profile``, with the cell-free droplets' multinomial likelihood of
-        their summed counts as a global penalty. Needs an opt-in protein noise model and
-        a profile with ``droplet_counts``. On the ADR-0012 simulation it gave no clear
-        gain (native log1p RMSE 0.267 vs 0.282 with per-batch profiles, 0.342 vs 0.341
-        pooled; 5 seeds).
     **model_kwargs
         Additional keyword arguments forwarded to :class:`~._module.HDProVAE`
         (and transitively to :class:`~scvi.module._totalvae.TOTALVAE`).
@@ -402,16 +377,11 @@ class HDProVI(TOTALVI):
         spec_defaults: bool | None = None,
         protein_noise_model: Literal["auto", "totalvi", "ambient", "ambient_isotype"] = "auto",
         protein_background_source: Literal["z", "z_base"] = "z",
-        protein_encoder_input: Literal["raw", "ambient_zscore"] = "raw",
         ambient_profile: AmbientProfile | None = None,
         isotype_names: list[str] | None = None,
-        seed_background_prior_from_ambient: bool = False,
         ambient_burden_prior: tuple[float, float] = (0.0, 2.0),
         n_nuisance: int = 1,
-        nuisance_h_input: Literal["isotypes_total", "isotypes_batch"] = "isotypes_total",
-        native_form: Literal["scale", "excess"] = "scale",
         background_mixing_reg: float = 1e-3,
-        learn_ambient_profile: bool = False,
         **model_kwargs,
     ) -> None:
         # MrVI-matching encoder defaults. New models save the resolved True/False, so
@@ -581,16 +551,11 @@ class HDProVI(TOTALVI):
         self._configure_protein_noise(
             protein_noise_model=protein_noise_model,
             protein_background_source=protein_background_source,
-            protein_encoder_input=protein_encoder_input,
             ambient_profile=ambient_profile,
             isotype_names=isotype_names,
-            seed_background_prior_from_ambient=seed_background_prior_from_ambient,
             ambient_burden_prior=ambient_burden_prior,
             n_nuisance=n_nuisance,
-            nuisance_h_input=nuisance_h_input,
-            native_form=native_form,
             background_mixing_reg=background_mixing_reg,
-            learn_ambient_profile=learn_ambient_profile,
         )
 
         registered_sample_key = self.adata_manager.registry.get("setup_args", {}).get("sample_key")
@@ -1292,29 +1257,18 @@ class HDProVI(TOTALVI):
         self,
         protein_noise_model,
         protein_background_source,
-        protein_encoder_input,
         ambient_profile,
         isotype_names,
-        seed_background_prior_from_ambient,
         ambient_burden_prior,
         n_nuisance,
-        nuisance_h_input="isotypes_total",
-        native_form="scale",
         background_mixing_reg=1e-3,
-        learn_ambient_profile=False,
     ) -> None:
         names = [str(n) for n in self.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names]
-        needs_profile = (
-            protein_noise_model != "totalvi" or protein_encoder_input != "raw" or seed_background_prior_from_ambient
-        )
-        if needs_profile and ambient_profile is None:
+        if protein_noise_model != "totalvi" and ambient_profile is None:
             raise ValueError("This protein noise configuration needs `ambient_profile`.")
         if isinstance(ambient_profile, dict):
             # One profile per registered batch (ADR-0011 C4 alternative), stacked in
             # the batch registry order.
-            if seed_background_prior_from_ambient:
-                raise ValueError("seed_background_prior_from_ambient needs a single pooled profile.")
-
             # Batch categories may be numeric; match profile keys by their string form,
             # with whole-number floats written as ints so 1, 1.0 and np.int64(1) agree.
             def batch_name(value) -> str:
@@ -1375,30 +1329,16 @@ class HDProVI(TOTALVI):
         self.module.configure_protein_noise(
             protein_noise_model=protein_noise_model,
             protein_background_source=protein_background_source,
-            protein_encoder_input=protein_encoder_input,
             ambient_profile=None if profile is None else profile.profile,
-            dsb_log_mean=None if profile is None else profile.dsb_log_mean,
-            dsb_log_sd=None if profile is None else profile.dsb_log_sd,
             isotype_mask=isotype_mask,
             ambient_burden_prior=tuple(ambient_burden_prior),
             n_nuisance=n_nuisance,
-            nuisance_h_input=nuisance_h_input,
-            native_form=native_form,
             background_mixing_reg=background_mixing_reg,
-            learn_ambient_profile=learn_ambient_profile,
-            ambient_droplet_counts=None if profile is None else getattr(profile, "droplet_counts", None),
         )
         self.isotype_names = (
             None if isotype_mask is None else [n for n, m in zip(names, isotype_mask, strict=True) if m]
         )
         if protein_noise_model == "ambient_isotype":
-            if seed_background_prior_from_ambient:
-                warnings.warn(
-                    "seed_background_prior_from_ambient has no effect with protein_noise_model="
-                    "'ambient_isotype': this model drops the totalVI background prior.",
-                    UserWarning,
-                    stacklevel=3,
-                )
             panels = self.module.protein_batch_mask or {}
             blind = sorted(
                 code for code, measured in panels.items() if not np.asarray(measured, bool)[isotype_mask].any()
@@ -1410,19 +1350,6 @@ class HDProVI(TOTALVI):
                     UserWarning,
                     stacklevel=3,
                 )
-        if seed_background_prior_from_ambient:
-            # C1-C3: seed the learnable totalVI background prior per protein from the
-            # empty-droplet log1p mean and SD; training may still move it.
-            alpha = self.module.background_pro_alpha
-            mean = torch.as_tensor(profile.log1p_mean, dtype=alpha.dtype)
-            log_sd = torch.log(torch.as_tensor(np.maximum(profile.log1p_sd, 1e-2), dtype=alpha.dtype))
-            with torch.no_grad():
-                if alpha.ndim == 2:
-                    alpha.copy_(mean[:, None].expand_as(alpha))
-                    self.module.background_pro_log_beta.copy_(log_sd[:, None].expand_as(alpha))
-                else:
-                    alpha.copy_(mean)
-                    self.module.background_pro_log_beta.copy_(log_sd)
 
     def _isotype_nan(self, values, protein_list=None):
         """Set isotype control columns to NaN in ``ambient_isotype`` mode (ADR-0011)."""

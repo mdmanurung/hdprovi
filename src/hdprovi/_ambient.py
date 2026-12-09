@@ -52,8 +52,8 @@ class AmbientProfile:
         Algorithm settings, for provenance.
     droplet_counts
         Summed ADT counts over the cell-free droplets, shape ``(n_features,)``; the
-        sufficient statistic of their multinomial composition. Needed by
-        ``learn_ambient_profile``; ``None`` for profiles built before it existed.
+        sufficient statistic of their multinomial composition. ``None`` for profiles
+        built before it existed.
     """
 
     feature_names: list

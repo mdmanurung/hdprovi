@@ -243,7 +243,6 @@ class HDProVAE(TOTALVAE):
         # opt-in modes are configured by ``configure_protein_noise``.
         self.protein_noise_model = "totalvi"
         self.protein_background_source = "z"
-        self.protein_encoder_input = "raw"
         # Store hyperparams so _setup_hierarchy can use them if called deferred
         self._n_sample = n_sample
         self._n_latent_sample = n_latent_sample
@@ -697,7 +696,7 @@ class HDProVAE(TOTALVAE):
         qu_batch_index = batch_index if self.qu_encode_covariates else None
         qu = self.qu(
             x,
-            self._qu_protein_input(y, batch_index),
+            y,
             sample_index,
             batch_index=qu_batch_index,
             cont_covs=cont_covs if self.qu_encode_covariates else None,
@@ -733,7 +732,7 @@ class HDProVAE(TOTALVAE):
         out["u"] = u
         out["z_base"] = z_base
         if self.protein_noise_model != "totalvi":
-            qc, qh = self.nuisance_encoder(y, getattr(self, "isotype_index", None), batch_index)
+            qc, qh = self.nuisance_encoder(y, getattr(self, "isotype_index", None))
             out["qc"] = qc
             out["log_c"] = qc.rsample((n_samples,)) if n_samples > 1 else qc.rsample()
             out["qh"] = qh
@@ -1110,9 +1109,6 @@ class HDProVAE(TOTALVAE):
             loss_out.extra_metrics.update(residual_collapse_metrics(eps, z))
 
         penalty = self.sample_embedding_penalty()
-        droplet = self.ambient_droplet_penalty()
-        if droplet is not None:
-            penalty = droplet if penalty is None else penalty + droplet
         # With donor weighting, elbo_validation stays cell-weighted (it is the early-stopping
         # monitor). Log the loss the module trains on as a second, donor-balanced metric;
         # scvi logs it as donor_balanced_loss_<train|validation>.
@@ -1223,18 +1219,11 @@ class HDProVAE(TOTALVAE):
         self,
         protein_noise_model: str = "totalvi",
         protein_background_source: str = "z",
-        protein_encoder_input: str = "raw",
         ambient_profile: np.ndarray | None = None,
-        dsb_log_mean: np.ndarray | None = None,
-        dsb_log_sd: np.ndarray | None = None,
         isotype_mask: np.ndarray | None = None,
         ambient_burden_prior: tuple[float, float] = (0.0, 2.0),
         n_nuisance: int = 1,
-        nuisance_h_input: str = "isotypes_total",
-        native_form: str = "scale",
         background_mixing_reg: float = 1e-3,
-        learn_ambient_profile: bool = False,
-        ambient_droplet_counts: np.ndarray | None = None,
     ) -> None:
         """Switch on an opt-in protein noise model (ADR-0011).
 
@@ -1243,39 +1232,15 @@ class HDProVAE(TOTALVAE):
         decoded background with ``A + N(h)``, fits isotype controls with background
         only, and drops the totalVI background prior. ``protein_background_source=
         "z_base"`` decodes the background from ``z_base(u)`` so a sample switch does
-        not move it. ``protein_encoder_input="ambient_zscore"`` feeds ``qu`` the DSB
-        step-I standardized protein counts.
-
-        ``learn_ambient_profile=True`` makes the composition ``a`` a parameter,
-        ``softmax(logits)`` per profile row, started at the given profile, and adds the
-        cell-free droplets' multinomial likelihood of their summed counts as a global
-        term (see :meth:`ambient_droplet_penalty`).
+        not move it.
         """
-        if learn_ambient_profile and protein_noise_model == "totalvi":
-            raise ValueError("learn_ambient_profile needs protein_noise_model 'ambient' or 'ambient_isotype'.")
         if protein_noise_model not in {"totalvi", "ambient", "ambient_isotype"}:
             raise ValueError("protein_noise_model must be 'totalvi', 'ambient' or 'ambient_isotype'.")
         if protein_background_source not in {"z", "z_base"}:
             raise ValueError("protein_background_source must be 'z' or 'z_base'.")
-        if protein_encoder_input not in {"raw", "ambient_zscore"}:
-            raise ValueError("protein_encoder_input must be 'raw' or 'ambient_zscore'.")
-        non_default = (
-            protein_noise_model != "totalvi" or protein_background_source != "z" or protein_encoder_input != "raw"
-        )
+        non_default = protein_noise_model != "totalvi" or protein_background_source != "z"
         if non_default and self.u_invariance_weight > 0:
             raise ValueError("u_invariance_weight > 0 is only supported with the default protein model.")
-        if protein_encoder_input == "ambient_zscore" and self.u_prior_type == "vamp":
-            raise ValueError(
-                "protein_encoder_input='ambient_zscore' is blocked with u_prior='vamp': the "
-                "pseudo-inputs live in raw count space."
-            )
-        if nuisance_h_input not in {"isotypes_total", "isotypes_batch"}:
-            raise ValueError("nuisance_h_input must be 'isotypes_total' or 'isotypes_batch'.")
-        if nuisance_h_input != "isotypes_total" and protein_noise_model != "ambient_isotype":
-            raise ValueError("nuisance_h_input applies to protein_noise_model='ambient_isotype' only.")
-        if native_form not in {"scale", "excess"}:
-            raise ValueError("native_form must be 'scale' or 'excess'.")
-        self.native_form = native_form
         if protein_noise_model == "totalvi" and background_mixing_reg != 1e-3:
             raise ValueError("background_mixing_reg applies to the opt-in protein noise models only.")
         # A negative weight lets -reg * log(pi) fall without bound as pi -> 0.
@@ -1287,7 +1252,6 @@ class HDProVAE(TOTALVAE):
         P = self.n_input_proteins
         self.protein_noise_model = protein_noise_model
         self.protein_background_source = protein_background_source
-        self.protein_encoder_input = protein_encoder_input
 
         if protein_noise_model != "totalvi":
             if ambient_profile is None:
@@ -1303,22 +1267,6 @@ class HDProVAE(TOTALVAE):
                 )
             profile = profile / profile.sum(axis=1, keepdims=True)
             self.register_buffer("ambient_profile", torch.as_tensor(profile))
-            self.learn_ambient_profile = bool(learn_ambient_profile)
-            if self.learn_ambient_profile:
-                if ambient_droplet_counts is None:
-                    raise ValueError(
-                        "learn_ambient_profile needs the profile's droplet_counts (summed cell-free ADT counts)."
-                    )
-                counts = np.atleast_2d(np.asarray(ambient_droplet_counts, dtype=np.float64))
-                if counts.shape != profile.shape or not np.all(np.isfinite(counts)) or counts.min() < 0:
-                    raise ValueError("droplet_counts must be finite, non-negative and match the profile shape.")
-                p_hat = counts / counts.sum(axis=1, keepdims=True)
-                # sum_p N_p log p_hat_p, so the penalty is N * KL(p_hat || a) and 0 at the MLE.
-                entropy_term = np.where(counts > 0, counts * np.log(np.where(p_hat > 0, p_hat, 1.0)), 0.0).sum()
-                # float64: N is ~1e7-1e8 per capture, so the two sums cancel to a few units
-                self.register_buffer("ambient_droplet_counts", torch.as_tensor(counts, dtype=torch.float64))
-                self.register_buffer("ambient_droplet_entropy", torch.tensor(float(entropy_term), dtype=torch.float64))
-                self.ambient_logits = nn.Parameter(torch.log(torch.as_tensor(profile).clamp(min=1e-8)))
             loc, scale = ambient_burden_prior
             if not (np.isfinite(loc) and np.isfinite(scale) and scale > 0):
                 raise ValueError("ambient_burden_prior must be a finite (loc, scale) with scale > 0.")
@@ -1337,30 +1285,7 @@ class HDProVAE(TOTALVAE):
                 self.nuisance_eta = nn.Parameter(torch.zeros(max(self.n_batch, 1), P))
                 self.nuisance_lambda = nn.Parameter(0.1 * torch.ones(int(n_nuisance), P))
             self.register_buffer("target_mask", torch.as_tensor(target))
-            self.nuisance_encoder = AmbientNuisanceEncoder(
-                P, n_isotypes=n_iso, n_nuisance=int(n_nuisance), h_input=nuisance_h_input, n_batch=self.n_batch
-            )
-
-        if protein_encoder_input == "ambient_zscore":
-            if dsb_log_mean is None or dsb_log_sd is None:
-                raise ValueError("an 'ambient_zscore' protein encoder input needs DSB log mean and SD.")
-            mean = np.atleast_2d(np.asarray(dsb_log_mean, dtype=np.float32))
-            sd = np.atleast_2d(np.asarray(dsb_log_sd, dtype=np.float32))
-            if mean.shape != sd.shape or mean.shape[1] != P:
-                raise ValueError("DSB statistics need one column per protein.")
-            if not (np.all(np.isfinite(mean)) and np.all(np.isfinite(sd))):
-                raise ValueError("DSB statistics must be finite.")
-            self.register_buffer("dsb_log_mean", torch.as_tensor(mean))
-            if not np.all(sd > 1e-3):
-                low = np.flatnonzero(~np.all(sd > 1e-3, axis=0))
-                raise ValueError(
-                    "protein_encoder_input='ambient_zscore' needs an empty-droplet log SD above 1e-3 "
-                    f"for every protein; proteins at columns {low.tolist()} have SD "
-                    f"{np.round(sd.min(axis=0)[low], 6).tolist()}, from few or no counts in cell-free "
-                    "droplets, so their z-scores would be undefined or extreme."
-                )
-            self.register_buffer("dsb_log_sd", torch.as_tensor(sd))
-            self.qu.protein_input_pretransformed = True
+            self.nuisance_encoder = AmbientNuisanceEncoder(P, n_isotypes=n_iso, n_nuisance=int(n_nuisance))
 
     def _context_rows(self, table: torch.Tensor, batch_index: torch.Tensor | None) -> torch.Tensor:
         if table.shape[0] == 1 or batch_index is None:
@@ -1368,36 +1293,8 @@ class HDProVAE(TOTALVAE):
         return table[batch_index.reshape(-1).to(torch.long)]
 
     def ambient_composition(self) -> torch.Tensor:
-        """Ambient composition table ``(rows, proteins)``: learnt softmax or the fixed profile."""
-        if getattr(self, "learn_ambient_profile", False):
-            return torch.softmax(self.ambient_logits, dim=-1)
+        """Ambient composition table ``(rows, proteins)``: the fixed profile."""
         return self.ambient_profile
-
-    def ambient_droplet_penalty(self) -> torch.Tensor | None:
-        r"""Negative droplet log-likelihood of the learnt composition, or ``None`` if off.
-
-        .. math::
-            \sum_b \sum_p N_{bp} (\log \hat p_{bp} - \log a_{bp}) = \sum_b N_b\, KL(\hat p_b \| a_b)
-
-        ``N`` are the summed cell-free counts per profile row. It is a full-data term,
-        added once to the objective like the sample-embedding prior.
-        """
-        if not getattr(self, "learn_ambient_profile", False):
-            return None
-        log_a = torch.log_softmax(self.ambient_logits.double(), dim=-1)
-        nll = self.ambient_droplet_entropy - (self.ambient_droplet_counts * log_a).sum()
-        return nll.to(self.ambient_logits.dtype)
-
-    def _qu_protein_input(self, y: torch.Tensor, batch_index: torch.Tensor | None) -> torch.Tensor:
-        if getattr(self, "protein_encoder_input", "raw") != "ambient_zscore":
-            return y
-        return self._zscore_protein(y, batch_index)
-
-    def _zscore_protein(self, y: torch.Tensor, batch_index: torch.Tensor | None) -> torch.Tensor:
-        """DSB step-I standardised protein counts, with the empty-droplet statistics of the batch."""
-        mean = self._context_rows(self.dsb_log_mean, batch_index)
-        sd = self._context_rows(self.dsb_log_sd, batch_index)
-        return (torch.log(y + 10.0) - mean) / sd
 
     def _nuisance_kl(self, inference_outputs) -> torch.Tensor | float:
         if getattr(self, "protein_noise_model", "totalvi") == "totalvi":
@@ -1417,7 +1314,6 @@ class HDProVAE(TOTALVAE):
         if (
             getattr(self, "protein_noise_model", "totalvi") != "totalvi"
             or getattr(self, "protein_background_source", "z") != "z"
-            or getattr(self, "protein_encoder_input", "raw") != "raw"
         ):
             raise NotImplementedError(f"{what} is not implemented for the opt-in ADR-0011 protein noise models yet.")
 
@@ -1518,10 +1414,8 @@ class HDProVAE(TOTALVAE):
                     raise NotImplementedError("protein_noise_model='ambient_isotype' needs h from inference.")
                 eta = self.nuisance_eta[b_idx.reshape(-1).to(torch.long)]
                 nonspecific = F.softplus(eta + h @ self.nuisance_lambda)
-                # "scale": S = exp(alpha) f (f >= 1, so S never vanishes);
-                # "excess": S = exp(alpha) (f - 1), which can reach zero.
-                shift = 1.0 if getattr(self, "native_form", "scale") == "excess" else 0.0
-                native = torch.exp(py_["back_alpha"]) * (fore_scale - shift) * self.target_mask
+                # S = exp(alpha) f (f >= 1, so S never vanishes).
+                native = torch.exp(py_["back_alpha"]) * fore_scale * self.target_mask
                 py_["rate_back"] = ambient + nonspecific
                 py_["rate_fore"] = ambient + nonspecific + native
         py_["ambient_mean"] = ambient
@@ -1585,7 +1479,7 @@ class HDProVAE(TOTALVAE):
         Under ``"ambient_isotype"`` the background component has mean ``m1 = eff (A + N)`` and the
         foreground component ``m2 = m1 + eff S``, where ``A = exp(log_c) a`` is the ambient term,
         ``N = softplus(eta + h lambda)`` the isotype nuisance and ``S`` the native signal
-        (``exp(alpha) f``, or ``exp(alpha)(f-1)`` with ``native_form="excess"``, times
+        (``exp(alpha) f`` times
         ``target_mask``). Only ``S`` is native. The background component carries no native
         signal. The posterior foreground responsibility is
         ``r = (1-pi) NB(y; m2) / [pi NB(y; m1) + (1-pi) NB(y; m2)]``. Given a foreground count

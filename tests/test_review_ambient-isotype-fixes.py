@@ -81,16 +81,6 @@ def test_foreground_probability_runs_in_eval_mode(sim):
 # Finding 3: settings with no effect warn -------------------------------------------------------
 
 
-def test_seeded_background_prior_warns_in_ambient_isotype(sim):
-    with pytest.warns(UserWarning, match="seed_background_prior_from_ambient has no effect"):
-        _model(
-            sim,
-            protein_noise_model="ambient_isotype",
-            isotype_names=ISOTYPES,
-            seed_background_prior_from_ambient=True,
-        )
-
-
 def test_panel_without_controls_warns(sim):
     adata = _unmeasured(sim, ISOTYPES)
     with pytest.warns(UserWarning, match="measure no isotype control"):
