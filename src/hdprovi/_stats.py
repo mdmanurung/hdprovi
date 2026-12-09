@@ -586,7 +586,9 @@ def differential_abundance(
                 stacklevel=2,
             )
 
-    sample_info = adata.obs[[sample_key, *sample_cov_keys]].drop_duplicates(subset=sample_key)
+    # the sample key may itself be a covariate; a repeated column would make sample_info[key] a frame
+    columns = [sample_key, *(key for key in sample_cov_keys if key != sample_key)]
+    sample_info = adata.obs[columns].drop_duplicates(subset=sample_key)
     agg_ds = xr.DataArray(
         agg_log_probs,
         dims=["cell_name", "sample"],

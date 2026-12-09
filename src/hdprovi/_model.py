@@ -2510,6 +2510,8 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         :meth:`scvi.model.TOTALVI.get_normalized_expression`.
         """
         resolved = self.adata if adata is None else adata
+        if library_size is None:
+            library_size = 1  # upstream multiplies by None and raises TypeError
         if n_samples_overall is not None:
             # Same draw as upstream (with replacement); done here so backed data loads the drawn rows.
             indices = np.random.choice(_as_indices(resolved, indices), n_samples_overall)
@@ -2547,7 +2549,7 @@ class HDProVI(EmbeddingMixin, TOTALVI):
             **kwargs,
         )
         with _eval_mode(self.module):
-            library_arg = library_size if library_size is None or isinstance(library_size, str) else 1
+            library_arg = library_size if isinstance(library_size, str) else 1
             # Upstream indexes the protein-name tuple with a list when it builds DataFrames, so a
             # protein subset is requested as arrays and labelled here.
             frame_subset = (
@@ -2571,12 +2573,7 @@ class HDProVI(EmbeddingMixin, TOTALVI):
                 protein = pd.DataFrame(protein, columns=proteins, index=rows)
             else:
                 rna, protein = super().get_normalized_expression(library_size=library_arg, **request)
-            if (
-                library_arg == 1
-                and library_size is not None
-                and not isinstance(library_size, str)
-                and library_size != 1
-            ):
+            if library_arg == 1 and not isinstance(library_size, str) and library_size != 1:
                 rna = rna * library_size
         if inverse is not None:
             names = np.asarray(resolved.obs_names)[_as_indices(resolved, indices)]
@@ -2636,8 +2633,81 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         return self._unavailable_nan(out, resolved, indices, protein_list)
 
     def get_latent_library_size(self, adata=None, indices=None, **kwargs):
-        """TOTALVI ``get_latent_library_size`` with rows in the requested order on backed data."""
+        """Library size of each cell, with rows in the requested order on backed data.
+
+        With ``use_observed_lib_size=True`` (default) this is the observed RNA total,
+        which is what the loss uses, and ``give_mean`` has no effect. (The inherited
+        method returns the encoder's library posterior, which that model never trains.)
+        Otherwise see :meth:`scvi.model.TOTALVI.get_latent_library_size`.
+        """
+        if self.module.use_observed_lib_size:
+            kwargs["give_mean"] = False
         return self._in_request_order(super().get_latent_library_size, adata, indices, **kwargs)
+
+    @torch.inference_mode()
+    def get_protein_background_mean(self, adata=None, indices=None, batch_size=None, n_samples: int = 25):
+        """Protein background rate of each cell, averaged over ``n_samples`` posterior draws.
+
+        The inherited method returns the rate of a single draw.
+        """
+        adata = self._validate_anndata(adata)
+        loader = self._make_data_loader(adata=adata, indices=indices, batch_size=batch_size)
+        means = []
+        with _eval_mode(self.module):
+            for tensors in loader:
+                total = 0
+                for _ in range(n_samples):
+                    _, generative_outputs = self.module.forward(tensors, compute_loss=False)
+                    total = total + generative_outputs["py_"]["rate_back"]
+                means.append((total / n_samples).cpu().numpy())
+        return np.concatenate(means)
+
+    @torch.inference_mode()
+    def _get_denoised_samples(
+        self, adata=None, indices=None, n_samples=25, batch_size=64, rna_size_factor=1000, transform_batch=None
+    ):
+        """Denoised posterior predictive draws, shape ``(cells, features, n_samples)``.
+
+        Two faults of the inherited helper are fixed: ``n_samples=1`` raised, and under
+        the ambient models the protein draws kept ambient and nonspecific counts. They
+        now draw the ``native`` part only.
+        """
+        # one draw gives 2-D tensors upstream, so draw at least two and cut
+        draws = max(n_samples, 2)
+        if self.module.protein_noise_model == "totalvi":
+            upstream = super()._get_denoised_samples(
+                adata=adata,
+                indices=indices,
+                n_samples=draws,
+                batch_size=batch_size,
+                rna_size_factor=rna_size_factor,
+                transform_batch=transform_batch,
+            )
+            return upstream[:, :, :n_samples]
+
+        adata = self._validate_anndata(adata)
+        loader = self._make_data_loader(adata=adata, indices=indices, batch_size=batch_size)
+        chunks = []
+        for tensors in loader:
+            _, generative_outputs = self.module.forward(
+                tensors,
+                inference_kwargs={"n_samples": draws},
+                generative_kwargs={"transform_batch": transform_batch},
+                compute_loss=False,
+            )
+            px_, py_ = generative_outputs["px_"], generative_outputs["py_"]
+            native = py_["native_mean"]
+            rate = torch.cat((rna_size_factor * px_["scale"], native), dim=-1)
+            dispersion = torch.cat((px_["r"].expand_as(px_["scale"]), py_["r"].expand_as(native)), dim=-1).expand_as(
+                rate
+            )
+            # Gamma with mean `rate`; a rate of 0 (isotype controls) draws 0
+            data = torch.distributions.Gamma(dispersion.cpu(), 1.0).sample() * (rate / dispersion).cpu()
+            foreground = torch.distributions.Bernoulli(logits=-py_["mixing"]).sample().cpu()
+            n_genes = px_["scale"].shape[-1]
+            data[..., n_genes:] *= foreground
+            chunks.append(np.transpose(data.numpy(), (1, 2, 0)))
+        return np.concatenate(chunks, axis=0)[:, :, :n_samples]
 
     def posterior_predictive_sample(self, adata=None, indices=None, **kwargs):
         """TOTALVI ``posterior_predictive_sample`` with rows in the requested order on backed data."""
@@ -2729,7 +2799,7 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         indices: npt.ArrayLike | None = None,
         give_mean: bool = True,
         batch_size: int | None = None,
-        give_z: bool = True,
+        give_z: bool = False,
         **kwargs,
     ) -> npt.NDArray:
         """Compute the latent representation of the data.
@@ -2747,8 +2817,10 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         batch_size
             Minibatch size.
         give_z
-            If ``True`` (default), returns the sample-aware ``z = z_base + eps``
-            using the cell's actual donor index. If ``False``, returns ``u``.
+            If ``False`` (default, as in upstream MrVI), returns ``u``, the
+            representation for cell maps and clustering. If ``True``, returns the
+            sample-aware ``z = z_base + eps`` using the cell's actual donor index;
+            ``z`` separates donors strongly and is meant for per-cell sample comparisons.
             Under the legacy default encoder, ``u`` is sample-conditioned; it
             is sample-blind only when explicitly configured as such.
 

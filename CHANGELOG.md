@@ -1,6 +1,10 @@
 # Changelog
 
-## 1.0.0 (DATE: set when the tag is cut)
+## 1.0.0 (2026-12-09)
+
+### Changed
+
+- `get_latent_representation()` returns `u` by default (`give_z=False`), as upstream MrVI does. Pass `give_z=True` for `z`. Release candidates returned `z`.
 
 ### Renamed
 
