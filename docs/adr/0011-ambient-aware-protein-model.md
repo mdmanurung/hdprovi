@@ -26,14 +26,11 @@ parameters, the same loss path, the same outputs.
 |---|---|---|
 | `protein_noise_model` | `"totalvi"` | `"ambient"`, `"ambient_isotype"` |
 | `protein_background_source` | `"z"` | `"z_base"` |
-| `protein_encoder_input` | `"raw"` | `"ambient_zscore"` |
-| `seed_background_prior_from_ambient` | `False` | `True` |
 | `ambient_profile` | `None` | an `AmbientProfile` from `hdprovi.preprocessing.estimate_adt_ambient` |
 | `isotype_names` | `None` | isotype features on the protein axis |
-| `native_form` | `"scale"` | `"excess"` (`S = exp(alpha) (f - 1)`, isotype mode) |
 | `background_mixing_reg` | `1e-3` | any weight for totalVI's mixing pull (opt-in modes) |
 
-`ambient_profile` may also be a dict of one `AmbientProfile` per registered batch.
+`ambient_profile` may also be a dict of one `AmbientProfile` per registered batch. The options `protein_encoder_input`, `seed_background_prior_from_ambient` and `native_form`, which this record first listed, were removed before 1.0.0.
 
 ### Generative model
 
@@ -88,7 +85,6 @@ background prior, and `log(x + 10)` z-scores the optional encoder input.
 | C12 | z-score pseudocount 10 | user; dsb `R/dsb.r` |
 | C13 | Sparse gate decoded from `z`, no prior | user |
 | C14 | Isotypes off the target outputs | user; see deviation 2 |
-| D2 | `ambient_zscore` is blocked with `u_prior="vamp"` | default |
 
 ### Deviations found during implementation
 
