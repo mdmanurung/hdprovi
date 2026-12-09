@@ -73,7 +73,7 @@ def test_local_distances_size_check_groupby_and_keep_cell(trained):
 # --- rank 8: DA directional bias with unequal groups (documented behaviour) --------------
 
 
-def test_posterior_da_null_tracks_group_size_but_knn_and_floor_do_not():
+def test_posterior_da_null_tracks_group_size_but_knn_does_not():
     rng = np.random.default_rng(0)
     names = [f"a{i}" for i in range(2)] + [f"b{i}" for i in range(8)]
     u = rng.normal(size=(300 * len(names), 2))
@@ -87,7 +87,6 @@ def test_posterior_da_null_tracks_group_size_but_knn_and_floor_do_not():
     for name, kw in {
         "posterior": {},
         "knn": {"density_estimator": "knn"},
-        "floor": {"density_estimator": "scale_floor", "scale_floor": 0.4},
     }.items():
         da = differential_abundance(
             StubModel(u, labels),
@@ -102,7 +101,6 @@ def test_posterior_da_null_tracks_group_size_but_knn_and_floor_do_not():
     # the 2-sample group scores below the 8-sample group under the default estimator
     assert out["posterior"] < -1.0
     assert abs(out["knn"]) < 0.3
-    assert abs(out["floor"]) < 3.0
 
 
 # --- rank 9: knn pseudocount bias for a small sample (documented behaviour) ---------------
@@ -267,23 +265,6 @@ def _fresh(adata=None, **kwargs):
     return adata, HDProVI(adata, sample_key="sample", n_latent=N_LATENT, **kwargs)
 
 
-def test_sample_blind_override_drops_u_encoder_penalty_and_resaves(tmp_path):
-    adata, model = _fresh(u_encoder_sample_embedding_prior_scale=1.0)
-    model.save(tmp_path / "m", save_anndata=False)
-    with pytest.warns(UserWarning) as caught:
-        loaded = HDProVI.load(
-            tmp_path / "m",
-            adata=adata,
-            u_encoder_mode_override="sample_blind",
-            allow_semantic_override=True,
-        )
-    assert any("switched off" in str(w.message) for w in caught)
-    assert loaded.module.u_encoder_sample_embedding_prior_scale is None
-    loaded.save(tmp_path / "m2", save_anndata=False)
-    reloaded = HDProVI.load(tmp_path / "m2", adata=adata)
-    assert reloaded.u_encoder_mode == "sample_blind"
-
-
 def test_load_on_subset_without_a_donor_works_and_train_refuses(trained, tmp_path):
     adata = trained.adata
     trained.save(tmp_path / "m", save_anndata=False)
@@ -308,13 +289,6 @@ def test_fresh_model_with_an_empty_donor(trained):
     model = _fresh_registered(_registered_with_empty_donor())
     with pytest.raises(ValueError, match="no cells"):
         model.train(max_epochs=1, accelerator="cpu")
-
-
-def test_load_on_other_cell_count_warns_when_penalty_active(tmp_path):
-    adata, model = _fresh(sample_embedding_prior_scale=0.5, scale_observations=True)
-    model.save(tmp_path / "m", save_anndata=False)
-    with pytest.warns(UserWarning, match="penalty strength"):
-        HDProVI.load(tmp_path / "m", adata=adata[:200].copy())
 
 
 def test_sample_info_follows_sample_order():

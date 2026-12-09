@@ -8,6 +8,17 @@
 
 - `protein_noise_model` defaults to `"auto"`: `"ambient_isotype"` when you pass both `ambient_profile` and `isotype_names`, otherwise `"totalvi"` with a `UserWarning` that names what is missing. Set `protein_noise_model="totalvi"` to keep the old behaviour without the warning. The resolved mode is saved, so loaded models and old checkpoints do not change (ADR-0015, owner decision).
 
+### Removed
+
+Experimental options that no benchmark promoted, all off by default, are removed. Checkpoints saved by an earlier version that stored them in `init_params_` no longer load.
+
+- Protein residual latent `w`: `n_latent_protein_residual` and the `protein_residual_*` options.
+- Protein-only latent `z_p`: `n_latent_protein_only` and the `protein_latent_*` options.
+- Ambient extras: `learn_ambient_profile`, `nuisance_h_input`, `native_form`, `seed_background_prior_from_ambient` and `protein_encoder_input`.
+- Batch embedding: `batch_representation` and `batch_embedding_kwargs`.
+- Sample-embedding shrinkage: `sample_embedding_prior_scale` and `u_encoder_sample_embedding_prior_scale`.
+- `get_sample_divergence(gmm_model="vve")`, `get_protein_noise_decomposition(readout="posterior")` and the `"scale_floor"` density estimator.
+
 ### Defaults
 
 - The benchmark on batch correction, biology conservation and protein denoising found no eligible alternative to `"totalvi"` under its frozen rules (ADR-0014). The owner chose `"auto"` for `protein_noise_model` all the same (ADR-0015). Other defaults did not change.
@@ -29,14 +40,6 @@
 - `get_feature_correlation_matrix` accepts `n_samples=1`, and under the ambient protein models it uses native counts only.
 - `get_protein_background_mean` averages `n_samples` draws (default 25); before it returned one draw.
 - `differential_abundance(sample_cov_keys=[<sample_key>])` no longer raises `AttributeError`.
-- Protein-only latent consistency KL (`protein_latent_consistency_weight > 0`) no longer enters `kl_local` or the ELBO: it
-  stays in the annealed training loss and is logged as `kl_zp_consistency`, so `elbo_validation` and early stopping do not
-  change when it is enabled. The estimand is the conditional KL averaged over `u`.
-- `protein_latent_encoder_input="precomputed"` now reaches both inference calls of the private LFC path
-  (`_infer_lfc_aux`, `compute_h_from_x_eps`); before, the legacy DE/LFC path raised. Docs no longer name the public
-  `differential_expression` (it raises) for these decodes.
-- `get_protein_noise_decomposition(readout="posterior", size_factor="total_adt")` raised `KeyError('ambient')`; only
-  returned count components are scaled.
 - `combine_hdprovi_seed_results` now compares the effective sample-to-group and sample-to-donor assignments
   (attrs `group_assignment` and `donor_assignment`, a digest independent of sample order) on top of the key
   names and contrast labels. Before, swapping the condition of the two samples of one donor in a seed's
@@ -66,92 +69,7 @@
   path and worked on the old mean; they now raise `NotImplementedError` in both paths (use
   `get_protein_noise_decomposition`). `"totalvi"` mode is unchanged.
 
-- With `protein_latent_prior="mog"` the logged KL is `kl_zp_mc_estimate`, a Monte-Carlo estimate. New
-  `protein_latent_mog_kl_draws` (default 64) sets how many draws per cell are averaged, always (also with free
-  bits 0), before the free-bits floor clamps the estimate. MoG fits therefore differ from main (one draw), and the
-  MoG metric is renamed `kl_zp_mc_estimate`; the default-off state-dict hash tests are unaffected (no golden test
-  covers MoG).
-
 ### Added
-
-- `get_protein_noise_decomposition(readout="posterior")` now works with `protein_noise_model="ambient_isotype"`, with or
-  without `w` and `z_p` (EXPERIMENTAL). Native is `r * y * S / (A + N + S)` (`split="excess"`) or `r * y`
-  (`"whole"`), with `r` the foreground responsibility of the NB mixture; `background="lognormal_mean"` raises
-  `ValueError` there. Derivation in the user guide. Defaults, fitted values and state dicts are unchanged.
-
-- `protein_noise_model="ambient_isotype"` now works with the protein latents `w` (`n_latent_protein_residual > 0`) and
-  `z_p` (`n_latent_protein_only > 0`) (EXPERIMENTAL). The heads named by `protein_residual_heads` or
-  `protein_latent_heads` read the latent (foreground and mixing; with `"all"` also the background head). Under
-  `"ambient_isotype"` that head sets the scale of the native signal, `S = exp(alpha) f`, and no prior regularises it
-  (the totalVI background prior is off), so it is not the totalVI background rate. The encoders `q(w | y)` and
-  `q(z_p | y)` read every protein column, isotype controls and the total included, while the `h` encoder reads the isotype columns and the log total of all proteins (a one-hot batch with
-  `nuisance_h_input="isotypes_batch"`);
-  the `c` and `h` encoders do not read the latent. `get_protein_noise_decomposition` and
-  `get_normalized_expression` decode each cell's own `w` or `z_p`. `"ambient"` still raises `NotImplementedError`, as do
-  `protein_background_source="z_base"` or `protein_encoder_input="ambient_zscore"` with `w`. The counterfactual decode
-  and the posterior readout stay unimplemented for the ambient modes. Defaults and the default-off hashes are unchanged.
-
-- `n_latent_protein_only` (EXPERIMENTAL, default `0`, which is off and leaves every output byte-identical): a saved
-  protein-only latent `z_p` with its own encoder `q(z_p | y)` that reads the protein counts only (no RNA, batch or
-  covariate). Twelve saved `protein_latent_*` options set the combination (`"replace"`: the protein heads read `z_p`
-  only; `"concat"`: `[z, z_p]`), the heads that read it (`"fore_mixing"` or `"all"`; `"replace"` needs `"all"` and raises `ValueError` otherwise), the prior (`N(0, I)` or the
-  package's MoG with 20 components), the encoder input (`log1p(y)`, the DSB z-score, which needs `ambient_profile`, or a `"precomputed"` per-cell matrix such as full dsb, registered with `setup_anndata(protein_latent_input_obsm_key=...)`, validated for names, order and NaN, and fed as given without gradient),
-  donor conditioning (blind or the u-encoder's sample-conditioned mechanism), an optional consistency term
-  `KL(q(z | x, y) || q(z_p | y))` with an annealed weight (0 is off; it needs `n_latent_protein_only == n_latent`, `use_map=False`
-  and `hierarchy_mode="legacy"`), the KL weight and a free-bits floor (granularity, statistic and schedule; shared
-  helper `hdprovi._kl_free_bits`), and whether factual readouts decode a draw or the posterior mean of `z_p`.
-  Only the KL weight has a package default (1.0). The RNA heads read `z` only. Counterfactual and DE decodes use each cell's own `z_p` at
-  its posterior mean, so in `"replace"` mode a donor change does not move a protein head that reads only `z_p`.
-  `protein_background_source="z_base"` works when the background head does not read `z_p` (`"concat"` with `"fore_mixing"`). The loss
-  gains `kl_div_zp`, and each epoch logs `kl_zp`, `protein_latent_active_units` and `kl_zp_dim_<d>` (the
-  per-dimension KL, `N(0, I)` prior only). Only `protein_noise_model="totalvi"` is supported; the options cannot be
-  combined with `n_latent_protein_residual` or `u_invariance_weight` (both raise `NotImplementedError`).
-
-- `get_sample_divergence(gmm_model="vve")` (EXPERIMENTAL; fails its parity gate, see below): opt-in clean-room VVE Gaussian mixture (varying volume and shape, one
-  shared orientation), GloScope's model. Written from Browne and McNicholas (2014), Fraley and Raftery (2002) and
-  Scrucca et al. (2016) with numpy and scipy only; no mclust source, no GPL code. EM starts from a clean-room model-based
-  VVV agglomerative clustering (SVD, 2000-cell subset) and has no iteration cap (as mclust 6.1.4). It does not
-  reproduce R mclust. The hc start is a trace criterion, `n_k log[(tr W_k + s0) / n_k]` with `s0 = tr(W) / (n d)`, inferred from R
-  `hc` as a black box; no published equation was read. R's merge tree is reproduced in all 1930 merges on Mulè sample d233
-  (the R `alpha` argument leaves R's tree unchanged, so `s0` is not mclust's `alpha`), and the G=5/10/15/20 partitions match
-  R `hclass` at ARI 1.0 on the stored-oracle 2000-cell subsets of all 20 Mulè samples (on d233 the earlier start gave
-  0.45-0.68). In R 6.1.4 the `"VVV"` tree equals the `"VII"` tree for d >= 3, so the start is spherical in effect.
-  Bench v4 (5 seeds) still fails the gate: on Mulè the
-  port picks G=20 in 100 of 100 fits (R: G=5/10/15/20 in 34/46/16/4) and its divergence correlates with R at Pearson 0.85
-  (v3: 0.76; R against R: 0.90-0.95); chosen-G agreement is 1 of 20 (R against R: median 11.5). From the same z0 on Mulè sample d234 (G=5/10/15/20), R `me(VVE)` ends
-  at a log-likelihood 5.8-8.7 thousand below the port's, with the same density (R's parameters give R's value under the port's density); the gap is in the EM stage, not in hc or the density (bench `figures/vve_fixed_g_loglik_v4.png`, one sample). The default `gmm_model="full"` output is unchanged from `main` (checked by a golden test at rel 1e-12). A sample with no usable VVE fit gets
-  NaN divergences and a warning; component counts that fail to fit are listed in a warning per sample, and the BIC
-  choice excludes them. Both models keep per-pair draws and hard-classification proportions.
-
-- `n_latent_protein_residual` and `protein_residual_heads` (EXPERIMENTAL, default `0`, which is off and leaves every
-  output byte-identical): a saved protein residual latent `w` next to `z`. `q(w | y)` reads the protein counts only
-  (`log1p`, no batch or covariate input; sample-blind by default), `p(w) = N(0, I)` with KL weight 1 annealed with `kl_weight` like
-  `kl_z`, and `w` is drawn during training. The protein heads chosen by `protein_residual_heads` (`"fore_mixing"`
-  or `"all"`, no package default) read `[z, w]`; the RNA heads read `z` only. The loss gains `kl_div_w`, and each
-  epoch logs `kl_w` and `protein_residual_active_units`. Counterfactual and DE decodes use `w = 0`; the protein
-  noise decomposition and the posterior readout decode each cell's own draws of `q(w)`. Only
-  `protein_noise_model="totalvi"` is supported (other modes raise `NotImplementedError`). A third saved
-  argument, `protein_residual_encoder_input` (`"protein"` default, or `"protein_sample"`), also feeds the real donor
-  to `q(w | y)` by the u-encoder's sample-conditioned mechanism; no package default, P2.5 tests both. Under
-  `gene_likelihood="zinb"` `w` reaches the RNA dropout through the shared mixing trunk; the RNA scale is unchanged.
-
-- `protein_residual_kl_weight`, `protein_residual_free_bits`, `protein_residual_free_bits_granularity`, `protein_residual_free_bits_schedule` and
-  `protein_residual_free_bits_statistic` (EXPERIMENTAL, defaults `1.0`, `0.0`, `"per_dim"`, `"constant"`, `"batch_mean"`, which
-  leave training byte-identical): saved KL knobs on the protein residual latent `w`. They need
-  `n_latent_protein_residual > 0` and raise `ValueError` otherwise. `protein_residual_kl_weight` (`beta_w`) multiplies the
-  annealed `kl_weight` on `KL(q(w | y) || N(0, I))`. `protein_residual_free_bits` is a free-bits floor in nats (Kingma et al.
-  2016, appendix C.8): the term is `sum_g max(lambda, stat(KL_g))`, with groups per dimension or all dimensions
-  together, and `stat` the minibatch mean (a clamped group adds the constant `lambda` to every cell and has zero
-  gradient) or each cell's own KL. `"after_warmup"` floors only once `kl_weight` reaches the plan's `max_kl_weight` (default `1.0`, read
-  from `plan_kwargs` in `train()`, so caps below or above 1 work). Under `scale_observations` the `batch_mean`
-  threshold uses the donor-weighted batch mean, the weights the loss applies, so the loss has no jump at the floor
-  (an unweighted threshold let a rising KL lower the weighted cost). The shared helper
-  `_kl_free_bits.kl_with_free_bits` carries both changes, so they apply to `protein_latent_free_bits*` (`z_p`)
-  too: their behaviour changes with `scale_observations=True` or a `max_kl_weight` other than 1. Defaults
-  (`free_bits=0`) are unchanged. Logged `kl_w` stays the true KL, and each epoch now also logs
-  `kl_w_dim_<i>`, the true per-dimension KL. With `beta_w != 1` or a floor the objective is no longer an ELBO;
-  `elbo_validation` stays the true ELBO. The groups and schedule defaults are placeholders: the P2.5 search tests
-  both values of each.
 
 - `protein_likelihood_weight` (EXPERIMENTAL, default `1.0`, which leaves training unchanged): a saved
   constructor argument that multiplies the protein reconstruction term and the protein background terms
@@ -159,13 +77,6 @@
   terms stay annealed with `kl_weight` in warm-up. With `w != 1` the objective is no longer an ELBO;
   `elbo_validation` stays unweighted and remains the early-stopping monitor. `w` must be finite and above 0.
   A `pro_recons_weight` in `plan_kwargs` that differs from a non-default `w` raises `ValueError`.
-
-- `get_protein_noise_decomposition(readout="posterior")`: EXPERIMENTAL, opt-in readout of the posterior expected
-  native count given the observed counts, `E[native | y, z]`, for `protein_noise_model="totalvi"`. Per draw it is
-  `r * y * share`, with `r` the foreground responsibility under the NB mixture. Two keyword-only settings,
-  `split` (`"excess"` or `"whole"`) and `background` (`"sampled"` or `"lognormal_mean"`), have no package
-  default; the P2.5 comparison tests all 4 combinations. The readout is the plain mean over the draws. The
-  default (`"decoder"`) output is unchanged. Other protein noise models raise `NotImplementedError`.
 
 - `get_protein_noise_decomposition(size_factor="total_adt")`: opt-in depth normalisation. It divides `native`,
   `ambient`, `nonspecific` and `observed` by each cell's raw protein total over the median total of all cells in
@@ -183,21 +94,12 @@
 - `get_sample_divergence` and `get_sample_embedding`: GloScope-style sample-level comparison
   (Wang et al. 2024). Each sample's cells in `z` get a Gaussian mixture (or k-NN) density; samples are
   compared by symmetric KL or Jensen-Shannon divergence, and classical MDS gives a sample embedding.
-  Defaults follow GloScope, except full-covariance mixtures (scikit-learn has no `VVE`). The GMM Monte Carlo KL
+  Defaults follow GloScope, except full-covariance mixtures. The GMM Monte Carlo KL
   and JS redraw `r` points per sample pair and direction, as R GloScope does, with a per-(pair, direction) random
   stream derived from `random_state` and the sorted-label rank of the samples (independent of sample order). The
   Draw counts per component follow hard-classification proportions, as in R. GMM values do not match R GloScope
-  yet (mclust `VVV` with k-means initialisation, not `VVE`). The k-NN estimator has exact R parity (checked against GloScope 1.4.0 and
+  yet (mclust `VVV` with k-means initialisation). The k-NN estimator has exact R parity (checked against GloScope 1.4.0 and
   2.0.1; Mule, 1e-13).
-
-- `nuisance_h_input` (EXPERIMENTAL, default `"isotypes_total"`): `"isotypes_batch"` feeds the `h` encoder the
-  isotype counts and a one-hot batch instead of the all-protein log total. In a public CITE-seq benchmark with the
-  IgG1 control hidden, it did not improve cleaning of the hidden control and did worse on Mulè 2022; keep the default.
-
-- Opt-in `learn_ambient_profile` (EXPERIMENTAL): the ambient composition becomes `softmax(logits)`, started at
-  the profile, with the cell-free droplets' multinomial likelihood as a global penalty. `AmbientProfile` keeps
-  `droplet_counts`. On the ADR-0012 simulation it gave no clear gain (native log1p RMSE 0.267 vs 0.282 per-batch,
-  0.342 vs 0.341 pooled; 5 seeds). Default off.
 
 - `hdprovi.run_autotune` wraps `scvi.autotune.run_autotune` for HDProVI (ADR-0013). It fills
   `sample_key` from the setup registry and reports two residual-collapse metrics to Ray next to an
@@ -209,29 +111,22 @@
 - Opt-in ambient- and isotype-aware protein noise models (ADR-0011). Defaults are unchanged.
   `hdprovi.preprocessing.estimate_adt_ambient` builds a pooled ambient ADT profile from
   unfiltered droplets, selecting them over RNA and ADT as scAR does. `HDProVI` takes
-  `protein_noise_model` (`"ambient"`, `"ambient_isotype"`), `protein_background_source="z_base"`,
-  `protein_encoder_input="ambient_zscore"`, `seed_background_prior_from_ambient` and per-batch
+  `protein_noise_model` (`"ambient"`, `"ambient_isotype"`), `protein_background_source="z_base"` and per-batch
   profiles. `get_protein_noise_decomposition` returns native, ambient, nonspecific and observed
   means. Counterfactual and differential-expression decoding raise `NotImplementedError` in the
   opt-in modes for now. On planted simulations, `"ambient"` with
   `anneal_protein_likelihood=False` cut native log1p RMSE against the matched baseline on all five
   data sets (for example 0.37 vs 0.54), and cut spurious null-marker log2 fold changes under a
   condition-confounded ambient burden from 0.19-0.21 to 0.02-0.04. Seeding the prior from empty
-  droplets and the z-score encoder input made results worse. These are simulation results only;
+  droplets made results worse. These are simulation results only;
   no real-data check has run.
 
-- `differential_abundance(density_estimator=..., knn_k=50, scale_floor=None)`: opt-in
+- `differential_abundance(density_estimator=..., knn_k=50)`: opt-in
   density estimators. `"knn"` scores cells by neighbour counts in `u` (pseudocount 0.5,
   sample-size corrected, a cell never counts itself or, with `omit_original_sample=True`, its own
-  sample). `"scale_floor"` floors the aggregated-posterior kernel scales. The default
+  sample). The default
   `"posterior"` and its outputs are unchanged. Non-default runs set
   `attrs["density_estimator"]`.
-
-- Opt-in `sample_embedding_prior_scale` and `u_encoder_sample_embedding_prior_scale` on
-  `HDProVI`: a Gaussian shrinkage log-prior `sum_s ||e_s - mean_s e_s||^2 / (2 sigma^2)` on
-  the per-sample embedding tables that feed `eps` (and, separately, the sample-conditioned
-  u-encoder). Both default to `None` (off); loss and parameters are unchanged then. The term
-  enters the loss as `penalty / n_cells`. See `docs/user_guide.md`.
 
 ### Changed
 
@@ -295,9 +190,6 @@
   `random_state` values, so the deterministic `latent_mean` result depended on the seed. The subsample hash now
   uses a fixed key in both inference modes. Results with a truncated reference and a non-default `random_state`
   can change.
-
-- `protein_background_source="z_base"` with `batch_representation="embedding"` failed on the first forward pass
-  (shape error in the background head); the head now folds the batch embedding into its input.
 
 - `get_protein_foreground_probability(protein_list=...)` raised `TypeError` with the default DataFrame return,
   and so did `get_normalized_expression(protein_list=..., n_samples_overall=N)`. Both now return labelled frames.
@@ -478,12 +370,11 @@
 - `gene_dispersion="gene-label"` is rejected in `HDProVI.__init__` with a `ValueError`.
   It used to build and then fail in training with an `AttributeError`.
 
-- `differential_abundance(omit_original_sample=False)` (also `donor_key` and
-  `density_estimator="scale_floor"`) now removes each query cell's own Normal component from its
+- `differential_abundance(omit_original_sample=False)` (also `donor_key`) now removes each query cell's own Normal component from its
   own sample's aggregated posterior (log space, renormalised by `n_s - 1`), as
   `local_sample_enrichment` and `get_outlier_cell_sample_pairs` already do. Before, every cell
   scored as enriched for its own group: on a 10-D null stub the mean own-group enrichment was
-  +89.4 nats (`"posterior"`), +12.3 (`scale_floor=0.4`) and +51.7 (`donor_key`); it is now
+  +89.4 nats (`"posterior"`) and +51.7 (`donor_key`); it is now
   near 0. **This is a deliberate departure from upstream MrVI** on a non-default path. The
   default `omit_original_sample=True` outputs are unchanged (pinned by a golden-file test).
   A one-cell own sample has no leave-one-out density: its per-sample `log_probs` for that cell
@@ -620,8 +511,8 @@
   `protein_noise_model="totalvi"`. The ambient protein noise models are labelled experimental. `CITATION.cff` added.
 
 - API reference: the `HDProVI` docstring documents the ambient protein parameters (`protein_noise_model`,
-  `ambient_profile`, `isotype_names`, `learn_ambient_profile` and the rest), and a Preprocessing section lists
-  `AmbientProfile` and `estimate_adt_ambient`. User guide: "Learnable ambient profile (experimental)". Installation: an optional-extras table (`autotune`,
+  `ambient_profile`, `isotype_names` and the rest), and a Preprocessing section lists
+  `AmbientProfile` and `estimate_adt_ambient`. Installation: an optional-extras table (`autotune`,
   `lamin`) and a Ray CPU-cap note.
 
 - User guide and README: recommended setup with empty droplets (`protein_noise_model="ambient_isotype"`, or

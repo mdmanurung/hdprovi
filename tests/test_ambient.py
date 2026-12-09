@@ -64,6 +64,15 @@ def test_default_model_has_no_new_parameters(sim):
     assert model.module.protein_noise_model == "totalvi"
 
 
+def test_profile_keeps_the_summed_droplet_counts(sim):
+    _, _, _, profile = sim
+    # Independent expectation: the profile is the normalised sum, so sum * profile = counts.
+    assert profile.droplet_counts is not None
+    np.testing.assert_allclose(profile.droplet_counts / profile.droplet_counts.sum(), profile.profile)
+    rev = profile.aligned(profile.feature_names[::-1])
+    np.testing.assert_allclose(rev.droplet_counts, profile.droplet_counts[::-1])
+
+
 def test_isotype_mode_fails_closed_without_isotypes(sim):
     with pytest.raises(ValueError, match="at least one isotype"):
         _model(sim, protein_noise_model="ambient_isotype")
@@ -74,29 +83,11 @@ def test_unknown_isotype_name_fails(sim):
         _model(sim, protein_noise_model="ambient_isotype", isotype_names=["IgG_missing"])
 
 
-def test_zscore_blocked_with_vamp(sim):
-    with pytest.raises(ValueError, match="blocked with u_prior='vamp'"):
-        _model(sim, protein_encoder_input="ambient_zscore", u_prior="vamp")
-
-
-def test_seeded_prior_matches_empty_droplet_stats(sim):
-    model, _ = _model(sim, seed_background_prior_from_ambient=True)
-    _, _, _, profile = sim
-    alpha = model.module.background_pro_alpha.detach().numpy()
-    np.testing.assert_allclose(alpha[:, 0], profile.log1p_mean, rtol=1e-5)
-    np.testing.assert_allclose(alpha[:, 1], profile.log1p_mean, rtol=1e-5)
-
-
 @pytest.mark.parametrize(
     "kwargs",
     [
         {"protein_noise_model": "ambient"},
         {"protein_noise_model": "ambient_isotype", "isotype_names": ISOTYPES},
-        {
-            "protein_noise_model": "ambient_isotype",
-            "isotype_names": ISOTYPES,
-            "protein_encoder_input": "ambient_zscore",
-        },
         {"protein_background_source": "z_base"},
     ],
 )
@@ -265,20 +256,6 @@ def test_observed_equals_the_likelihood_mixture_mean(sim, kwargs):
     np.testing.assert_allclose(out["observed"].numpy(), expected.numpy(), rtol=1e-4)
 
 
-def test_counterfactual_u_encoding_uses_zscored_protein_input(sim):
-    from hdprovi._counterfactual import _encode_u_params
-
-    model, adata = _model(sim, protein_encoder_input="ambient_zscore")
-    idx = np.arange(20)
-    loc, _, _ = _encode_u_params(model, adata, idx, 32)
-    module = model.module
-    module.eval()
-    tensors = next(iter(model._make_data_loader(adata=adata, indices=idx, batch_size=32)))
-    with torch.no_grad():
-        ref = module.inference(**module._get_inference_input(tensors))["qu"].loc
-    np.testing.assert_allclose(np.asarray(loc), ref.numpy(), atol=1e-5)
-
-
 def test_iterations_must_be_positive(sim):
     _, _, empties, _ = sim
     adata = sim[0]
@@ -293,24 +270,20 @@ def test_iterations_must_be_positive(sim):
         )
 
 
-def test_protein_absent_from_empties_warns_and_blocks_zscore(sim):
+def test_protein_absent_from_empties_warns(sim):
     adata, _, empties, _ = sim
     raw = empties["raw_counts"].tolil()
     col = empties["feature_names"].index(empties["adt_features"][0])
     is_cell = np.isin(empties["raw_barcodes"], adata.obs_names)
     raw[np.flatnonzero(~is_cell), col] = 0
     with pytest.warns(UserWarning, match="not estimable"):
-        profile = estimate_adt_ambient(
+        estimate_adt_ambient(
             raw.tocsr(),
             empties["raw_barcodes"],
             adata.obs_names,
             empties["feature_names"],
             adt_features=empties["adt_features"],
         )
-    data = adata.copy()
-    HDProVI.setup_anndata(data, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
-    with pytest.raises(ValueError, match="empty-droplet log SD above 1e-3"):
-        HDProVI(data, sample_key="donor", ambient_profile=profile, protein_encoder_input="ambient_zscore")
 
 
 def test_decomposition_drops_isotypes_with_integer_protein_names(sim):

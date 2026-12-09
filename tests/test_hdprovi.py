@@ -524,13 +524,8 @@ def test_hdprovi_registered_covariates_with_default_encode_covariates(adata_basi
     assert np.isfinite(latent).all()
 
 
-@pytest.mark.parametrize("embedding_dim", [2, 5])
-def test_hdprovi_encode_u_params_matches_training_qu_with_batch_embedding(adata_basic, embedding_dim):
-    """The u-parameter helper must feed qu the same batch embedding as inference.
-
-    embedding_dim == n_batch (2 here) used to run with a one-hot batch and return a
-    wrong u silently; embedding_dim != n_batch crashed on a shape mismatch.
-    """
+def test_hdprovi_encode_u_params_matches_training_qu_with_encoded_covariates(adata_basic):
+    """The u-parameter helper must feed qu the same inputs as inference."""
     from hdprovi._counterfactual import _encode_u_params
 
     adata = adata_basic.copy()
@@ -540,14 +535,7 @@ def test_hdprovi_encode_u_params_matches_training_qu_with_batch_embedding(adata_
         sample_key="sample",
         batch_key="batch",
     )
-    model = HDProVI(
-        adata,
-        sample_key="sample",
-        n_latent=N_LATENT,
-        encode_covariates=True,
-        batch_representation="embedding",
-        batch_embedding_kwargs={"embedding_dim": embedding_dim},
-    )
+    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, encode_covariates=True)
     model.train(max_epochs=1, accelerator="cpu", enable_progress_bar=False)
 
     indices = np.arange(adata.n_obs)
@@ -2146,140 +2134,28 @@ def test_hdprovi_default_latent_is_deterministic(adata_basic):
 
 
 # ---------------------------------------------------------------------------
-# batch_representation="embedding"
+# One-hot batch encoding
 # ---------------------------------------------------------------------------
 
 
-def test_hdprovi_batch_representation_default_is_one_hot(adata_basic):
-    """The default must not change the architecture: no embedding, stock decoder."""
+def test_hdprovi_batch_is_one_hot_encoded(adata_basic):
+    """Batch enters the stock decoder and the u-encoder as a one-hot category."""
     from scvi.nn import DecoderTOTALVI
 
     model = _setup_and_train(adata_basic, encode_covariates=True)
 
-    assert model.module.batch_representation == "one-hot"
-    assert model.module._batch_dim is None
     # No embedding table is created, so no extra parameters enter the state dict.
-    assert len(model.module.embeddings_dict) == 0
     assert isinstance(model.module.decoder, DecoderTOTALVI)
-    # Batch still enters the u-encoder one-hot when covariates are encoded.
-    assert model.module.qu.batch_dim is None
+    n_features = model.summary_stats.n_vars + model.summary_stats.n_proteins
+    assert model.module.qu.fc1.in_features == n_features + model.module.n_batch
 
 
-def test_hdprovi_batch_representation_embedding_widths(adata_basic):
-    """Embedding replaces n_batch columns with embedding_dim in encoder and decoder."""
-    from hdprovi._components import BatchEmbeddingDecoderAdapter
+def test_hdprovi_one_hot_numerics_are_reproducible(adata_basic):
+    """One-hot latents are reproducible at a fixed seed with ``encode_covariates=True``.
 
-    embedding_dim = 3
-    one_hot = _setup_and_train(adata_basic, encode_covariates=True)
-    embedded = _setup_and_train(
-        adata_basic,
-        encode_covariates=True,
-        batch_representation="embedding",
-        batch_embedding_kwargs={"embedding_dim": embedding_dim},
-    )
-
-    n_batch = one_hot.module.n_batch
-    assert n_batch > 0
-
-    # u-encoder: -n_batch one-hot columns, +embedding_dim embedding columns.
-    assert embedded.module.qu.fc1.in_features == one_hot.module.qu.fc1.in_features - n_batch + embedding_dim
-
-    # Decoder: the batch category is dropped and the input widened instead.
-    assert isinstance(embedded.module.decoder, BatchEmbeddingDecoderAdapter)
-    one_hot_in = one_hot.module.decoder.px_decoder.fc_layers[0][0].in_features
-    embedded_in = embedded.module.decoder.decoder.px_decoder.fc_layers[0][0].in_features
-    assert embedded_in == one_hot_in - n_batch + embedding_dim
-
-
-def test_hdprovi_batch_representation_embedding_runs(adata_basic):
-    """Embedding mode trains and every downstream tensor stays finite."""
-    embedding_dim = 3
-    model = _setup_and_train(
-        adata_basic,
-        encode_covariates=True,
-        batch_representation="embedding",
-        batch_embedding_kwargs={"embedding_dim": embedding_dim},
-    )
-
-    latent = model.get_latent_representation()
-    assert latent.shape == (adata_basic.n_obs, N_LATENT)
-    assert np.isfinite(latent).all()
-
-    representation = model.get_batch_representation()
-    assert representation.shape == (adata_basic.n_obs, embedding_dim)
-    assert np.isfinite(representation).all()
-
-
-def test_hdprovi_batch_representation_embedding_deterministic_decoder(adata_basic):
-    """The counterfactual decode path routes through the embedding adapter."""
-    import torch
-
-    model = _setup_and_train(
-        adata_basic,
-        encode_covariates=True,
-        batch_representation="embedding",
-        batch_embedding_kwargs={"embedding_dim": 3},
-    )
-
-    decoded = model.module._deterministic_decoder_parameters(
-        torch.zeros(5, N_LATENT),
-        torch.ones(5, 1),
-        torch.zeros(5, 1, dtype=torch.long),
-    )
-    assert decoded
-    for name, value in decoded.items():
-        assert torch.isfinite(value).all(), f"{name} is not finite"
-
-
-def test_hdprovi_batch_representation_embedding_save_load(adata_basic, tmp_path):
-    """The embedding table survives a save/load round-trip."""
-    model = _setup_and_train(
-        adata_basic,
-        encode_covariates=True,
-        batch_representation="embedding",
-        batch_embedding_kwargs={"embedding_dim": 3},
-    )
-    before = model.get_latent_representation()
-
-    path = tmp_path / "hdprovi_embedding"
-    model.save(str(path), overwrite=True)
-    reloaded = HDProVI.load(str(path), adata=adata_basic)
-
-    assert reloaded.module._batch_dim == 3
-    assert np.allclose(before, reloaded.get_latent_representation(), atol=1e-5)
-
-
-def test_hdprovi_batch_representation_invalid(adata_basic):
-    """An unknown batch_representation fails loudly at construction."""
-    HDProVI.setup_anndata(
-        adata_basic,
-        protein_expression_obsm_key="protein_expression",
-        sample_key="sample",
-        batch_key="batch",
-    )
-    with pytest.raises(ValueError, match="one-hot"):
-        HDProVI(
-            adata_basic,
-            sample_key="sample",
-            n_latent=N_LATENT,
-            batch_representation="nope",
-        )
-
-
-def test_hdprovi_one_hot_numerics_unchanged_by_embedding_support(adata_basic):
-    """The one-hot path must be numerically untouched by batch-embedding support.
-
-    ``_append_covariates`` and ``_covariate_n_input`` gained optional ``batch_rep`` /
-    ``batch_dim`` arguments to support ``batch_representation="embedding"``. Both helpers
-    sit on the hot path of *every* HDProVI model, so a mistake there would silently move
-    latents for existing one-hot configurations. Structural assertions do not catch that;
-    this pins the numerics.
-
-    Trains with ``encode_covariates=True`` specifically, since that is the configuration
-    where batch actually flows through the modified helper.
+    ``_append_covariates`` and ``_covariate_n_input`` sit on the hot path of every HDProVI
+    model, so this pins the numerics of the configuration where batch flows through them.
     """
-    import torch
-
     adata = adata_basic.copy()
     latents = []
 
@@ -2304,8 +2180,6 @@ def test_hdprovi_one_hot_numerics_unchanged_by_embedding_support(adata_basic):
         "One-hot latents are not reproducible at seed=0 with encode_covariates=True. "
         f"Max |diff| = {np.abs(latents[0] - latents[1]).max():.2e}."
     )
-    # The one-hot branch must never build a batch representation.
-    assert model.module._batch_representation_for(torch.zeros(4, 1, dtype=torch.long)) is None
 
 
 # ---------------------------------------------------------------------------

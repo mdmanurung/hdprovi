@@ -266,7 +266,7 @@ def _warn_if_posterior_below_spacing(ap, u: np.ndarray, n_sample: int = 1000) ->
         warnings.warn(
             f"The median posterior scale ({scale:.3g}) is below the median nearest-neighbour spacing "
             f"({spacing:.3g}) of u, so density_estimator='posterior' scores are dominated by noise on "
-            "a null. Try density_estimator='scale_floor' with scale_floor, or 'knn'.",
+            "a null. Try density_estimator='knn'.",
             UserWarning,
             stacklevel=3,
         )
@@ -307,9 +307,8 @@ def differential_abundance(
     batch_size: int = 128,
     n_mc_samples: int = 1,
     validated_sample_order: list | None = None,
-    density_estimator: Literal["posterior", "knn", "scale_floor"] = "posterior",
+    density_estimator: Literal["posterior", "knn"] = "posterior",
     knn_k: int = 50,
-    scale_floor: float | None = None,
     _return_aggregator: bool = False,
 ) -> xr.Dataset:
     """Compute MrVI-style differential abundance log probabilities over ``u``.
@@ -319,7 +318,7 @@ def differential_abundance(
     posterior (in log space, renormalised by ``n_s - 1``), as ``local_sample_enrichment`` and
     ``get_outlier_cell_sample_pairs`` already do. **This departs from upstream MrVI**, which
     keeps the component; that bias made every cell look enriched for its own group (on a
-    null stub, +67.8 nats for ``"posterior"``, +9.1 with ``scale_floor=0.4`` and +32.6 with
+    null stub, +67.8 nats for ``"posterior"`` and +32.6 with
     ``donor_key``). The default ``omit_original_sample=True`` is unchanged. A sample with a
     single cell has no leave-one-out density: its per-sample ``log_probs`` for that cell are
     NaN and it carries no weight in group aggregates.
@@ -345,15 +344,8 @@ def differential_abundance(
         higher, and ``omit_original_sample=True`` removes one sample from a cell's own
         group, which pushes cells away from their own group. With unequal group sizes the
         sign of the default log-enrichment can track samples per group (null stub, A with 2
-        samples against B with 8: mean about -18.7 nats for A against B, ``scale_floor=0.4``
-        gave -1.6 and ``"knn"`` gave 0.0). This matches the MrVI formula. Use ``"knn"`` or
-        ``"scale_floor"`` for unbalanced designs.
-
-        ``"scale_floor"`` is the same aggregated posterior with every kernel scale raised to
-        ``max(scale, scale_floor)``. It needs ``scale_floor`` (a positive float; about 0.4
-        calibrated a planted-effect test). ``log_probs`` stay true log densities, now of a
-        smoothed mixture, and every other output keeps its meaning. ``n_mc_samples`` and
-        ``donor_key`` work as for ``"posterior"``.
+        samples against B with 8: mean about -18.7 nats for A against B, ``"knn"`` gave 0.0).
+        This matches the MrVI formula. Use ``"knn"`` for unbalanced designs.
 
         ``"knn"`` replaces kernels with neighbour counts in the point-estimate ``u``
         (``n_mc_samples`` must be 1). For each query cell, take its ``knn_k`` nearest
@@ -392,9 +384,6 @@ def differential_abundance(
     knn_k
         Neighbours per query cell for ``"knn"``; ignored otherwise. Must be at least 1 and
         not exceed the reference size.
-    scale_floor
-        Minimum per-dimension kernel scale for ``"scale_floor"``. Must be ``None`` for the
-        other estimators.
     n_mc_samples
         Number of Monte-Carlo draws from ``q(u|x)`` used to estimate the
         per-cell log-probability under each sample's aggregated posterior.
@@ -424,13 +413,8 @@ def differential_abundance(
 
     if n_mc_samples < 1:
         raise ValueError("n_mc_samples must be >= 1.")
-    if density_estimator not in ("posterior", "knn", "scale_floor"):
-        raise ValueError(f"density_estimator must be 'posterior', 'knn' or 'scale_floor'; got {density_estimator!r}.")
-    if density_estimator == "scale_floor":
-        if scale_floor is None or not scale_floor > 0:
-            raise ValueError("density_estimator='scale_floor' needs scale_floor > 0.")
-    elif scale_floor is not None:
-        raise ValueError("scale_floor is only used with density_estimator='scale_floor'.")
+    if density_estimator not in ("posterior", "knn"):
+        raise ValueError(f"density_estimator must be 'posterior' or 'knn'; got {density_estimator!r}.")
     if int(knn_k) != knn_k or knn_k < 1:
         raise ValueError("knn_k must be an integer >= 1.")
     if density_estimator == "knn":
@@ -519,12 +503,6 @@ def differential_abundance(
         )
         if density_estimator == "posterior" and not log_probs:
             _warn_if_posterior_below_spacing(ap, us_list[0])
-        if density_estimator == "scale_floor":
-            base = ap.component_distribution.base_dist
-            ap = MixtureSameFamily(
-                ap.mixture_distribution,
-                Independent(Normal(base.loc, base.scale.clamp(min=scale_floor)), 1),
-            )
         _dtype = ap.component_distribution.base_dist.loc.dtype
         _device = ap.component_distribution.base_dist.loc.device
         # Component j of ``ap`` is the j-th cell (in adata order) of this sample. With
@@ -715,9 +693,8 @@ def differential_abundance_test(
     sample_cov_key: str,
     groupby: str,
     validated_sample_order: list,
-    density_estimator: Literal["knn", "scale_floor"],
+    density_estimator: Literal["knn"],
     knn_k: int = 50,
-    scale_floor: float | None = None,
     batch_size: int = 128,
     min_samples_per_group: int = 8,
     max_exact: int = 10000,
@@ -735,10 +712,9 @@ def differential_abundance_test(
     """
     from scipy.stats import false_discovery_control
 
-    if density_estimator not in ("knn", "scale_floor"):
+    if density_estimator != "knn":
         raise ValueError(
-            "differential_abundance_test needs density_estimator='knn' or 'scale_floor'; "
-            "'posterior' is not calibrated under a null."
+            "differential_abundance_test needs density_estimator='knn'; 'posterior' is not calibrated under a null."
         )
     sample_info = adata.obs[[sample_key, sample_cov_key]].drop_duplicates(subset=sample_key).set_index(sample_key)
     samples = [s for s in validated_sample_order if s in sample_info.index]
@@ -762,7 +738,6 @@ def differential_abundance_test(
         validated_sample_order=samples,
         density_estimator=density_estimator,
         knn_k=knn_k,
-        scale_floor=scale_floor,
         _return_aggregator=True,
     )
     groups = adata.obs[groupby].astype(str).to_numpy()
@@ -1200,10 +1175,6 @@ def _differential_expression(
                     # Build kwargs for compute_h_from_x_eps from inference inputs;
                     # batch_index is overridden per counterfactual batch below.
                     h_kwargs = dict(inf_inputs)
-                    if "qzp" in base_out:
-                        # The cell's own z_p (own batch and donor), at its posterior mean: the same
-                        # z_p decodes both arms of every contrast.
-                        h_kwargs["zp"] = base_out["qzp"].loc
                     # _get_inference_input does not return extra_eps or cf_sample,
                     # so h_kwargs can be passed directly to compute_h_from_x_eps.
 

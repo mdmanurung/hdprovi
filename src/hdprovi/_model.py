@@ -18,7 +18,6 @@ from scvi.data import AnnDataManager, fields
 from scvi.data._utils import _check_if_view
 from scvi.model._totalvi import TOTALVI
 from scvi.model._utils import _get_var_names_from_manager, get_max_epochs_heuristic
-from scvi.model.base import EmbeddingMixin
 from scvi.model.base._save_load import _load_saved_files
 from scvi.module._constants import MODULE_KEYS
 from scvi.utils import setup_anndata_dsp
@@ -40,7 +39,7 @@ from ._counterfactual import (
 )
 from ._counterfactual import get_counterfactual_latent as _get_counterfactual_latent
 from ._counterfactual import local_sample_enrichment as _local_sample_enrichment
-from ._module import PROTEIN_LATENT_INPUT_KEY, HDProVAE, _check_posterior_options
+from ._module import HDProVAE
 from ._stats import (
     _as_indices,
     _differential_expression,
@@ -108,32 +107,7 @@ def _eval_mode(module):
         module.train(was_training)
 
 
-def _validate_protein_latent_input(adata, key: str, counts_key: str, names_uns_key: str | None) -> None:
-    """Check a precomputed protein matrix: DataFrame, counts' names in order, right shape, all finite."""
-    if key not in adata.obsm:
-        raise KeyError(f"{key!r} not found in adata.obsm.")
-    matrix = adata.obsm[key]
-    if not isinstance(matrix, pd.DataFrame):
-        raise ValueError(f"adata.obsm[{key!r}] must be a DataFrame whose columns are the protein names.")
-    names = authoritative_protein_names(
-        adata,
-        protein_expression_obsm_key=counts_key,
-        protein_names_uns_key=names_uns_key,
-        required=True,
-        require_strings=False,
-    )
-    if matrix.shape != (adata.n_obs, len(names)):
-        raise ValueError(f"adata.obsm[{key!r}] has shape {matrix.shape}; expected {(adata.n_obs, len(names))}.")
-    if list(matrix.columns) != list(names):
-        raise ValueError(
-            f"adata.obsm[{key!r}] columns {list(matrix.columns)} differ from the protein names {list(names)} "
-            "(names and order must match)."
-        )
-    if not np.isfinite(matrix.to_numpy(dtype=float)).all():
-        raise ValueError(f"adata.obsm[{key!r}] has NaN or infinite values.")
-
-
-class HDProVI(EmbeddingMixin, TOTALVI):
+class HDProVI(TOTALVI):
     """TotalVI with an MrVI-style hierarchical donor latent space.
 
     Grafts MrVI's per-sample attention residual onto TotalVI, enabling cell-
@@ -209,26 +183,6 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         ``"sample_conditioned"`` preserves the historical encoder.
         ``"sample_blind"`` bypasses conditional-normalization affine embeddings
         and the explicit sample embedding without changing checkpoint topology.
-    sample_embedding_prior_scale
-        ``None`` (default) is off and leaves loss and parameters unchanged. A positive
-        ``sigma`` adds the Gaussian shrinkage log-prior
-        ``sum_s ||e_s - mean_s e_s||^2 / (2 sigma^2)`` on the per-sample embedding table
-        that feeds ``eps`` (``module.qz.embedding``), so ``eps`` cannot fit arbitrary
-        per-sample offsets without data support. Centring on the across-sample mean leaves a
-        shared offset unpenalised. The sum is a global term: the loss (a per-cell mean) gains
-        ``penalty / n_cells``, with ``n_cells`` the number of cells in the registered AnnData,
-        so the penalty is not multiplied by the batch size and is not annealed by
-        ``kl_weight``. With the legacy ``scale_observations=True`` each cell's data term is
-        also divided by its donor's cell count while the penalty is not, so one ``sigma``
-        shrinks relatively more strongly, by about the donor's cell count, than without it (``hierarchy_mode="centered_v2"`` weights average
-        to 1 and are unaffected). The validation metric ``elbo_validation`` reports the
-        penalty as ``kl_global / n_obs_validation`` (the scvi-tools convention), about
-        ``n_cells / n_obs_validation`` times its per-cell size in the loss, and
-        :meth:`get_elbo` leaves it out.
-    u_encoder_sample_embedding_prior_scale
-        Same prior with its own ``sigma`` on the u-encoder sample tables (``qu.sample_embed``
-        and the gamma/beta tables of both conditional normalisations). Requires
-        ``u_encoder_mode="sample_conditioned"``. ``None`` (default) is off.
     kl_u_weight
         Static scalar weight applied to ``KL(q_u ‖ p_u)`` before the global
         ``kl_weight`` annealing.  Default ``1.0`` preserves prior behaviour.
@@ -290,149 +244,6 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         Whether to scale them is an open choice. The weight is saved in ``init_params_``. Do not also pass
         a different ``pro_recons_weight`` in ``plan_kwargs``: that raises ``ValueError``. Checkpoints without
         it load with ``1.0``.
-    n_latent_protein_residual
-        **EXPERIMENTAL.** ``0`` (default) is off: no module is built and every output stays byte-identical.
-        ``n > 0`` adds an ``n``-dimensional protein residual latent ``w`` (the P2.5 comparison uses 10) next to
-        ``z``. The encoder ``q(w | y)`` reads the protein counts only, through the same ``log1p`` as the
-        u-encoder, and has no batch or covariate input; the donor enters only with
-        ``protein_residual_encoder_input="protein_sample"``. The prior is ``p(w) = N(0, I)``
-        with KL weight 1, annealed with ``kl_weight`` like ``kl_z``. ``w`` is drawn at training time, as ``u``
-        is. The decoder heads set by ``protein_residual_heads`` read ``[z, w]``; the RNA heads read ``z`` only.
-        The loss gains ``kl_div_w`` (in ``kl_local``). Each epoch logs ``kl_w_<train|validation>`` and
-        ``protein_residual_active_units_<train|validation>``. Counterfactual and DE decodes read ``w = 0``
-        (``get_counterfactual_expression`` and the private legacy DE/LFC path; public ``differential_expression`` raises), so they decode from ``z`` only.
-        ``get_protein_noise_decomposition``, ``get_normalized_expression`` and the posterior readout decode
-        each cell's own draws of ``q(w)``. Only ``protein_noise_model`` ``"totalvi"`` and ``"ambient_isotype"`` with the
-        default background source and encoder input are supported; other settings raise ``NotImplementedError``.
-        With ``"ambient_isotype"`` the heads set by ``protein_residual_heads`` read ``[z, w]``
-        (the foreground head ``f``, the mixing head and, with ``"all"``, the background head ``alpha``). There ``alpha``
-        is the scale of the native signal, ``S = exp(alpha) f``, with no prior on it (the totalVI background prior is
-        off), unlike the totalVI background rate. ``q(w | y)`` reads every protein column, isotype controls included,
-        and the nuisance encoders for ``c`` and ``h`` do not read ``w``. Its counterfactual decode
-        stays unimplemented, as without ``w``; the posterior readout decodes each cell's own draw of ``w``. Under
-        ``gene_likelihood="zinb"`` ``w`` reaches the RNA dropout through ``sigmoid_decoder``, which the
-        protein mixing head shares with that dropout head. The RNA scale never depends on ``w``, and ``"nb"``
-        ignores the dropout. The leak is documented, not blocked. ``w`` can collapse (``kl_w`` near 0, no active
-        units) or can absorb the protein signal (large ``kl_w``), so check both logged metrics. Saved in
-        ``init_params_``; checkpoints without it load with ``0``.
-    protein_residual_heads
-        **EXPERIMENTAL.** Used only with ``n_latent_protein_residual > 0``. ``"fore_mixing"``: the foreground
-        and mixing heads read ``[z, w]``. ``"all"``: the background head reads ``[z, w]`` too. No package
-        default exists for this choice: ``"fore_mixing"`` only makes the signature valid, and the P2.5
-        comparison tests both values. Saved in ``init_params_``.
-    protein_residual_encoder_input
-        **EXPERIMENTAL.** Used only with ``n_latent_protein_residual > 0``. ``"protein"`` (default): ``q(w | y)``
-        is sample-blind. ``"protein_sample"``: the real donor also enters ``q(w | y)``, by the mechanism of
-        the u-encoder in ``u_encoder_mode="sample_conditioned"`` (donor-conditioned normalisation after each
-        hidden layer plus a donor embedding on the last one). The counterfactual donor never reaches it.
-        Counterfactual and DE decodes still use ``w = 0``. The P2.5 comparison tests both values. Saved in
-        ``init_params_``; checkpoints without it load with ``"protein"``.
-    protein_residual_kl_weight
-        **EXPERIMENTAL.** Used only with ``n_latent_protein_residual > 0`` (other values raise ``ValueError``).
-        ``beta_w``: multiplies the annealed ``kl_weight`` on the KL of ``w``, so the term is
-        ``kl_weight * protein_residual_kl_weight * KL(q(w | y) || N(0, I))``. Default ``1.0`` leaves training unchanged.
-        With ``beta_w != 1`` the objective is no longer an ELBO; ``elbo_validation`` stays unweighted.
-        Saved in ``init_params_``.
-    protein_residual_free_bits
-        **EXPERIMENTAL.** Used only with ``n_latent_protein_residual > 0``. Free-bits floor ``lambda`` in nats
-        (Kingma et al. 2016, appendix C.8). ``0.0`` (default) is off and leaves training unchanged. With
-        ``lambda > 0`` the KL of each group is clamped below at ``lambda``: the term is
-        ``sum_g max(lambda, stat(KL_g))`` and a clamped group has zero gradient. It removes the penalty
-        below the floor; it does not force ``w`` to be used. Under ``scale_observations`` the clamp uses the
-        minibatch mean weighted by the donor weights, so threshold and loss use the same weights. The logged ``kl_w`` and ``kl_w_dim_<i>`` (per-dimension KL, logged for
-        every ``w``) stay the true, unclamped KL, and ``elbo_validation`` stays the true ELBO while training
-        optimises the floored objective. Saved in ``init_params_``.
-    protein_residual_free_bits_granularity
-        **EXPERIMENTAL.** ``"per_dim"`` (default): each dimension of ``w`` is a group. ``"group"``: one group, the
-        summed KL over all dimensions. The default is a placeholder: no package default exists, and the P2.5
-        search tests both values. Saved in ``init_params_``.
-    protein_residual_free_bits_schedule
-        **EXPERIMENTAL.** ``"constant"`` (default): the floor applies from epoch 0. ``"after_warmup"``: it applies
-        only once the annealed ``kl_weight`` reaches the plan's ``max_kl_weight`` (default ``1.0``; pass it in
-        ``plan_kwargs``). The default is a placeholder: no package default
-        exists, and the P2.5 search tests both values. Saved in ``init_params_``.
-    protein_residual_free_bits_statistic
-        **EXPERIMENTAL.** ``"batch_mean"`` (default, Kingma et al. 2016, C.8): a group is clamped when its
-        minibatch-mean KL is below ``lambda``. Each cell of a clamped group then carries the constant
-        ``lambda`` (the clamped total spread equally over cells) and an unclamped group carries its own
-        per-cell KL, so the batch mean of the term is ``sum_g max(lambda, mean_cell KL_g)``. ``"per_cell"``:
-        each cell's group KL is clamped, ``sum_g max(lambda, KL_gc)``. Saved in ``init_params_``.
-    n_latent_protein_only
-        **EXPERIMENTAL.** ``0`` (default) is off: no module is built and every output stays byte-identical.
-        ``n > 0`` adds a protein-only latent ``z_p`` of dimension ``n`` (the P2.5 comparison uses 10 and 30)
-        with its own encoder ``q(z_p | y)``. The encoder reads the protein counts only: no RNA, no batch and no
-        covariate. The RNA heads read ``z`` only, so the RNA scale never depends on ``z_p`` (the ZINB dropout
-        trunk is shared with the protein mixing head: documented, not blocked). ``z_p`` is drawn at training
-        time, as ``u`` is, and is not part of the ``u`` hierarchy. The options below start with
-        ``protein_latent_``; each is saved in ``init_params_``. Only ``protein_latent_kl_weight`` has a package
-        default (1.0, as scvi's ``max_kl_weight``); for the others the signature default only makes the
-        signature valid and the P2.5 comparison names the values it tests. Only
-        ``protein_noise_model`` ``"totalvi"`` and ``"ambient_isotype"`` are supported (``"ambient"`` raises
-        ``NotImplementedError``; with ``"ambient_isotype"`` the heads set by ``protein_latent_heads`` read ``z_p``; with
-        ``"all"`` the background head ``alpha`` is the unregularised scale of the native signal, and ``q(z_p | y)``
-        reads every protein column, isotype controls included; the ``c`` and ``h`` nuisance encoders do not read it), and
-        ``n_latent_protein_only > 0`` cannot be combined with ``n_latent_protein_residual > 0`` or
-        ``u_invariance_weight > 0`` (both raise ``NotImplementedError``). Each epoch logs ``kl_zp`` (``kl_zp_mc_estimate`` with the MoG prior, a Monte-Carlo estimate),
-        ``protein_latent_active_units`` and, with the ``N(0, I)`` prior, ``kl_zp_dim_<d>`` (the per-dimension
-        KL), as ``<name>_<train|validation>``; the loss gains ``kl_div_zp`` in ``kl_local``. ``z_p`` can
-        collapse (``kl_zp`` near 0, no active units) or can absorb the protein signal (large ``kl_zp``), so
-        check both. Checkpoints without it load with ``0``.
-    protein_latent_combination
-        **EXPERIMENTAL.** ``"replace"``: the protein heads read ``z_p`` only, so the protein decode has no
-        path from the RNA. ``"concat"``: they read ``[z, z_p]``. ``"replace"`` needs ``protein_latent_heads="all"`` (``ValueError`` otherwise). Counterfactual and DE decodes
-        (``get_counterfactual_expression`` and the private legacy DE/LFC path; public ``differential_expression`` raises) decode each cell's *own*
-        ``z_p`` at its posterior mean, so a donor change does not move a protein head that reads only
-        ``z_p``; the posterior mean keeps the two arms of a contrast on the same ``z_p``.
-    protein_latent_heads
-        **EXPERIMENTAL.** ``"fore_mixing"``: the foreground and mixing heads read ``z_p``; the background
-        head reads ``z``. ``"all"``: the background head reads ``z_p`` too.
-    protein_latent_prior
-        **EXPERIMENTAL.** ``"standard"``: ``p(z_p) = N(0, I)``. ``"mog"``: the package's learned
-        mixture of Gaussians with 20 components (as for ``u``), with a Monte-Carlo KL.
-    protein_latent_encoder_input
-        **EXPERIMENTAL.** ``"log1p"``: ``log1p(y)``, as the u-encoder does. ``"ambient_zscore"``: the DSB
-        step-I standardised counts (needs ``ambient_profile``); ``q(u)`` keeps its own
-        ``protein_encoder_input``. ``"precomputed"``: a per-cell matrix you supply (for example full dsb,
-        both steps) through ``setup_anndata(protein_latent_input_obsm_key=...)``. The package validates it
-        (same protein names and order as the counts, finite) and feeds it per minibatch as given, with no
-        transform and no gradient through it; it does not compute dsb.
-    protein_latent_conditioning
-        **EXPERIMENTAL.** ``"blind"``: ``q(z_p | y)`` sees no donor. ``"donor"``: the real donor enters by
-        the mechanism of the u-encoder in ``u_encoder_mode="sample_conditioned"`` (never the counterfactual
-        donor).
-    protein_latent_consistency_weight
-        **EXPERIMENTAL.** ``0`` (default) is off. ``> 0`` adds ``weight * KL(q(z | x, y) || q(z_p | y))``
-        to the training loss, closed form and annealed with ``kl_weight`` like the other KL terms. It is not part
-        of ``kl_local`` or the ELBO, so ``elbo_validation`` and early stopping do not change; it is logged as
-        ``kl_zp_consistency``. Its estimand is the conditional KL averaged over ``u``, which adds the conditional
-        mutual information between ``z`` and ``u`` to the marginal KL. It needs
-        ``n_latent_protein_only == n_latent`` (otherwise ``ValueError``; no projection is defined) and an
-        analytic ``q(z | u) = N(z_base + mean(eps), scale(eps))``, so ``use_map=False`` and
-        ``hierarchy_mode="legacy"``. The term is conditional on the draw of ``u``. Both sides get gradient.
-    protein_latent_kl_weight
-        **EXPERIMENTAL.** Multiplies the annealed ``kl_weight`` on the KL of ``z_p`` (default 1.0).
-    protein_latent_free_bits
-        **EXPERIMENTAL.** Free-bits floor in nats (default 0, off), after Kingma et al. 2016: a unit costs
-        ``max(floor, KL)``, so below the floor its gradient is zero. The logged ``kl_div_zp`` stays the true
-        KL. With the ``"mog"`` prior only ``protein_latent_free_bits_granularity="group"`` is defined.
-    protein_latent_free_bits_granularity
-        **EXPERIMENTAL.** ``"per_dim"`` floors each dimension; ``"group"`` floors the summed KL of all
-        dimensions.
-    protein_latent_free_bits_statistic
-        **EXPERIMENTAL.** ``"batch_mean"`` compares the minibatch mean KL with the floor (Kingma 2016);
-        ``"per_cell"`` clamps every cell.
-    protein_latent_free_bits_schedule
-        **EXPERIMENTAL.** ``"constant"``: the floor applies from epoch 0. ``"after_warmup"``: only once the
-        annealed ``kl_weight`` reaches the plan's ``max_kl_weight`` (default 1.0).
-    protein_latent_mog_kl_draws
-        **EXPERIMENTAL.** Default 64 (G190). With ``protein_latent_prior="mog"`` the KL is a Monte-Carlo
-        estimate. This many draws per cell are averaged, always (also with free bits 0), before the free-bits
-        floor clamps the estimate; one clamped draw biases the cost upward. Closed-form ``"standard"`` prior
-        ignores it. The logged MoG KL is named ``kl_zp_mc_estimate``.
-    protein_latent_decode_draw
-        **EXPERIMENTAL.** ``"draw"``: factual readouts decode one draw of ``z_p`` per draw of ``z``, as
-        scvi does. ``"mean"``: they decode the posterior mean of ``q(z_p | y)``. The training and validation
-        loss always draw.
     init_prior_from_data
         If ``True`` and ``u_prior="vamp"``, run k-means on a random subsample
         (≤10 000 cells) of the raw encoder input from the frozen training split
@@ -451,21 +262,6 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         with batch statistics.
     use_layer_norm
         Where to apply layer normalisation.  Defaults to ``"both"``.
-    batch_representation
-        How the batch covariate is fed to the networks.  ``"one-hot"`` (default) is the
-        historical behaviour and is bit-for-bit unchanged.  ``"embedding"`` replaces the
-        one-hot encoding with a single learned embedding table shared by the u-encoder and
-        the decoder, so their input width grows by the embedding dimension rather than by
-        ``n_batch`` — useful when there are many batches.  Per-batch parameter tables
-        (dispersion, per-batch efficiency, protein background prior, library-size priors)
-        remain one-hot indexed in both modes, matching :class:`~scvi.module.VAE`.
-        Retrieve the learned vectors with :meth:`get_batch_representation`.
-
-        ``EXPERIMENTAL``: existing checkpoints are unaffected, but ``"embedding"`` changes
-        the architecture, so a model trained with it cannot be loaded as ``"one-hot"``.
-    batch_embedding_kwargs
-        Keyword arguments passed to :class:`~scvi.nn.Embedding` when
-        ``batch_representation="embedding"``, e.g. ``{"embedding_dim": 5}``.
     protein_noise_model
         Protein likelihood (ADR-0011, ADR-0015). ``"auto"`` (default) uses ``"ambient_isotype"`` when
         both ``ambient_profile`` and ``isotype_names`` are given, and otherwise ``"totalvi"`` with a
@@ -481,10 +277,6 @@ class HDProVI(EmbeddingMixin, TOTALVI):
     protein_background_source
         ``"z"`` (default) decodes the protein background from ``z``. ``"z_base"`` decodes
         it from ``z_base(u)``, so a sample counterfactual does not move it.
-    protein_encoder_input
-        ``"raw"`` (default) or ``"ambient_zscore"``, which feeds the ``u`` encoder the
-        DSB step-I standardized protein counts (needs ``ambient_profile``). It made
-        results worse on the ADR-0011 simulations.
     ambient_profile
         An :class:`~hdprovi.preprocessing.AmbientProfile` from
         :func:`~hdprovi.preprocessing.estimate_adt_ambient`, or a dict of one profile per
@@ -493,34 +285,13 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         Names of the isotype-control features on the protein axis. Required by
         ``protein_noise_model="ambient_isotype"``; their outputs are ``NaN`` or dropped
         (see the user guide).
-    seed_background_prior_from_ambient
-        Seed the learnable totalVI background prior per protein from the empty-droplet
-        ``log1p`` mean and SD; training may still move it. Needs one pooled profile. It
-        made results worse on the ADR-0011 simulations.
     ambient_burden_prior
         ``(loc, scale)`` of the normal prior on the log free-ambient burden ``log c``.
     n_nuisance
         Dimension of the per-cell nonspecific-binding latent in
         ``protein_noise_model="ambient_isotype"``.
-    nuisance_h_input
-        ``EXPERIMENTAL``. Inputs of the encoder for ``h`` in ``"ambient_isotype"``, besides the
-        isotype counts: ``"isotypes_total"`` (default) the log total over all proteins,
-        ``"isotypes_batch"`` a one-hot batch, so target counts cannot reach ``h``. In a public
-        CITE-seq benchmark (five data sets, IgG1 control hidden, 3 seeds each), ``"isotypes_batch"``
-        did not clean the hidden control better in four 10x sets and did worse on Mule 2022, so
-        keep the default.
-    native_form
-        Native signal in ``"ambient_isotype"``: ``"scale"`` (default) ``S = exp(alpha) f``,
-        or ``"excess"`` ``S = exp(alpha) (f - 1)``.
     background_mixing_reg
         Weight of totalVI's background-mixing pull in the opt-in modes.
-    learn_ambient_profile
-        ``EXPERIMENTAL``. Learn the ambient composition as ``softmax(logits)``, started
-        at ``ambient_profile``, with the cell-free droplets' multinomial likelihood of
-        their summed counts as a global penalty. Needs an opt-in protein noise model and
-        a profile with ``droplet_counts``. On the ADR-0012 simulation it gave no clear
-        gain (native log1p RMSE 0.267 vs 0.282 with per-batch profiles, 0.342 vs 0.341
-        pooled; 5 seeds).
     **model_kwargs
         Additional keyword arguments forwarded to :class:`~._module.HDProVAE`
         (and transitively to :class:`~scvi.module._totalvae.TOTALVAE`).
@@ -572,54 +343,23 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         hierarchy_mode: Literal["legacy", "centered_v2"] = "legacy",
         u_encoder_mode: Literal["sample_conditioned", "sample_blind"] = "sample_conditioned",
         scale_observations: bool = False,
-        sample_embedding_prior_scale: float | None = None,
-        u_encoder_sample_embedding_prior_scale: float | None = None,
         kl_u_weight: float = 1.0,
         kl_z_weight: float = 1.0,
         residual_prior_mode: Literal["raw_mean", "factual"] = "raw_mean",
         anneal_protein_likelihood: bool = True,
         protein_likelihood_weight: float = 1.0,
-        n_latent_protein_residual: int = 0,
-        protein_residual_heads: Literal["fore_mixing", "all"] = "fore_mixing",
-        protein_residual_encoder_input: Literal["protein", "protein_sample"] = "protein",
-        protein_residual_kl_weight: float = 1.0,
-        protein_residual_free_bits: float = 0.0,
-        protein_residual_free_bits_granularity: Literal["per_dim", "group"] = "per_dim",
-        protein_residual_free_bits_schedule: Literal["constant", "after_warmup"] = "constant",
-        protein_residual_free_bits_statistic: Literal["batch_mean", "per_cell"] = "batch_mean",
-        n_latent_protein_only: int = 0,
-        protein_latent_combination: Literal["replace", "concat"] = "replace",
-        protein_latent_heads: Literal["fore_mixing", "all"] = "all",
-        protein_latent_prior: Literal["standard", "mog"] = "standard",
-        protein_latent_encoder_input: Literal["log1p", "ambient_zscore"] = "log1p",
-        protein_latent_conditioning: Literal["blind", "donor"] = "blind",
-        protein_latent_consistency_weight: float = 0.0,
-        protein_latent_kl_weight: float = 1.0,
-        protein_latent_free_bits: float = 0.0,
-        protein_latent_free_bits_granularity: Literal["per_dim", "group"] = "per_dim",
-        protein_latent_free_bits_statistic: Literal["batch_mean", "per_cell"] = "batch_mean",
-        protein_latent_free_bits_schedule: Literal["constant", "after_warmup"] = "constant",
-        protein_latent_mog_kl_draws: int = 64,
-        protein_latent_decode_draw: Literal["draw", "mean"] = "draw",
         init_prior_from_data: bool = False,
         freeze_prior_after_init: bool = False,
         use_batch_norm: Literal["encoder", "decoder", "none", "both"] = "none",
         use_layer_norm: Literal["encoder", "decoder", "none", "both"] = "both",
-        batch_representation: Literal["one-hot", "embedding"] = "one-hot",
-        batch_embedding_kwargs: dict | None = None,
         spec_defaults: bool | None = None,
         protein_noise_model: Literal["auto", "totalvi", "ambient", "ambient_isotype"] = "auto",
         protein_background_source: Literal["z", "z_base"] = "z",
-        protein_encoder_input: Literal["raw", "ambient_zscore"] = "raw",
         ambient_profile: AmbientProfile | None = None,
         isotype_names: list[str] | None = None,
-        seed_background_prior_from_ambient: bool = False,
         ambient_burden_prior: tuple[float, float] = (0.0, 2.0),
         n_nuisance: int = 1,
-        nuisance_h_input: Literal["isotypes_total", "isotypes_batch"] = "isotypes_total",
-        native_form: Literal["scale", "excess"] = "scale",
         background_mixing_reg: float = 1e-3,
-        learn_ambient_profile: bool = False,
         **model_kwargs,
     ) -> None:
         # MrVI-matching encoder defaults. New models save the resolved True/False, so
@@ -663,29 +403,6 @@ class HDProVI(EmbeddingMixin, TOTALVI):
             raise ValueError("freeze_prior_after_init=True requires data-initialized u_prior='vamp'.")
         if hierarchy_mode not in {"legacy", "centered_v2"}:
             raise ValueError("hierarchy_mode must be one of {'legacy', 'centered_v2'}.")
-        if (n_latent_protein_residual or n_latent_protein_only) and protein_noise_model == "ambient":
-            raise NotImplementedError(
-                "n_latent_protein_residual > 0 and n_latent_protein_only > 0 are implemented for "
-                "protein_noise_model='totalvi' and 'ambient_isotype'; got 'ambient'."
-            )
-        if (
-            n_latent_protein_only
-            and protein_latent_encoder_input == "precomputed"
-            and PROTEIN_LATENT_INPUT_KEY not in manager.data_registry
-        ):
-            raise ValueError(
-                "protein_latent_encoder_input='precomputed' needs setup_anndata(protein_latent_input_obsm_key=...)."
-            )
-        if n_latent_protein_only and n_latent_protein_residual:
-            raise NotImplementedError(
-                "n_latent_protein_only > 0 cannot be combined with n_latent_protein_residual > 0: both feed "
-                "the protein heads and the choice between them is not made here. Use one of them."
-            )
-        if n_latent_protein_only and protein_latent_consistency_weight > 0 and (use_map or hierarchy_mode != "legacy"):
-            raise NotImplementedError(
-                "protein_latent_consistency_weight > 0 needs an analytic q(z | u): use_map=False and "
-                "hierarchy_mode='legacy'."
-            )
         if learn_z_u_prior_scale and use_map:
             warnings.warn(
                 "learn_z_u_prior_scale=True with use_map=True shrinks pz_scale and eps "
@@ -763,32 +480,8 @@ class HDProVI(EmbeddingMixin, TOTALVI):
             residual_prior_mode=residual_prior_mode,
             anneal_protein_likelihood=anneal_protein_likelihood,
             protein_likelihood_weight=protein_likelihood_weight,
-            n_latent_protein_residual=n_latent_protein_residual,
-            protein_residual_heads=protein_residual_heads,
-            protein_residual_encoder_input=protein_residual_encoder_input,
-            protein_residual_kl_weight=protein_residual_kl_weight,
-            protein_residual_free_bits=protein_residual_free_bits,
-            protein_residual_free_bits_granularity=protein_residual_free_bits_granularity,
-            protein_residual_free_bits_schedule=protein_residual_free_bits_schedule,
-            protein_residual_free_bits_statistic=protein_residual_free_bits_statistic,
-            n_latent_protein_only=n_latent_protein_only,
-            protein_latent_combination=protein_latent_combination,
-            protein_latent_heads=protein_latent_heads,
-            protein_latent_prior=protein_latent_prior,
-            protein_latent_encoder_input=protein_latent_encoder_input,
-            protein_latent_conditioning=protein_latent_conditioning,
-            protein_latent_consistency_weight=protein_latent_consistency_weight,
-            protein_latent_kl_weight=protein_latent_kl_weight,
-            protein_latent_free_bits=protein_latent_free_bits,
-            protein_latent_free_bits_granularity=protein_latent_free_bits_granularity,
-            protein_latent_free_bits_statistic=protein_latent_free_bits_statistic,
-            protein_latent_free_bits_schedule=protein_latent_free_bits_schedule,
-            protein_latent_mog_kl_draws=protein_latent_mog_kl_draws,
-            protein_latent_decode_draw=protein_latent_decode_draw,
             use_batch_norm=use_batch_norm,
             use_layer_norm=use_layer_norm,
-            batch_representation=batch_representation,
-            batch_embedding_kwargs=batch_embedding_kwargs,
             **model_kwargs,
         )
 
@@ -827,25 +520,14 @@ class HDProVI(EmbeddingMixin, TOTALVI):
             freeze_prior_after_init=False,
         )
 
-        self.module._set_sample_embedding_prior(
-            sample_embedding_prior_scale,
-            u_encoder_sample_embedding_prior_scale,
-            float(n_obs_per_sample.sum()),
-        )
-
         self._configure_protein_noise(
             protein_noise_model=protein_noise_model,
             protein_background_source=protein_background_source,
-            protein_encoder_input=protein_encoder_input,
             ambient_profile=ambient_profile,
             isotype_names=isotype_names,
-            seed_background_prior_from_ambient=seed_background_prior_from_ambient,
             ambient_burden_prior=ambient_burden_prior,
             n_nuisance=n_nuisance,
-            nuisance_h_input=nuisance_h_input,
-            native_form=native_form,
             background_mixing_reg=background_mixing_reg,
-            learn_ambient_profile=learn_ambient_profile,
         )
 
         registered_sample_key = self.adata_manager.registry.get("setup_args", {}).get("sample_key")
@@ -1097,21 +779,6 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         finally:
             _LOADING_CHECKPOINT.reset(token)
         model._check_feature_names(model.adata)
-        module = model.module
-        if (
-            module.sample_embedding_prior_scale is not None or module.u_encoder_sample_embedding_prior_scale is not None
-        ) and module.n_obs_per_sample is not None:
-            n_trained = float(module.n_obs_per_sample.sum())
-            if abs(n_trained - module._n_obs_total) > 0.5:
-                warnings.warn(
-                    "The loaded AnnData has "
-                    f"{module._n_obs_total:.0f} cells, but the checkpoint was trained on "
-                    f"{n_trained:.0f}. The sample-embedding penalty is divided by the cell "
-                    "count of the AnnData passed to load, so continued training uses a "
-                    "different penalty strength than the original run.",
-                    UserWarning,
-                    stacklevel=2,
-                )
         loaded_hierarchy_mode = model.hierarchy_mode
         loaded_u_encoder_mode = model.u_encoder_mode
         resolved_hierarchy_mode = loaded_hierarchy_mode if hierarchy_mode_override is None else hierarchy_mode_override
@@ -1145,22 +812,6 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         model.module.hierarchy_mode = resolved_hierarchy_mode
         model.module.u_encoder_mode = resolved_u_encoder_mode
         model.module.qu.u_encoder_mode = resolved_u_encoder_mode
-        if resolved_u_encoder_mode == "sample_blind" and module.u_encoder_sample_embedding_prior_scale is not None:
-            # The sample_blind encoder has no tables for this penalty, and the
-            # constructor rejects the pair, so drop the penalty from the module and from
-            # init_params_ (a re-saved checkpoint would otherwise fail to load).
-            warnings.warn(
-                "u_encoder_mode_override='sample_blind' removes the u-encoder sample "
-                "tables, so u_encoder_sample_embedding_prior_scale="
-                f"{module.u_encoder_sample_embedding_prior_scale} is switched off. "
-                "Continued training uses a different objective.",
-                UserWarning,
-                stacklevel=2,
-            )
-            module.u_encoder_sample_embedding_prior_scale = None
-            for group in model.init_params_.values():
-                if isinstance(group, dict) and ("u_encoder_sample_embedding_prior_scale" in group):
-                    group["u_encoder_sample_embedding_prior_scale"] = None
         if model._freeze_prior_after_init and model.vamp_training_indices_sha256_ is not None:
             model.module.u_vamp_pseudo.requires_grad_(False)
         model.init_params_["non_kwargs"]["hierarchy_mode"] = resolved_hierarchy_mode
@@ -1316,8 +967,6 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         # Lightning >= 2.6 no longer switches it back at fit start. A second train() call
         # would then run without dropout and skip the u-invariance penalty.
         self.module.train()
-        # "after_warmup" free bits start when kl_weight reaches the plan's cap.
-        self.module.kl_warmup_target = float(plan_kwargs.get("max_kl_weight", 1.0))
         result = super().train(
             max_epochs=max_epochs,
             lr=lr,
@@ -1433,7 +1082,6 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         size_factor_key: str | None = None,
         categorical_covariate_keys: list[str] | None = None,
         continuous_covariate_keys: list[str] | None = None,
-        protein_latent_input_obsm_key: str | None = None,
         **kwargs,
     ):
         """%(summary)s.
@@ -1459,12 +1107,6 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         %(param_size_factor_key)s
         %(param_cat_cov_keys)s
         %(param_cont_cov_keys)s
-        protein_latent_input_obsm_key
-            Optional key in ``adata.obsm`` for a precomputed per-cell protein matrix (for example full dsb:
-            ambient z-score plus the isotype-based technical component) that ``q(z_p | y)`` reads with
-            ``protein_latent_encoder_input="precomputed"``. It must be a DataFrame with the same protein
-            names in the same order as the counts, finite, with one row per cell. The package feeds it
-            to the encoder per minibatch as given; it computes nothing and passes no gradient through it.
 
         Returns
         -------
@@ -1484,10 +1126,6 @@ class HDProVI(EmbeddingMixin, TOTALVI):
             required=False,
             require_strings=False,
         )
-        if protein_latent_input_obsm_key is not None:
-            _validate_protein_latent_input(
-                adata, protein_latent_input_obsm_key, protein_expression_obsm_key, protein_names_uns_key
-            )
         # Add integer index column required by compute_local_statistics
         adata.obs["_indices"] = np.arange(adata.n_obs).astype(int)
 
@@ -1519,8 +1157,6 @@ class HDProVI(EmbeddingMixin, TOTALVI):
             # Cell indices for batched counterfactual inference
             fields.NumericalObsField(REGISTRY_KEYS.INDICES_KEY, "_indices"),
         ]
-        if protein_latent_input_obsm_key is not None:
-            anndata_fields.append(fields.ObsmField(PROTEIN_LATENT_INPUT_KEY, protein_latent_input_obsm_key))
         if panel_key is not None:
             # Mirrors TOTALVI: panel field also registered at position 0
             anndata_fields.insert(0, fields.CategoricalObsField("panel", panel_key))
@@ -1562,32 +1198,18 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         self,
         protein_noise_model,
         protein_background_source,
-        protein_encoder_input,
         ambient_profile,
         isotype_names,
-        seed_background_prior_from_ambient,
         ambient_burden_prior,
         n_nuisance,
-        nuisance_h_input="isotypes_total",
-        native_form="scale",
         background_mixing_reg=1e-3,
-        learn_ambient_profile=False,
     ) -> None:
         names = [str(n) for n in self.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names]
-        needs_profile = (
-            protein_noise_model != "totalvi"
-            or protein_encoder_input != "raw"
-            or seed_background_prior_from_ambient
-            or (self.module.n_latent_protein_only > 0 and self.module.protein_latent_encoder_input == "ambient_zscore")
-        )
-        if needs_profile and ambient_profile is None:
+        if protein_noise_model != "totalvi" and ambient_profile is None:
             raise ValueError("This protein noise configuration needs `ambient_profile`.")
         if isinstance(ambient_profile, dict):
             # One profile per registered batch (ADR-0011 C4 alternative), stacked in
             # the batch registry order.
-            if seed_background_prior_from_ambient:
-                raise ValueError("seed_background_prior_from_ambient needs a single pooled profile.")
-
             # Batch categories may be numeric; match profile keys by their string form,
             # with whole-number floats written as ints so 1, 1.0 and np.int64(1) agree.
             def batch_name(value) -> str:
@@ -1648,30 +1270,16 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         self.module.configure_protein_noise(
             protein_noise_model=protein_noise_model,
             protein_background_source=protein_background_source,
-            protein_encoder_input=protein_encoder_input,
             ambient_profile=None if profile is None else profile.profile,
-            dsb_log_mean=None if profile is None else profile.dsb_log_mean,
-            dsb_log_sd=None if profile is None else profile.dsb_log_sd,
             isotype_mask=isotype_mask,
             ambient_burden_prior=tuple(ambient_burden_prior),
             n_nuisance=n_nuisance,
-            nuisance_h_input=nuisance_h_input,
-            native_form=native_form,
             background_mixing_reg=background_mixing_reg,
-            learn_ambient_profile=learn_ambient_profile,
-            ambient_droplet_counts=None if profile is None else getattr(profile, "droplet_counts", None),
         )
         self.isotype_names = (
             None if isotype_mask is None else [n for n, m in zip(names, isotype_mask, strict=True) if m]
         )
         if protein_noise_model == "ambient_isotype":
-            if seed_background_prior_from_ambient:
-                warnings.warn(
-                    "seed_background_prior_from_ambient has no effect with protein_noise_model="
-                    "'ambient_isotype': this model drops the totalVI background prior.",
-                    UserWarning,
-                    stacklevel=3,
-                )
             panels = self.module.protein_batch_mask or {}
             blind = sorted(
                 code for code, measured in panels.items() if not np.asarray(measured, bool)[isotype_mask].any()
@@ -1683,19 +1291,6 @@ class HDProVI(EmbeddingMixin, TOTALVI):
                     UserWarning,
                     stacklevel=3,
                 )
-        if seed_background_prior_from_ambient:
-            # C1-C3: seed the learnable totalVI background prior per protein from the
-            # empty-droplet log1p mean and SD; training may still move it.
-            alpha = self.module.background_pro_alpha
-            mean = torch.as_tensor(profile.log1p_mean, dtype=alpha.dtype)
-            log_sd = torch.log(torch.as_tensor(np.maximum(profile.log1p_sd, 1e-2), dtype=alpha.dtype))
-            with torch.no_grad():
-                if alpha.ndim == 2:
-                    alpha.copy_(mean[:, None].expand_as(alpha))
-                    self.module.background_pro_log_beta.copy_(log_sd[:, None].expand_as(alpha))
-                else:
-                    alpha.copy_(mean)
-                    self.module.background_pro_log_beta.copy_(log_sd)
 
     def _isotype_nan(self, values, protein_list=None):
         """Set isotype control columns to NaN in ``ambient_isotype`` mode (ADR-0011)."""
@@ -1751,9 +1346,6 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         batch_size: int = 256,
         *,
         size_factor: Literal[None, "total_adt"] = None,
-        readout: Literal["decoder", "posterior"] = "decoder",
-        split: Literal["excess", "whole"] = "excess",
-        background: Literal["sampled", "lognormal_mean"] = "sampled",
     ) -> dict[str, pd.DataFrame]:
         """Expected protein components on the raw count scale (ADR-0011).
 
@@ -1762,10 +1354,7 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         draws of ``z`` from its posterior. ``observed`` is the fitted expected total count
         (the sum of the three components, the mixture mean), not the measured count.
         ``foreground_probability`` is the decoder mixture weight ``1 - pi``, not the
-        posterior probability of foreground given the observed counts ``y``. With
-        ``n_latent_protein_residual > 0`` these factual readouts (``decoder`` and
-        ``posterior``) decode each cell's own draws of ``q(w)``, one per draw of ``z``;
-        they do not set ``w = 0``. Isotype
+        posterior probability of foreground given the observed counts ``y``. Isotype
         controls are dropped from the protein columns. Proteins not measured in a
         cell's panel are ``NaN``.
 
@@ -1773,7 +1362,7 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         ----------
         size_factor
             ``None`` (default) leaves the output unchanged. ``"total_adt"`` divides
-            ``native``, ``ambient``, ``nonspecific`` and ``observed`` (those the readout returns) by each cell's size
+            ``native``, ``ambient``, ``nonspecific`` and ``observed`` by each cell's size
             factor: the cell's raw protein total (all registered proteins, isotype controls
             included, measured proteins only) over the median of that total across all
             cells of ``adata``, not only ``indices``. ``foreground_probability`` is
@@ -1781,66 +1370,17 @@ class HDProVI(EmbeddingMixin, TOTALVI):
             from noisy raw totals, so it re-adds per-cell depth noise and does not remove
             composition-driven differences (in PBMC 5' it cut a 3.45x run gap on CD3 to
             1.54x).
-        readout
-            ``"decoder"`` (default) leaves every output unchanged. ``"posterior"`` is
-            **EXPERIMENTAL**: it returns only ``native``, the posterior expected native count
-            given the observed counts ``y``, ``E[native | y, z]``, as the weighted mean over
-            ``n_samples`` draws of ``r * y * share``. Here ``r`` is the foreground
-            responsibility ``(1-pi) NB(y; m2) / [pi NB(y; m1) + (1-pi) NB(y; m2)]`` with
-            ``m1`` the background mean (efficiency included), ``m2 = m1 * f`` and
-            ``pi = sigmoid(mixing)``. The readout is at most ``y``. For
-            ``protein_noise_model="totalvi"`` and ``"ambient_isotype"``; ``"ambient"`` raises
-            ``NotImplementedError``. Under ``"ambient_isotype"`` the background mean is
-            ``m1 = eff (A + N)`` (ambient ``A = exp(log_c) a`` plus isotype nuisance
-            ``N = softplus(eta + h lambda)``), the foreground mean is ``m2 = m1 + eff S`` with ``S``
-            the native signal (zero for isotype controls), and only ``S`` is native. The readout per
-            draw is ``r * y * S / (A + N + S)`` (``split="excess"``) or ``r * y`` (``"whole"``):
-            ``y`` of a foreground cell splits into native and non-native Poisson parts in
-            proportion ``S : (A + N)``, so ``E[native | y] = y S / (A + N + S)``, and the
-            background component has no native part. The draws of ``c``, ``h`` and ``z`` (with
-            ``w`` or ``z_p`` when present) come from the inference pass, one per draw.
-        split, background
-            Used only with ``readout="posterior"``, but always validated. No package default
-            exists for them: the defaults here only make the signature valid, and the P2.5
-            comparison tests all 4 combinations. ``split``: ``"excess"`` uses
-            ``share = (f-1)/f``, the package ``native`` definition; ``"whole"`` uses
-            ``share = 1`` (totalVI ``include_protein_background=False``). ``background``:
-            ``"sampled"`` uses the sampled background rate of each draw; ``"lognormal_mean"``
-            uses ``exp(alpha + beta^2/2)``, as ``protein_components`` does; it applies to
-            ``"totalvi"`` only and raises ``ValueError`` under ``"ambient_isotype"``, whose background
-            ``A + N`` has no lognormal rate (``"sampled"`` uses each draw of ``c`` and ``h``). The readout is the
-            plain mean over the ``n_samples`` draws of ``q(z)``. With ``use_map=True`` (the
-            default) ``eps`` is a point estimate, so the draws vary ``z`` only through ``u``.
         """
         self._check_if_trained(warn=False)
         if isinstance(n_samples, bool) or not isinstance(n_samples, (int, np.integer)) or n_samples < 1:
             raise ValueError(f"n_samples must be an integer >= 1; got {n_samples!r}.")
         if size_factor not in (None, "total_adt"):
             raise ValueError(f"size_factor must be None or 'total_adt'; got {size_factor!r}.")
-        if readout not in ("decoder", "posterior"):
-            raise ValueError(f"readout must be 'decoder' or 'posterior'; got {readout!r}.")
-        _check_posterior_options(split, background)
-        posterior = None
-        if readout == "posterior":
-            mode = self.module.protein_noise_model
-            if mode not in ("totalvi", "ambient_isotype"):
-                raise NotImplementedError(
-                    "readout='posterior' is only implemented for protein_noise_model='totalvi' "
-                    f"and 'ambient_isotype'; got {mode!r}."
-                )
-            if mode == "ambient_isotype" and background != "sampled":
-                raise ValueError(
-                    "background='lognormal_mean' applies to protein_noise_model='totalvi' only; "
-                    "use background='sampled' with 'ambient_isotype'."
-                )
-            posterior = {"split": split, "background": background}
-        return self._protein_decomposition(
-            adata, indices, n_samples, batch_size, size_factor=size_factor, posterior=posterior
-        )
+        return self._protein_decomposition(adata, indices, n_samples, batch_size, size_factor=size_factor)
 
     @torch.inference_mode()
     def _protein_decomposition(
-        self, adata, indices, n_samples, batch_size, drop_isotypes=True, size_factor=None, posterior=None
+        self, adata, indices, n_samples, batch_size, drop_isotypes=True, size_factor=None
     ) -> dict[str, pd.DataFrame]:
         """Body of :meth:`get_protein_noise_decomposition`, without the trained-model check."""
         adata = self._validate_anndata(adata)
@@ -1857,10 +1397,7 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         chunks: dict[str, list] = {}
         with _eval_mode(self.module):
             for tensors in loader:
-                if posterior is None:
-                    out = self.module.protein_components(tensors, n_samples=n_samples)
-                else:
-                    out = {"native": self.module.protein_posterior_readout(tensors, n_samples=n_samples, **posterior)}
+                out = self.module.protein_components(tensors, n_samples=n_samples)
                 for key, value in out.items():
                     chunks.setdefault(key, []).append(value.cpu().numpy())
         index = adata.obs_names[indices]
@@ -1880,8 +1417,6 @@ class HDProVI(EmbeddingMixin, TOTALVI):
                     f"size_factor='total_adt': {int((factor == 0).sum())} requested cells have a raw protein total of 0."
                 )
             for key in ("native", "ambient", "nonspecific", "observed"):
-                if key not in result:  # the posterior readout returns ``native`` only
-                    continue
                 result[key] = result[key].div(factor, axis=0)
         return result
 
@@ -1927,9 +1462,8 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         donor_key: str | None = None,
         batch_size: int = 128,
         n_mc_samples: int = 1,
-        density_estimator: Literal["posterior", "knn", "scale_floor"] = "posterior",
+        density_estimator: Literal["posterior", "knn"] = "posterior",
         knn_k: int = 50,
-        scale_floor: float | None = None,
     ) -> xr.Dataset:
         """Compute descriptive MrVI-style abundance scores over ``u``.
 
@@ -1966,22 +1500,17 @@ class HDProVI(EmbeddingMixin, TOTALVI):
             Default ``1`` is deterministic.
         density_estimator
             ``"posterior"`` (default, unchanged MrVI aggregated posterior), ``"knn"``
-            (neighbour-count density ratio in ``u``) or ``"scale_floor"`` (aggregated
-            posterior with kernel scales raised to ``scale_floor``). The non-default
-            estimators are opt-in calibrations for the noise of per-cell posterior
-            scales; see :func:`~hdprovi._stats.differential_abundance` for how each
+            (neighbour-count density ratio in ``u``). ``"knn"`` is an opt-in
+            calibration for the noise of per-cell posterior scales; see :func:`~hdprovi._stats.differential_abundance` for how each
             maps onto ``log_probs`` and the covariate outputs.
         knn_k
             Neighbours per query cell for ``"knn"``.
-        scale_floor
-            Minimum kernel scale for ``"scale_floor"`` (about 0.4 calibrated a
-            planted-effect test); ``None`` for the other estimators.
 
         Notes
         -----
         The scores are descriptive: they are not a test and carry no p-value. Under an
         equal-population null, ``"posterior"`` put about 60% of cells beyond a twofold
-        density ratio, while ``"knn"`` and ``"scale_floor"`` put almost none there
+        density ratio, while ``"knn"`` puts almost none there
         (``docs/reviews/2026-11-23/abundance_null.png``). For inference, use a
         donor-level test such as donor pseudobulk with edgeR or miloR.
         """
@@ -2015,7 +1544,6 @@ class HDProVI(EmbeddingMixin, TOTALVI):
             validated_sample_order=selected_samples,
             density_estimator=density_estimator,
             knn_k=knn_k,
-            scale_floor=scale_floor,
         )
         if density_estimator != "posterior":
             result.attrs["density_estimator"] = density_estimator
@@ -2034,9 +1562,8 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         groupby: str,
         adata: AnnData | None = None,
         *,
-        density_estimator: Literal["knn", "scale_floor"],
+        density_estimator: Literal["knn"],
         knn_k: int = 50,
-        scale_floor: float | None = None,
         sample_subset: list[str] | None = None,
         batch_size: int = 128,
         min_samples_per_group: int = 8,
@@ -2063,9 +1590,9 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         adata
             AnnData object. Defaults to the object used to initialise the model.
         density_estimator
-            ``"knn"`` or ``"scale_floor"``. ``"posterior"`` is refused: under an
+            ``"knn"``. ``"posterior"`` is refused: under an
             equal-population null it puts most cells beyond a twofold density ratio.
-        knn_k, scale_floor
+        knn_k
             As in :meth:`differential_abundance`.
         sample_subset
             Restrict to these samples.
@@ -2109,7 +1636,6 @@ class HDProVI(EmbeddingMixin, TOTALVI):
             validated_sample_order=selected_samples,
             density_estimator=density_estimator,
             knn_k=knn_k,
-            scale_floor=scale_floor,
             batch_size=batch_size,
             min_samples_per_group=min_samples_per_group,
             max_exact=max_exact,
@@ -3358,7 +2884,7 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         k: int = 50,
         random_state: int | None = None,
         batch_size: int | None = None,
-        gmm_model: Literal["full", "vve"] = "full",
+        gmm_model: Literal["full"] = "full",
     ) -> xr.DataArray:
         """GloScope divergence between the cell distributions of every pair of samples.
 
@@ -3367,10 +2893,9 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         reflects both cell-state composition and within-state sample shifts. This ports
         GloScope (Wang et al., Genome Biol 2024, doi:10.1186/s13059-024-03398-1); parity was
         checked against GloScope 1.4.0 and 2.0.1. ``dens="KNN"`` is the estimator with exact R
-        parity (verified on Mule to 1e-13). ``dens="GMM"`` does not match R GloScope. The default
+        parity (verified on Mule to 1e-13). ``dens="GMM"`` does not match R GloScope. The
         mixture (``gmm_model="full"``) is scikit-learn ``GaussianMixture`` with full covariance
-        (mclust ``VVV`` with k-means initialisation, not GloScope's ``VVE``). ``gmm_model="vve"``
-        is a clean-room VVE mixture (not R mclust; see ``hdprovi._gloscope``). As in R, the Monte Carlo component
+        (mclust ``VVV`` with k-means initialisation, not GloScope's ``VVE``). As in R, the Monte Carlo component
         counts follow the hard-classification shares of the sample's cells, and fresh draws
         are made for every sample pair and direction.
 
@@ -3401,11 +2926,7 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         batch_size
             Minibatch size for encoding.
         gmm_model
-            Covariance model of the GMM. ``"full"`` (default): full covariances. ``"vve"``: varying
-            volume and shape with one shared orientation, as GloScope's VVE, by a clean-room
-            implementation. EXPERIMENTAL: it fails its parity gate against R mclust. On Mule (bench v4) it
-            picks G=20 in 100 of 100 fits and its divergences correlate with R at Pearson 0.852
-            (R against R: 0.897-0.952).
+            Covariance model of the GMM. ``"full"`` (default): full covariances.
 
         Returns
         -------
