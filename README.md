@@ -1,7 +1,5 @@
 # HDProVI
 
-HDProVI was developed under the name MrTotalVI (package `mrtotalvi`); see the [migration notes][].
-
 [![Tests][badge-tests]][tests]
 [![Documentation][badge-docs]][documentation]
 
@@ -141,7 +139,6 @@ The user guide section “Ambient protein noise: recommended setup with empty dr
 
 The [user guide][] covers priors, counterfactual samples and the statistical APIs.
 The [API reference][] lists every method.
-Users of the `mdmanurung/scvi-tools` fork should read the [migration notes][].
 
 ## Release notes and bugs
 
@@ -173,6 +170,5 @@ BSD 3-Clause. The code derives from the scvi-tools TOTALVI and MrVI implementati
 [documentation]: https://hdprovi.readthedocs.io
 [installation]: https://hdprovi.readthedocs.io/page/installation.html
 [user guide]: https://hdprovi.readthedocs.io/page/user_guide.html
-[migration notes]: https://hdprovi.readthedocs.io/page/migration.html
 [changelog]: https://hdprovi.readthedocs.io/page/changelog.html
 [api reference]: https://hdprovi.readthedocs.io/page/api.html

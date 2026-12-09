@@ -7,7 +7,7 @@ provenance note in ADR-0009).
 
 ## Context
 
-MrTotalVI keeps the stock totalVI protein likelihood. Its background is one
+HDProVI keeps the stock totalVI protein likelihood. Its background is one
 log-normal rate decoded from `z`, with a learnable prior that scvi-tools 1.5.2
 seeds from a per-cell GMM fit: one scalar per panel, copied to every protein.
 Two facts motivate an extension:
@@ -28,7 +28,7 @@ parameters, the same loss path, the same outputs.
 | `protein_background_source` | `"z"` | `"z_base"` |
 | `protein_encoder_input` | `"raw"` | `"ambient_zscore"` |
 | `seed_background_prior_from_ambient` | `False` | `True` |
-| `ambient_profile` | `None` | an `AmbientProfile` from `mrtotalvi.preprocessing.estimate_adt_ambient` |
+| `ambient_profile` | `None` | an `AmbientProfile` from `hdprovi.preprocessing.estimate_adt_ambient` |
 | `isotype_names` | `None` | isotype features on the protein axis |
 | `native_form` | `"scale"` | `"excess"` (`S = exp(alpha) (f - 1)`, isotype mode) |
 | `background_mixing_reg` | `1e-3` | any weight for totalVI's mixing pull (opt-in modes) |
@@ -56,13 +56,13 @@ grows with its cell count. It is not counted once per shared parameter. `q(log c
 `q(h)` reads the isotype block and the log total only.
 
 Posterior component means on the raw count scale come from
-`MrTotalVI.get_protein_noise_decomposition`: `native = eff (1 - pi) S`,
+`HDProVI.get_protein_noise_decomposition`: `native = eff (1 - pi) S`,
 `ambient = eff A`, `nonspecific = eff B` or `eff N`, and `observed` is their sum.
 Isotypes are dropped from its columns, and unmeasured panel entries are `NaN`.
 `observed` is the fitted mixture mean, and `foreground_probability` is the decoder mixture weight `1 - pi`, not P(foreground | y).
 In `ambient_isotype` mode the foreground probability of isotypes is unidentified, so the inherited getters return `NaN` for them.
 
-### Calibration (`mrtotalvi.preprocessing.estimate_adt_ambient`)
+### Calibration (`hdprovi.preprocessing.estimate_adt_ambient`)
 
 This follows scAR `setup_anndata`: `prob=0.995`, `min_raw_counts=2`,
 `iterations=3`, one pooled profile, no shrinkage. It fails below 50 cell-free
@@ -116,7 +116,7 @@ is the next step.
 
 ## Simulation benchmark (tusoskill run, 50 iterations)
 
-Run root: `/exports/para-lipg-hpc/mdmanurung/tusoskill_runs/mrtotalvi_ambient_20261122`.
+Run root: `the private ambient-model run folder`.
 The run used the planted simulator `tests/_simulate_adt.py` with 5 training seeds
 per arm. The primary metric is the RMSE of log1p native means against the
 planted values. Figures are under `reports/figures/`, and every candidate is in
@@ -152,6 +152,6 @@ planted values. Figures are under `reports/figures/`, and every candidate is in
 Default models, the legacy oracle and saved checkpoints are unaffected. Opt-in
 models save their configuration in `init_params_` and rebuild the same
 parameters on load. Promotion of any opt-in mode needs the benchmark gate in
-`tusoskill_runs/mrtotalvi_ambient_20261122` and a real-data check on raw
+`the private ambient-model run folder` and a real-data check on raw
 droplets, which is still pending (raw paths not yet supplied). The simulation
 results above are not evidence for real data until that check runs.

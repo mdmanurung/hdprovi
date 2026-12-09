@@ -1,12 +1,12 @@
-# ADR-0008: Bounded MrTotalVI stable-latent and DA redesign
+# ADR-0008: Bounded HDProVI stable-latent and DA redesign
 
-> **Provenance note (mrtotalvi standalone package).** This decision record was written in the
-> `mdmanurung/scvi-tools` fork, where the model lived at `scvi.external.mrtotalvi` beside
+> **Provenance note (hdprovi standalone package).** This decision record was written in the
+> `mdmanurung/scvi-tools` fork, where the model lived at `scvi.external.hdprovi` beside
 > MrMultiVI and CytoANVI. It is kept unchanged as history. In this package the model is the
-> top-level `mrtotalvi`, MrMultiVI is not included, and the following are not shipped here: ADR-0006
+> top-level `hdprovi`, MrMultiVI is not included, and the following are not shipped here: ADR-0006
 > (MrMultiVI), ADR-0010 (the `cytoanvi 0.2.0` contract amendment, whose rules this package's code
 > already enforces), and any `benchmarks/`, `.scratch/` or `.living/` paths. Version numbers such
-> as `0.2.0` refer to the fork's `cytoanvi` distribution, not to `mrtotalvi`.
+> as `0.2.0` refer to the fork's `cytoanvi` distribution, not to `hdprovi`.
 
 ## Status
 
@@ -17,7 +17,7 @@ promote a model, change a default, or establish a scientific or publication clai
 
 ## Context
 
-ADR-0005 defines the original MrTotalVI hierarchy and ADR-0007 defines the opt-in centered-v2 and
+ADR-0005 defines the original HDProVI hierarchy and ADR-0007 defines the opt-in centered-v2 and
 current sample-blind package contracts. The frozen redesign evidence found that the current C4
 sample-blind comparison was not sufficient for a scientific choice: it was trained for only three
 epochs, did not record a convergence history, had weak absolute state recovery, and showed unstable
@@ -31,12 +31,12 @@ use stock TotalVI as the primary multimodal factual-`z` comparator, and test rep
 DA without selecting on factual human W22-minus-W00 results.
 
 The detailed executable contract is the
-[RDX-00 governance amendment](../../.scratch/mrtotalvi-v2-redesign/governance-amendment.md). This
+[RDX-00 governance amendment](../../.scratch/hdprovi-v2-redesign/governance-amendment.md). This
 ADR fixes the architectural and checkpoint decision boundary. It is additive to ADR-0005 and
 ADR-0007 and does not reopen their accepted behavior.
 
 The machine-readable selection authority is
-`benchmarks.mrtotalvi.redesign_contract.redesign_run_contract()`, sealed as
+`benchmarks.hdprovi.redesign_contract.redesign_run_contract()`, sealed as
 `redesign-run-contract.json` in each completed governance run. It freezes the exact endpoint IDs,
 hard thresholds, Stage A/B grids, seeds, convergence controls, Milo estimator, tie-break,
 environment boundary, and human dimensions. The older pilot metric dictionary remains
@@ -50,8 +50,8 @@ The authorized references are:
 
 - B0: stock scVI `z`, RNA-only contextual comparator;
 - B1: stock TotalVI `z`, primary multimodal factual-`z` comparator;
-- B2: legacy sample-conditioned MrTotalVI C0 `u` and factual `z`;
-- B3: centered sample-conditioned MrTotalVI C2 `u` and factual `z`.
+- B2: legacy sample-conditioned HDProVI C0 `u` and factual `z`;
+- B3: centered sample-conditioned HDProVI C2 `u` and factual `z`.
 
 The authorized D-series evaluation rows are exactly:
 

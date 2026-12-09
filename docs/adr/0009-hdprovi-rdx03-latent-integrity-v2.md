@@ -1,12 +1,12 @@
 # ADR-0009: Prospective RDX-03 latent-integrity policy v2
 
-> **Provenance note (mrtotalvi standalone package).** This decision record was written in the
-> `mdmanurung/scvi-tools` fork, where the model lived at `scvi.external.mrtotalvi` beside
+> **Provenance note (hdprovi standalone package).** This decision record was written in the
+> `mdmanurung/scvi-tools` fork, where the model lived at `scvi.external.hdprovi` beside
 > MrMultiVI and CytoANVI. It is kept unchanged as history. In this package the model is the
-> top-level `mrtotalvi`, MrMultiVI is not included, and the following are not shipped here: ADR-0006
+> top-level `hdprovi`, MrMultiVI is not included, and the following are not shipped here: ADR-0006
 > (MrMultiVI), ADR-0010 (the `cytoanvi 0.2.0` contract amendment, whose rules this package's code
 > already enforces), and any `benchmarks/`, `.scratch/` or `.living/` paths. Version numbers such
-> as `0.2.0` refer to the fork's `cytoanvi` distribution, not to `mrtotalvi`.
+> as `0.2.0` refer to the fork's `cytoanvi` distribution, not to `hdprovi`.
 
 ## Status
 
@@ -28,8 +28,8 @@ representation-specific terminal evidence.
 
 ## Decision
 
-Adopt policy `mrtotalvi-rdx03-latent-integrity-v2`, whose canonical payload is
-`benchmarks/mrtotalvi/latent_integrity_policy_v2.json` with canonical SHA-256
+Adopt policy `hdprovi-rdx03-latent-integrity-v2`, whose canonical payload is
+`benchmarks/hdprovi/latent_integrity_policy_v2.json` with canonical SHA-256
 `d8e8513768514aa598f7881b3ff6012b06b62b467af3214d2c6c44eb162af2a7`.
 
 For prospective v2 runs:
@@ -42,7 +42,7 @@ For prospective v2 runs:
   epsilon threshold;
 - every required posterior-scale element must be present, finite, and
   strictly positive;
-- MrTotalVI registered-residual gradient coverage must equal exactly `1.0`
+- HDProVI registered-residual gradient coverage must equal exactly `1.0`
   and is terminal for affected factual `z`, where that embedding contributes;
 - terminal integrity is representation-specific;
 - non-convergence remains a separate fit-wide hard scientific failure;
@@ -51,7 +51,7 @@ For prospective v2 runs:
 - rank alerts never suppress paired or cross-seed geometry.
 
 Prospective factual-`z` posterior scale uses the analytic `qz.scale` for stock
-scVI/TotalVI. MrTotalVI uses the evaluation-seed stream for 32 posterior draws
+scVI/TotalVI. HDProVI uses the evaluation-seed stream for 32 posterior draws
 and their unbiased sample standard deviation (`ddof=1`). Representation export
 restores Python, NumPy, torch CPU, and active torch device RNG states before
 unchanged stochastic diagnostics run.

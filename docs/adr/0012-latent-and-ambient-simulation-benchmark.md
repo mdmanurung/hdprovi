@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted on 2026-11-24. Evidence: a 375-fit simulation benchmark on mrtotalvi
+Accepted on 2026-11-24. Evidence: a 375-fit simulation benchmark on hdprovi
 `main` at 56eb248. The scripts, scores and input identifiers were run in the folder
 `latent_ambient_20261124` on the authors' cluster; its `logs/decisions.tsv` records every design choice.
 Archived at: set when the release is archived (Zenodo DOI).

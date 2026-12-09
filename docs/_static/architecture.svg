@@ -75,7 +75,7 @@
     <text x="1080" y="194" font-weight="bold">Protein</text>
     <text x="1080" y="212" font-size="12">negative binomial mixture:</text>
     <text x="1080" y="228" font-size="12">background and foreground</text>
-    <text x="1080" y="292" font-weight="bold">Opt-in ambient modes</text>
+    <text x="1080" y="292" font-weight="bold">Ambient mode (auto)</text>
     <text x="1080" y="312" font-size="12">mean = native + ambient + nonspecific</text>
     <text x="1080" y="330" font-size="12">ambient: profile from empty droplets</text>
     <text x="1080" y="348" font-size="12">nonspecific: tied to isotype controls</text>

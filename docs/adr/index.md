@@ -1,7 +1,6 @@
 # Design decisions
 
-These design records were written when the method was called MrTotalVI (package `mrtotalvi`, module class `MrTotalVAE`).
-They are kept verbatim. Read MrTotalVI as HDProVI, `mrtotalvi` as `hdprovi` and `MrTotalVAE` as `HDProVAE`.
+These design records are kept as written when the decisions were made.
 
 ```{toctree}
 :glob:

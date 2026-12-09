@@ -8,7 +8,6 @@
 
 installation.md
 user_guide.md
-migration.md
 ```
 
 ```{toctree}
