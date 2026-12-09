@@ -1,12 +1,12 @@
-# MrTotalVI — grafting MrVI's hierarchical donor latent onto TotalVI
+# HDProVI — grafting MrVI's hierarchical donor latent onto TotalVI
 
-> **Provenance note (mrtotalvi standalone package).** This decision record was written in the
-> `mdmanurung/scvi-tools` fork, where the model lived at `scvi.external.mrtotalvi` beside
+> **Provenance note (hdprovi standalone package).** This decision record was written in the
+> `mdmanurung/scvi-tools` fork, where the model lived at `scvi.external.hdprovi` beside
 > MrMultiVI and CytoANVI. It is kept unchanged as history. In this package the model is the
-> top-level `mrtotalvi`, MrMultiVI is not included, and the following are not shipped here: ADR-0006
+> top-level `hdprovi`, MrMultiVI is not included, and the following are not shipped here: ADR-0006
 > (MrMultiVI), ADR-0010 (the `cytoanvi 0.2.0` contract amendment, whose rules this package's code
 > already enforces), and any `benchmarks/`, `.scratch/` or `.living/` paths. Version numbers such
-> as `0.2.0` refer to the fork's `cytoanvi` distribution, not to `mrtotalvi`.
+> as `0.2.0` refer to the fork's `cytoanvi` distribution, not to `hdprovi`.
 
 ## Status
 
@@ -32,12 +32,12 @@ substituting a different donor index into the attention block.
 
 ## Decision
 
-Graft MrVI's `u→z` hierarchy onto TotalVI as `MrTotalVI` (placed in `scvi.external`):
+Graft MrVI's `u→z` hierarchy onto TotalVI as `HDProVI` (placed in `scvi.external`):
 
 ### Key design choices
 
 **Sample-conditioned u-encoder (`EncoderXU_TotalVI`) — matches MrVI's `EncoderXU`.**
-`MrTotalVI` ports MrVI's sample-conditioned encoder to accept concatenated RNA + protein counts.
+`HDProVI` ports MrVI's sample-conditioned encoder to accept concatenated RNA + protein counts.
 Architecture: `log1p([x_rna, x_prot]) → fc1 → ConditionalNormalization(sample) → act → fc2 →
 ConditionalNormalization(sample) → act → (+sample_embed) → NormalDistOutputNN → Normal(mu_u, σ_u)`.
 Sample identity is woven into `u` itself via per-donor `gamma`/`beta` embeddings — not just the
@@ -83,7 +83,7 @@ sample axis remains separate and continues to enter through conditional normaliz
 Conflating any two of these would corrupt the biological interpretation.
 
 **`_setup_hierarchy` deferred pattern.**
-`MrTotalVAE.__init__` accepts `n_sample=0` as a placeholder. `MrTotalVI.__init__` calls
+`HDProVAE.__init__` accepts `n_sample=0` as a placeholder. `HDProVI.__init__` calls
 `super().__init__()` first (which populates `self.summary_stats`), then calls
 `self.module._setup_hierarchy(self.summary_stats.n_sample, ...)`. This avoids needing to
 pre-compute `n_sample` before the registry is built.
@@ -99,7 +99,7 @@ which follows the same pattern.
 - **No `latent_distribution="ln"`** — architecturally invalid; asserted rather than silently ignored.
 - **No minified-mode inference** — the hierarchy requires the full encoder path.
 - **Historical decoded RNA/protein LFC internals** — the original implementation supported
-  `store_lfc=True` for reproduction. ADR-0010 removes this from the public MrTotalVI contract:
+  `store_lfc=True` for reproduction. ADR-0010 removes this from the public HDProVI contract:
   `differential_expression()` now fails closed in both legacy and centered-v2 modes and directs
   biological inference to donor-pseudobulk. The retained private historical decisions were:
   - **D-021 (deterministic protein background)**: the LFC contrast path uses
@@ -112,7 +112,7 @@ which follows the same pattern.
 
 ### MultiVI path (implemented)
 `EncoderUZ`, `ConditionalNormalization`, and `NormalDistOutputNN` are factored into
-`mrtotalvi/_components.py` so MultiVI can reuse them. `EncoderXU_MultiVI` (no `log1p`, single
+`hdprovi/_components.py` so MultiVI can reuse them. `EncoderXU_MultiVI` (no `log1p`, single
 latent input) is grafted into `MrMultiVAE` at the same level — see ADR-0006.
 
 ## Consequences

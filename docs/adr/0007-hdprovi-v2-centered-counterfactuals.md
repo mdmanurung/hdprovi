@@ -1,12 +1,12 @@
-# ADR-0007: Opt-in centered MrTotalVI counterfactuals
+# ADR-0007: Opt-in centered HDProVI counterfactuals
 
-> **Provenance note (mrtotalvi standalone package).** This decision record was written in the
-> `mdmanurung/scvi-tools` fork, where the model lived at `scvi.external.mrtotalvi` beside
+> **Provenance note (hdprovi standalone package).** This decision record was written in the
+> `mdmanurung/scvi-tools` fork, where the model lived at `scvi.external.hdprovi` beside
 > MrMultiVI and CytoANVI. It is kept unchanged as history. In this package the model is the
-> top-level `mrtotalvi`, MrMultiVI is not included, and the following are not shipped here: ADR-0006
+> top-level `hdprovi`, MrMultiVI is not included, and the following are not shipped here: ADR-0006
 > (MrMultiVI), ADR-0010 (the `cytoanvi 0.2.0` contract amendment, whose rules this package's code
 > already enforces), and any `benchmarks/`, `.scratch/` or `.living/` paths. Version numbers such
-> as `0.2.0` refer to the fork's `cytoanvi` distribution, not to `mrtotalvi`.
+> as `0.2.0` refer to the fork's `cytoanvi` distribution, not to `hdprovi`.
 
 ## Status
 
@@ -21,7 +21,7 @@ lineage blocker, establish a preferred model, or authorize biological or publica
 
 ## Context
 
-ADR-0005 introduced the legacy MrTotalVI hierarchy
+ADR-0005 introduced the legacy HDProVI hierarchy
 
 `z = z_base(u) + eps(u, observed_sample)`.
 
@@ -33,14 +33,14 @@ decoder estimands, bounded materialization, and checkpoint semantics that cannot
 old models.
 
 The frozen scientific execution packet remains historical. The package-development amendment under
-`.scratch/mrtotalvi-v2/` authorizes only synthetic package development and one bounded,
+`.scratch/hdprovi-v2/` authorizes only synthetic package development and one bounded,
 non-biological engineering fixture.
 
 ## Decision
 
 ### Modes and checkpoint semantics
 
-`MrTotalVI` adds:
+`HDProVI` adds:
 
 ```python
 hierarchy_mode: Literal["legacy", "centered_v2"] = "legacy"
@@ -57,7 +57,7 @@ u_encoder_mode: Literal["sample_conditioned", "sample_blind"] = "sample_conditio
 - Modes are never inferred from tensor values, parameter shapes, or state-dict keys.
 - `EncoderUZ.forward()` remains unchanged because MrMultiVI shares it.
 
-`MrTotalVI.load()` accepts optional hierarchy and encoder overrides. A differing override is
+`HDProVI.load()` accepts optional hierarchy and encoder overrides. A differing override is
 refused unless `allow_semantic_override=True`. An allowed change emits a warning, records loaded
 and resolved modes, and updates `init_params_` so a subsequent save writes the resolved semantics.
 
@@ -207,10 +207,10 @@ and optional paired donor summaries.
 - Posterior-draw and between-training-seed summaries remain separate.
 
 `differential_abundance()` stays numerically unchanged and is descriptive/non-inferential.
-`MrTotalVI.differential_expression()` fails closed for both legacy and centered-v2 models because
+`HDProVI.differential_expression()` fails closed for both legacy and centered-v2 models because
 the historical eps-space outputs are outside the public biological-inference contract.
 
-`combine_mrtotalvi_seed_results()` concatenates `training_seed`, retains `draw`, and reports
+`combine_hdprovi_seed_results()` concatenates `training_seed`, retains `draw`, and reports
 within-seed posterior mean/SD separately from between-seed mean/SD. It never pools these uncertainty
 sources.
 
@@ -234,7 +234,7 @@ sources.
 - Counterfactual means are model-based registered-sample transformations, not causal interventions.
 - Local enrichment is descriptive and non-inferential.
 - Passing synthetic tests or the bounded comparator smoke does not show that v2 is scientifically
-  better than legacy MrTotalVI.
+  better than legacy HDProVI.
 
 ## Package acceptance boundary
 

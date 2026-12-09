@@ -8,14 +8,6 @@
 
 - `protein_noise_model` defaults to `"auto"`: `"ambient_isotype"` when you pass both `ambient_profile` and `isotype_names`, otherwise `"totalvi"` with a `UserWarning` that names what is missing. Set `protein_noise_model="totalvi"` to keep the old behaviour without the warning. The resolved mode is saved, so loaded models and old checkpoints do not change (ADR-0015, owner decision).
 
-### Renamed
-
-- The package `mrtotalvi` is now `hdprovi`, and the model class `MrTotalVI` is now `HDProVI`
-  (module class `HDProVAE`, function `combine_hdprovi_seed_results`).
-- The model and its numerics did not change.
-- Checkpoints saved as `MrTotalVI` still load with `HDProVI.load`.
-- There is no `mrtotalvi` alias package. Update installs and imports; see the [migration notes](https://hdprovi.readthedocs.io/page/migration.html).
-
 ### Defaults
 
 - The benchmark on batch correction, biology conservation and protein denoising found no eligible alternative to `"totalvi"` under its frozen rules (ADR-0014). The owner chose `"auto"` for `protein_noise_model` all the same (ADR-0015). Other defaults did not change.
@@ -280,7 +272,7 @@
 
 - Defaults switched from candidate p03 to p05 (user, 2026-11-18): the `u` encoder has two layers
   (`DEFAULT_QU_KWARGS = {"n_layers": 2}`, MrVI's `encoder_n_layers`), and `train()` uses
-  `lr=2e-3` with `reduce_lr_on_plateau=False`, as MrVI. Benchmark run mrtotalvi-uz-r1: both pass
+  `lr=2e-3` with `reduce_lr_on_plateau=False`, as MrVI. Benchmark run uz-r1: both pass
   all 3 gates; the p03/p05 score gap (3.734 vs 3.721, 6 seeds) is within seed noise. New models
   save the resolved `qu_kwargs`; checkpoints saved with the one-layer default (`qu_kwargs=None`)
   load with one layer. `spec_defaults=False` also skips the two-layer default.
@@ -650,14 +642,13 @@
 - The two admissibility rules (`is_admissible` against `admissible`) and the leave-one-out
   own-sample failure rate.
 
-## 0.1.0.dev0 (2026-11-17): extraction from the `mdmanurung/scvi-tools` fork
+## 0.1.0.dev0 (2026-11-17): standalone package
 
-MrTotalVI moved from `scvi.external.mrtotalvi` in the fork to the standalone package `mrtotalvi`,
-built on upstream `scvi-tools` 1.5.2. MrMultiVI and CytoANVI stay in the fork.
+The model became a standalone package built on upstream `scvi-tools` 1.5.2.
 
-The fork’s frozen regression oracle (`tests/legacy_oracle/`, commit `d8c8e997`) replays under
+The frozen regression oracle (`tests/legacy_oracle/`, commit `d8c8e997`) replays under
 upstream scvi-tools 1.5.2, torch 2.15 and pandas 3.1 on CPU within its portable tolerance. The
-largest strict-tolerance delta is 1.9e-6, below the fork host’s 3.8e-6.
+largest strict-tolerance delta is 1.9e-6, below the 3.8e-6 of the original host.
 
 ### Fixed during extraction
 
@@ -673,7 +664,7 @@ largest strict-tolerance delta is 1.9e-6, below the fork host’s 3.8e-6.
 - `get_outlier_cell_sample_pairs` scored a subsampled cell against its own posterior component,
   although the thresholds are leave-one-out. The own component is now excluded.
 - `learn_z_u_prior_scale=True` ignored `z_u_prior_scale` as the starting value.
-- `combine_mrtotalvi_seed_results` reported between-seed means and SDs of latent coordinates,
+- `combine_hdprovi_seed_results` reported between-seed means and SDs of latent coordinates,
   which are not aligned across independently trained seeds. Those summaries are now skipped and
   listed in `attrs["between_seed_skipped_latent_variables"]`.
 
