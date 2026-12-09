@@ -49,13 +49,6 @@ ARMS = {  # folder -> panel title; raw comes from the data
 }
 
 
-def clr(x: np.ndarray) -> np.ndarray:
-    """Within-cell centred log ratio, as muon does it."""
-    data = ad.AnnData(np.clip(x, 0, None).astype(np.float64))
-    mu.prot.pp.clr(data, axis=1)
-    return np.asarray(data.X, dtype=np.float32)
-
-
 # Cells and matrices -----------------------------------------------------------
 adata = ad.read_h5ad(DATA)
 raw = adata.obsm["protein"].astype(float)
@@ -74,7 +67,11 @@ for arm in ARMS:
         seed = sorted((WORK / "fits" / arm / "mule").glob("s*"))[0]
         values = pd.read_parquet(seed / "native.parquet")
     x = values.loc[cells, proteins].to_numpy(np.float32)
-    matrices[arm] = (x if arm == "dsb" else clr(x))[use]
+    if arm != "dsb":  # dsb values are used as they are; the others get a within-cell CLR, as muon does it
+        counts = ad.AnnData(np.clip(x, 0, None).astype(np.float64))
+        mu.prot.pp.clr(counts, axis=1)
+        x = np.asarray(counts.X, dtype=np.float32)
+    matrices[arm] = x[use]
 group = pd.Categorical(lineage[use], categories=LINEAGES)
 
 # Reference markers on raw CLR -------------------------------------------------
