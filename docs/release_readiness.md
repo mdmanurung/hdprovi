@@ -52,4 +52,4 @@ Each has a test in `tests/test_getters_1_0.py` that failed before the fix.
 
 ## Outside this package
 
-The empirical plan v3 (`plans/HDProVI_plan_v3`) is exploratory and supports no paper claim (PLAN.md section 1). Its gates do not block a software release.
+The empirical plan v3 (in `plans/`) is exploratory and supports no paper claim (PLAN.md section 1). Its gates do not block a software release.
