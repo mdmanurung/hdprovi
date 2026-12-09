@@ -1476,7 +1476,7 @@ class HDProVI(TOTALVI):
 
         Returns
         -------
-        :class:`torch.distributions.MixtureSameFamily`
+        ``torch.distributions.MixtureSameFamily``
             Equal-weight mixture of the Gaussian posteriors of ``u``, one component per cell.
 
         Raises
