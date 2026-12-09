@@ -41,7 +41,7 @@ See [installation][] for uv and GPU setups.
 
 ## Quick start
 
-This runs end to end on one public data set: the 10x Genomics "5k Peripheral blood mononuclear cells (PBMCs) from a healthy donor with cell surface proteins (Next GEM)" data (32 TotalSeq-B antibodies, three of them isotype controls). Download its filtered and raw feature-barcode matrices (the two `.h5` files named below) from the 10x Genomics datasets page into one folder.
+This runs end to end on one public data set: the 10x Genomics “5k Peripheral blood mononuclear cells (PBMCs) from a healthy donor with cell surface proteins (Next GEM)” data (32 TotalSeq-B antibodies, three of them isotype controls). Download its filtered and raw feature-barcode matrices (the two `.h5` files named below) from the 10x Genomics datasets page into one folder.
 The script reads both matrices, estimates the ambient profile from the empty droplets, fits `HDProVI` with `protein_noise_model="ambient_isotype"`, and compares denoised CD3 and CD19 between cells with and without the matching RNA marker. It lives in `docs/examples/first_fit.py` (about 2 minutes for 100 epochs on a CPU).
 
 ```python

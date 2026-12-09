@@ -1,6 +1,7 @@
 fail_fast: false
-# Checksum-sealed regression oracle from the scvi-tools fork: no hook may touch it.
-exclude: ^tests/legacy_oracle/
+# Checksum-sealed regression oracle from the scvi-tools fork, and frozen benchmark records
+# (rules, verdicts, patches whose hashes are logged): no hook may touch them.
+exclude: ^(tests/legacy_oracle/|benchmarks/(patches/|z_search/|verdicts/|frozen\.yaml$|searched\.json$|verdict_development\.json$))
 default_language_version:
   python: python3
 default_stages:

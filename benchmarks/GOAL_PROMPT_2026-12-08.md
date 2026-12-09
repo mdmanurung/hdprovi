@@ -8,7 +8,7 @@
 /goal Follow plans/GOAL_PROMPT_2026-12-08.md. Read it first. Met only when your final message shows, for each of its 8 "Done" items, the proof (file path, command output or commit hash), plus the chosen default or an explicit negative result, each verdict.json printed with cat, and pytest, ruff and docs-build results. An item blocked by an outside limit counts only if you show the error and what you tried. Running jobs do not count as done. Never ask me questions. Do not push, tag, merge or publish.
 -->
 
-Work autonomously until every item under "Done" is true. I ask you to use workflows for this task. If the Workflow tool is unavailable, use Agent subagents.
+Work autonomously until every item under “Done” is true. I ask you to use workflows for this task. If the Workflow tool is unavailable, use Agent subagents.
 
 ## Read first
 
@@ -38,11 +38,11 @@ Do not delete existing results. Leave the existing uncommitted changes alone.
 
 Which HDProVI configuration should ship as default, judged on three axes?
 
-| Axis | Output scored | Primary |
-|---|---|---|
-| Batch correction | `u` | scIB batch score, plus capture mixing within donor where donors repeat |
-| Biology conservation | `u` | scIB bio score; planted cell types in simulation, RNA-derived labels on real data |
-| Protein denoising | decomposition `native` | pair: removal on negatives (NRC) and Positive Score on positives |
+  | Axis                 | Output scored          | Primary                                                                           |
+  | -------------------- | ---------------------- | --------------------------------------------------------------------------------- |
+  | Batch correction     | `u`                    | scIB batch score, plus capture mixing within donor where donors repeat            |
+  | Biology conservation | `u`                    | scIB bio score; planted cell types in simulation, RNA-derived labels on real data |
+  | Protein denoising    | decomposition `native` | pair: removal on negatives (NRC) and Positive Score on positives                  |
 
 Guards: dead proteins = 0, lineage AUROC at least raw, no collapsed fit.
 

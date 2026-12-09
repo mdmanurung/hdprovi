@@ -10,11 +10,11 @@ Rules: `benchmarks/frozen.yaml`, committed before this run scored any developmen
 
 The result is close for two alternatives, and the current default also fails a guard.
 
-| Arm (package settings) | Removal vs default | Why it was not eligible |
-|---|---|---|
-| totalVI with one signal factor per protein (`fore_scale`) | +0.23 | zeroes CD325 on PDC101 in 5 of 5 seeds (raw mean 0.02 counts); more proteins lose their ranking on 10x MALT |
-| `ambient_isotype` (needs empty droplets) | +0.07 | CD56 loses its raw ranking on 10x MALT more often than under the default |
-| `totalvi` (default) | reference | zeroes 6 to 11 proteins on Mulè, 26 to 50 on PDC101, 0 to 2 on 10x 3' v3.1 |
+  | Arm (package settings)                                    | Removal vs default | Why it was not eligible                                                                                     |
+  | --------------------------------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------- |
+  | totalVI with one signal factor per protein (`fore_scale`) | +0.23              | zeroes CD325 on PDC101 in 5 of 5 seeds (raw mean 0.02 counts); more proteins lose their ranking on 10x MALT |
+  | `ambient_isotype` (needs empty droplets)                  | +0.07              | CD56 loses its raw ranking on 10x MALT more often than under the default                                    |
+  | `totalvi` (default)                                       | reference          | zeroes 6 to 11 proteins on Mulè, 26 to 50 on PDC101, 0 to 2 on 10x 3’ v3.1                                  |
 
 Positive Score, scIB batch, scIB biology and capture mixing of these two arms stayed within the floors (`figures/decision_forest.png`).
 
@@ -30,7 +30,7 @@ Data: a simulation with known truth (4 sets), Mulè, PDC101, four public 10x set
 
 ### A droplet-free arm had the highest removal of the four main package-setting arms
 
-Averaged over development groups, `ambient` and `ambient_isotype` removed 0.55 to 0.58 of the raw counts on negative cells. The default removed 0.48. `fore_scale`, which uses no droplets, removed 0.71. Positive Score was 0.98 to 0.99 for all four (`figures/pareto_denoise.png`; values from `benchmarks/results.tsv`). `fore_scale` is not eligible, and its lead does not hold on every data set: `ambient_isotype` is ahead on 10x 5'.
+Averaged over development groups, `ambient` and `ambient_isotype` removed 0.55 to 0.58 of the raw counts on negative cells. The default removed 0.48. `fore_scale`, which uses no droplets, removed 0.71. Positive Score was 0.98 to 0.99 for all four (`figures/pareto_denoise.png`; values from `benchmarks/results.tsv`). `fore_scale` is not eligible, and its lead does not hold on every data set: `ambient_isotype` is ahead on 10x 5’.
 
 ### Tuned and searched settings did not help
 
@@ -38,16 +38,16 @@ The inherited tuned settings were worse on batch correction or Positive Score fo
 
 ### Against totalVI 1.5.2
 
-| | Removal | Positive Score | scIB biology | scIB batch |
-|---|---|---|---|---|
-| Development, HDProVI default | 0.48 | 0.99 | 0.70 | 0.84 |
-| Development, totalVI 1.5.2 | -0.68 | 1.00 | 0.66 | 0.86 |
-| Held out, HDProVI default | 0.50 | 0.96 | 0.62 | 0.65 |
-| Held out, totalVI 1.5.2 | -0.50 | 0.98 | 0.60 | 0.68 |
+  |                              | Removal | Positive Score | scIB biology | scIB batch |
+  | ---------------------------- | ------- | -------------- | ------------ | ---------- |
+  | Development, HDProVI default | 0.48    | 0.99           | 0.70         | 0.84       |
+  | Development, totalVI 1.5.2   | -0.68   | 1.00           | 0.66         | 0.86       |
+  | Held out, HDProVI default    | 0.50    | 0.96           | 0.62         | 0.65       |
+  | Held out, totalVI 1.5.2      | -0.50   | 0.98           | 0.60         | 0.68       |
 
 totalVI 1.5.2 had higher batch scores (by 0.02 in development and 0.03 held out) and HDProVI higher biology scores (by 0.03 and 0.03). Both gaps reach the 0.02 floor (`figures/pareto_latent.png`).
 
-The denoising columns are not like for like. totalVI's output keeps the background rate in the foreground, while HDProVI's `native` subtracts it. The negative removal of totalVI (values above the raw counts) follows from that definition at least in part (`figures/pareto_denoise.png`). The HDProVI default removed nothing on PDC101 (-0.01).
+The denoising columns are not like for like. totalVI’s output keeps the background rate in the foreground, while HDProVI’s `native` subtracts it. The negative removal of totalVI (values above the raw counts) follows from that definition at least in part (`figures/pareto_denoise.png`). The HDProVI default removed nothing on PDC101 (-0.01).
 
 ### Held-out set
 
@@ -57,13 +57,13 @@ The chosen arm was the reference, so rule 4 needed no confirmation (`benchmarks/
 
 `z` is not a map of cells. It separates donors far more than totalVI does (`figures/z_mixing.png`). Upstream MrVI (RNA only) does too (table fallback: not plotted).
 
-| Mulè, donor mixing within a run (1 = mixed), median of 5 seeds | Range over 5 lineages |
-|---|---|
-| `u` | 0.88 to 0.96 |
-| totalVI, donor as batch key | 0.88 to 0.96 |
-| totalVI, run as batch key | 0.49 to 0.69 |
-| `z` | 0.08 to 0.18 |
-| upstream MrVI `z` | 0.07 to 0.10 |
+  | Mulè, donor mixing within a run (1 = mixed), median of 5 seeds | Range over 5 lineages |
+  | -------------------------------------------------------------- | --------------------- |
+  | `u`                                                            | 0.88 to 0.96          |
+  | totalVI, donor as batch key                                    | 0.88 to 0.96          |
+  | totalVI, run as batch key                                      | 0.49 to 0.69          |
+  | `z`                                                            | 0.08 to 0.18          |
+  | upstream MrVI `z`                                              | 0.07 to 0.10          |
 
 In the simulation, `z` separated donors in cell types with no planted donor effect (per-simulation means 0.00 to 0.06, single fits up to 0.24; table fallback: not plotted). Sample distances there were 0.80 times as large as in cell types with an effect (table fallback: three summary numbers per simulation, `distances_default.tsv`).
 
@@ -86,13 +86,13 @@ A search over this behaviour (19 of a planned 50 iterations) found that `z_u_pri
 
 ## Files
 
-| What | Where |
-|---|---|
-| Rules, decisions | `benchmarks/frozen.yaml`, `benchmarks/decisions.tsv` |
-| Scores | `benchmarks/results.tsv`, `benchmarks/readout_scores.tsv`, `benchmarks/search_scores.tsv` |
-| Verdicts | `benchmarks/verdicts/{latent,denoise,default,holdout}/verdict.json` |
-| Figures | `figures/` beside this report |
-| MrVI and simulation `z` numbers (work folder `mrtotalvi_bench/bench_default_20261208`) | `z_mixing/diagnose_mrvi_s*.tsv`, `tuso_z/candidates/f000/finalists.tsv` |
-| `z` work | `benchmarks/z_mixing.py`, `benchmarks/z_diagnose.py`, `benchmarks/z_search/` |
+  | What                                                                                   | Where                                                                                     |
+  | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+  | Rules, decisions                                                                       | `benchmarks/frozen.yaml`, `benchmarks/decisions.tsv`                                      |
+  | Scores                                                                                 | `benchmarks/results.tsv`, `benchmarks/readout_scores.tsv`, `benchmarks/search_scores.tsv` |
+  | Verdicts                                                                               | `benchmarks/verdicts/{latent,denoise,default,holdout}/verdict.json`                       |
+  | Figures                                                                                | `figures/` beside this report                                                             |
+  | MrVI and simulation `z` numbers (work folder `mrtotalvi_bench/bench_default_20261208`) | `z_mixing/diagnose_mrvi_s*.tsv`, `tuso_z/candidates/f000/finalists.tsv`                   |
+  | `z` work                                                                               | `benchmarks/z_mixing.py`, `benchmarks/z_diagnose.py`, `benchmarks/z_search/`              |
 
-dsb values are not counts, so dsb has a lineage AUROC only and no point in the Pareto figures. scVI has no protein output. One-batch sets (MALT, 10x 3' v3.1) have no batch axis.
+dsb values are not counts, so dsb has a lineage AUROC only and no point in the Pareto figures. scVI has no protein output. One-batch sets (MALT, 10x 3’ v3.1) have no batch axis.
