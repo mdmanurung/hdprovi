@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted on 2026-12-09. The run delegated open choices to the agent; the choice to
+Accepted on 2026-12-09. The `protein_noise_model` decision below was overridden by the owner the same day; see ADR-0015. The run delegated open choices to the agent; the choice to
 keep MrVI's `u`-to-`z` design is the owner's.
 
 ## Context
@@ -14,7 +14,7 @@ with the run as batch key does, as upstream MrVI does.
 
 ## Decision
 
-- `protein_noise_model="totalvi"` and the package's model and training defaults stay.
+- `protein_noise_model="totalvi"` and the package's model and training defaults stay. (ADR-0015 changes the `protein_noise_model` default to `"auto"`.)
 - No new protein model enters the package.
 - The `u`-to-`z` graph and the prior on the donor residual (`z_u_prior_scale=0.0`)
   stay as in MrVI.

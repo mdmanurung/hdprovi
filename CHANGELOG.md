@@ -6,6 +6,8 @@
 
 - `get_latent_representation()` returns `u` by default (`give_z=False`), as upstream MrVI does. Pass `give_z=True` for `z`. Release candidates returned `z`.
 
+- `protein_noise_model` defaults to `"auto"`: `"ambient_isotype"` when you pass both `ambient_profile` and `isotype_names`, otherwise `"totalvi"` with a `UserWarning` that names what is missing. Set `protein_noise_model="totalvi"` to keep the old behaviour without the warning. The resolved mode is saved, so loaded models and old checkpoints do not change (ADR-0015, owner decision).
+
 ### Renamed
 
 - The package `mrtotalvi` is now `hdprovi`, and the model class `MrTotalVI` is now `HDProVI`
@@ -16,7 +18,7 @@
 
 ### Defaults
 
-- Defaults did not change after a benchmark on batch correction, biology conservation and protein denoising (ADR-0014).
+- The benchmark on batch correction, biology conservation and protein denoising found no eligible alternative to `"totalvi"` under its frozen rules (ADR-0014). The owner chose `"auto"` for `protein_noise_model` all the same (ADR-0015). Other defaults did not change.
 
 ### Known limits
 
@@ -25,7 +27,7 @@
 - The default zeroes some proteins on some data sets (6 to 50 proteins on Mulè and PDC101, 0 to 2 on one 10x set).
 - Posterior widths of `u` and `z` are overconfident in simulation (SBC: 130 of 130 `u` and 379 of 390 `z` ECDFs outside the band, U-shaped ranks). Caveats: random-init decoder, 480 cells per fit, mean-field Gaussian. The default model (`totalvi`) did worse in the same run (130 of 130 `u` and 390 of 390 `z` outside the band). Do not read them as calibrated.
 - The donor-level DA test (`density_estimator="knn"`) rejected in 0.034 of 1000 beta-binomial null sets at a nominal 0.05 (95% interval 0.024 to 0.047; 8 against 8 donors). It is slightly conservative with no inflation seen, and not shown to be calibrated beyond that setting.
-- The ambient protein models are experimental and not shown to beat dsb. Protein defaults stay `"totalvi"`.
+- The ambient protein models are experimental and not shown to beat dsb. On the held-out set `"ambient_isotype"` removed more background than `"totalvi"` (0.76 against 0.50) but left 3.2 flat proteins against 1.0, which fails the frozen flat-protein guard (ADR-0015).
 - See "Calibration limits in 1.0.0" in the user guide.
 
 ### Fixed

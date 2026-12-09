@@ -356,7 +356,7 @@ Its sign can differ from `mean(r)`. Both summaries describe fitted local densiti
 
 ## Ambient protein noise: recommended setup with empty droplets
 
-When the unfiltered droplet matrix is available, fit the ambient protein noise model with one pooled profile. Use `"ambient_isotype"` when the panel has isotype controls and `"ambient"` when it does not, and keep every other argument at its default.
+When the unfiltered droplet matrix is available, fit the ambient protein noise model with one pooled profile. Use `"ambient_isotype"` when the panel has isotype controls and `"ambient"` when it does not, and keep every other argument at its default. With the default `protein_noise_model="auto"`, passing both `ambient_profile` and `isotype_names` already selects `"ambient_isotype"`; without them the model uses `"totalvi"` and warns (ADR-0015).
 
 ```python
 import numpy as np
@@ -400,7 +400,7 @@ Leave these off. `seed_background_prior_from_ambient` and `protein_encoder_input
 
 One choice is untested on real data. The ADR-0011 simulations used `anneal_protein_likelihood=False`, while the macaque fits kept the default `True`; the two were not compared on real data, so the default stays.
 
-These are results from simulations and three real data sets, not validated defaults: `protein_noise_model` still defaults to `"totalvi"`. The ambient protein noise models are experimental in 1.0.0, so their arguments and outputs can change in a later release.
+These are results from simulations and three real data sets, not validated defaults. On the held-out public set (13 captures, five seeds), `"ambient_isotype"` removed 0.76 of the background on negative cells against 0.50 for `"totalvi"`, kept Positive Score within 0.03, and left scIB biology and batch within 0.01. It left 3.2 flat proteins per fit against 1.0, so check proteins with low counts. `protein_noise_model` defaults to `"auto"`, which picks `"ambient_isotype"` only when you give both inputs; this was the owner's choice after the benchmark found no eligible alternative under its frozen rules (ADR-0014, ADR-0015). The ambient protein noise models are experimental in 1.0.0, so their arguments and outputs can change in a later release.
 
 ## Posterior native readout (experimental)
 

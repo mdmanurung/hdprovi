@@ -467,12 +467,14 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         Keyword arguments passed to :class:`~scvi.nn.Embedding` when
         ``batch_representation="embedding"``, e.g. ``{"embedding_dim": 5}``.
     protein_noise_model
-        Protein likelihood (ADR-0011). ``"totalvi"`` (default) keeps the stock totalVI
-        mixture. ``"ambient"`` adds a free-ambient term ``A = c * a`` (``a`` the ambient
+        Protein likelihood (ADR-0011, ADR-0015). ``"auto"`` (default) uses ``"ambient_isotype"`` when
+        both ``ambient_profile`` and ``isotype_names`` are given, and otherwise ``"totalvi"`` with a
+        :class:`UserWarning` that names what is missing. The resolved value is saved, so a loaded model
+        never re-decides. ``"totalvi"`` keeps the stock totalVI mixture. ``"ambient"`` adds a free-ambient term ``A = c * a`` (``a`` the ambient
         composition, ``c`` a per-cell burden) to both mixture means. ``"ambient_isotype"``
         replaces the decoded background with ``A`` plus a nonspecific term driven by the
         isotype controls, fits the isotype controls with background only, and drops the
-        totalVI background prior. Both opt-in modes need ``ambient_profile``;
+        totalVI background prior. Both ambient modes need ``ambient_profile``;
         ``"ambient_isotype"`` also needs ``isotype_names``. Both are EXPERIMENTAL: they
         were tested on panels of 14-137 antibodies with 2-4 isotype controls, and a
         held-out isotype control was cleaned in only 0-22% of cells in four 10x sets.
@@ -606,7 +608,7 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         batch_representation: Literal["one-hot", "embedding"] = "one-hot",
         batch_embedding_kwargs: dict | None = None,
         spec_defaults: bool | None = None,
-        protein_noise_model: Literal["totalvi", "ambient", "ambient_isotype"] = "totalvi",
+        protein_noise_model: Literal["auto", "totalvi", "ambient", "ambient_isotype"] = "auto",
         protein_background_source: Literal["z", "z_base"] = "z",
         protein_encoder_input: Literal["raw", "ambient_zscore"] = "raw",
         ambient_profile: AmbientProfile | None = None,
@@ -626,6 +628,7 @@ class HDProVI(EmbeddingMixin, TOTALVI):
         if spec_defaults is None:
             spec_defaults = not _LOADING_CHECKPOINT.get()
         spec_defaults = bool(spec_defaults)
+        protein_noise_model = self._resolve_protein_noise_model(protein_noise_model, ambient_profile, isotype_names)
         if spec_defaults:
             qz_kwargs = {**DEFAULT_QZ_KWARGS, **(qz_kwargs or {})}
             # New models save the resolved qu_kwargs. During load, take the saved value as is:
@@ -1533,6 +1536,27 @@ class HDProVI(EmbeddingMixin, TOTALVI):
     # ------------------------------------------------------------------
     # ADR-0011: ambient- and isotype-aware protein noise model
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _resolve_protein_noise_model(protein_noise_model: str, ambient_profile, isotype_names) -> str:
+        """Turn ``"auto"`` into ``"ambient_isotype"`` or ``"totalvi"`` (ADR-0015); pass other values through."""
+        if protein_noise_model != "auto":
+            return protein_noise_model
+        if ambient_profile is not None and isotype_names:
+            return "ambient_isotype"
+        missing = " and ".join(
+            name
+            for name, absent in (("ambient_profile", ambient_profile is None), ("isotype_names", not isotype_names))
+            if absent
+        )
+        warnings.warn(
+            f"protein_noise_model='auto' uses 'totalvi' because {missing} {'is' if ' and ' not in missing else 'are'} "
+            "not given. Pass ambient_profile and isotype_names to fit 'ambient_isotype', or set "
+            "protein_noise_model='totalvi' to silence this warning.",
+            UserWarning,
+            stacklevel=3,
+        )
+        return "totalvi"
 
     def _configure_protein_noise(
         self,

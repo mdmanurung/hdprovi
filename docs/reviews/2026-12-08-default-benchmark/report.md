@@ -18,6 +18,14 @@ The result is close for two alternatives, and the current default also fails a g
 
 Positive Score, scIB batch, scIB biology and capture mixing of these two arms stayed within the floors (`figures/decision_forest.png`).
 
+## Owner decision after the held-out test (2026-12-09)
+
+The frozen verdict above stands. After it, the owner asked for `ambient_isotype` to be tested on the held-out set and then chose `protein_noise_model="auto"` as the default: `ambient_isotype` when an ambient profile and isotype names are given, `totalvi` with a warning otherwise (ADR-0015, `benchmarks/decisions.tsv` rows H1 and D1).
+
+Held-out result, five seeds, differences from the default on the same seed (`figures/holdout_ambient.png`): removal +0.26 (0.76 against 0.50), Positive Score -0.03, scIB biology +0.005, scIB batch -0.006, capture mixing -0.007, lineage AUROC +0.02, proteins zeroed -1.0 (0 against 1.0), **proteins flat +2.2 (3.2 against 1.0)**. The flat count fails the frozen flat guard on this set too.
+
+The held-out table was rescored for this run; the default's numbers match the first scoring except kBET (up to 0.01, scIB batch up to 0.002). Earlier readouts, not part of the rule (`figures/droplets_readout.png`, `figures/coexpression.png`, `figures/fore_vs_ambient.png`): droplets help modestly, the gated output (raw counts times foreground probability) matters more, and `fore_scale` flattens signal inside positive cells (rank agreement with raw 0.37 against 0.84 for `ambient_isotype`).
+
 ## The question and the arms
 
 Three axes: batch correction (scIB batch on `u`), biology conservation (scIB bio on `u`) and protein denoising (removal on negative cells, Positive Score on positive cells, from `native` counts).
