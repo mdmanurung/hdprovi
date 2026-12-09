@@ -139,6 +139,7 @@ The user guide section “Ambient protein noise: recommended setup with empty dr
 
 The [user guide][] covers priors, counterfactual samples and the statistical APIs.
 The [API reference][] lists every method.
+
 ## Release notes and bugs
 
 See the [changelog][]. Report bugs on the [issue tracker][].

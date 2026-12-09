@@ -68,7 +68,7 @@ if TYPE_CHECKING:
 # lr=2e-3 and no plateau schedule (candidate p05, user 2026-11-18).
 # True only while ``load`` rebuilds the model in this thread; see the empty-donor check in __init__.
 _LOADING_CHECKPOINT: ContextVar[bool] = ContextVar("hdprovi_loading_checkpoint", default=False)
-# Checkpoints written before the rename record this class name; see docs/migration.md.
+# Checkpoints written before the rename record this class name.
 _LEGACY_MODEL_NAMES: tuple[str, ...] = ("MrTotalVI",)
 # Checkpoints written before the rename pickle classes (an ambient profile) under the old package name.
 _LEGACY_MODULE_NAMES: tuple[str, ...] = ("mrtotalvi",)
