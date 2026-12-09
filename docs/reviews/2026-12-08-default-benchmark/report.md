@@ -104,14 +104,14 @@ A search over this behaviour (19 of a planned 50 iterations) found that `z_u_pri
 
 ## Files
 
-  | What                                                                                   | Where                                                                                     |
-  | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-  | Rules, decisions                                                                       | `benchmarks/frozen.yaml`, `benchmarks/decisions.tsv`                                      |
-  | Scores                                                                                 | `benchmarks/results.tsv`, `benchmarks/readout_scores.tsv`, `benchmarks/search_scores.tsv` |
-  | Verdicts                                                                               | `benchmarks/verdicts/{latent,denoise,default,holdout}/verdict.json`                       |
-  | Figures                                                                                | `figures/` beside this report                                                             |
+  | What                                                                                   | Where                                                                                          |
+  | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+  | Rules, decisions                                                                       | `benchmarks/frozen.yaml`, `benchmarks/decisions.tsv`                                           |
+  | Scores                                                                                 | `benchmarks/results.tsv`, `benchmarks/readout_scores.tsv`, `benchmarks/search_scores.tsv`      |
+  | Verdicts                                                                               | `benchmarks/verdicts/{latent,denoise,default,holdout}/verdict.json`                            |
+  | Figures                                                                                | `figures/` beside this report                                                                  |
   | Marker plots, pairs, `fore_scale` and scAR comparisons, held-out `ambient_isotype`     | `benchmarks/marker_dotplots.py`, `coexpression.py`, `scar_vs_ambient.py`, `holdout_ambient.py` |
-  | MrVI and simulation `z` numbers (work folder `mrtotalvi_bench/bench_default_20261208`) | `z_mixing/diagnose_mrvi_s*.tsv`, `tuso_z/candidates/f000/finalists.tsv`                   |
-  | `z` work                                                                               | `benchmarks/z_mixing.py`, `benchmarks/z_diagnose.py`, `benchmarks/z_search/`              |
+  | MrVI and simulation `z` numbers (work folder `mrtotalvi_bench/bench_default_20261208`) | `z_mixing/diagnose_mrvi_s*.tsv`, `tuso_z/candidates/f000/finalists.tsv`                        |
+  | `z` work                                                                               | `benchmarks/z_mixing.py`, `benchmarks/z_diagnose.py`, `benchmarks/z_search/`                   |
 
 dsb values are not counts, so dsb has a lineage AUROC only and no point in the Pareto figures. scVI has no protein output. One-batch sets (MALT, 10x 3’ v3.1) have no batch axis.
