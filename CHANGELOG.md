@@ -7,6 +7,10 @@
 - `get_sample_divergence(min_cells=None, max_cells_per_sample=None)`. `min_cells` leaves out samples with fewer cells and names them. `max_cells_per_sample` draws that many cells, seeded, from every larger sample, because the k-NN estimators use neighbour distances that grow when a sample has few cells. The result has an `n_cells` coordinate and `attrs["dropped"]`.
 - `get_sample_embedding` reports the share of variance each axis carries in `.attrs["variance_share"]`, with `eigenvalues_all`, `negative_share` and `dropped`, and an `n_cells` column. It leaves out samples with a NaN divergence, with a warning that names them, where it used to raise.
 
+### Changed
+
+- **Breaking:** `protein_noise_model` defaults to `"ambient_isotype"`, and `"auto"` is removed. A fit needs `ambient_profile` and `isotype_names` and raises `ValueError` without them. Pass `protein_noise_model="totalvi"` to fit without empty droplets or isotype controls. Checkpoints saved before the argument existed load as `"totalvi"`; newer ones load as saved (ADR-0016, owner decision; it supersedes ADR-0015). The released 1.0.0 had `"auto"`.
+
 ### Fixed
 
 - Plots that divided the kept eigenvalues by their own sum showed shares that always added to 100%. Divide by the sum of all positive eigenvalues, as `variance_share` does (on AS PBMC-03 the first two axes carry 23% and 16%, not 60% and 40%).
@@ -17,7 +21,7 @@
 
 - `get_latent_representation()` returns `u` by default (`give_z=False`), as upstream MrVI does. Pass `give_z=True` for `z`. Release candidates returned `z`.
 
-- `protein_noise_model` defaults to `"ambient_isotype"`. A fit needs `ambient_profile` and `isotype_names`, and raises `ValueError` without them. Pass `protein_noise_model="totalvi"` to fit without empty droplets or isotype controls. The value `"auto"` does not exist. Checkpoints saved before the argument existed load as `"totalvi"`; newer ones load as saved (ADR-0016, owner decision; it supersedes ADR-0015).
+- `protein_noise_model` defaults to `"auto"`: `"ambient_isotype"` when you pass both `ambient_profile` and `isotype_names`, otherwise `"totalvi"` with a `UserWarning` that names what is missing. Set `protein_noise_model="totalvi"` to keep the old behaviour without the warning. The resolved mode is saved, so loaded models and old checkpoints do not change (ADR-0015, owner decision).
 
 ### Removed
 
@@ -32,7 +36,7 @@ Experimental options that no benchmark promoted, all off by default, are removed
 
 ### Defaults
 
-- The benchmark on batch correction, biology conservation and protein denoising found no eligible alternative to `"totalvi"` under its frozen rules (ADR-0014). The owner chose `"ambient_isotype"` as the `protein_noise_model` default all the same (ADR-0015, ADR-0016). Other defaults did not change.
+- The benchmark on batch correction, biology conservation and protein denoising found no eligible alternative to `"totalvi"` under its frozen rules (ADR-0014). The owner chose `"auto"` for `protein_noise_model` all the same (ADR-0015). Other defaults did not change.
 
 ### Known limits
 
