@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted on 2026-12-09. This is the owner's decision. It overrides the negative verdict of the frozen benchmark rule (ADR-0014) for one argument.
+Superseded by ADR-0016 on 2026-12-10. Accepted on 2026-12-09. This is the owner's decision. It overrides the negative verdict of the frozen benchmark rule (ADR-0014) for one argument.
 
 ## Context
 

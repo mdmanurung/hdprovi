@@ -263,10 +263,9 @@ class HDProVI(TOTALVI):
     use_layer_norm
         Where to apply layer normalisation.  Defaults to ``"both"``.
     protein_noise_model
-        Protein likelihood (ADR-0011, ADR-0015). ``"auto"`` (default) uses ``"ambient_isotype"`` when
-        both ``ambient_profile`` and ``isotype_names`` are given, and otherwise ``"totalvi"`` with a
-        :class:`UserWarning` that names what is missing. The resolved value is saved, so a loaded model
-        never re-decides. ``"totalvi"`` keeps the stock totalVI mixture. ``"ambient"`` adds a free-ambient term ``A = c * a`` (``a`` the ambient
+        Protein likelihood (ADR-0011, ADR-0016). ``"ambient_isotype"`` (default) needs ``ambient_profile`` and
+        ``isotype_names``; without them the constructor raises :class:`ValueError`. Pass ``"totalvi"`` to fit
+        the stock totalVI mixture without empty droplets or isotype controls. ``"ambient"`` adds a free-ambient term ``A = c * a`` (``a`` the ambient
         composition, ``c`` a per-cell burden) to both mixture means. ``"ambient_isotype"``
         replaces the decoded background with ``A`` plus a nonspecific term driven by the
         isotype controls, fits the isotype controls with background only, and drops the
@@ -353,7 +352,7 @@ class HDProVI(TOTALVI):
         use_batch_norm: Literal["encoder", "decoder", "none", "both"] = "none",
         use_layer_norm: Literal["encoder", "decoder", "none", "both"] = "both",
         spec_defaults: bool | None = None,
-        protein_noise_model: Literal["auto", "totalvi", "ambient", "ambient_isotype"] = "auto",
+        protein_noise_model: Literal["ambient_isotype", "totalvi", "ambient"] = "ambient_isotype",
         protein_background_source: Literal["z", "z_base"] = "z",
         ambient_profile: AmbientProfile | None = None,
         isotype_names: list[str] | None = None,
@@ -368,7 +367,9 @@ class HDProVI(TOTALVI):
         if spec_defaults is None:
             spec_defaults = not _LOADING_CHECKPOINT.get()
         spec_defaults = bool(spec_defaults)
-        protein_noise_model = self._resolve_protein_noise_model(protein_noise_model, ambient_profile, isotype_names)
+        if _LOADING_CHECKPOINT.get() and protein_noise_model == "ambient_isotype" and ambient_profile is None:
+            # A checkpoint from before the argument existed: it was fitted with the totalVI likelihood.
+            protein_noise_model = "totalvi"
         if spec_defaults:
             qz_kwargs = {**DEFAULT_QZ_KWARGS, **(qz_kwargs or {})}
             # New models save the resolved qu_kwargs. During load, take the saved value as is:
@@ -1173,27 +1174,6 @@ class HDProVI(TOTALVI):
     # ADR-0011: ambient- and isotype-aware protein noise model
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _resolve_protein_noise_model(protein_noise_model: str, ambient_profile, isotype_names) -> str:
-        """Turn ``"auto"`` into ``"ambient_isotype"`` or ``"totalvi"`` (ADR-0015); pass other values through."""
-        if protein_noise_model != "auto":
-            return protein_noise_model
-        if ambient_profile is not None and isotype_names:
-            return "ambient_isotype"
-        missing = " and ".join(
-            name
-            for name, absent in (("ambient_profile", ambient_profile is None), ("isotype_names", not isotype_names))
-            if absent
-        )
-        warnings.warn(
-            f"protein_noise_model='auto' uses 'totalvi' because {missing} {'is' if ' and ' not in missing else 'are'} "
-            "not given. Pass ambient_profile and isotype_names to fit 'ambient_isotype', or set "
-            "protein_noise_model='totalvi' to silence this warning.",
-            UserWarning,
-            stacklevel=3,
-        )
-        return "totalvi"
-
     def _configure_protein_noise(
         self,
         protein_noise_model,
@@ -1206,7 +1186,10 @@ class HDProVI(TOTALVI):
     ) -> None:
         names = [str(n) for n in self.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names]
         if protein_noise_model != "totalvi" and ambient_profile is None:
-            raise ValueError("This protein noise configuration needs `ambient_profile`.")
+            raise ValueError(
+                f"protein_noise_model={protein_noise_model!r} needs `ambient_profile` (from estimate_adt_ambient) "
+                "and, for 'ambient_isotype', `isotype_names`. Pass protein_noise_model='totalvi' to fit without them."
+            )
         if isinstance(ambient_profile, dict):
             # One profile per registered batch (ADR-0011 C4 alternative), stacked in
             # the batch registry order.

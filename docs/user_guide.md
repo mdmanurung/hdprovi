@@ -33,7 +33,7 @@ HDProVI.setup_anndata(
     sample_key="donor",
     batch_key="batch",
 )
-model = HDProVI(adata, sample_key="donor")
+model = HDProVI(adata, sample_key="donor", protein_noise_model="totalvi")  # no empty droplets or isotype controls
 model.train()
 
 u = model.get_latent_representation()  # cell state, for maps and clustering
@@ -44,7 +44,7 @@ z = model.get_latent_representation(give_z=True)  # donor-aware
 
 ## Denoise proteins with empty droplets
 
-The default `protein_noise_model="auto"` uses the `ambient_isotype` model when you give it two things: an ambient profile from the empty droplets and the names of the isotype controls. Without both it falls back to `totalvi` and warns.
+The default `protein_noise_model="ambient_isotype"` needs two things: an ambient profile from the empty droplets and the names of the isotype controls. Without both the constructor raises `ValueError`; pass `protein_noise_model="totalvi"` to fit without them.
 
 ```python
 from hdprovi.preprocessing import estimate_adt_ambient
@@ -77,7 +77,7 @@ gated = probability * adata.obsm["protein"].loc[probability.index, probability.c
 
 ### What the benchmark showed
 
-In the default-choice benchmark (`reviews/2026-12-08-default-benchmark/report.md`, ADR-0014, ADR-0015) the owner chose `"auto"` although no alternative met the frozen rule. On a held-out public data set (five seeds), `ambient_isotype` removed 0.76 of the background on negative cells, against 0.50 for `totalvi`. Positive Score was within 0.03 and scIB scores within 0.01. It zeroed no protein, but left 3.2 flat proteins per fit against 1.0, so check proteins with low counts. Against scAR it removed more background on 6 of 7 real data sets and far less on one (PDC101). The ambient models are experimental and not shown to beat dsb.
+In the default-choice benchmark (`reviews/2026-12-08-default-benchmark/report.md`, ADR-0014, ADR-0016) the owner chose `"ambient_isotype"` as the default although no alternative met the frozen rule. On a held-out public data set (five seeds), `ambient_isotype` removed 0.76 of the background on negative cells, against 0.50 for `totalvi`. Positive Score was within 0.03 and scIB scores within 0.01. It zeroed no protein, but left 3.2 flat proteins per fit against 1.0, so check proteins with low counts. Against scAR it removed more background on 6 of 7 real data sets and far less on one (PDC101). The ambient models are experimental and not shown to beat dsb.
 
 ## Denoise proteins without empty droplets
 

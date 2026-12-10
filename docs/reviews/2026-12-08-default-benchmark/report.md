@@ -20,7 +20,7 @@ Positive Score, scIB batch, scIB biology and capture mixing of these two arms st
 
 ## Owner decision after the held-out test (2026-12-09)
 
-The frozen verdict above stands. After it, the owner asked for `ambient_isotype` to be tested on the held-out set and then chose `protein_noise_model="auto"` as the default: `ambient_isotype` when an ambient profile and isotype names are given, `totalvi` with a warning otherwise (ADR-0015, `benchmarks/decisions.tsv` rows H1 and D1).
+The frozen verdict above stands. After it, the owner asked for `ambient_isotype` to be tested on the held-out set and then chose `protein_noise_model="auto"` as the default: `ambient_isotype` when an ambient profile and isotype names are given, `totalvi` with a warning otherwise (ADR-0015, `benchmarks/decisions.tsv` rows H1 and D1). ADR-0016 (2026-12-10) then made `"ambient_isotype"` the default value and removed `"auto"`.
 
 Held-out result, five seeds, differences from the default on the same seed (`figures/holdout_ambient.png`): removal +0.26 (0.76 against 0.50), Positive Score -0.03, scIB biology +0.005, scIB batch -0.006, capture mixing -0.007, lineage AUROC +0.02, proteins zeroed -1.0 (0 against 1.0), **proteins flat +2.2 (3.2 against 1.0)**. The flat count fails the frozen flat guard on this set too.
 
