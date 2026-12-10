@@ -1,5 +1,7 @@
 # Release readiness
 
+**Historical record.** `v1.0.0` was tagged and released on GitHub on 2026-12-09. The PyPI upload failed (the trusted publishing token request was refused), so the package is not on PyPI. The list below is as checked on 2026-12-06.
+
 Checked 2026-12-06 on branch `release/1.0.0-hdprovi` (from `chore/rename-hdprovi`, plus the commits below). Sources: `plans/PUBLICATION_READINESS_REVIEW_2026-11-26.md` (the review), `CHANGELOG.md`, the code and the tests.
 
 ## Yours (the agent does not do these)

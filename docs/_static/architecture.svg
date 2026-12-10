@@ -59,7 +59,7 @@
     <text x="255" y="172">q(u | x, y, s)</text>
     <text x="370" y="325">Sample embedding e_s</text>
     <text x="390" y="160" font-weight="bold">u</text>
-    <text x="390" y="198" font-size="12" fill="#555" dx="38">cell state</text>
+    <text x="390" y="198" font-size="12" fill="#555" dx="62">cell state</text>
     <text x="525" y="115">z_base(u)</text>
     <text x="525" y="226" font-weight="bold">Attention</text>
     <text x="525" y="246">over u and e_s</text>
@@ -79,7 +79,7 @@
     <text x="1080" y="312" font-size="12">mean = native + ambient + nonspecific</text>
     <text x="1080" y="330" font-size="12">ambient: profile from empty droplets</text>
     <text x="1080" y="348" font-size="12">nonspecific: tied to isotype controls</text>
-    <text x="1080" y="368" font-size="12" fill="#555">needs both inputs; else totalVI mixture</text>
+    <text x="1080" y="368" font-size="12" fill="#555">needs ambient profile + isotype names</text>
     <text x="620" y="490" font-size="13">Loss = reconstruction + KL(q(u) || p(u)) − log p(ε);  p(u) is a mixture of Gaussians by default, p(ε) is a zero-mean normal</text>
   </g>
 </svg>

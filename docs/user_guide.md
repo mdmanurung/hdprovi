@@ -9,16 +9,16 @@ HDProVI models CITE-seq RNA and protein counts together with a sample-aware late
 :alt: Schematic of the HDProVI architecture, from counts and sample label through u and z to the RNA and protein likelihoods.
 :width: 100%
 
-The encoder reads RNA counts, protein counts and the sample label and gives `u`. An attention block over `u` and a learned sample embedding gives the residual `eps`. The totalVI decoder reads `z`, batch and library size. The box under Protein is the default `ambient_isotype` protein model. It needs an ambient profile and isotype names; without both the protein model is the totalVI mixture.
+The encoder reads RNA counts, protein counts and the sample label and gives `u`. An attention block over `u` and a learned sample embedding gives the residual `eps`. The totalVI decoder reads `z`, batch and library size. The box under Protein is the default `ambient_isotype` protein model. It needs an ambient profile and isotype names; without them, set `protein_noise_model="totalvi"`.
 ```
 
 ## Install
 
 ```bash
-pip install hdprovi
+pip install git+https://github.com/mdmanurung/hdprovi.git
 ```
 
-HDProVI needs Python 3.12 or newer and scvi-tools 1.5.2. See [installation](installation.md) for uv and GPU setups.
+hdprovi is not on PyPI yet. It needs Python 3.12 or newer and scvi-tools 1.5.2. See [installation](installation.md) for uv and GPU setups.
 
 ## Fit a model
 
@@ -42,7 +42,7 @@ z = model.get_latent_representation(give_z=True)  # donor-aware
 
 `z` separates donors far more than totalVI does, as upstream MrVI does, also in cell types with no donor effect. Do not read a distance in `z` as a donor difference by itself.
 
-This fit has no ambient profile or isotype names, so the protein model is the totalVI mixture and a warning says so. The next section shows the default `ambient_isotype` path.
+This fit uses the totalVI mixture, which needs no empty droplets. The next section shows the default `ambient_isotype` model.
 
 ## Denoise proteins: the ambient isotype default
 
@@ -83,7 +83,7 @@ In the default-choice benchmark (`reviews/2026-12-08-default-benchmark/report.md
 
 ## Denoise proteins without empty droplets
 
-Leave `ambient_profile` and `isotype_names` out. The model is then `totalvi` and a warning names what is missing. Set `protein_noise_model="totalvi"` to silence it.
+Set `protein_noise_model="totalvi"`. With the default and no `ambient_profile` or `isotype_names`, the constructor raises `ValueError`.
 
 With `totalvi`, `native` is the foreground excess over background and is exactly 0 for a protein whose foreground scale the fit left at 1. On one CITE-seq set it was about 0 in every cell for 6 to 11 proteins, on a second for 26 to 50 of 277, and on a third for 0 to 2. Check `native.max() < 1e-3` per protein before you read a protein as absent.
 

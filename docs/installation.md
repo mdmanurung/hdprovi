@@ -5,7 +5,13 @@ We recommend [uv][], which installs Python for you and keeps each project’s de
 
 ## Release
 
-Install the release from PyPI with `uv add hdprovi` or `pip install hdprovi`.
+hdprovi is not on PyPI yet. Install the 1.0.0 release from its GitHub tag:
+
+```bash
+pip install git+https://github.com/mdmanurung/hdprovi.git@v1.0.0
+```
+
+1.0.0 defaults to `protein_noise_model="auto"`. The development version below defaults to `"ambient_isotype"`, and the rest of this documentation describes it.
 
 ## Development version
 

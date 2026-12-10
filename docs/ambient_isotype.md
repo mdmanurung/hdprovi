@@ -1,6 +1,6 @@
 # How the ambient isotype model works
 
-`protein_noise_model="ambient_isotype"` splits the expected count of each protein into ambient, nonspecific and native parts. The default `protein_noise_model="auto"` selects it when you pass an ambient profile and isotype names ([quickstart](user_guide.md)). This page explains how it works and gives its equations. It is experimental, and its denoising is not shown to beat dsb.
+`protein_noise_model="ambient_isotype"` splits the expected count of each protein into ambient, nonspecific and native parts. It is the default, and it needs an ambient profile and isotype names ([quickstart](user_guide.md)). This page explains how it works and gives its equations. It is experimental, and its denoising is not shown to beat dsb.
 
 ````{admonition} Key features
 :class: tip
@@ -9,7 +9,7 @@
 - **Ambient profile from empty droplets.** The ambient part scales a measured antibody mix by a per-cell burden, as scAR {cite:p}`Sheng_2022` does.
 - **Nonspecific binding from isotype controls.** A per-cell factor $h$ comes from the isotype counts and the log total ADT count of the cell. It sets the nonspecific term, in the spirit of dsb {cite:p}`Mule_2022`.
 - **Foreground probability.** Each target protein in each cell gets $1-\pi$, the weight on real signal. The quickstart shows a gated readout that multiplies the counts by it.
-- **Automatic choice with a safe fallback.** With `protein_noise_model="auto"` the model uses this mode when both inputs are given. Otherwise it uses `totalvi` and warns.
+- **The default model.** It raises `ValueError` when the ambient profile or the isotype names are missing. Set `protein_noise_model="totalvi"` to fit without them.
 ````
 
 In words: each protein count comes from a background or a foreground component. The background has two parts, ambient antibody that floats free in the droplet and nonspecific binding to the cell. The foreground adds the native signal on top. The mixture follows totalVI {cite:p}`Gayoso_2021`. The native signal is built differently (step 2).
@@ -115,4 +115,4 @@ A readout that keeps the measured counts where the model is confident the signal
 
 - Where the fit cannot tell $S$ from $N$, native and nonspecific are not separately identified.
 - The model was tested on panels of 14 to 137 antibodies with 2 to 4 isotype controls. A held-out isotype control was cleaned in only 0 to 22% of cells in four 10x sets.
-- On the benchmark's held-out set the model left more flat proteins than `totalvi` (3.2 against 1.0). Check proteins with low counts. See ADR-0011 for the design and ADR-0015 for the default.
+- On the benchmark's held-out set the model left more flat proteins than `totalvi` (3.2 against 1.0). Check proteins with low counts. See ADR-0011 for the design and ADR-0016 for the default.

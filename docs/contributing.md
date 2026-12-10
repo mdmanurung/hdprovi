@@ -173,6 +173,10 @@ Consider enabling this option for [ruff][ruff-editors] and [biome][biome-editors
 
 ## Writing tests
 
+The package default `protein_noise_model="ambient_isotype"` needs an ambient profile and isotype names, which most tests do not build.
+So `tests/conftest.py` sets the default to `"totalvi"` for the whole session.
+Mark a test with `@pytest.mark.package_default` when it must see the real default.
+
 This package uses [pytest][] for automated testing.
 Please write {doc}`scanpy:dev/testing` for every function added to the package.
 
