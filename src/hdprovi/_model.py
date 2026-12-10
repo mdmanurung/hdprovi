@@ -739,6 +739,25 @@ class HDProVI(TOTALVI):
         differing override requires ``allow_semantic_override=True`` because it
         changes model meaning without changing tensor topology. Checkpoints saved
         as MrTotalVI (before the rename) load unchanged.
+
+        Parameters
+        ----------
+        dir_path
+            Folder of the saved model.
+        hierarchy_mode_override
+            Replaces the saved ``hierarchy_mode``. Needs ``allow_semantic_override=True``.
+        u_encoder_mode_override
+            Replaces the saved ``u_encoder_mode``. Needs ``allow_semantic_override=True``.
+        allow_semantic_override
+            Allow an override that differs from the saved mode.
+        **kwargs
+            Passed to :meth:`scvi.model.base.BaseModelClass.load`, for example ``adata`` and
+            ``accelerator``.
+
+        Returns
+        -------
+        :class:`~hdprovi.HDProVI`
+            The loaded model.
         """
         if hierarchy_mode_override not in {None, "legacy", "centered_v2"}:
             raise ValueError("hierarchy_mode_override must be one of {None, 'legacy', 'centered_v2'}.")
@@ -1425,7 +1444,29 @@ class HDProVI(TOTALVI):
         indices: npt.ArrayLike | None = None,
         batch_size: int = 256,
     ):
-        """Compute the aggregated posterior mixture over ``u``."""
+        """Compute the aggregated posterior mixture over ``u``.
+
+        Parameters
+        ----------
+        adata
+            AnnData to use. Defaults to the training data.
+        sample
+            Value of the sample key to keep. ``None`` uses the cells of every sample.
+        indices
+            Cells to use, as positions in ``adata``. ``None`` uses all cells.
+        batch_size
+            Minibatch size for the encoder pass.
+
+        Returns
+        -------
+        ``torch.distributions.MixtureSameFamily``
+            Equal-weight mixture of the Gaussian posteriors of ``u``, one component per cell.
+
+        Raises
+        ------
+        ValueError
+            If the selection holds no cells.
+        """
         return _get_aggregated_posterior(
             self,
             adata=adata,
@@ -1641,6 +1682,27 @@ class HDProVI(TOTALVI):
 
         ``random_state`` seeds the per-sample subsample. ``None`` uses
         :attr:`scvi.settings.seed` when set; otherwise the result is not reproducible.
+
+        Parameters
+        ----------
+        adata
+            AnnData to score. Defaults to the training data.
+        subsample_size
+            Cells per sample used to build its mixture. ``None`` uses every cell.
+        quantile_threshold
+            Quantile of the leave-one-out log densities that sets the pooled threshold.
+        admissibility_threshold
+            A pair is admissible when its log ratio to the threshold exceeds this value.
+        batch_size
+            Minibatch size for the density evaluation.
+        random_state
+            Seed of the per-sample subsample.
+
+        Returns
+        -------
+        :class:`xarray.Dataset`
+            Variables ``log_probs``, ``log_ratios`` and ``is_admissible`` over the dimensions
+            ``cell_name`` and ``sample``.
         """
         return _get_outlier_cell_sample_pairs(
             self,
@@ -2172,6 +2234,20 @@ class HDProVI(TOTALVI):
         which is what the loss uses, and ``give_mean`` has no effect. (The inherited
         method returns the encoder's library posterior, which that model never trains.)
         Otherwise see :meth:`scvi.model.TOTALVI.get_latent_library_size`.
+
+        Parameters
+        ----------
+        adata
+            AnnData to use. Defaults to the training data.
+        indices
+            Cells to use, as positions in ``adata``. ``None`` uses all cells.
+        **kwargs
+            Passed to :meth:`scvi.model.TOTALVI.get_latent_library_size`.
+
+        Returns
+        -------
+        :class:`numpy.ndarray`
+            Library size of each requested cell, in request order.
         """
         if self.module.use_observed_lib_size:
             kwargs["give_mean"] = False
@@ -2182,6 +2258,22 @@ class HDProVI(TOTALVI):
         """Protein background rate of each cell, averaged over ``n_samples`` posterior draws.
 
         The inherited method returns the rate of a single draw.
+
+        Parameters
+        ----------
+        adata
+            AnnData to use. Defaults to the training data.
+        indices
+            Cells to use, as positions in ``adata``. ``None`` uses all cells.
+        batch_size
+            Minibatch size. ``None`` uses the scvi-tools default.
+        n_samples
+            Number of posterior draws to average.
+
+        Returns
+        -------
+        :class:`numpy.ndarray`
+            Background rate of each cell and protein, shape ``(n_cells, n_proteins)``.
         """
         adata = self._validate_anndata(adata)
         loader = self._make_data_loader(adata=adata, indices=indices, batch_size=batch_size)

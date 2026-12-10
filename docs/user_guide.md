@@ -9,16 +9,16 @@ HDProVI models CITE-seq RNA and protein counts together with a sample-aware late
 :alt: Schematic of the HDProVI architecture, from counts and sample label through u and z to the RNA and protein likelihoods.
 :width: 100%
 
-The encoder reads RNA counts, protein counts and the sample label and gives `u`. An attention block over `u` and a learned sample embedding gives the residual `eps`. The totalVI decoder reads `z`, batch and library size. The dashed box applies only with `protein_noise_model="ambient"` or `"ambient_isotype"`.
+The encoder reads RNA counts, protein counts and the sample label and gives `u`. An attention block over `u` and a learned sample embedding gives the residual `eps`. The totalVI decoder reads `z`, batch and library size. The box under Protein is the default `ambient_isotype` protein model. It needs an ambient profile and isotype names; without them, set `protein_noise_model="totalvi"`.
 ```
 
 ## Install
 
 ```bash
-pip install hdprovi
+pip install git+https://github.com/mdmanurung/hdprovi.git
 ```
 
-HDProVI needs Python 3.12 or newer and scvi-tools 1.5.2. See [installation](installation.md) for uv and GPU setups.
+hdprovi is not on PyPI yet. It needs Python 3.12 or newer and scvi-tools 1.5.2. See [installation](installation.md) for uv and GPU setups.
 
 ## Fit a model
 
@@ -42,7 +42,9 @@ z = model.get_latent_representation(give_z=True)  # donor-aware
 
 `z` separates donors far more than totalVI does, as upstream MrVI does, also in cell types with no donor effect. Do not read a distance in `z` as a donor difference by itself.
 
-## Denoise proteins with empty droplets
+This fit uses the totalVI mixture, which needs no empty droplets. The next section shows the default `ambient_isotype` model.
+
+## Denoise proteins: the ambient isotype default
 
 The default `protein_noise_model="ambient_isotype"` needs two things: an ambient profile from the empty droplets and the names of the isotype controls. Without both the constructor raises `ValueError`; pass `protein_noise_model="totalvi"` to fit without them.
 
@@ -66,7 +68,7 @@ native = model.get_protein_noise_decomposition()["native"]  # denoised counts, c
 The `ambient_isotype` protein model. A burden encoder reads the protein counts and scales the ambient profile `a` into `A = c · a`. An isotype encoder gives a nonspecific term `N`. The native part `S` comes from the decoder. Isotype controls are fitted with background only.
 ```
 
-`ambient_isotype` models each count as foreground plus ambient plus a nonspecific term. The ambient part comes from the empty-droplet profile. The nonspecific part is driven by the isotype controls, which are fitted with background only. `docs/examples/first_fit.py` runs this end to end on one public 10x data set.
+`ambient_isotype` models each count as foreground plus ambient plus a nonspecific term. The ambient part comes from the empty-droplet profile. The nonspecific part is driven by the isotype controls, which are fitted with background only. [How the ambient isotype model works](ambient_isotype.md) gives the equations and a plate diagram. `docs/examples/first_fit.py` runs this end to end on one public 10x data set.
 
 To keep the observed counts where the model is confident the signal is real, multiply them by the foreground probability:
 
@@ -81,7 +83,7 @@ In the default-choice benchmark (`reviews/2026-12-08-default-benchmark/report.md
 
 ## Denoise proteins without empty droplets
 
-Leave `ambient_profile` and `isotype_names` out. The model is then `totalvi` and a warning names what is missing. Set `protein_noise_model="totalvi"` to silence it.
+Set `protein_noise_model="totalvi"`. With the default and no `ambient_profile` or `isotype_names`, the constructor raises `ValueError`.
 
 With `totalvi`, `native` is the foreground excess over background and is exactly 0 for a protein whose foreground scale the fit left at 1. On one CITE-seq set it was about 0 in every cell for 6 to 11 proteins, on a second for 26 to 50 of 277, and on a third for 0 to 2. Check `native.max() < 1e-3` per protein before you read a protein as absent.
 

@@ -12,27 +12,23 @@ It combines the TOTALVI likelihood ([Gayoso et al. 2021][totalvi]) with the two-
 - `u` is the cell state, from an encoder conditioned on sample.
 - `z = z_base(u) + eps(u, sample)` adds a sample-specific residual from an attention module.
 - The TOTALVI decoder reads `z`, batch and library size.
+- The protein model is `ambient_isotype` by default. It needs an ambient profile from empty droplets and the names of the isotype controls. Without them, set `protein_noise_model="totalvi"`.
 
 It builds on [scvi-tools][] (>= 1.5.2).
 
 ## Status
 
-1.0.0 is the first stable release. The model, training and the latent readouts are stable. The donor-level differential abundance test (`differential_abundance_test`) has a stable interface, but its type-I error was checked in one null setting only and fell just below the preregistered band (see below). The ambient protein noise models are experimental: the default `protein_noise_model="ambient_isotype"` needs an ambient profile and isotype names and raises without them; pass `protein_noise_model="totalvi"` to fit without them. Every other option the [changelog][] marks EXPERIMENTAL is experimental too, and its default leaves it inactive: `protein_likelihood_weight`. Its arguments and outputs can change in a later release. A benchmark paper is in preparation. Cite the software with `CITATION.cff`.
+1.0.0 is the first stable release. These pages describe the development version on `main`. It differs from 1.0.0 in one breaking way: the default protein model is `"ambient_isotype"`, where 1.0.0 had `"auto"` (see the [changelog][]). The model, training and the latent readouts are stable. The donor-level differential abundance test (`differential_abundance_test`) has a stable interface, but its type-I error was checked in one null setting only and fell just below the preregistered band (see below). The ambient protein noise models, including the default, are experimental. Every other option the [changelog][] marks EXPERIMENTAL is experimental too, and its default leaves it inactive: `protein_likelihood_weight`. Its arguments and outputs can change in a later release. A benchmark paper is in preparation. Cite the software with `CITATION.cff`.
 
 Read “Calibration limits in 1.0.0” in the quickstart (`docs/user_guide.md`) before you report posterior widths, DA p-values or ambient-model denoising: the posterior widths of `u` and `z` are overconfident in simulation, and the DA test is not shown to be calibrated beyond one null setting.
 
 ## Installation
 
-hdprovi needs Python 3.12 or newer. After the 1.0.0 release is published to PyPI, install it with:
+hdprovi needs Python 3.12 or newer. It is not on PyPI yet, so install it from GitHub:
 
 ```bash
-pip install hdprovi
-```
-
-To get the development version, install from GitHub:
-
-```bash
-pip install git+https://github.com/mdmanurung/hdprovi.git
+pip install git+https://github.com/mdmanurung/hdprovi.git          # development version, described here
+pip install git+https://github.com/mdmanurung/hdprovi.git@v1.0.0   # 1.0.0 release
 ```
 
 See [installation][] for uv and GPU setups.
@@ -119,7 +115,7 @@ u = model.get_latent_representation()  # cell state (default); donor information
 z = model.get_latent_representation(give_z=True)  # cell state with the sample residual
 ```
 
-With empty droplets and isotype controls, pass a pooled ambient profile and the isotype names. The default `protein_noise_model="auto"` then fits `ambient_isotype`. Without isotype controls, set `protein_noise_model="ambient"`:
+With empty droplets and isotype controls, pass a pooled ambient profile and the isotype names. The default then fits `ambient_isotype`. With empty droplets but no isotype controls, set `protein_noise_model="ambient"`.
 
 ```python
 from hdprovi.preprocessing import estimate_adt_ambient
@@ -150,7 +146,7 @@ An HDProVI paper is not out yet. Please cite the two methods it combines:
 - Gayoso A, Steier Z, Lopez R, et al. Joint probabilistic modeling of single-cell multi-omic data with totalVI. *Nature Methods* 18, 272–282 (2021). [doi:10.1038/s41592-020-01050-x][totalvi]
 - Boyeau P, Hong J, Gayoso A, et al. Deep generative modeling of sample-level heterogeneity in single-cell genomics. *Nature Methods* 22, 2264–2274 (2025). [doi:10.1038/s41592-025-02808-x][mrvi]
 
-The opt-in ambient protein noise models build on two further methods. Cite them if you use those models:
+The ambient protein noise models, including the default, build on two further methods. Cite them if you use those models:
 
 - Sheng C, Lopes R, Li G, et al. Probabilistic machine learning ensures accurate ambient denoising in droplet-based single-cell omics. *bioRxiv* (2022). [doi:10.1101/2022.01.14.476312][scar]
 - Mulè MP, Martins AJ, Tsang JS. Normalizing and denoising protein expression data from droplet-based single cell profiling. *Nature Communications* 13, 2099 (2022). [doi:10.1038/s41467-022-29356-8][dsb]
