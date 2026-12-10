@@ -209,11 +209,13 @@ def sample_divergence(
     return out, samples
 
 
-def classical_mds(distances: npt.ArrayLike, n_components: int = 2) -> tuple[np.ndarray, np.ndarray]:
+def classical_mds(distances: npt.ArrayLike, n_components: int = 2) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Classical (Torgerson) MDS, as R's ``cmdscale`` used by GloScope's ``plotMDS``.
 
-    Returns the ``(n, n_components)`` coordinates and the eigenvalues of every axis kept.
-    Axes with non-positive eigenvalues are dropped, with a warning.
+    Returns the ``(n, n_components)`` coordinates, the eigenvalues of the axes kept, and every
+    eigenvalue of the double-centred matrix in descending order. The last one gives the share of
+    variance each axis carries: divide by the sum of the positive eigenvalues, not by the sum of
+    the kept ones. Axes with non-positive eigenvalues are dropped, with a warning.
     """
     d = np.asarray(distances, dtype=np.float64)
     if d.ndim != 2 or d.shape[0] != d.shape[1]:
@@ -224,8 +226,9 @@ def classical_mds(distances: npt.ArrayLike, n_components: int = 2) -> tuple[np.n
     centre = np.eye(n) - np.ones((n, n)) / n
     b = -0.5 * centre @ (d**2) @ centre
     eigval, eigvec = np.linalg.eigh((b + b.T) / 2)
-    order = np.argsort(eigval)[::-1][:n_components]
-    eigval, eigvec = eigval[order], eigvec[:, order]
+    order = np.argsort(eigval)[::-1]
+    eigval_all = eigval[order]
+    eigval, eigvec = eigval_all[:n_components], eigvec[:, order][:, :n_components]
     keep = eigval > 0
     if not keep.all():
         warnings.warn(
@@ -233,4 +236,4 @@ def classical_mds(distances: npt.ArrayLike, n_components: int = 2) -> tuple[np.n
             UserWarning,
             stacklevel=2,
         )
-    return eigvec[:, keep] * np.sqrt(eigval[keep]), eigval[keep]
+    return eigvec[:, keep] * np.sqrt(eigval[keep]), eigval[keep], eigval_all

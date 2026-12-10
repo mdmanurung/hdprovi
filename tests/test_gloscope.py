@@ -91,7 +91,7 @@ def test_knn_small_sample_is_nan():
 def test_classical_mds_recovers_euclidean_configuration():
     points = np.array([[0.0, 0.0], [3.0, 0.0], [0.0, 4.0], [1.0, 1.0]])
     dist = np.linalg.norm(points[:, None] - points[None], axis=-1)
-    coords, eigval = classical_mds(dist, 2)
+    coords, eigval, _ = classical_mds(dist, 2)
     np.testing.assert_allclose(np.linalg.norm(coords[:, None] - coords[None], axis=-1), dist, atol=1e-8)
     assert np.all(eigval > 0)
 
@@ -239,3 +239,65 @@ def test_gmm_model_rejects_unknown():
     x, ids = _three_samples()
     with pytest.raises(ValueError, match="gmm_model"):
         sample_divergence(x, ids, gmm_model="vvv")
+
+
+def test_classical_mds_returns_every_eigenvalue_for_the_variance_share():
+    rng = np.random.default_rng(0)
+    points = rng.normal(size=(8, 5))
+    dist = np.linalg.norm(points[:, None] - points[None], axis=-1)
+    coords, kept, every = classical_mds(dist, 2)
+    assert len(kept) == 2 and len(every) == 8
+    np.testing.assert_allclose(every[:2], kept)
+    # five true dimensions: two axes carry less than the whole, and the kept eigenvalues alone would sum to 1
+    share = kept / every[every > 1e-9].sum()
+    assert 0.2 < share.sum() < 0.95
+
+
+def _model_for_embedding():
+    adata, _, _ = simulate_citeseq(seed=0, cells_per_donor=40, n_empty=50)
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+    model = HDProVI(adata, sample_key="donor", n_latent=4, protein_noise_model="totalvi")
+    model.train(max_epochs=1, accelerator="cpu")
+    return model, adata
+
+
+def test_min_cells_leaves_out_small_samples_and_names_them():
+    model, adata = _model_for_embedding()
+    donor = adata.obs["donor"].to_numpy()
+    first = model.sample_order[0]
+    # keep only 25 cells of the first donor, so it is the one below min_cells
+    rows = np.concatenate([np.flatnonzero(donor == first)[:25], np.flatnonzero(donor != first)])
+    with pytest.warns(UserWarning, match="min_cells=30"):
+        div = model.get_sample_divergence(dens="KNN", k=5, indices=rows, min_cells=30)
+    assert div.attrs["dropped"] == [first]
+    assert first not in list(div["sample_x"].values)
+    assert (div["n_cells"].values == 40).all()
+    with pytest.warns(UserWarning):
+        kept = model.get_sample_divergence(dens="KNN", k=5, indices=rows)
+    assert first in list(kept["sample_x"].values) and kept.attrs["dropped"] == []
+
+
+def test_max_cells_per_sample_caps_reproducibly():
+    model, _ = _model_for_embedding()
+    with pytest.warns(UserWarning):
+        a = model.get_sample_divergence(dens="KNN", k=5, max_cells_per_sample=20, random_state=3)
+        b = model.get_sample_divergence(dens="KNN", k=5, max_cells_per_sample=20, random_state=3)
+        c = model.get_sample_divergence(dens="KNN", k=5, max_cells_per_sample=20, random_state=4)
+    assert (a["n_cells"].values == 20).all()
+    np.testing.assert_allclose(a.values, b.values)
+    assert not np.allclose(a.values, c.values)
+
+
+def test_embedding_drops_nan_samples_and_reports_true_variance_shares():
+    model, _ = _model_for_embedding()
+    with pytest.warns(UserWarning):
+        div = model.get_sample_divergence(dens="KNN", k=5)
+    bad = div.copy(deep=True)
+    bad.values[0, :] = np.nan
+    bad.values[:, 0] = np.nan
+    with pytest.warns(UserWarning, match="left out of the embedding"):
+        emb = model.get_sample_embedding(bad, n_components=2)
+    assert str(bad["sample_x"].values[0]) not in emb.index
+    assert emb.attrs["dropped"] == [bad["sample_x"].values[0]]
+    assert (emb.attrs["variance_share"] > 0).all() and emb.attrs["variance_share"].sum() < 1
+    assert emb.attrs["negative_share"] >= 0

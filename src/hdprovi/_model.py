@@ -2868,6 +2868,8 @@ class HDProVI(TOTALVI):
         random_state: int | None = None,
         batch_size: int | None = None,
         gmm_model: Literal["full"] = "full",
+        min_cells: int | None = None,
+        max_cells_per_sample: int | None = None,
     ) -> xr.DataArray:
         """GloScope divergence between the cell distributions of every pair of samples.
 
@@ -2910,12 +2912,24 @@ class HDProVI(TOTALVI):
             Minibatch size for encoding.
         gmm_model
             Covariance model of the GMM. ``"full"`` (default): full covariances.
+        min_cells
+            Leave out samples with fewer cells than this, with a warning that names them. ``None``
+            (default) keeps every sample; ``MIN_CELLS`` (500) is the size below which GloScope
+            warns. With ``dens="KNN"`` a sample needs more than ``k`` cells whatever this is set to;
+            a smaller one gets NaN.
+        max_cells_per_sample
+            Draw this many cells at random, without replacement, from every sample that has more.
+            The k-NN estimators use neighbour distances, which grow when a sample has few cells, so
+            samples of very different size are not on the same footing. The draw is seeded by
+            ``random_state`` (``None`` uses :attr:`scvi.settings.seed`). ``None`` (default) uses
+            every cell.
 
         Returns
         -------
         :class:`~xarray.DataArray` of shape ``(sample_x, sample_y)``, symmetric with a
-        zero diagonal, in ``sample_order``. Samples with no cell in the selection
-        are left out.
+        zero diagonal, in ``sample_order``. Samples with no cell in the selection, or fewer than
+        ``min_cells``, are left out. The coordinate ``n_cells`` holds the number of cells each
+        sample contributed, and ``attrs["dropped"]`` lists the samples left out by ``min_cells``.
         """
         from ._gloscope import sample_divergence
 
@@ -2929,8 +2943,31 @@ class HDProVI(TOTALVI):
         z = self.get_latent_representation(adata, indices=indices, give_mean=True, give_z=True, batch_size=batch_size)
         obs = adata.obs if indices is None else adata.obs.iloc[indices]
         sample_ids = obs[self.sample_key].to_numpy()
+        counts = pd.Series(sample_ids).value_counts()
+        dropped = []
+        if min_cells is not None:
+            dropped = [s for s in self.sample_order if s in counts.index and counts[s] < min_cells]
+            if dropped:
+                warnings.warn(
+                    f"Samples with fewer than min_cells={min_cells} cells are left out: {dropped}.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                keep = ~np.isin(sample_ids, dropped)
+                z, sample_ids = z[keep], sample_ids[keep]
+        if max_cells_per_sample is not None:
+            seed = random_state if random_state is not None else settings.seed
+            rng = np.random.default_rng(seed)
+            keep = np.ones(len(sample_ids), dtype=bool)
+            for name in pd.unique(sample_ids):
+                rows = np.flatnonzero(sample_ids == name)
+                if len(rows) > max_cells_per_sample:
+                    keep[rows] = False
+                    keep[rng.choice(rows, size=max_cells_per_sample, replace=False)] = True
+            z, sample_ids = z[keep], sample_ids[keep]
         present = set(sample_ids.tolist())
         samples = [s for s in self.sample_order if s in present]
+        n_cells = pd.Series(sample_ids).value_counts()
         values, samples = sample_divergence(
             z,
             sample_ids,
@@ -2946,9 +2983,13 @@ class HDProVI(TOTALVI):
         return xr.DataArray(
             values,
             dims=["sample_x", "sample_y"],
-            coords={"sample_x": samples, "sample_y": samples},
+            coords={
+                "sample_x": samples,
+                "sample_y": samples,
+                "n_cells": ("sample_x", n_cells.reindex(samples).to_numpy()),
+            },
             name="sample_divergence",
-            attrs={"dens": dens, "dist_metric": dist_metric, "latent": "z"},
+            attrs={"dens": dens, "dist_metric": dist_metric, "latent": "z", "dropped": dropped},
         )
 
     def get_sample_embedding(
@@ -2971,7 +3012,12 @@ class HDProVI(TOTALVI):
         Returns
         -------
         :class:`~pandas.DataFrame` indexed by sample, one column per MDS axis
-        (``MDS1``, ``MDS2``, ...). The eigenvalue of each axis is in ``.attrs["eigenvalues"]``.
+        (``MDS1``, ``MDS2``, ...) and, when the divergence carries it, ``n_cells``. Samples with a
+        NaN divergence are left out, with a warning. In ``.attrs``: ``eigenvalues`` (kept axes),
+        ``eigenvalues_all``, ``variance_share`` (each kept axis over the sum of the positive
+        eigenvalues, so it is the share of the whole configuration, not of the kept axes),
+        ``negative_share`` (negative eigenvalues over the positive sum; the divergence is not a
+        metric, so it can be above zero) and ``dropped``.
         """
         from ._gloscope import classical_mds
 
@@ -2979,11 +3025,29 @@ class HDProVI(TOTALVI):
             divergence = self.get_sample_divergence(**kwargs)
         elif kwargs:
             raise ValueError("Pass either divergence or get_sample_divergence arguments, not both.")
-        coords, eigval = classical_mds(divergence.values, n_components)
+        # A sample too small for the estimator has a NaN row and column; leave it out, by name.
+        unusable = np.isnan(divergence.values).all(axis=1)
+        names = divergence["sample_x"].values
+        dropped = list(divergence.attrs.get("dropped", [])) + names[unusable].tolist()
+        if unusable.any():
+            warnings.warn(
+                f"Samples with a NaN divergence are left out of the embedding: {names[unusable].tolist()}.",
+                UserWarning,
+                stacklevel=2,
+            )
+            divergence = divergence.isel(sample_x=~unusable, sample_y=~unusable)
+        coords, eigval, eigval_all = classical_mds(divergence.values, n_components)
+        positive = eigval_all[eigval_all > 0].sum()
         frame = pd.DataFrame(
             coords,
             index=pd.Index(divergence["sample_x"].values, name="sample"),
             columns=[f"MDS{i + 1}" for i in range(coords.shape[1])],
         )
         frame.attrs["eigenvalues"] = eigval
+        frame.attrs["eigenvalues_all"] = eigval_all
+        frame.attrs["variance_share"] = eigval / positive
+        frame.attrs["negative_share"] = float(-eigval_all[eigval_all < 0].sum() / positive)
+        frame.attrs["dropped"] = dropped
+        if "n_cells" in divergence.coords:
+            frame["n_cells"] = divergence["n_cells"].values
         return frame
