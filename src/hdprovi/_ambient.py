@@ -27,7 +27,18 @@ _STAT_CHUNK_ROWS = 8192  # rows densified at once when summarising cell-free dro
 
 
 def feature_digest(names) -> str:
-    """Return a SHA-256 digest of an ordered feature-name list."""
+    """Return a SHA-256 digest of an ordered feature-name list.
+
+    Parameters
+    ----------
+    names
+        Feature names in order. The digest changes with the order.
+
+    Returns
+    -------
+    str
+        Hexadecimal SHA-256 digest.
+    """
     joined = "\x1f".join(str(n) for n in names)
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()
 
@@ -133,6 +144,11 @@ def estimate_adt_ambient(
         The ADT features to profile; ``None`` uses every column.
     prob, min_raw_counts, iterations
         scAR ``setup_anndata`` defaults.
+
+    Returns
+    -------
+    :class:`~hdprovi.preprocessing.AmbientProfile`
+        Pooled ambient composition and log statistics of the cell-free droplets, over ``adt_features``.
     """
     raw_barcodes = np.asarray(raw_barcodes).astype(str)
     if len(set(raw_barcodes)) != raw_barcodes.size:

@@ -80,6 +80,16 @@ def combine_hdprovi_seed_results(
     summary: every seed has its own latent scale. Ratios and feature-space variables do.
     A seed with NaN in some but not all draws of an entry raises ``ValueError``.
     Keys of ``results`` may be Python or numpy integers.
+
+    Parameters
+    ----------
+    results
+        Datasets by training seed, each with a ``draw`` dimension.
+
+    Returns
+    -------
+    :class:`xarray.Dataset`
+        Within-seed and between-seed summaries of every float variable that has a ``draw`` dimension.
     """
     if not results:
         raise ValueError("results must be a non-empty mapping.")
