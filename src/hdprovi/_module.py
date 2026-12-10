@@ -1110,7 +1110,10 @@ class HDProVAE(TOTALVAE):
                 mask = np.zeros(P, dtype=bool) if isotype_mask is None else np.asarray(isotype_mask, dtype=bool)
                 if mask.shape != (P,) or not mask.any():
                     # C11: fail closed, never invent controls.
-                    raise ValueError("protein_noise_model='ambient_isotype' needs at least one isotype control.")
+                    raise ValueError(
+                        "protein_noise_model='ambient_isotype' needs at least one isotype control in isotype_names. "
+                        "Pass protein_noise_model='totalvi' to fit without controls."
+                    )
                 n_iso = int(mask.sum())
                 target = (~mask).astype(np.float32)
                 self.register_buffer("isotype_index", torch.as_tensor(np.flatnonzero(mask), dtype=torch.long))

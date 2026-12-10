@@ -17,7 +17,7 @@ It builds on [scvi-tools][] (>= 1.5.2).
 
 ## Status
 
-1.0.0 is the first stable release. The model, training and the latent readouts are stable. The donor-level differential abundance test (`differential_abundance_test`) has a stable interface, but its type-I error was checked in one null setting only and fell just below the preregistered band (see below). The ambient protein noise models are experimental: the default `protein_noise_model="auto"` uses `"ambient_isotype"` only when you pass both an ambient profile and isotype names, and otherwise `"totalvi"` with a warning. Every other option the [changelog][] marks EXPERIMENTAL is experimental too, and its default leaves it inactive: `protein_likelihood_weight`. Its arguments and outputs can change in a later release. A benchmark paper is in preparation. Cite the software with `CITATION.cff`.
+1.0.0 is the first stable release. The model, training and the latent readouts are stable. The donor-level differential abundance test (`differential_abundance_test`) has a stable interface, but its type-I error was checked in one null setting only and fell just below the preregistered band (see below). The ambient protein noise models are experimental: the default `protein_noise_model="ambient_isotype"` needs an ambient profile and isotype names and raises without them; pass `protein_noise_model="totalvi"` to fit without them. Every other option the [changelog][] marks EXPERIMENTAL is experimental too, and its default leaves it inactive: `protein_likelihood_weight`. Its arguments and outputs can change in a later release. A benchmark paper is in preparation. Cite the software with `CITATION.cff`.
 
 Read “Calibration limits in 1.0.0” in the user guide (`docs/user_guide.md`) before you report posterior widths, DA p-values or ambient-model denoising: the posterior widths of `u` and `z` are overconfident in simulation, and the DA test is not shown to be calibrated beyond one null setting.
 
@@ -111,7 +111,7 @@ HDProVI.setup_anndata(
     sample_key="donor_timepoint",
     batch_key="batch",
 )
-model = HDProVI(adata, sample_key="donor_timepoint")
+model = HDProVI(adata, sample_key="donor_timepoint", protein_noise_model="totalvi")  # no empty droplets or isotype controls
 model.train(n_epochs_kl_warmup=40)  # set warm-up here; train() overwrites plan_kwargs values
 
 u = model.get_latent_representation()  # cell state (default); donor information can remain in u

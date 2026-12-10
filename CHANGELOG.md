@@ -6,7 +6,7 @@
 
 - `get_latent_representation()` returns `u` by default (`give_z=False`), as upstream MrVI does. Pass `give_z=True` for `z`. Release candidates returned `z`.
 
-- `protein_noise_model` defaults to `"auto"`: `"ambient_isotype"` when you pass both `ambient_profile` and `isotype_names`, otherwise `"totalvi"` with a `UserWarning` that names what is missing. Set `protein_noise_model="totalvi"` to keep the old behaviour without the warning. The resolved mode is saved, so loaded models and old checkpoints do not change (ADR-0015, owner decision).
+- `protein_noise_model` defaults to `"ambient_isotype"`. A fit needs `ambient_profile` and `isotype_names`, and raises `ValueError` without them. Pass `protein_noise_model="totalvi"` to fit without empty droplets or isotype controls. The value `"auto"` does not exist. Checkpoints saved before the argument existed load as `"totalvi"`; newer ones load as saved (ADR-0016, owner decision; it supersedes ADR-0015).
 
 ### Removed
 
@@ -21,7 +21,7 @@ Experimental options that no benchmark promoted, all off by default, are removed
 
 ### Defaults
 
-- The benchmark on batch correction, biology conservation and protein denoising found no eligible alternative to `"totalvi"` under its frozen rules (ADR-0014). The owner chose `"auto"` for `protein_noise_model` all the same (ADR-0015). Other defaults did not change.
+- The benchmark on batch correction, biology conservation and protein denoising found no eligible alternative to `"totalvi"` under its frozen rules (ADR-0014). The owner chose `"ambient_isotype"` as the `protein_noise_model` default all the same (ADR-0015, ADR-0016). Other defaults did not change.
 
 ### Known limits
 
