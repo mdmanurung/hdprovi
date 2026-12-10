@@ -68,7 +68,7 @@ native = model.get_protein_noise_decomposition()["native"]  # denoised counts, c
 The `ambient_isotype` protein model. A burden encoder reads the protein counts and scales the ambient profile `a` into `A = c · a`. An isotype encoder gives a nonspecific term `N`. The native part `S` comes from the decoder. Isotype controls are fitted with background only.
 ```
 
-`ambient_isotype` models each count as foreground plus ambient plus a nonspecific term. The ambient part comes from the empty-droplet profile. The nonspecific part is driven by the isotype controls, which are fitted with background only. `docs/examples/first_fit.py` runs this end to end on one public 10x data set.
+`ambient_isotype` models each count as foreground plus ambient plus a nonspecific term. The ambient part comes from the empty-droplet profile. The nonspecific part is driven by the isotype controls, which are fitted with background only. [How the ambient isotype model works](ambient_isotype.md) gives the equations and a plate diagram. `docs/examples/first_fit.py` runs this end to end on one public 10x data set.
 
 To keep the observed counts where the model is confident the signal is real, multiply them by the foreground probability:
 
