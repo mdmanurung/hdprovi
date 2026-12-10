@@ -111,7 +111,8 @@ HDProVI.setup_anndata(
     sample_key="donor_timepoint",
     batch_key="batch",
 )
-model = HDProVI(adata, sample_key="donor_timepoint", protein_noise_model="totalvi")  # no empty droplets or isotype controls
+# without empty droplets or isotype controls, fit the plain totalVI likelihood
+model = HDProVI(adata, sample_key="donor_timepoint", protein_noise_model="totalvi")
 model.train(n_epochs_kl_warmup=40)  # set warm-up here; train() overwrites plan_kwargs values
 
 u = model.get_latent_representation()  # cell state (default); donor information can remain in u
