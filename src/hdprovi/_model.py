@@ -218,7 +218,7 @@ class HDProVI(TOTALVI):
         Static scalar weight applied to ``KL(q_z ‖ p_z)`` before the global
         ``kl_weight`` annealing.  Default ``1.0`` preserves prior behaviour.
     residual_prior_mode
-        ``centered_v2`` residual prior. ``"raw_mean"`` (default, ADR-0007) averages
+        ``centered_v2`` residual prior. ``"raw_mean"`` (default) averages
         ``-log p(eps)`` over every registered sample's raw residual, which makes a
         sample-private residual about ``S - 1`` times cheaper than in ``legacy``.
         ``"factual"`` scores only the cell's centered factual residual, as upstream MrVI
@@ -263,7 +263,7 @@ class HDProVI(TOTALVI):
     use_layer_norm
         Where to apply layer normalisation.  Defaults to ``"both"``.
     protein_noise_model
-        Protein likelihood (ADR-0011, ADR-0016). ``"ambient_isotype"`` (default) needs ``ambient_profile`` and
+        Protein likelihood. ``"ambient_isotype"`` (default) needs ``ambient_profile`` and
         ``isotype_names``; without them the constructor raises :class:`ValueError`. Pass ``"totalvi"`` to fit
         the stock totalVI mixture without empty droplets or isotype controls. ``"ambient"`` adds a free-ambient term ``A = c * a`` (``a`` the ambient
         composition, ``c`` a per-cell burden) to both mixture means. ``"ambient_isotype"``
@@ -1295,7 +1295,7 @@ class HDProVI(TOTALVI):
                 )
 
     def _isotype_nan(self, values, protein_list=None):
-        """Set isotype control columns to NaN in ``ambient_isotype`` mode (ADR-0011)."""
+        """Set isotype control columns to NaN in ``ambient_isotype`` mode."""
         if self.module.protein_noise_model != "ambient_isotype" or not self.isotype_names or values is None:
             return values
         names = np.asarray(self.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names)
@@ -1349,7 +1349,7 @@ class HDProVI(TOTALVI):
         *,
         size_factor: Literal[None, "total_adt"] = None,
     ) -> dict[str, pd.DataFrame]:
-        """Expected protein components on the raw count scale (ADR-0011).
+        """Expected protein components on the raw count scale.
 
         Returns DataFrames ``native``, ``ambient``, ``nonspecific``, ``observed`` and
         ``foreground_probability`` (cells x proteins), each the mean over ``n_samples``

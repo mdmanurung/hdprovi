@@ -115,4 +115,4 @@ A readout that keeps the measured counts where the model is confident the signal
 
 - Where the fit cannot tell $S$ from $N$, native and nonspecific are not separately identified.
 - The model was tested on panels of 14 to 137 antibodies with 2 to 4 isotype controls. A held-out isotype control was cleaned in only 0 to 22% of cells in four 10x sets.
-- On the benchmark's held-out set the model left more flat proteins than `totalvi` (3.2 against 1.0). Check proteins with low counts. See ADR-0011 for the design and ADR-0016 for the default.
+- On the benchmark's held-out set the model left more flat proteins than `totalvi` (3.2 against 1.0). Check proteins with low counts.

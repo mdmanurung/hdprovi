@@ -1,590 +1,67 @@
 # Changelog
 
+Changes that affect how you use the package.
+
 ## Unreleased
+
+### Breaking
+
+- `protein_noise_model` defaults to `"ambient_isotype"`, and `"auto"` is removed. The model needs `ambient_profile` and `isotype_names` and raises `ValueError` without them. Pass `protein_noise_model="totalvi"` if you have neither. Saved models load as they were saved.
 
 ### Added
 
-- `get_sample_divergence(min_cells=None, max_cells_per_sample=None)`. `min_cells` leaves out samples with fewer cells and names them. `max_cells_per_sample` draws that many cells, seeded, from every larger sample, because the k-NN estimators use neighbour distances that grow when a sample has few cells. The result has an `n_cells` coordinate and `attrs["dropped"]`.
-- `get_sample_embedding` reports the share of variance each axis carries in `.attrs["variance_share"]`, with `eigenvalues_all`, `negative_share` and `dropped`, and an `n_cells` column. It leaves out samples with a NaN divergence, with a warning that names them, where it used to raise.
-
-### Changed
-
-- **Breaking:** `protein_noise_model` defaults to `"ambient_isotype"`, and `"auto"` is removed. A fit needs `ambient_profile` and `isotype_names` and raises `ValueError` without them. Pass `protein_noise_model="totalvi"` to fit without empty droplets or isotype controls. Checkpoints saved before the argument existed load as `"totalvi"`; newer ones load as saved (ADR-0016, owner decision; it supersedes ADR-0015). The released 1.0.0 had `"auto"`.
+- `get_sample_divergence` takes `min_cells`, which leaves out small samples, and `max_cells_per_sample`, which caps large ones.
+- `get_sample_embedding` reports the share of variance on each axis in `.attrs["variance_share"]`. It now drops samples with a NaN divergence, with a warning, where it used to raise.
 
 ### Fixed
 
-- Plots that divided the kept eigenvalues by their own sum showed shares that always added to 100%. Divide by the sum of all positive eigenvalues, as `variance_share` does (on AS PBMC-03 the first two axes carry 23% and 16%, not 60% and 40%).
+- Compute axis shares from `variance_share`. Dividing the kept eigenvalues by their own sum overstates them (23% and 16% became 60% and 40% on one data set).
 
 ## 1.0.0 (2026-12-09)
 
-### Changed
+First stable release.
 
-- `get_latent_representation()` returns `u` by default (`give_z=False`), as upstream MrVI does. Pass `give_z=True` for `z`. Release candidates returned `z`.
+### Breaking
 
-- `protein_noise_model` defaults to `"auto"`: `"ambient_isotype"` when you pass both `ambient_profile` and `isotype_names`, otherwise `"totalvi"` with a `UserWarning` that names what is missing. Set `protein_noise_model="totalvi"` to keep the old behaviour without the warning. The resolved mode is saved, so loaded models and old checkpoints do not change (ADR-0015, owner decision).
-
-### Removed
-
-Experimental options that no benchmark promoted, all off by default, are removed. Checkpoints saved by an earlier version that stored them in `init_params_` no longer load.
-
-- Protein residual latent `w`: `n_latent_protein_residual` and the `protein_residual_*` options.
-- Protein-only latent `z_p`: `n_latent_protein_only` and the `protein_latent_*` options.
-- Ambient extras: `learn_ambient_profile`, `nuisance_h_input`, `native_form`, `seed_background_prior_from_ambient` and `protein_encoder_input`.
-- Batch embedding: `batch_representation` and `batch_embedding_kwargs`.
-- Sample-embedding shrinkage: `sample_embedding_prior_scale` and `u_encoder_sample_embedding_prior_scale`.
-- `get_sample_divergence(gmm_model="vve")`, `get_protein_noise_decomposition(readout="posterior")` and the `"scale_floor"` density estimator.
-
-### Defaults
-
-- The benchmark on batch correction, biology conservation and protein denoising found no eligible alternative to `"totalvi"` under its frozen rules (ADR-0014). The owner chose `"auto"` for `protein_noise_model` all the same (ADR-0015). Other defaults did not change.
-
-### Known limits
-
-- `z` separates donors far more than totalVI does, as upstream MrVI does, also in simulated cell types with no donor effect. Use `u` for cell maps.
-- Sample distances cannot be compared between cell types: simulated cell types with no donor effect got distances 0.80 times as large as those with one.
-- The default zeroes some proteins on some data sets (6 to 50 proteins on Mulè and PDC101, 0 to 2 on one 10x set).
-- Posterior widths of `u` and `z` are overconfident in simulation (SBC: 130 of 130 `u` and 379 of 390 `z` ECDFs outside the band, U-shaped ranks). Caveats: random-init decoder, 480 cells per fit, mean-field Gaussian. The default model (`totalvi`) did worse in the same run (130 of 130 `u` and 390 of 390 `z` outside the band). Do not read them as calibrated.
-- The donor-level DA test (`density_estimator="knn"`) rejected in 0.034 of 1000 beta-binomial null sets at a nominal 0.05 (95% interval 0.024 to 0.047; 8 against 8 donors). It is slightly conservative with no inflation seen, and not shown to be calibrated beyond that setting.
-- The ambient protein models are experimental and not shown to beat dsb. On the held-out set `"ambient_isotype"` removed more background than `"totalvi"` (0.76 against 0.50) but left 3.2 flat proteins against 1.0, which fails the frozen flat-protein guard (ADR-0015).
-- See "Calibration limits in 1.0.0" in the user guide.
-
-### Fixed
-
-- `get_latent_library_size` returns the observed RNA total when `use_observed_lib_size=True`; before, the default call returned an encoder output the loss never uses.
-- `get_normalized_expression(library_size=None)` means `1`; before it raised `TypeError`.
-- `get_feature_correlation_matrix` accepts `n_samples=1`, and under the ambient protein models it uses native counts only.
-- `get_protein_background_mean` averages `n_samples` draws (default 25); before it returned one draw.
-- `differential_abundance(sample_cov_keys=[<sample_key>])` no longer raises `AttributeError`.
-- `combine_hdprovi_seed_results` now compares the effective sample-to-group and sample-to-donor assignments
-  (attrs `group_assignment` and `donor_assignment`, a digest independent of sample order) on top of the key
-  names and contrast labels. Before, swapping the condition of the two samples of one donor in a seed's
-  enrichment result flipped that donor's log ratio and still combined. Results saved before this change lack
-  the attrs and still combine with the existing warning that the settings cannot be checked.
-- `combine_hdprovi_seed_results`: `<name>_between_seed_sd_draw_corrected` is NaN, with a warning, when two seed results
-  share one `random_state`. Counterfactual draws are keyed by `random_state`, cell and draw, so equal values share draw
-  noise and the subtraction removed real between-seed variation (draws [1, 3] and [2, 4]: ordinary SD 0.7071, corrected
-  SD 0). Results with no recorded `random_state` are taken as independent. The ordinary SD is unchanged.
-- `HDProVI.load` reads checkpoints saved by the old package that carry an ambient profile. Their file pickles the class
-  `AmbientProfile` under the old package name, so loading raised `ModuleNotFoundError`. `load` now maps the old
-  module path to `hdprovi` while it unpickles and removes the mapping afterwards; no alias package is installed.
-- `HDProVI.setup_mudata` and `HDProVI.get_likelihood_parameters` raise `NotImplementedError` that names the supported call.
-  Before, `setup_mudata` completed and construction then failed with `AttributeError: "'n_sample'"`, and
-  `get_likelihood_parameters` raised a bare `NotImplementedError`. The installation guide no longer lists the `lamin`
-  extra: the datamodule refuses a lamindb backend (the extra stays in `pyproject.toml`).
-- `estimate_adt_ambient` refuses fractional counts with the same tolerance as `setup_anndata` (absolute
-  `1e-8`). Before, `np.allclose`'s default relative tolerance let `500.002` through as a count.
-
-### Changed
-
-- With `protein_noise_model` `"ambient"` or `"ambient_isotype"`, `get_normalized_expression(include_protein_background=True)`
-  now returns the count-scale total `native + ambient + nonspecific` (`observed` of
-  `get_protein_noise_decomposition`, batch efficiency included). Before, it returned a fitted mean without the batch
-  efficiency, a median 2.46x the decomposition's `observed` on the seed-101 isotype checkpoint. The options
-  `transform_batch`, `scale_protein`, `sample_protein_mixing` and `return_mean=False` raised only on the native
-  path and worked on the old mean; they now raise `NotImplementedError` in both paths (use
-  `get_protein_noise_decomposition`). `"totalvi"` mode is unchanged.
+- `get_latent_representation()` returns `u` by default. Pass `give_z=True` for `z`.
+- `protein_noise_model` defaults to `"auto"`: `"ambient_isotype"` when you pass `ambient_profile` and `isotype_names`, otherwise `"totalvi"` with a warning.
+- New model defaults: `n_latent=30`, `n_latent_u=10`, a two-layer `u` encoder, and `train()` with `lr=2e-3` and no learning-rate schedule. Old checkpoints load with their saved settings.
+- Under the ambient protein models, `get_normalized_expression` returns native (denoised) protein counts. Pass `include_protein_background=True` for native, ambient and nonspecific together.
+- Unmeasured proteins are `NaN` in protein outputs.
+- scvi-tools is pinned to `>=1.5.2,<1.6`.
+- `load_query_data`, `minify_adata` and `setup_mudata` raise `NotImplementedError`.
+- Removed experimental options: protein residual latent, protein-only latent, learned ambient profile and related arguments, batch embedding, sample-embedding shrinkage, `gmm_model="vve"`, `readout="posterior"` and the `"scale_floor"` density estimator. Checkpoints that stored them no longer load.
 
 ### Added
 
-- `protein_likelihood_weight` (EXPERIMENTAL, default `1.0`, which leaves training unchanged): a saved
-  constructor argument that multiplies the protein reconstruction term and the protein background terms
-  (background KL, efficiency prior, mixing regulariser) by `w`. scvi-tools scales the reconstruction only. Both
-  terms stay annealed with `kl_weight` in warm-up. With `w != 1` the objective is no longer an ELBO;
-  `elbo_validation` stays unweighted and remains the early-stopping monitor. `w` must be finite and above 0.
-  A `pro_recons_weight` in `plan_kwargs` that differs from a non-default `w` raises `ValueError`.
-
-- `get_protein_noise_decomposition(size_factor="total_adt")`: opt-in depth normalisation. It divides `native`,
-  `ambient`, `nonspecific` and `observed` by each cell's raw protein total over the median total of all cells in
-  `adata`. The default (`None`) output is unchanged. The factor comes from noisy raw totals and does not remove
-  composition-driven differences (PBMC 5': a 3.45x run gap on CD3 became 1.54x).
-
-- `differential_abundance_test`: a donor-level permutation test of differential abundance per cell group
-  (for example cell type). Sample labels are permuted, never cells: exact when there are at most 10,000 splits,
-  else 9,999 random splits. BH over cell groups; at least 8 samples per level by default. It refuses the
-  `"posterior"` density estimator, which is not calibrated under a null.
-
-- `allow_untrained_samples` on the counterfactual and local-sample methods: a target donor with no training
-  cells now raises a `ValueError` unless this is `True` (previously a warning and a `train_support` flag).
-
-- `get_sample_divergence` and `get_sample_embedding`: GloScope-style sample-level comparison
-  (Wang et al. 2024). Each sample's cells in `z` get a Gaussian mixture (or k-NN) density; samples are
-  compared by symmetric KL or Jensen-Shannon divergence, and classical MDS gives a sample embedding.
-  Defaults follow GloScope, except full-covariance mixtures. The GMM Monte Carlo KL
-  and JS redraw `r` points per sample pair and direction, as R GloScope does, with a per-(pair, direction) random
-  stream derived from `random_state` and the sorted-label rank of the samples (independent of sample order). The
-  Draw counts per component follow hard-classification proportions, as in R. GMM values do not match R GloScope
-  yet (mclust `VVV` with k-means initialisation). The k-NN estimator has exact R parity (checked against GloScope 1.4.0 and
-  2.0.1; Mule, 1e-13).
-
-- `hdprovi.run_autotune` wraps `scvi.autotune.run_autotune` for HDProVI (ADR-0013). It fills
-  `sample_key` from the setup registry and reports two residual-collapse metrics to Ray next to an
-  ELBO-type target. Training now logs `residual_active_units_<stage>` and `residual_share_<stage>`.
-  On the 375 ADR-0012 fits, `residual_share` separated collapsed from healthy fits with AUROC 0.82,
-  so it is a flag for trials to check, not a filter. Install with `pip install "hdprovi[autotune]"`.
-  Defaults are unchanged.
-
-- Opt-in ambient- and isotype-aware protein noise models (ADR-0011). Defaults are unchanged.
-  `hdprovi.preprocessing.estimate_adt_ambient` builds a pooled ambient ADT profile from
-  unfiltered droplets, selecting them over RNA and ADT as scAR does. `HDProVI` takes
-  `protein_noise_model` (`"ambient"`, `"ambient_isotype"`), `protein_background_source="z_base"` and per-batch
-  profiles. `get_protein_noise_decomposition` returns native, ambient, nonspecific and observed
-  means. Counterfactual and differential-expression decoding raise `NotImplementedError` in the
-  opt-in modes for now. On planted simulations, `"ambient"` with
-  `anneal_protein_likelihood=False` cut native log1p RMSE against the matched baseline on all five
-  data sets (for example 0.37 vs 0.54), and cut spurious null-marker log2 fold changes under a
-  condition-confounded ambient burden from 0.19-0.21 to 0.02-0.04. Seeding the prior from empty
-  droplets made results worse. These are simulation results only;
-  no real-data check has run.
-
-- `differential_abundance(density_estimator=..., knn_k=50)`: opt-in
-  density estimators. `"knn"` scores cells by neighbour counts in `u` (pseudocount 0.5,
-  sample-size corrected, a cell never counts itself or, with `omit_original_sample=True`, its own
-  sample). The default
-  `"posterior"` and its outputs are unchanged. Non-default runs set
-  `attrs["density_estimator"]`.
-
-### Changed
-
-- `get_sample_divergence(dens="GMM")` output changes: Monte Carlo points are now drawn fresh for every sample pair and
-  direction instead of once per sample and reused. Values shift within Monte Carlo error at the same seed;
-  `dens="KNN"` is byte-identical.
-
-- scvi-tools is pinned to `>=1.5.2,<1.6` (also in the `autotune` extra), because the package imports private
-  scvi-tools modules and only 1.5.2 is tested. The sdist ships an explicit file list. The package ships
-  `py.typed`.
-
-- With `protein_noise_model` `"ambient"` or `"ambient_isotype"`, `get_normalized_expression` now returns the
-  `native` component of `get_protein_noise_decomposition` for its protein output (count scale, mean over
-  `n_samples` draws). Pass `include_protein_background=True` for the old full fitted mean. In these modes
-  `transform_batch`, `scale_protein`, `sample_protein_mixing` and `return_mean=False` raise
-  `NotImplementedError` unless `include_protein_background=True`. `"totalvi"` mode is unchanged.
-
-- Proteins not measured in a cell's batch or panel are now `NaN` in the protein output of
-  `get_normalized_expression` and in `get_protein_foreground_probability`, as they already were in
-  `get_protein_noise_decomposition`. The mask is keyed by the panel field codes (the batch codes when no
-  `panel_key` is set), so a separate `panel_key` was already handled correctly.
-
-- `combine_hdprovi_seed_results` no longer computes a between-seed mean or SD for the raw latent densities
-  `log_density` and `group_log_density` (each seed has its own latent scale); they are listed in
-  `attrs["between_seed_skipped_density_variables"]` and keep their per-seed summaries. The existing
-  `<name>_between_seed_sd` includes posterior-draw noise, and the new `<name>_between_seed_sd_draw_corrected`
-  removes it: `sqrt(max(var_between - mean_over_seeds(var_within) / D, 0))` with `D` draws. A seed with NaN in
-  some but not all draws of an entry now raises `ValueError`. numpy integer seed keys are accepted.
-
-- The adversarial-classifier warning and the user guide say the classifier acts on `z = u + eps`,
-  "not on `u` alone". The default u-encoder is sample-conditioned, so "sample-free u" was wrong. The
-  adversary target itself is unchanged.
-
-- The user guide names the real class (`_HDProVIRegistryAdapter`, private) instead of the
-  non-existent `HDProVIBatchDataModule`.
-
-### Changed (defaults now follow released MrVI in part)
-
-- Defaults switched from candidate p03 to p05 (user, 2026-11-18): the `u` encoder has two layers
-  (`DEFAULT_QU_KWARGS = {"n_layers": 2}`, MrVI's `encoder_n_layers`), and `train()` uses
-  `lr=2e-3` with `reduce_lr_on_plateau=False`, as MrVI. Benchmark run uz-r1: both pass
-  all 3 gates; the p03/p05 score gap (3.734 vs 3.721, 6 seeds) is within seed noise. New models
-  save the resolved `qu_kwargs`; checkpoints saved with the one-layer default (`qu_kwargs=None`)
-  load with one layer. `spec_defaults=False` also skips the two-layer default.
-- `HDProVI` defaults: `n_latent=30` (was 20) and `n_latent_u=10` (was `None`, isomorphic `u`).
-  `n_latent_u=None` still gives the isomorphic hierarchy.
-- `qz_kwargs` default merges `stop_gradients_mlp=True` and `dropout_rate=0.03` (MrVI's
-  `DEFAULT_QZ_ATTENTION_KWARGS`). Keys you pass override per key. New `spec_defaults` argument:
-  `False` restores the old `qz` (and the one-layer `qu`).
-- `HDProVI.train()` defaults: Adam `eps=1e-8` and `weight_decay=1e-8` (TOTALVI: 0.01 and 1e-6) through `plan_kwargs`
-  (your `plan_kwargs` keys win). This also lets the legacy `scale_observations=True` loss train;
-  with `eps=0.01` its gradients (divided by cells per sample) fell below Adam's `eps`.
-- Old checkpoints load with the values they were saved with: models without `spec_defaults` in
-  their saved `init_params_` rebuild the old `qz` settings. Not changed: KL warm-up, early stopping, batch size, gradient clipping, label supervision.
-- Class docstring now documents `n_latent_u`, `z_u_prior`, `u_prior_scale`,
-  `u_prior_mixture_k`, `use_map`, `scale_observations`, `qz_kwargs` and `qu_kwargs`.
+- Ambient protein models (experimental): `protein_noise_model="ambient"` and `"ambient_isotype"`, `preprocessing.estimate_adt_ambient` and `get_protein_noise_decomposition`.
+- `differential_abundance_test`: a permutation test over donors for each cell group, with at least 8 samples per level by default.
+- `density_estimator="knn"` for `differential_abundance`.
+- `get_sample_divergence` and `get_sample_embedding`: compare whole samples, after GloScope.
+- `run_autotune` for hyperparameter search (`pip install "hdprovi[autotune]"`).
+- `protein_likelihood_weight` (experimental, default 1.0).
 
 ### Fixed
 
-- `local_sample_enrichment` with `max_reference_cells_per_sample` kept different reference cells for different
-  `random_state` values, so the deterministic `latent_mean` result depended on the seed. The subsample hash now
-  uses a fixed key in both inference modes. Results with a truncated reference and a non-default `random_state`
-  can change.
+Several fixes change results compared with pre-release versions:
 
-- `get_protein_foreground_probability(protein_list=...)` raised `TypeError` with the default DataFrame return,
-  and so did `get_normalized_expression(protein_list=..., n_samples_overall=N)`. Both now return labelled frames.
+- A second `train()` call, or `train()` after `load`, now runs in training mode.
+- `differential_abundance(omit_original_sample=False)` no longer lets a cell count itself.
+- Backed AnnData returns rows in the order you request.
+- `HDProVI.load` and queries raise when gene or protein names or their order differ from training.
+- `combine_hdprovi_seed_results` raises or warns when seeds were run with different settings.
+- `get_protein_foreground_probability(protein_list=...)`, `get_latent_library_size`, `get_normalized_expression(library_size=None)` and posterior predictive protein samples return correct values.
 
-- `estimate_adt_ambient` raises `ValueError` for `cell_barcodes` that are not in `raw_barcodes` (with the count),
-  for empty `cell_barcodes`, and for duplicate `adt_features`.
+### Known limits
 
-- `get_counterfactual_expression` raises `ValueError` when `specified_batch`, `specified_panel` or
-  `specified_library_size` is given without the matching `"specified"` policy.
+- `z` separates donors far more than totalVI does, also where there is no donor effect. Use `u` for cell maps.
+- Do not compare sample distances between cell types.
+- Posterior widths of `u` and `z` are too narrow in simulation.
+- The differential abundance test was checked in one null setting only (type-I error 0.034 at a nominal 0.05, 8 against 8 donors).
+- The ambient protein models are not shown to beat dsb. `"totalvi"` and the ambient models can set some proteins to zero or leave them flat, so check proteins with low counts.
 
-- A bare string for `isotype_names`, `target_samples`, `gene_list` or `protein_list` raises `TypeError`
-  (it was read as a list of characters). numpy integers are accepted for `n_draws` and `batch_size`.
+## 0.1.0.dev0 (2026-11-17)
 
-- `differential_abundance(compute_log_enrichment=True)` without `sample_cov_keys` raises `ValueError`; it used to
-  return no enrichment silently.
+The model became a standalone package built on scvi-tools 1.5.2.
 
-- The residual collapse metrics are not logged for a minibatch of one cell, where the variance is 0 and biased the
-  epoch mean.
-
-- A per-batch `ambient_profile` dict with a key that matches no registered batch raises `ValueError`, and a value
-  that is not an `AmbientProfile` raises `TypeError`.
-
-- `get_protein_noise_decomposition` and the new NaN masking share one panel-mask helper.
-
-- `get_protein_noise_decomposition` on a GPU with `protein_background_source="z_base"` failed with "Expected all
-  tensors to be on the same device"; `protein_components` now moves every batch tensor to the module device.
-
-- The autotune collapse metrics (`residual_active_units`, `residual_share`) read the mean of the residual
-  posterior when `use_map=False`, not a draw from it, so a collapsed residual no longer reads as active noise.
-  Fits with the default `use_map=True` are unaffected, including the ADR-0013 evidence (Codex review, PR #8).
-
-- Review fixes (docs/reviews/2026-11-23). Two change fitted results, by user decision
-  (2026-11-23). The u-invariance penalty now decodes deterministically from the qz mean, so it
-  is exactly 0 for identical donors; this changes fits with `use_map=False`. With
-  `protein_background_source="z_base"` only the protein background head runs on `z_base`, and
-  BatchNorm statistics update once per step.
-
-- Training records `n_train_cells_per_sample_` and warns when a donor has no training cells.
-  Counterfactual outputs add `train_support(cell_name, target_sample)` (bool); without a recorded
-  split it is omitted and `attrs["train_support"] = "unknown"` (user decision: flag and warn,
-  2026-11-23). With `scale_observations=True` training also logs `donor_balanced_loss_train` and
-  `donor_balanced_loss_validation`; early stopping still monitors `elbo_validation` (user
-  decision, 2026-11-23). The empirical protein background prior is unchanged and now documented
-  as using all registered cells (user decision, 2026-11-23).
-
-- Feature identity: queries and `load(adata=...)` with RNA or protein names that differ from
-  training in name or order now raise. `setup_anndata` raises on a protein DataFrame/uns name
-  conflict and duplicate names; integer labels stay allowed.
-
-- Backed AnnData: `get_protein_foreground_probability`, `get_latent_library_size`,
-  `posterior_predictive_sample`, `get_local_sample_representation` and
-  `get_normalized_expression(n_samples_overall=...)` return rows in request order. Arguments after
-  `indices` must be passed by keyword. A boolean mask with `sample=` in
-  `get_aggregated_posterior` now selects the masked cells; a mask of the wrong length raises.
-
-- `protein_noise_model="ambient_isotype"`: isotype columns of foreground probability and
-  normalized protein output are `NaN`, because their mixing logit is not identified.
-
-- `gene_likelihood="zinb"`: counterfactual outputs add `rna_zero_probability` and
-  `rna_expected_count`; `rna_rate` stays the NB mean. The memory gate counts both.
-
-- `get_protein_noise_decomposition` refuses an untrained model and `n_samples < 1`, and it and
-  the denoised getters run in eval mode. Ambient profiles with non-finite statistics, zero row
-  sums or a bad burden prior raise.
-
-- The seed combiner compares `context_table_sha256` across all seeds that record it.
-  `protein_list` works with a DataFrame protein axis. Unsupported dispersions (`gene-cell`,
-  `protein-cell`, unknown strings) raise at construction. The checkpoint-load flag is a
-  `ContextVar`; the class attribute `HDProVI._loading_checkpoint` is gone.
-
-- Ambient statistics and the legacy outlier cutoff run in row chunks (same results to 1e-12).
-  `density_estimator="posterior"` warns when its kernels are narrower than cell spacing.
-  pyproject lists only tested Python versions; docs note the private scvi-tools API used.
-
-- Tests: the legacy-oracle CPU portability policy now records an observed worst-case float32
-  delta of 9.54e-6 (was 7.63e-6), the largest seen on a GitHub Actions runner under Python 3.12.
-  The strict and portable tolerances are unchanged (user decision, 2026-11-22).
-
-- Tests: the donor-recovery test now also needs Spearman `rho >= 0.95`. Its exact p reaches
-  the floor 4.96e-5 after 10 epochs, so `p <= 0.01` alone passed an undertrained model (rho
-  0.69-0.93 at 10 epochs, 0.983 at 100, seeds 0-2; user decision, 2026-11-20). New tests
-  cover six code paths a mutation run showed were untested.
-
-- Small input and doc fixes (no numbers change). Counterfactual methods reject a `random_state`
-  outside `[0, 2**32)` or of a non-integer type, and an empty `indices` selection, before
-  inference. A transfer `adata` missing the protein-names `uns` key now warns that the protein
-  order is unchecked. `get_local_sample_distances(groupby=...)` raises on missing labels. The
-  seed combiner warns when an entry is NaN in only some seeds. The private registry adapter keeps
-  a pandas Categorical's category order, as `setup_anndata` does. Docstrings and the user guide
-  now state: uniform LFC weights over every registered batch; NaN (not `-inf`) for a group with
-  no reference under `"posterior"`; an analytic `kl_u` for the standard prior; nearly identical
-  Vamp components without `init_prior_from_data`; and the kNN small-sample bias.
-
-- `learn_z_u_prior_scale=True` with `use_map=True` now warns at construction: the optimizer
-  shrinks `pz_scale` and `eps` together until the `-4` clamp, which removes most of the donor
-  residual (`eps` RMS 0.003 against 0.085 by default in one synthetic run). Training is
-  unchanged (user decision, 2026-11-20). The test that asserted `pz_scale >= -4` after
-  training is fixed; the clamp acts where the scale is used, not on the parameter.
-
-- `get_normalized_expression` on backed AnnData with non-ascending `indices` returned rows in
-  sorted order labelled in request order (upstream behaviour the earlier backed fix missed); it
-  now returns them in request order. `get_feature_correlation_matrix(log_transform=True)` raised
-  `AttributeError` (upstream reads the undefined `self.n_genes`); it now uses the gene count.
-
-- The 512 MiB guard of `get_counterfactual_latent` and `get_counterfactual_expression` sized
-  only the output. Centering builds residuals for every registered sample in each minibatch, so
-  300 registered samples, one target, 256 cells and 32 draws passed an estimate of 5.5 MiB and
-  used about 10 GB. The estimate now adds that working set (attention rows sized from the `qz`
-  layers, about 1.6 times the measured peak), so such requests raise before inference.
-
-- Counterfactual expression without a registered panel (the panel is the batch):
-  `batch_policy="specified"` decoded in the specified batch but masked proteins by the cell's
-  observed batch, so a protein never measured in the specified batch got a value from decoder
-  weights the masked likelihood never trained. The mask now follows the specified batch, and a
-  conflicting `specified_panel` raises (user decision, 2026-11-20).
-
-- A second `train()` call, or `train()` after `load`, ran with the module in eval mode:
-  scvi-tools leaves it there after a fit and after load, and Lightning >= 2.6 no longer
-  switches it back. Dropout was off and the `u_invariance_weight` penalty was skipped.
-  `train()` now sets train mode first, so every fit runs like the first (user decision,
-  2026-11-20). Continued-training results change; stock TOTALVI behaves the old way.
-
-- Private DE path with `donor_key`: the design dropped the first donor's column and has no
-  intercept, so that donor's residual level leaked into the fixed-effect `beta` (a pure patient
-  offset of 3 gave a time `beta` of 0.9 or -0.3, by donor order). Every donor now gets its own
-  offset column, as upstream MrVI adds batch offsets (user decision, 2026-11-20). `beta`,
-  `effect_size`, p-values and LFC change whenever `donor_key` is set.
-
-- Regressions from the 2026-11-20 fixes: a boolean `indices` mask on backed AnnData raised
-  `IndexError` (it was passed to `np.unique`); a `residual_prior_mode="factual"` checkpoint
-  loaded with `hierarchy_mode_override="legacy"` could not be reloaded (the override now resets
-  the mode to `"raw_mean"`, with a warning); and an old seed result combined with a new one
-  raised "different estimands" (a setting present in only some results is now reported as
-  unverifiable).
-
-- The seed combiner also compares the technical context: counterfactual expression records
-  `specified_library_size` and a digest of the marginal reference cells, and enrichment records
-  a digest of its reference cells and `max_reference_cells_per_sample`. Seeds run with library
-  size 1 and 1000 used to pool into one between-seed SD.
-
-- New known-answer donor-recovery test: 8 donors with planted RNA effects (log-ratio
-  -2.8 to 2.8), package defaults, 100 epochs. Donor distances must rank the planted effects
-  with an exact donor-permutation p <= 0.01 on each of training seeds 0, 1 and 2. Untrained
-  models fail it (p = 0.07, 0.23, 0.77); the `*_wiring` tests do not.
-
-- Two opt-in training flags; the defaults are unchanged (user decisions, 2026-11-20).
-  `residual_prior_mode="factual"` (centered_v2 only) scores the factual centered residual
-  at the legacy cost. For the same factual residual, the minimum excess `raw_mean` penalty is
-  the factual cost divided by `S - 1` for `S > 1` (ADR-0007 amendment). `anneal_protein_likelihood=False`
-  stops scaling the protein likelihood by `kl_weight` during warm-up, as the TOTALVI paper
-  describes; upstream TOTALVI scales it, so at `kl_weight=0` the protein term gave no
-  gradient. Both are saved with the model; older checkpoints load with the defaults. Neither
-  is validated on real data.
-
-- `get_local_sample_representation` and `get_local_sample_distances` take an opt-in
-  `admissibility=` boolean `(cell_name, sample)` mask, for example
-  `get_outlier_cell_sample_pairs()["is_admissible"]`. Unsupported entries become NaN, group
-  means average each sample pair over the cells with support in it, and
-  `<column>_n_cells` holds those counts. Without the argument the output is unchanged, as
-  upstream MrVI (user decision, 2026-11-20).
-
-- `combine_hdprovi_seed_results` now compares `specified_panel` and the enrichment settings
-  `group_key`, `contrast` (in numerator, denominator order) and `donor_key` across seeds and
-  raises on a mismatch; before, a reversed contrast pooled opposite log-ratios into one mean.
-  `local_sample_enrichment` records these settings. Results written before this change lack
-  them: they still combine, with a warning that the settings cannot be checked (user decision,
-  2026-11-20).
-
-- `train()` warns when it overrides a `plan_kwargs` value (`lr`, `n_steps_kl_warmup`,
-  `n_epochs_kl_warmup`, `reduce_lr_on_plateau`, `adversarial_classifier`). The precedence is
-  unchanged and follows TOTALVI: the `train()` argument wins.
-
-- `HDProVI.load_query_data` and `HDProVI.minify_adata` now raise `NotImplementedError`
-  pointing to `docs/user_guide.md`. The inherited `load_query_data` loaded a query with new
-  samples, froze the sample tables and left the new samples with random embeddings while
-  the model reported `is_trained=True`. `minify_adata` failed with `KeyError: 'X_latent_qzm'`.
-
-- `gene_dispersion="gene-label"` is rejected in `HDProVI.__init__` with a `ValueError`.
-  It used to build and then fail in training with an `AttributeError`.
-
-- `differential_abundance(omit_original_sample=False)` (also `donor_key`) now removes each query cell's own Normal component from its
-  own sample's aggregated posterior (log space, renormalised by `n_s - 1`), as
-  `local_sample_enrichment` and `get_outlier_cell_sample_pairs` already do. Before, every cell
-  scored as enriched for its own group: on a 10-D null stub the mean own-group enrichment was
-  +89.4 nats (`"posterior"`) and +51.7 (`donor_key`); it is now
-  near 0. **This is a deliberate departure from upstream MrVI** on a non-default path. The
-  default `omit_original_sample=True` outputs are unchanged (pinned by a golden-file test).
-  A one-cell own sample has no leave-one-out density: its per-sample `log_probs` for that cell
-  are NaN and it carries no weight in group aggregates.
-
-- `differential_abundance` returns NaN, not `-inf`/`inf`, for group log probabilities and
-  enrichments when a cell's group has no reference sample (a group made only of the cell's own
-  sample under `omit_original_sample=True`, as `"knn"` already did), and warns once with the
-  number of affected cells.
-
-- `local_sample_enrichment`: a target sample with NaN density (a factual singleton) no longer
-  makes `group_log_density`, `log_ratio` and the donor mean and median NaN for the cell. The
-  group `logmeanexp` runs over the usable samples and divides by their count; the donor
-  summaries skip NaN donors. A group or cell with no usable sample stays NaN. All-finite
-  outputs are bit-identical to before.
-
-- `differential_abundance(donor_key=...)`: donor centering uses `nanmean`, so a NaN one-cell
-  own sample no longer turns every sample of that donor NaN in the covariate aggregates.
-
-- `get_outlier_cell_sample_pairs`: the per-sample subsample is sorted, so leave-one-out
-  masks the right component whatever order the loader keeps (same set, same seed). A
-  registered sample with no cells in `adata` gets a NaN, inadmissible column instead of
-  raising.
-
-- `library_policy="sample_balanced_marginal"` raises a `ValueError` above 1024 distinct
-  reference contexts (each is one decode pass) and asks you to subset
-  `marginal_reference_indices`. It used to run one decode per distinct library size.
-  Marginal scenarios no longer copy four per-cell arrays each (constant fields are
-  read-only broadcast views), and the context hash is streamed one scenario at a time;
-  `context_table_sha256` and decoded values are unchanged.
-
-- Counterfactual and enrichment `indices` must be integers: a float such as `1.9` was cast to
-  cell 1 without an error, and a string such as `"1"` was accepted. Whole-number floats such as
-  `1.0` still work.
-
-- With a numpy protein matrix and names in `adata.uns` (`protein_names_uns_key`), a reordered
-  protein axis was accepted on transfer and on `HDProVI.load` and read against the
-  registered order. Both now raise. scvi-tools already checked a DataFrame protein matrix.
-
-- Two inherited TOTALVI methods are overridden to fix scvi-tools 1.5.2 bugs.
-  `get_normalized_expression` with several `transform_batch` values and a numeric
-  `library_size` multiplied the running RNA sum on every batch (row sums near 500500 at
-  1000 for two batches); it now scales once. `get_feature_correlation_matrix` ignored its
-  `adata` argument and always sampled the training data; it now uses `adata`. Default calls
-  give the same output as before.
-
-- `protein_dispersion="protein-label"` is rejected in `HDProVI.__init__` with a `ValueError`,
-  like `gene_dispersion="gene-label"`. It built and then failed on the first forward pass.
-
-- `get_outlier_cell_sample_pairs` applies its leave-one-out rule to one-component samples (a
-  one-cell sample, or `subsample_size=1`), as decided by the user on 2026-11-20. Before, the
-  cell matched its own single component, so it was admissible for its own sample with no
-  independent reference, and its self-density entered the pooled threshold. The cell is now
-  NaN and inadmissible for its own sample, and the sample adds no threshold score; the pooled
-  threshold can change. Samples with 2+ cells in the mixture give the same output as before.
-  Upstream MrVI keeps the self-match.
-
-- New warnings, no output changes: the private DE path warns when a fixed covariate is not
-  orthogonal to another design column (per-covariate Wald statistics then mix effects) and
-  when `filter_inadmissible_samples=True` leaves rejected samples in the eps standardisation;
-  `density_estimator="knn"` warns for groups whose expected neighbour count
-  `knn_k * n_g / N` is below 1. The `knn` docstring no longer says pooled group scores avoid
-  the pseudocount bias. `lfc_std` is documented as an upper bound on the SD of the
-  batch-marginal LFC.
-
-- `use_map=False`: the stochastic residual log-scale is clamped below at `log(1e-3)`, the
-  scale floor of upstream MrVI (user decision, 2026-11-20). In float32 a log-scale below
-  about -52 gave an infinite KL and below about -104 a zero scale that made `Normal` raise.
-  Only values below log-scale -6.9 change; `use_map=True` (the default, required by
-  `centered_v2`) is unaffected.
-
-- The VampPrior `freeze_prior_after_init` docstring no longer says the prior landscape stays
-  fixed: only the pseudo-inputs freeze, and the components move as the shared `qu` trains.
-
-- The private, quarantined batch data module now rejects a validation collection whose gene
-  `var_names` differ in order from training; it compared only the protein axis.
-
-- Private `_differential_expression`: `pvalue` is the chi-square survival function in
-  float64 (was `1 - cdf` in float32, which gave exactly 0 for large statistics). The
-  Benjamini-Hochberg family (all cells times all fixed covariates) is unchanged and now
-  documented.
-
-- Counterfactual support and admissibility scoring is vectorised in chunks; scores are
-  bit-identical to the per-pair loop.
-
-- Backed AnnData: `get_latent_representation`, the counterfactual and enrichment encoders
-  and `collect_u_posterior` returned rows in sorted order (scvi-tools sorts backed
-  minibatches) while labelling them in request order, so non-ascending `indices` swapped
-  cells. Backed requests now load each cell once in ascending order and map rows back;
-  repeated indices also work. In-memory AnnData takes the same path as before.
-
-- `get_local_sample_distances` and `get_local_sample_representation` check the output size before
-  encoding and raise above `max_gb=4.0` GiB (`max_gb=None` turns the check off). Distances are
-  computed per minibatch. New `groupby` and `keep_cell` arguments return group-mean matrices
-  (`<column>_distances`) without the per-cell array.
-
-- `HDProVAE.sample` (used by `posterior_predictive_sample`) applies `per_batch_efficiency`, as the
-  loss does. Protein samples were about `1/efficiency` too large.
-
-- The Wald-statistic matrix square root maps non-finite entries to 0, so a cell with a singular
-  `X^T M X` no longer aborts the private DE run with a `ValueError` from the Chi2 CDF.
-
-- `module.loss` with Monte-Carlo samples (`n_samples > 1`) returns per-cell terms of shape
-  `(batch,)` and `n_obs_minibatch=batch`. The scalar loss is unchanged; `compute_elbo` no longer fails
-  on stacked terms of different shapes.
-
-- `HDProVI.load(..., u_encoder_mode_override="sample_blind")` switches the u-encoder shrinkage
-  penalty off with a warning, in the module and in `init_params_`. A re-saved checkpoint failed to
-  load.
-
-- `HDProVI.load` accepts an AnnData that lacks some registered donors (inference works). A fresh
-  model with an empty donor raises at construction only with `scale_observations=True`, and
-  otherwise at `train()`. The message no longer tells users to edit `sample_key`.
-
-- `HDProVI.load` warns when the sample-embedding penalty is active and the loaded AnnData has a
-  different cell count from the training run, because `penalty / n_cells` changes.
-
-- `model.sample_info` follows `sample_order`, as in MrVI, instead of the order of first appearance.
-
-- `combine_hdprovi_seed_results` warns on a single seed, fewer than two draws, or identical results
-  under two seed keys (a between-seed SD of 0).
-
-- The private registry adapter gives validation datasets the training categories' codes and raises
-  on unseen categories. Validation codes used to be re-derived from the validation set alone.
-
-### Documentation
-
-- User guide: schematics of the model architecture and of the `"ambient_isotype"` protein noise model
-  (`docs/_static/architecture.svg`, `docs/_static/architecture_ambient-isotype.svg`). Their captions, the README
-  and `CITATION.cff` cite the methods the model builds on: totalVI, MrVI, scAR and dsb.
-
-- User guide: results on two public data sets (Mulè et al. 2022; 10x Genomics PBMC 5k and 10k) next to the
-  macaque evidence, a small-panel caveat for `"ambient_isotype"`, and what `native` means with
-  `protein_noise_model="totalvi"`. The ambient protein noise models are labelled experimental. `CITATION.cff` added.
-
-- API reference: the `HDProVI` docstring documents the ambient protein parameters (`protein_noise_model`,
-  `ambient_profile`, `isotype_names` and the rest), and a Preprocessing section lists
-  `AmbientProfile` and `estimate_adt_ambient`. Installation: an optional-extras table (`autotune`,
-  `lamin`) and a Ray CPU-cap note.
-
-- User guide and README: recommended setup with empty droplets (`protein_noise_model="ambient_isotype"`, or
-  `"ambient"` without isotype controls, one pooled profile, other arguments at their defaults), with the
-  simulation and macaque evidence and the options that did not help. No default changes.
-
-- User guide: "Reading protein values" (under ambient protein noise). Read denoised protein from `native` of
-  `get_protein_noise_decomposition`, check for dead proteins, check signal size next to rank metrics, and use
-  `log1p` for display. Evidence is one macaque CITE-seq data set (137 ADTs, three seeds); no default changes.
-
-- Directional bias of the default `"posterior"` DA estimator with unequal group sizes, the `"knn"`
-  per-sample pseudocount bias for small samples, and the scale of `n_mc_samples > 1` scores
-  (docstring corrected: it is not a Jensen debias).
-
-- The `eps` prior log-scale clamp at `-4.0`; `get_elbo` comparability within one configuration; the
-  penalty under `scale_observations=True`; the validation-metric scaling of the penalty.
-
-- The two admissibility rules (`is_admissible` against `admissible`) and the leave-one-out
-  own-sample failure rate.
-
-## 0.1.0.dev0 (2026-11-17): standalone package
-
-The model became a standalone package built on upstream `scvi-tools` 1.5.2.
-
-The frozen regression oracle (`tests/legacy_oracle/`, commit `d8c8e997`) replays under
-upstream scvi-tools 1.5.2, torch 2.15 and pandas 3.1 on CPU within its portable tolerance. The
-largest strict-tolerance delta is 1.9e-6, below the 3.8e-6 of the original host.
-
-### Fixed during extraction
-
-- The DE design matrix treated pandas >= 3 string columns (dtype `str`) as numeric and crashed.
-  Every non-numeric column is now dummy-coded (`_stats.py`).
-- `get_latent_representation(give_mean=True)` crashed on GPU for `hierarchy_mode="centered_v2"`,
-  because the sample index stayed on CPU (`_module.py::_gather_sample`).
-- `get_local_sample_distances` built one `(n_cells, S, S, n_latent)` tensor; it now computes
-  distances in cell chunks with the same result.
-- `get_counterfactual_expression` decoded every draw x cell x target row at full gene and protein
-  width in one call, which bypassed its 512 MiB gate. It now decodes in row chunks and keeps
-  only the requested features.
-- `get_outlier_cell_sample_pairs` scored a subsampled cell against its own posterior component,
-  although the thresholds are leave-one-out. The own component is now excluded.
-- `learn_z_u_prior_scale=True` ignored `z_u_prior_scale` as the starting value.
-- `combine_hdprovi_seed_results` reported between-seed means and SDs of latent coordinates,
-  which are not aligned across independently trained seeds. Those summaries are now skipped and
-  listed in `attrs["between_seed_skipped_latent_variables"]`.
-
-### Known open issues (from the 2026-11-17 Fable and Opus reviews; not fixed)
-
-- Inherited from upstream TOTALVAE: with `n_samples > 1` the library posterior is drawn with
-  `ql.sample()`, so it carries no gradient. Training never passes `n_samples`, so only
-  evaluation calls use it.
-- Kept for upstream MrVI parity (user, 2026-11-20), now warned or documented: the private DE
-  path's per-covariate Wald statistic mixes correlated covariates (sqrt(X^T M X) prefactor),
-  rejected samples still enter the eps standardisation, and `lfc_std` averages per-batch
-  variances.
-- `library_policy="sample_balanced_marginal"` still keys each distinct library value as its own
-  context; above 1024 contexts it now fails rather than running (no binning, by design).
-- Test gaps: no known-answer test covers DA on the default `omit_original_sample=True` path,
-  and the shared training helper passes `lr` through `plan_kwargs`, so it is ignored (now
-  with a warning).
+The [full development log](https://github.com/mdmanurung/hdprovi/blob/v1.0.0/CHANGELOG.md) up to 1.0.0 is on GitHub.

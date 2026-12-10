@@ -17,7 +17,6 @@ ambient_isotype.md
 :maxdepth: 1
 
 api.md
-adr/index.md
 ```
 
 ```{toctree}
