@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `get_sample_divergence(min_cells=None, max_cells_per_sample=None)`. `min_cells` leaves out samples with fewer cells and names them. `max_cells_per_sample` draws that many cells, seeded, from every larger sample, because the k-NN estimators use neighbour distances that grow when a sample has few cells. The result has an `n_cells` coordinate and `attrs["dropped"]`.
+- `get_sample_embedding` reports the share of variance each axis carries in `.attrs["variance_share"]`, with `eigenvalues_all`, `negative_share` and `dropped`, and an `n_cells` column. It leaves out samples with a NaN divergence, with a warning that names them, where it used to raise.
+
+### Fixed
+
+- Plots that divided the kept eigenvalues by their own sum showed shares that always added to 100%. Divide by the sum of all positive eigenvalues, as `variance_share` does (on AS PBMC-03 the first two axes carry 23% and 16%, not 60% and 40%).
+
 ## 1.0.0 (2026-12-09)
 
 ### Changed

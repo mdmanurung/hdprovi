@@ -92,6 +92,23 @@ da = model.differential_abundance_test(sample_cov_key="condition", groupby="cell
 distances = model.get_local_sample_distances(groupby="cluster", keep_cell=False)
 ```
 
+### Embed the samples
+
+`get_sample_divergence` measures how far apart two samples’ cell clouds are in `z`, and `get_sample_embedding` turns the matrix into coordinates by classical MDS (GloScope, Wang et al., Genome Biol 2024).
+
+```python
+divergence = model.get_sample_divergence(dens="KNN", k=50, min_cells=500, max_cells_per_sample=2000)
+embedding = model.get_sample_embedding(divergence=divergence)
+share = embedding.attrs["variance_share"]  # share of the whole configuration carried by each axis
+```
+
+Read the plot with these limits:
+
+- **Axis shares.** Use `variance_share` on the axis labels. Two axes often carry well under half of the variance. `negative_share` is above 0 when the divergence is not a metric, as it is not.
+- **Cells per sample.** The k-NN estimator uses distances to the k-th neighbour, which grow when a sample has few cells, so a small sample can look far from all the others. A sample needs more than `k` cells or it gets NaN and is left out, by name. Use `min_cells` to leave small samples out and `max_cells_per_sample` to put every sample on one footing; the `n_cells` column shows what each sample contributed.
+- **Which latent.** The embedding is built on `z`, which carries each sample's own effect. Samples can sit apart because the model conditioned on them. Do not read distance as a donor difference by itself.
+- **No test.** The plot is descriptive. It does not say whether groups differ. A test of group structure needs at least 8 donors per group.
+
 `differential_expression()` raises. Aggregate raw counts per donor and condition and use a replicate-aware method such as PyDESeq2, edgeR or dreamlet.
 
 ## Not supported
