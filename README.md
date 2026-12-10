@@ -12,6 +12,7 @@ It combines the TOTALVI likelihood ([Gayoso et al. 2021][totalvi]) with the two-
 - `u` is the cell state, from an encoder conditioned on sample.
 - `z = z_base(u) + eps(u, sample)` adds a sample-specific residual from an attention module.
 - The TOTALVI decoder reads `z`, batch and library size.
+- The protein model is `ambient_isotype` by default: it uses an ambient profile from empty droplets and the isotype controls, and falls back to the totalVI mixture without them.
 
 It builds on [scvi-tools][] (>= 1.5.2).
 
