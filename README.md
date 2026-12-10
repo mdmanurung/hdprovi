@@ -16,12 +16,6 @@ It combines the TOTALVI likelihood ([Gayoso et al. 2021][totalvi]) with the two-
 
 It builds on [scvi-tools][] (>= 1.5.2).
 
-## Status
-
-1.0.0 is the first stable release. These pages describe the development version on `main`. It differs from 1.0.0 in one breaking way: the default protein model is `"ambient_isotype"`, where 1.0.0 had `"auto"` (see the [changelog][]). The model, training and the latent readouts are stable. The donor-level differential abundance test (`differential_abundance_test`) has a stable interface, but its type-I error was checked in one null setting only and fell just below the preregistered band (see below). The ambient protein noise models, including the default, are experimental. Every other option the [changelog][] marks EXPERIMENTAL is experimental too, and its default leaves it inactive: `protein_likelihood_weight`. Its arguments and outputs can change in a later release. A benchmark paper is in preparation. Cite the software with `CITATION.cff`.
-
-Read “Calibration limits in 1.0.0” in the quickstart (`docs/user_guide.md`) before you report posterior widths, DA p-values or ambient-model denoising: the posterior widths of `u` and `z` are overconfident in simulation, and the DA test is not shown to be calibrated beyond one null setting.
-
 ## Installation
 
 hdprovi needs Python 3.12 or newer. It is not on PyPI yet, so install it from GitHub:
@@ -35,109 +29,114 @@ See [installation][] for uv and GPU setups.
 
 ## Quick start
 
-This runs end to end on one public data set: the 10x Genomics “5k Peripheral blood mononuclear cells (PBMCs) from a healthy donor with cell surface proteins (Next GEM)” data (32 TotalSeq-B antibodies, three of them isotype controls). Download its filtered and raw feature-barcode matrices (the two `.h5` files named below) from the 10x Genomics datasets page into one folder.
-The script reads both matrices, estimates the ambient profile from the empty droplets, fits `HDProVI` with `protein_noise_model="ambient_isotype"`, and compares denoised CD3 and CD19 between cells with and without the matching RNA marker. It lives in `docs/examples/first_fit.py` (about 2 minutes for 100 epochs on a CPU).
+Fit one public data set and check the denoised proteins. It takes about 2 minutes on a CPU.
+
+First, download the filtered and raw `.h5` matrices of the 10x Genomics data set “5k PBMCs from a healthy donor with cell surface proteins (Next GEM)”. It has 32 antibodies, three of them isotype controls.
+
+### 1. Load the data
+
+The filtered matrix holds the cells. The raw matrix also holds the empty droplets.
 
 ```python
-import sys
-
 import scanpy as sc
 
 from hdprovi import HDProVI
 from hdprovi.preprocessing import estimate_adt_ambient
 
-DIR = sys.argv[1]  # folder with the two 10x files below
-EPOCHS = int(sys.argv[2]) if len(sys.argv) > 2 else 100
-stem = "5k_pbmc_protein_v3_nextgem"
-filtered = sc.read_10x_h5(f"{DIR}/{stem}_filtered_feature_bc_matrix.h5", gex_only=False)
-raw = sc.read_10x_h5(f"{DIR}/{stem}_raw_feature_bc_matrix.h5", gex_only=False)
-for a in (filtered, raw):
-    a.var_names_make_unique()
-is_adt = (filtered.var["feature_types"] == "Antibody Capture").to_numpy()
-adt_names = filtered.var_names[is_adt].tolist()
-isotypes = [name for name in adt_names if "control" in name]
+prefix = "data/5k_pbmc_protein_v3_nextgem"  # folder and file prefix of your download
+filtered = sc.read_10x_h5(f"{prefix}_filtered_feature_bc_matrix.h5", gex_only=False)
+raw = sc.read_10x_h5(f"{prefix}_raw_feature_bc_matrix.h5", gex_only=False)
+filtered.var_names_make_unique()
+raw.var_names_make_unique()
 
-profile = estimate_adt_ambient(
-    raw.X, raw.obs_names.to_numpy(), filtered.obs_names.to_numpy(), raw.var_names.tolist(), adt_features=adt_names
-)
-adata = filtered[:, ~is_adt].copy()
-adata.layers["counts"] = adata.X.copy()
-adata.obsm["protein"] = filtered[:, is_adt].to_df()
-# RNA-positive cells for the marker check at the end, taken before genes are subset
-rna_positive = {gene: (adata[:, gene].X > 0).toarray().ravel() for gene in ("CD3E", "MS4A1")}
-sc.pp.highly_variable_genes(adata, n_top_genes=2000, flavor="seurat_v3", layer="counts", subset=True)
-adata.obs["sample"] = "pbmc_5k"
-adata.obs["batch"] = "pbmc_5k"
-
-HDProVI.setup_anndata(
-    adata, layer="counts", protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch"
-)
-model = HDProVI(
-    adata, sample_key="sample", protein_noise_model="ambient_isotype", ambient_profile=profile, isotype_names=isotypes
-)
-model.train(max_epochs=EPOCHS, accelerator="cpu")
-native = model.get_protein_noise_decomposition(n_samples=10)["native"]  # denoised protein counts, cells x proteins
-
-# Marker check: native CD3 should be higher in cells with CD3E RNA, and native CD19 in cells with MS4A1 RNA.
-for protein, gene in (("CD3_TotalSeqB", "CD3E"), ("CD19_TotalSeqB", "MS4A1")):
-    positive = rna_positive[gene]
-    print(
-        protein,
-        "median native count, RNA-positive:",
-        native.loc[positive, protein].median(),
-        "RNA-negative:",
-        native.loc[~positive, protein].median(),
-    )
+is_protein = (filtered.var["feature_types"] == "Antibody Capture").to_numpy()
+proteins = filtered.var_names[is_protein].tolist()
+isotypes = [name for name in proteins if "control" in name]
 ```
 
-Expected output (the values vary a little between runs): the median native CD3 count is about 500 in `CD3E`-positive cells and under 10 in the others, and native CD19 is about 500 in `MS4A1`-positive cells and near 0 in the others.
-Only one sample is present, so the sample-level latent has nothing to separate here; use your own sample key for real studies.
+### 2. Estimate the ambient profile
 
-## Usage
-
-`adata` holds raw RNA counts in the `counts` layer and protein counts in `obsm["protein"]`.
+This is what each antibody reads in droplets without a cell.
 
 ```python
-from hdprovi import HDProVI
+ambient = estimate_adt_ambient(
+    raw.X,
+    raw_barcodes=raw.obs_names.to_numpy(),
+    cell_barcodes=filtered.obs_names.to_numpy(),
+    feature_names=raw.var_names.tolist(),
+    adt_features=proteins,
+)
+```
 
+### 3. Prepare the AnnData
+
+RNA counts go in a layer and protein counts in `obsm`.
+
+```python
+adata = filtered[:, ~is_protein].copy()
+adata.layers["counts"] = adata.X.copy()
+adata.obsm["protein"] = filtered[:, is_protein].to_df()
+adata.obs["sample"] = "pbmc_5k"  # one donor here; use your donor column
+adata.obs["batch"] = "pbmc_5k"
+
+# note which cells express two marker genes, for the check in step 5
+markers = {"CD3_TotalSeqB": "CD3E", "CD19_TotalSeqB": "MS4A1"}
+has_rna = {gene: adata[:, gene].X.toarray().ravel() > 0 for gene in markers.values()}
+
+sc.pp.highly_variable_genes(adata, n_top_genes=2000, flavor="seurat_v3", layer="counts", subset=True)
+```
+
+### 4. Fit the model
+
+```python
 HDProVI.setup_anndata(
     adata,
     layer="counts",
     protein_expression_obsm_key="protein",
-    sample_key="donor_timepoint",
+    sample_key="sample",
     batch_key="batch",
 )
-# without empty droplets or isotype controls, fit the plain totalVI likelihood
-model = HDProVI(adata, sample_key="donor_timepoint", protein_noise_model="totalvi")
-model.train(n_epochs_kl_warmup=40)  # set warm-up here; train() overwrites plan_kwargs values
+model = HDProVI(adata, sample_key="sample", ambient_profile=ambient, isotype_names=isotypes)
+model.train(max_epochs=100)
+```
 
+### 5. Check the denoised proteins
+
+`native` holds the denoised protein counts. Each protein should be high only in cells with its marker RNA.
+
+```python
+native = model.get_protein_noise_decomposition(n_samples=10)["native"]
+
+for protein, gene in markers.items():
+    positive = native.loc[has_rna[gene], protein].median()
+    negative = native.loc[~has_rna[gene], protein].median()
+    print(f"{protein} median native count, RNA-positive: {positive:.1f} RNA-negative: {negative:.1f}")
+```
+
+Expect a few hundred counts in the cells with the marker RNA and under 10 in the others. One run gave 465 against 2 for CD3, and 350 against 0 for CD19.
+
+The same steps run as one script: `python docs/examples/first_fit.py data/`.
+
+## Use it on your data
+
+`adata` holds raw RNA counts in the `counts` layer and protein counts in `obsm["protein"]`. Set `sample_key` to your donor or sample column.
+
+What you pass depends on what you have:
+
+  | You have                            | Model arguments                                          |
+  | ----------------------------------- | -------------------------------------------------------- |
+  | empty droplets and isotype controls | `ambient_profile=..., isotype_names=...` (default model) |
+  | empty droplets, no isotype controls | `protein_noise_model="ambient", ambient_profile=...`     |
+  | neither                             | `protein_noise_model="totalvi"`                          |
+
+After training:
+
+```python
 u = model.get_latent_representation()  # cell state (default); donor information can remain in u
 z = model.get_latent_representation(give_z=True)  # cell state with the sample residual
 ```
 
-With empty droplets and isotype controls, pass a pooled ambient profile and the isotype names. The default then fits `ambient_isotype`. With empty droplets but no isotype controls, set `protein_noise_model="ambient"`.
-
-```python
-from hdprovi.preprocessing import estimate_adt_ambient
-
-profile = estimate_adt_ambient(raw_counts, raw_barcodes, cell_barcodes, feature_names, adt_features=protein_names)
-model = HDProVI(
-    adata,
-    sample_key="donor_timepoint",
-    ambient_profile=profile,
-    isotype_names=isotype_names,
-)
-model.train()
-native = model.get_protein_noise_decomposition()["native"]  # denoised protein counts
-```
-
-The [quickstart][] gives the benchmark evidence, the check for proteins the fit switches off and the calibration limits. The ambient protein noise models are experimental in 1.0.0.
-
-The [API reference][] lists every method and argument.
-
-## Release notes and bugs
-
-See the [changelog][]. Report bugs on the [issue tracker][].
+The ambient protein models are experimental. The [user guide][] shows the evidence, the check for proteins the fit switches off and the calibration limits. The [API reference][] lists every method.
 
 ## Citation
 
@@ -150,6 +149,8 @@ The ambient protein noise models, including the default, build on two further me
 
 - Sheng C, Lopes R, Li G, et al. Probabilistic machine learning ensures accurate ambient denoising in droplet-based single-cell omics. *bioRxiv* (2022). [doi:10.1101/2022.01.14.476312][scar]
 - Mulè MP, Martins AJ, Tsang JS. Normalizing and denoising protein expression data from droplet-based single cell profiling. *Nature Communications* 13, 2099 (2022). [doi:10.1038/s41467-022-29356-8][dsb]
+
+Report bugs on the [issue tracker][].
 
 ## License
 
@@ -164,6 +165,5 @@ BSD 3-Clause. The code derives from the scvi-tools TOTALVI and MrVI implementati
 [tests]: https://github.com/mdmanurung/hdprovi/actions/workflows/test.yaml
 [documentation]: https://hdprovi.readthedocs.io
 [installation]: https://hdprovi.readthedocs.io/page/installation.html
-[quickstart]: https://hdprovi.readthedocs.io/page/user_guide.html
-[changelog]: https://hdprovi.readthedocs.io/page/changelog.html
+[user guide]: https://hdprovi.readthedocs.io/page/user_guide.html
 [api reference]: https://hdprovi.readthedocs.io/page/api.html

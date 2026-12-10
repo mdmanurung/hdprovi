@@ -1,11 +1,11 @@
-"""Ambient ADT calibration from cell-free droplets (ADR-0011, PR 1).
+"""Ambient ADT calibration from cell-free droplets.
 
 The profile follows scAR's ``setup_anndata`` (Novartis/scar, ``scar/main/_setup.py``):
 droplets with at least ``min_raw_counts`` counts that are not called cells are scored
 under a multinomial with the current ambient profile; droplets whose joint
 log-probability is at least ``log(prob) * n_features`` are cell-free; the profile is
 re-estimated from them, ``iterations`` times. scAR pools all droplets into one profile
-and applies no shrinkage, and so does this module (ADR-0011, C4 and C6).
+and applies no shrinkage, and so does this module.
 
 The per-protein log statistics are DSB's step-I ambient statistics (niaid/dsb,
 ``R/dsb.r``), kept on two scales: ``log1p`` seeds the totalVI background prior

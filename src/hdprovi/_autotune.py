@@ -1,4 +1,4 @@
-"""Hyperparameter search for HDProVI through scvi-tools autotune (ADR-0013)."""
+"""Hyperparameter search for HDProVI through scvi-tools autotune."""
 
 from __future__ import annotations
 
@@ -30,9 +30,9 @@ def run_autotune(
     not repeat it. Second, when the primary metric is a logged Lightning metric (a name
     ending in ``_validation`` or ``_train``), it also reports ``residual_active_units``
     and ``residual_share`` for the same stage. These are not optimised. They flag
-    trials whose donor residual ``eps`` may have collapsed, which ADR-0012 found the
-    ELBO does not reveal. The flag is weak (AUROC 0.82 for ``residual_share`` on the
-    ADR-0013 simulations), so check the donor effect of the chosen fit; read the
+    trials whose donor residual ``eps`` may have collapsed, which the
+    ELBO does not reveal. The flag is weak (AUROC 0.82 for ``residual_share`` in
+    simulation), so check the donor effect of the chosen fit; read the
     columns from ``experiment.result_grid.get_dataframe()``. scib-metrics targets
     (for example ``"iLISI"``) are passed through unchanged.
 
