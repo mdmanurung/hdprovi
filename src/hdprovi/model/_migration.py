@@ -160,6 +160,137 @@ def read_v2_sidecars(
     return meta, ambient_profile, mask
 
 
+def convert_legacy_save(
+    legacy_dir: str | Path,
+    output_dir: str | Path,
+    *,
+    prefix: str | None = None,
+    ambient_profile: AmbientProfile | None = None,
+    sample_protein_mask: np.ndarray | None = None,
+    overwrite: bool = False,
+) -> Path:
+    """Migrate a ``v1.0`` or pre-rename ``MrTotalVI`` checkpoint folder into ``v2.0`` format.
+
+    Reads the legacy ``model.pt`` under :func:`_legacy_module_aliases`, validates that the
+    checkpoint contains compatible ``HDProVI``/``MrTotalVI`` state, normalizes class/module
+    metadata, and writes a clean ``v2.0`` folder with ``model.pt``, ``hdprovi_meta.json``,
+    ``sample_protein_mask.npz``, and optional ``ambient_profile.json``.
+
+    Raises :class:`~hdprovi.CheckpointMigrationError` if the source directory is missing,
+    corrupt, or belongs to an incompatible model class.
+    """
+    import torch
+
+    src_dir = Path(legacy_dir)
+    dst_dir = Path(output_dir)
+    src_pt = _prefixed_path(src_dir, "model.pt", prefix)
+    if not src_pt.exists():
+        raise CheckpointMigrationError(f"Legacy checkpoint file not found: {src_pt}.")
+    if dst_dir.exists() and any(dst_dir.iterdir()) and not overwrite:
+        raise CheckpointMigrationError(
+            f"Output directory {dst_dir} already exists and is non-empty; pass overwrite=True to replace."
+        )
+
+    try:
+        with _legacy_module_aliases():
+            payload = torch.load(src_pt, map_location="cpu", weights_only=False)
+    except Exception as exc:
+        raise CheckpointMigrationError(f"Failed to load legacy checkpoint {src_pt}: {exc}") from exc
+
+    if not isinstance(payload, dict) or "model_state_dict" not in payload or "attr_dict" not in payload:
+        raise CheckpointMigrationError(
+            f"Legacy checkpoint {src_pt} is missing required keys ('model_state_dict', 'attr_dict')."
+        )
+
+    attr_dict = payload["attr_dict"]
+    registry = attr_dict.get("registry_")
+    init_params = attr_dict.get("init_params_")
+    if not isinstance(registry, dict) or not isinstance(init_params, dict):
+        raise CheckpointMigrationError("Legacy checkpoint attr_dict is missing valid registry_ or init_params_.")
+
+    model_name = str(registry.get("model_name", ""))
+    allowed_names = {"HDProVI", *_LEGACY_MODEL_NAMES}
+    if model_name and model_name not in allowed_names:
+        raise CheckpointMigrationError(
+            f"Unsupported legacy checkpoint model_name={model_name!r}; expected one of {sorted(allowed_names)}."
+        )
+
+    field_regs = registry.get("field_registries", {})
+    if "proteins" not in field_regs or "sample" not in field_regs:
+        raise CheckpointMigrationError(
+            "Legacy checkpoint registry lacks required 'proteins' or 'sample' field registries."
+        )
+
+    protein_names = [str(n) for n in field_regs["proteins"]["state_registry"]["column_names"]]
+    sample_names = [str(s) for s in field_regs["sample"]["state_registry"]["categorical_mapping"]]
+    var_names = payload.get("var_names")
+    gene_names = [str(g) for g in var_names] if var_names is not None else []
+
+    non_kwargs = init_params.get("non_kwargs", {})
+    protein_noise_model = str(non_kwargs.get("protein_noise_model", "totalvi"))
+    isotype_names = non_kwargs.get("isotype_names")
+    if isotype_names is not None:
+        isotype_names = [str(x) for x in isotype_names]
+
+    resolved_ambient = ambient_profile
+    if resolved_ambient is None:
+        saved_amb = non_kwargs.get("ambient_profile")
+        if isinstance(saved_amb, AmbientProfile):
+            resolved_ambient = saved_amb
+        elif (
+            isinstance(saved_amb, dict) and saved_amb and all(isinstance(v, AmbientProfile) for v in saved_amb.values())
+        ):
+            # Convert per-batch dict to single multi-row AmbientProfile
+            keys = sorted(saved_amb.keys(), key=str)
+            parts = [saved_amb[k].align_to_features(protein_names) for k in keys]
+            resolved_ambient = AmbientProfile(
+                feature_names=protein_names,
+                profile=np.stack([p.profile for p in parts]),
+                log1p_mean=np.stack([p.log1p_mean for p in parts]),
+                log1p_sd=np.stack([p.log1p_sd for p in parts]),
+                dsb_log_mean=np.stack([p.dsb_log_mean for p in parts]),
+                dsb_log_sd=np.stack([p.dsb_log_sd for p in parts]),
+                n_cell_free=sum(p.n_cell_free for p in parts),
+                settings={"migrated_from": str(src_dir)},
+                index=tuple(str(k) for k in keys),
+                index_key="batch",
+            )
+
+    if sample_protein_mask is not None:
+        mask_arr = np.asarray(sample_protein_mask, dtype=bool)
+        if mask_arr.shape != (len(sample_names), len(protein_names)):
+            raise CheckpointMigrationError(
+                f"sample_protein_mask shape {mask_arr.shape} does not match ({len(sample_names)}, {len(protein_names)})."
+            )
+    else:
+        mask_arr = np.ones((len(sample_names), len(protein_names)), dtype=bool)
+
+    # Normalize registry model_name to canonical HDProVI and strip legacy module pickle refs
+    migrated_payload = dict(payload)
+    migrated_attr = dict(attr_dict)
+    migrated_reg = dict(registry)
+    migrated_reg["model_name"] = "HDProVI"
+    migrated_attr["registry_"] = migrated_reg
+    migrated_payload["attr_dict"] = migrated_attr
+
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    dst_pt = _prefixed_path(dst_dir, "model.pt", prefix)
+    torch.save(migrated_payload, dst_pt)
+
+    write_v2_sidecars(
+        dst_dir,
+        prefix=prefix,
+        protein_names=protein_names,
+        gene_names=gene_names,
+        sample_names=sample_names,
+        protein_noise_model=protein_noise_model,
+        isotype_names=isotype_names,
+        ambient_profile=resolved_ambient,
+        sample_protein_mask=mask_arr,
+    )
+    return dst_dir
+
+
 __all__ = [
     "AMBIENT_FILENAME",
     "MASK_FILENAME",
@@ -167,6 +298,7 @@ __all__ = [
     "_LEGACY_MODEL_NAMES",
     "_LEGACY_MODULE_NAMES",
     "_legacy_module_aliases",
+    "convert_legacy_save",
     "read_v2_sidecars",
     "write_v2_sidecars",
 ]

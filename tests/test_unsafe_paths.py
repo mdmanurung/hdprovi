@@ -28,34 +28,6 @@ def _trained(tmp_path=None):
     return model, adata
 
 
-def test_load_query_data_with_new_samples_is_rejected(tmp_path):
-    # Before the fix this loaded (n_sample 4 -> 7), froze the sample tables and
-    # left the new samples with random, untrained embedding rows.
-    model, adata = _trained()
-    ref_dir = str(tmp_path / "ref")
-    model.save(ref_dir, overwrite=True, save_anndata=False)
-    query = adata.copy()
-    # Mixed query: all four reference samples plus three new ones.
-    query.obs["sample"] = [f"q{i % 3}" if i % 5 == 4 else f"s{i % 4}" for i in range(query.n_obs)]
-    with pytest.raises(NotImplementedError, match=r"docs/user_guide\.md"):
-        HDProVI.load_query_data(query, ref_dir)
-
-
-def test_load_query_data_with_pure_query_is_rejected_with_doc_pointer(tmp_path):
-    # Before the fix: a misleading 'Donors ... have no cells' error.
-    model, adata = _trained()
-    query = adata.copy()
-    query.obs["sample"] = [f"q{i % 3}" for i in range(query.n_obs)]
-    with pytest.raises(NotImplementedError, match=r"docs/user_guide\.md"):
-        HDProVI.load_query_data(query, model)
-
-
-def test_load_query_data_with_instance_is_rejected():
-    model, adata = _trained()
-    with pytest.raises(NotImplementedError, match="reference-query surgery"):
-        HDProVI.load_query_data(adata, model)
-
-
 def test_minify_adata_is_rejected():
     # Before the fix: KeyError 'X_latent_qzm' from scvi internals.
     model, _ = _trained()
@@ -79,11 +51,6 @@ def test_protein_label_dispersion_is_rejected_at_construction():
     HDProVI.setup_anndata(adata, **SETUP)
     with pytest.raises(ValueError, match="protein-label"):
         HDProVI(adata, sample_key="sample", protein_dispersion="protein-label")
-
-
-def test_setup_mudata_points_to_setup_anndata():
-    with pytest.raises(NotImplementedError, match="setup_anndata"):
-        HDProVI.setup_mudata(None)
 
 
 def test_get_likelihood_parameters_names_the_supported_calls():

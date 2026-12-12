@@ -8,6 +8,7 @@ import warnings
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -39,6 +40,15 @@ from hdprovi.module._hdprovae import HDProVAE
 from hdprovi.preprocessing._ambient import AmbientProfile
 from hdprovi.preprocessing._digest import feature_digest
 
+from ._arches import (
+    load_query_data as _load_query_data,
+)
+from ._arches import (
+    prepare_query_anndata as _prepare_query_anndata,
+)
+from ._arches import (
+    prepare_query_mudata as _prepare_query_mudata,
+)
 from ._cohort import (
     _as_indices,
     _differential_expression,
@@ -82,6 +92,9 @@ from ._migration import (
     _legacy_module_aliases,
     read_v2_sidecars,
     write_v2_sidecars,
+)
+from ._migration import (
+    convert_legacy_save as _convert_legacy_save,
 )
 from ._pseudobulk import export_pseudobulk as _export_pseudobulk
 from ._v2_counterfactual import (
@@ -728,17 +741,114 @@ class HDProVI(TOTALVI):
         self._refresh_model_summary()
 
     @classmethod
-    def load_query_data(cls, *args, **kwargs):
-        """Not supported: reference-query surgery.
+    def prepare_query_anndata(
+        cls,
+        adata: AnnData,
+        reference_model: str | Path | HDProVI,
+        *,
+        inplace: bool = False,
+    ) -> AnnData:
+        """Align a query ``AnnData`` (CITE-seq or RNA-only) to a trained reference ``HDProVI``."""
+        return _prepare_query_anndata(adata, reference_model, inplace=inplace)
 
-        The inherited scArches path freezes the per-sample embedding tables, so
-        samples new to the query keep random, untrained embeddings. See
-        ``docs/user_guide.md`` (ArchesMixin / scArches surgery).
+    @classmethod
+    def prepare_query_mudata(
+        cls,
+        mdata: MuData,
+        reference_model: str | Path | HDProVI,
+        *,
+        rna_mod: str | None = None,
+        prot_mod: str | None = None,
+    ) -> MuData:
+        """Align a query ``MuData`` (full/partial CITE-seq or RNA-only) to a trained reference ``HDProVI``."""
+        return _prepare_query_mudata(mdata, reference_model, rna_mod=rna_mod, prot_mod=prot_mod)
+
+    @classmethod
+    def load_query_data(
+        cls,
+        adata: AnnData | MuData,
+        reference_model: str | Path | HDProVI,
+        *,
+        ambient_profile: AmbientProfile | None = None,
+        measured_proteins_by_sample: Mapping[Any, Sequence[str]] | None = None,
+        freeze_encoder: bool = True,
+        freeze_decoder: bool = True,
+        freeze_reference_samples: bool = True,
+        freeze_nuisance: bool = True,
+        accelerator: str = "auto",
+        device: str | int = "auto",
+    ) -> HDProVI:
+        """Map a query ``AnnData`` or ``MuData`` (CITE-seq or RNA-only) onto a reference ``HDProVI``."""
+        return _load_query_data(
+            cls,
+            adata,
+            reference_model,
+            ambient_profile=ambient_profile,
+            measured_proteins_by_sample=measured_proteins_by_sample,
+            freeze_encoder=freeze_encoder,
+            freeze_decoder=freeze_decoder,
+            freeze_reference_samples=freeze_reference_samples,
+            freeze_nuisance=freeze_nuisance,
+            accelerator=accelerator,
+            device=device,
+        )
+
+    @classmethod
+    def convert_legacy_save(
+        cls,
+        legacy_dir: str | Path,
+        output_dir: str | Path,
+        *,
+        prefix: str | None = None,
+        ambient_profile: AmbientProfile | None = None,
+        sample_protein_mask: np.ndarray | None = None,
+        overwrite: bool = False,
+    ) -> Path:
+        """Migrate a ``v1.0`` or pre-rename ``MrTotalVI`` checkpoint folder to ``v2.0`` format."""
+        return _convert_legacy_save(
+            legacy_dir,
+            output_dir,
+            prefix=prefix,
+            ambient_profile=ambient_profile,
+            sample_protein_mask=sample_protein_mask,
+            overwrite=overwrite,
+        )
+
+    def get_query_ood_diagnostics(
+        self,
+        adata: AnnData | MuData | None = None,
+        *,
+        k: int = 15,
+        quantile: float = 0.95,
+        batch_size: int = 256,
+    ) -> pd.DataFrame:
+        """Score query cells for out-of-distribution shift against reference ``u`` space.
+
+        Computes kNN distance from each query cell in ``u`` to the reference ``u`` manifold
+        (when available from :meth:`load_query_data`) and flags cells exceeding the reference
+        ``quantile`` threshold as ``is_ood``.
         """
-        raise NotImplementedError(
-            "HDProVI does not support reference-query surgery (load_query_data): "
-            "new samples would keep random, frozen embeddings. "
-            "See docs/user_guide.md (ArchesMixin / scArches surgery)."
+        from sklearn.neighbors import NearestNeighbors
+
+        self._check_if_trained(warn=False)
+        target = self._validate_anndata(adata)
+        u_query = self.get_latent_representation(target, give_mean=True, give_z=False, batch_size=batch_size)
+        ref_u = getattr(self, "_ref_u_posterior_loc", None)
+        if ref_u is None:
+            # Fallback to self-manifold kNN distances when loaded from a disk checkpoint without ref cells
+            ref_u = u_query
+        k_eff = min(k, max(ref_u.shape[0] - 1, 1))
+        nn = NearestNeighbors(n_neighbors=k_eff + 1, metric="euclidean").fit(ref_u)
+        ref_dists = nn.kneighbors(ref_u, return_distance=True)[0][:, 1:].mean(axis=1)
+        threshold = float(np.quantile(ref_dists, quantile))
+        q_dists = nn.kneighbors(u_query, n_neighbors=k_eff, return_distance=True)[0].mean(axis=1)
+        return pd.DataFrame(
+            {
+                "knn_distance_to_ref": q_dists,
+                "ref_threshold": threshold,
+                "is_ood": q_dists > threshold,
+            },
+            index=target.obs_names,
         )
 
     @classmethod
@@ -1211,9 +1321,13 @@ class HDProVI(TOTALVI):
         indices before the first optimizer step. Pass ``accelerator='cpu'``
         explicitly to suppress the no-GPU warning.
         """
-        if self._empty_sample_positions:
+        empty_trainable = self._empty_sample_positions
+        if getattr(self, "_is_query_model", False):
+            n_ref = int(getattr(self, "_n_ref_samples", 0))
+            empty_trainable = [p for p in empty_trainable if p >= n_ref]
+        if empty_trainable:
             raise ValueError(
-                f"Donors at index positions {self._empty_sample_positions} have no cells "
+                f"Donors at index positions {empty_trainable} have no cells "
                 "in the AnnData of this model, so their embeddings cannot be trained. "
                 "Train on an AnnData that holds every registered donor. A loaded model may "
                 "still be used for inference on a subset."
@@ -1318,6 +1432,7 @@ class HDProVI(TOTALVI):
             external_indexing=resolved_external_indexing,
             **kwargs,
         )
+        self.module.restore_frozen_reference_rows()
         self._record_train_cells_per_sample()
         return result
 

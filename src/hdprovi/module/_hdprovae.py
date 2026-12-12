@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import numpy as np
 import torch
@@ -199,6 +200,8 @@ class HDProVAE(TOTALVAE):
             torch.zeros(n_input_proteins, dtype=torch.bool),
             persistent=False,
         )
+        self._frozen_reference_slices: list[tuple[torch.nn.Parameter, int, torch.Tensor]] = []
+        self._query_surgery_handles: list[Any] = []
         # Store hyperparams so _setup_hierarchy can use them if called deferred
         self._n_sample = n_sample
         self._n_latent_sample = n_latent_sample
@@ -1551,6 +1554,90 @@ class HDProVAE(TOTALVAE):
         if n_samples > 1:
             res = {k: v.mean(dim=0) for k, v in res.items()}
         return res
+
+    def restore_frozen_reference_rows(self) -> None:
+        """Restore saved reference rows ``[:n_ref]`` on expanded query tables (defeating weight decay)."""
+        slices = getattr(self, "_frozen_reference_slices", None)
+        if not slices:
+            return
+        with torch.no_grad():
+            for param, n_ref, saved in slices:
+                param.data[:n_ref].copy_(saved.to(device=param.device, dtype=param.dtype))
+
+    def configure_query_surgery(
+        self,
+        *,
+        n_ref_samples: int,
+        freeze_encoder: bool = True,
+        freeze_decoder: bool = True,
+        freeze_reference_samples: bool = True,
+        freeze_nuisance: bool = True,
+    ) -> None:
+        """Freeze reference modules and install prefix-row hooks on both sample embedding tables."""
+        for h in getattr(self, "_query_surgery_handles", []):
+            h.remove()
+        self._query_surgery_handles = []
+        self._frozen_reference_slices = []
+
+        if freeze_encoder:
+            for mod in (self.encoder, self.qu):
+                for p in mod.parameters():
+                    p.requires_grad_(False)
+            for attr in ("u_prior_means", "u_prior_log_scales", "u_prior_logits", "u_vamp_pseudo"):
+                p = getattr(self, attr, None)
+                if isinstance(p, torch.nn.Parameter):
+                    p.requires_grad_(False)
+
+        if freeze_decoder:
+            for p in self.decoder.parameters():
+                p.requires_grad_(False)
+            for attr in ("px_r", "py_r", "background_pro_alpha", "background_pro_log_beta", "log_per_batch_efficiency"):
+                p = getattr(self, attr, None)
+                if isinstance(p, torch.nn.Parameter):
+                    p.requires_grad_(False)
+            for p in self.qz.parameters():
+                p.requires_grad_(False)
+
+        if freeze_nuisance:
+            if hasattr(self, "nuisance_encoder"):
+                for p in self.nuisance_encoder.parameters():
+                    p.requires_grad_(False)
+            for attr in ("nuisance_eta", "nuisance_lambda"):
+                p = getattr(self, attr, None)
+                if isinstance(p, torch.nn.Parameter):
+                    p.requires_grad_(False)
+
+        # Unfreeze ALL sample embedding tables (qz + qu) and freeze their [:n_ref_samples] rows via hooks
+        tables: list[torch.nn.Parameter] = [self.qz.embedding.weight]
+        if hasattr(self.qu, "sample_embed"):
+            tables.append(self.qu.sample_embed.weight)
+        for norm_name in ("cond_norm1", "cond_norm2"):
+            cond_norm = getattr(self.qu, norm_name, None)
+            if cond_norm is not None:
+                for emb_attr in ("gamma_embedding", "beta_embedding"):
+                    emb_mod = getattr(cond_norm, emb_attr, None)
+                    if emb_mod is not None and isinstance(emb_mod.weight, torch.nn.Parameter):
+                        tables.append(emb_mod.weight)
+
+        for weight in tables:
+            weight.requires_grad_(True)
+            if freeze_reference_samples and n_ref_samples > 0:
+                saved_ref = weight.detach()[:n_ref_samples].clone()
+                self._frozen_reference_slices.append((weight, n_ref_samples, saved_ref))
+
+                def _make_hook(n_frozen: int):
+                    def _hook(grad: torch.Tensor) -> torch.Tensor:
+                        out = grad.clone()
+                        out[:n_frozen].zero_()
+                        return out
+
+                    return _hook
+
+                self._query_surgery_handles.append(weight.register_hook(_make_hook(n_ref_samples)))
+
+        if self._frozen_reference_slices:
+            handle_pre = self.register_forward_pre_hook(lambda module, _args: module.restore_frozen_reference_rows())
+            self._query_surgery_handles.append(handle_pre)
 
     @torch.inference_mode()
     def compute_counterfactual_z(

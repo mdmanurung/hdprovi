@@ -103,3 +103,51 @@ def test_v2_load_raises_feature_mismatch_on_permuted_proteins(synthetic_multidon
     permuted.obsm["protein"] = permuted.obsm["protein"][list(reversed(adt_features))]
     with pytest.raises(FeatureMismatchError, match="Protein feature names or order"):
         HDProVI.load(save_dir, adata=permuted, accelerator="cpu")
+
+
+def test_convert_legacy_save_migrates_oracle_and_rejects_corrupt(tmp_path):
+    """HDProVI.convert_legacy_save() migrates legacy MrTotalVI oracle to v2.0 sidecars and reloads bit-identically."""
+    from pathlib import Path
+
+    import anndata as ad
+
+    from hdprovi import CheckpointMigrationError
+
+    oracle_root = Path(__file__).parent / "legacy_oracle" / "d8c8e997" / "mrtotalvi"
+    ckpt_dir = oracle_root / "checkpoint"
+    adata = ad.read_h5ad(ckpt_dir / "adata.h5ad")
+
+    orig = HDProVI.load(ckpt_dir, adata=adata, accelerator="cpu")
+
+    out_dir = tmp_path / "migrated_v2"
+    migrated_path = HDProVI.convert_legacy_save(ckpt_dir, out_dir)
+    assert migrated_path == out_dir
+    assert (out_dir / META_FILENAME).exists()
+    assert (out_dir / MASK_FILENAME).exists()
+
+    meta = json.loads((out_dir / META_FILENAME).read_text(encoding="utf-8"))
+    assert meta["checkpoint_version"] == CHECKPOINT_VERSION
+
+    reloaded = HDProVI.load(out_dir, adata=adata, accelerator="cpu")
+    orig_sd = orig.module.state_dict()
+    reloaded_sd = reloaded.module.state_dict()
+    assert set(orig_sd.keys()) == set(reloaded_sd.keys())
+    for k in orig_sd:
+        np.testing.assert_array_equal(orig_sd[k].cpu().numpy(), reloaded_sd[k].cpu().numpy())
+
+    orig.is_trained_ = True
+    reloaded.is_trained_ = True
+    orig_u = orig.get_latent_representation(adata, give_mean=True, give_z=False)
+    reloaded_u = reloaded.get_latent_representation(adata, give_mean=True, give_z=False)
+    np.testing.assert_array_equal(orig_u, reloaded_u)
+
+    # Non-empty output dir without overwrite raises CheckpointMigrationError
+    with pytest.raises(CheckpointMigrationError, match="already exists"):
+        HDProVI.convert_legacy_save(ckpt_dir, out_dir, overwrite=False)
+
+    # Corrupt checkpoint raises CheckpointMigrationError
+    bad_dir = tmp_path / "bad_ckpt"
+    bad_dir.mkdir()
+    torch.save({"not_a_checkpoint": True}, bad_dir / "model.pt")
+    with pytest.raises(CheckpointMigrationError, match="missing required keys"):
+        HDProVI.convert_legacy_save(bad_dir, tmp_path / "bad_out")
