@@ -1858,6 +1858,34 @@ class HDProVI(TOTALVI):
             cols[col] = pd.array(col_vals, dtype="boolean")
         return pd.DataFrame(cols, index=pos_prob.index)
 
+    def run_diagnostics(
+        self,
+        adata: AnnData | MuData | None = None,
+        *,
+        cell_type_key: str | None = None,
+        marker_pairs: Mapping[str, str] | None = None,
+        seed_results: Mapping[Any, Any] | Sequence[Any] | None = None,
+        thresholds: Any | None = None,
+        n_samples: int = 10,
+        batch_size: int = 256,
+        include_ppc: bool = True,
+    ):
+        """Run the unified HDProVI v2.0 diagnostic suite and return a :class:`~hdprovi.DiagnosticReport`."""
+        from hdprovi.diagnostics import run_diagnostics as _run_diagnostics
+
+        self._check_if_trained(warn=False)
+        return _run_diagnostics(
+            self,
+            adata=adata,
+            cell_type_key=cell_type_key,
+            marker_pairs=marker_pairs,
+            seed_results=seed_results,
+            thresholds=thresholds,
+            n_samples=n_samples,
+            batch_size=batch_size,
+            include_ppc=include_ppc,
+        )
+
     @torch.inference_mode()
     def _protein_decomposition(
         self,

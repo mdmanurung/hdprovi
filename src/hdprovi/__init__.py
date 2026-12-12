@@ -4,13 +4,20 @@ from importlib.metadata import PackageNotFoundError, version
 
 from ._autotune import run_autotune
 from ._contracts import check_design
-from ._ensemble import combine_hdprovi_seed_results
+from ._ensemble import combine_hdprovi_seed_results, summarize_protein_seed_stability
 from ._exceptions import (
     AmbientProfileError,
     CheckpointMigrationError,
     FeatureMismatchError,
     HDProVIError,
     MaskConfigurationError,
+)
+from .diagnostics import (
+    DiagnosticFlag,
+    DiagnosticReport,
+    DiagnosticThresholds,
+    latent_stability,
+    run_diagnostics,
 )
 from .model._hdprovi import HDProVI
 from .module._hdprovae import HDProVAE
@@ -26,6 +33,9 @@ __all__ = [
     "AmbientProfile",
     "AmbientProfileError",
     "CheckpointMigrationError",
+    "DiagnosticFlag",
+    "DiagnosticReport",
+    "DiagnosticThresholds",
     "FeatureMismatchError",
     "HDProVAE",
     "HDProVI",
@@ -36,5 +46,8 @@ __all__ = [
     "combine_hdprovi_seed_results",
     "estimate_adt_ambient",
     "estimate_adt_ambient_per_sample",
+    "latent_stability",
     "run_autotune",
+    "run_diagnostics",
+    "summarize_protein_seed_stability",
 ]
