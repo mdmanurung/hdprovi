@@ -3,9 +3,18 @@
 from importlib.metadata import PackageNotFoundError, version
 
 from ._autotune import run_autotune
+from ._contracts import check_design
 from ._ensemble import combine_hdprovi_seed_results
+from ._exceptions import (
+    AmbientProfileError,
+    CheckpointMigrationError,
+    FeatureMismatchError,
+    HDProVIError,
+    MaskConfigurationError,
+)
 from .model._hdprovi import HDProVI
 from .module._hdprovae import HDProVAE
+from .preprocessing import AmbientProfile, LaneAmbientInput, estimate_adt_ambient, estimate_adt_ambient_per_sample
 
 try:
     __version__ = version("hdprovi")
@@ -14,8 +23,18 @@ except PackageNotFoundError:  # source checkout without install
 
 __all__ = [
     "__version__",
-    "HDProVI",
+    "AmbientProfile",
+    "AmbientProfileError",
+    "CheckpointMigrationError",
+    "FeatureMismatchError",
     "HDProVAE",
+    "HDProVI",
+    "HDProVIError",
+    "LaneAmbientInput",
+    "MaskConfigurationError",
+    "check_design",
     "combine_hdprovi_seed_results",
+    "estimate_adt_ambient",
+    "estimate_adt_ambient_per_sample",
     "run_autotune",
 ]

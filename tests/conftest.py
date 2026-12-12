@@ -98,7 +98,8 @@ def _build_multidonor_citeseq(seed: int = 42) -> dict[str, Any]:
     base_prot = np.full((len(cell_types), n_proteins), 0.0, dtype=np.float64)
     # Biological background-only or low native baselines
     base_prot[:, :n_bio_proteins] = 1.0
-    # Cell-type protein markers: P_4 (T_cell), P_5 (B_cell), P_6 (Monocyte)
+    # Cell-type protein markers: P_4 (T_cell), P_5 (B_cell), P_6 (Monocyte) — zero native off-lineage
+    base_prot[:, 4:7] = 0.0
     base_prot[0, 4] = 80.0
     base_prot[1, 5] = 80.0
     base_prot[2, 6] = 80.0

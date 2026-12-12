@@ -9,6 +9,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from scvi import REGISTRY_KEYS
+from scvi.distributions import NegativeBinomial, NegativeBinomialMixture, ZeroInflatedNegativeBinomial
 from scvi.module._constants import MODULE_KEYS
 from scvi.module._totalvae import TOTALVAE
 from scvi.module.base import LossOutput, auto_move_data
@@ -573,6 +574,7 @@ class HDProVAE(TOTALVAE):
 
         # Pass technical covariates only when encode_covariates=True. Biological
         # sample conditioning is controlled separately by u_encoder_mode.
+        cell_mask = self._cell_protein_mask(sample_index)
         qu_batch_index = batch_index if self.qu_encode_covariates else None
         qu = self.qu(
             x,
@@ -581,6 +583,7 @@ class HDProVAE(TOTALVAE):
             batch_index=qu_batch_index,
             cont_covs=cont_covs if self.qu_encode_covariates else None,
             cat_covs=cat_covs if self.qu_encode_covariates else None,
+            protein_mask=cell_mask,
         )  # Normal: params (batch, n_latent_u)
         if n_samples > 1:
             u = qu.rsample((n_samples,))  # (n_samples, batch, n_latent)
@@ -611,13 +614,25 @@ class HDProVAE(TOTALVAE):
         out[MODULE_KEYS.Z_KEY] = z
         out["u"] = u
         out["z_base"] = z_base
+        out["cell_protein_mask"] = cell_mask
         if self.protein_noise_model != "totalvi":
-            qc, qh = self.nuisance_encoder(y, getattr(self, "isotype_index", None))
+            iso_idx = getattr(self, "isotype_index", None)
+            qc, qh = self.nuisance_encoder(y, iso_idx, protein_mask=cell_mask)
             out["qc"] = qc
-            out["log_c"] = qc.rsample((n_samples,)) if n_samples > 1 else qc.rsample()
+            log_c_draw = qc.rsample((n_samples,)) if n_samples > 1 else qc.rsample()
+            if cell_mask is not None:
+                has_prot = cell_mask.any(dim=-1, keepdim=True)
+                log_c_draw = torch.where(
+                    has_prot, log_c_draw, torch.full_like(log_c_draw, self.ambient_burden_prior_loc)
+                )
+            out["log_c"] = log_c_draw
             out["qh"] = qh
             if qh is not None:
-                out["h"] = qh.rsample((n_samples,)) if n_samples > 1 else qh.rsample()
+                h_draw = qh.rsample((n_samples,)) if n_samples > 1 else qh.rsample()
+                if cell_mask is not None and iso_idx is not None:
+                    has_iso = cell_mask[..., iso_idx].any(dim=-1, keepdim=True)
+                    h_draw = torch.where(has_iso, h_draw, torch.zeros_like(h_draw))
+                out["h"] = h_draw
         out["eps"] = eps
         out["eps_dist"] = eps_dist  # None when use_map=True
         return out
@@ -639,6 +654,75 @@ class HDProVAE(TOTALVAE):
         """Compute ``KL(q(u|x,s) || p(u))`` under the configured prior."""
         return _kl_u(self, qu, sampled_u, label_index)
 
+    def _cell_protein_mask(self, sample_index: torch.Tensor | None) -> torch.Tensor | None:
+        """Return ``(batch, P)`` boolean mask for cells when partial-panel/RNA-only masking is active."""
+        if sample_index is None:
+            return None
+        mask_table = getattr(self, "sample_protein_mask", None)
+        if mask_table is None:
+            return None
+        if bool(mask_table.all().item()) and not getattr(self.qu, "use_protein_mask_channels", False):
+            return None
+        idx = sample_index.reshape(-1).to(torch.long)
+        return mask_table[idx]
+
+    def get_reconstruction_loss(
+        self,
+        x: torch.Tensor,
+        y: torch.Tensor,
+        px_dict: dict[str, torch.Tensor],
+        py_dict: dict[str, torch.Tensor],
+        pro_batch_mask_minibatch: torch.Tensor | None = None,
+        per_batch_efficiency: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Compute gene and NaN-safe masked protein negative-binomial reconstruction losses."""
+        px_ = px_dict
+        py_ = py_dict
+        if self.gene_likelihood == "zinb":
+            reconst_loss_gene = (
+                -ZeroInflatedNegativeBinomial(
+                    mu=px_["rate"],
+                    theta=px_["r"],
+                    zi_logits=px_["dropout"],
+                )
+                .log_prob(x)
+                .sum(dim=-1)
+            )
+        else:
+            reconst_loss_gene = -NegativeBinomial(mu=px_["rate"], theta=px_["r"]).log_prob(x).sum(dim=-1)
+
+        if per_batch_efficiency is not None:
+            mu1 = per_batch_efficiency * py_["rate_back"]
+            mu2 = per_batch_efficiency * py_["rate_fore"]
+        else:
+            mu1 = py_["rate_back"]
+            mu2 = py_["rate_fore"]
+
+        py_conditional = NegativeBinomialMixture(
+            mu1=mu1,
+            mu2=mu2,
+            theta1=py_["r"],
+            mixture_logits=py_["mixing"],
+        )
+        if pro_batch_mask_minibatch is not None:
+            mask_bool = pro_batch_mask_minibatch.bool()
+            while mask_bool.ndim < y.ndim:
+                mask_bool = mask_bool.unsqueeze(0)
+            y_safe = torch.where(mask_bool, y.clamp_min(0.0), torch.zeros_like(y))
+            reconst_loss_protein_full = -py_conditional.log_prob(y_safe)
+            while mask_bool.ndim < reconst_loss_protein_full.ndim:
+                mask_bool = mask_bool.unsqueeze(0)
+            temp_pro_loss_full = torch.where(
+                mask_bool,
+                reconst_loss_protein_full,
+                torch.zeros_like(reconst_loss_protein_full),
+            )
+            reconst_loss_protein = temp_pro_loss_full.sum(dim=-1)
+        else:
+            reconst_loss_protein = (-py_conditional.log_prob(y)).sum(dim=-1)
+
+        return reconst_loss_gene, reconst_loss_protein
+
     def _loss_with_mc_samples(
         self,
         tensors: dict[str, torch.Tensor],
@@ -647,7 +731,7 @@ class HDProVAE(TOTALVAE):
         pro_recons_weight: float,
         kl_weight: float,
     ) -> LossOutput:
-        """Compute the TOTALVAE loss when hierarchy outputs carry MC samples."""
+        """Compute the TOTALVAE loss when hierarchy outputs carry MC samples or sample protein masks."""
         qz = inference_outputs[MODULE_KEYS.QZ_KEY]
         ql = inference_outputs[MODULE_KEYS.QL_KEY]
         px_ = generative_outputs["px_"]
@@ -660,15 +744,23 @@ class HDProVAE(TOTALVAE):
         y = tensors[REGISTRY_KEYS.PROTEIN_EXP_KEY]
 
         if self.protein_batch_mask is not None:
-            pro_batch_mask_minibatch = torch.zeros_like(y)
+            pro_batch_mask_minibatch = torch.zeros_like(y, dtype=torch.bool)
             for b in torch.unique(panel_index):
                 b_indices = (panel_index == b).reshape(-1)
                 pro_batch_mask_minibatch[b_indices] = torch.tensor(
-                    self.protein_batch_mask[str(int(b.item()))].astype("float32"),
+                    self.protein_batch_mask[str(int(b.item()))].astype(bool),
                     device=y.device,
                 )
         else:
             pro_batch_mask_minibatch = None
+
+        sample_index = tensors.get(REGISTRY_KEYS.SAMPLE_KEY)
+        cell_sample_mask = self._cell_protein_mask(sample_index)
+        if cell_sample_mask is not None:
+            if pro_batch_mask_minibatch is None:
+                pro_batch_mask_minibatch = cell_sample_mask
+            else:
+                pro_batch_mask_minibatch = pro_batch_mask_minibatch & cell_sample_mask
 
         reconst_loss_gene, reconst_loss_protein = self.get_reconstruction_loss(
             x,
@@ -722,13 +814,16 @@ class HDProVAE(TOTALVAE):
             kl_div_back_pro_full = torch.zeros_like(kl_div_back_pro_full)
             lkl_protein_expressed = lkl_protein_expressed * self.target_mask
         if pro_batch_mask_minibatch is not None:
-            while pro_batch_mask_minibatch.ndim < kl_div_back_pro_full.ndim:
-                pro_batch_mask_minibatch = pro_batch_mask_minibatch.unsqueeze(0)
-            kl_div_back_pro_full = pro_batch_mask_minibatch.bool() * kl_div_back_pro_full
-            if self.protein_noise_model != "totalvi":
-                # A protein the panel never measured has no count to pull its gate; the stock
-                # totalvi mode keeps the upstream penalty unchanged.
-                lkl_protein_expressed = pro_batch_mask_minibatch.bool() * lkl_protein_expressed
+            mask_b = pro_batch_mask_minibatch.bool()
+            while mask_b.ndim < kl_div_back_pro_full.ndim:
+                mask_b = mask_b.unsqueeze(0)
+            kl_div_back_pro_full = torch.where(mask_b, kl_div_back_pro_full, torch.zeros_like(kl_div_back_pro_full))
+            if self.protein_noise_model != "totalvi" or not bool(self.sample_protein_mask.all().item()):
+                # A protein the sample/panel never measured has no count to pull its gate; the stock
+                # full-panel totalvi mode keeps the upstream penalty unchanged.
+                lkl_protein_expressed = torch.where(
+                    mask_b, lkl_protein_expressed, torch.zeros_like(lkl_protein_expressed)
+                )
         kl_div_back_pro = (
             kl_div_back_pro_full.sum(dim=-1) + lkl_back_pro_full.sum(dim=-1) + lkl_protein_expressed.sum(dim=-1)
         )
@@ -855,8 +950,9 @@ class HDProVAE(TOTALVAE):
         in stock TotalVI. Each cell adds ``-log p(efficiency)`` for its batch, so the shared
         parameter's prior weight grows with the batch's cell count.
         """
+        has_sample_mask = not bool(self.sample_protein_mask.all().item())
         if "eps" in inference_outputs and (
-            inference_outputs[MODULE_KEYS.Z_KEY].ndim > 2 or self.protein_noise_model != "totalvi"
+            inference_outputs[MODULE_KEYS.Z_KEY].ndim > 2 or self.protein_noise_model != "totalvi" or has_sample_mask
         ):
             loss_out = self._loss_with_mc_samples(
                 tensors,
@@ -1207,9 +1303,18 @@ class HDProVAE(TOTALVAE):
             torch.full_like(qc.scale, self.ambient_burden_prior_scale),
         )
         kl = kl_divergence(qc, prior_c).sum(dim=-1)
+        cell_mask = inference_outputs.get("cell_protein_mask")
+        if cell_mask is not None:
+            has_prot = cell_mask.any(dim=-1)
+            kl = torch.where(has_prot, kl, torch.zeros_like(kl))
         qh = inference_outputs.get("qh")
         if qh is not None:
-            kl = kl + kl_divergence(qh, Normal(torch.zeros_like(qh.loc), torch.ones_like(qh.scale))).sum(dim=-1)
+            kl_h = kl_divergence(qh, Normal(torch.zeros_like(qh.loc), torch.ones_like(qh.scale))).sum(dim=-1)
+            iso_idx = getattr(self, "isotype_index", None)
+            if cell_mask is not None and iso_idx is not None:
+                has_iso = cell_mask[..., iso_idx].any(dim=-1)
+                kl_h = torch.where(has_iso, kl_h, torch.zeros_like(kl_h))
+            kl = kl + kl_h
         return kl
 
     def _require_default_protein_model(self, what: str) -> None:
@@ -1323,6 +1428,14 @@ class HDProVAE(TOTALVAE):
                     raise NotImplementedError("protein_noise_model='ambient_isotype' needs h from inference.")
                 eta = self.nuisance_eta[b_idx.reshape(-1).to(torch.long)]
                 nonspecific = F.softplus(eta + h @ self.nuisance_lambda)
+                if sample_index is not None and hasattr(self, "sample_protein_mask") and hasattr(self, "isotype_mask"):
+                    s_idx = sample_index.reshape(-1).to(torch.long)
+                    has_iso = (self.sample_protein_mask[s_idx] & self.isotype_mask.unsqueeze(0)).any(
+                        dim=-1, keepdim=True
+                    )
+                    if nonspecific.ndim > has_iso.ndim:
+                        has_iso = has_iso.unsqueeze(0)
+                    nonspecific = torch.where(has_iso, nonspecific, torch.zeros_like(nonspecific))
                 # S = exp(alpha) f (f >= 1, so S never vanishes).
                 native = torch.exp(py_["back_alpha"]) * fore_scale * self.target_mask
                 py_["rate_back"] = ambient + nonspecific
@@ -1334,13 +1447,47 @@ class HDProVAE(TOTALVAE):
         out["py_norm_"] = {**py_, "rate_back": eff * py_["rate_back"], "rate_fore": eff * py_["rate_fore"]}
         return out
 
+    @staticmethod
+    def _bayes_posterior_positivity(
+        y: torch.Tensor,
+        mu_bg: torch.Tensor,
+        mu_fg: torch.Tensor,
+        pi_bg: torch.Tensor | None,
+        theta: torch.Tensor,
+        *,
+        mixing_logits: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Exact log-space Bayes posterior responsibility ``P(fg | y, z, c, h)``.
+
+        Returns ``NaN`` where ``mu_fg <= mu_bg + 1e-7`` (flat/unidentifiable proteins).
+        """
+        mu_bg_safe = mu_bg.clamp_min(1e-8)
+        mu_fg_safe = mu_fg.clamp_min(1e-8)
+        theta_safe = theta.clamp_min(1e-8)
+        y_eval = y.unsqueeze(0).expand_as(mu_bg_safe) if mu_bg_safe.ndim > y.ndim else y
+        y_safe = y_eval.clamp_min(0.0)
+        log_nb_bg = NegativeBinomial(mu=mu_bg_safe, theta=theta_safe).log_prob(y_safe)
+        log_nb_fg = NegativeBinomial(mu=mu_fg_safe, theta=theta_safe).log_prob(y_safe)
+        if mixing_logits is not None:
+            log_pi_bg = -F.softplus(-mixing_logits)
+            log_pi_fg = -F.softplus(mixing_logits)
+        else:
+            if pi_bg is None:
+                raise ValueError("Either pi_bg or mixing_logits must be provided.")
+            pi_safe = pi_bg.clamp(1e-12, 1.0 - 1e-12)
+            log_pi_bg = torch.log(pi_safe)
+            log_pi_fg = torch.log1p(-pi_safe)
+        pos_prob = torch.sigmoid((log_pi_fg + log_nb_fg) - (log_pi_bg + log_nb_bg))
+        flat = (mu_fg_safe - mu_bg_safe) <= 1e-7
+        return torch.where(flat, torch.full_like(pos_prob, float("nan")), pos_prob)
+
     @torch.inference_mode()
     def protein_components(self, tensors: dict[str, torch.Tensor], n_samples: int = 1) -> dict[str, torch.Tensor]:
         """Posterior expected protein components on the raw count scale.
 
-        Returns ``native``, ``ambient``, ``nonspecific``, ``observed`` (their sum) and
-        ``foreground_probability``, each ``(cells, proteins)``, averaged over
-        ``n_samples`` posterior draws. ``efficiency`` multiplies every component (C7).
+        Returns ``native``, ``ambient``, ``nonspecific``, ``observed`` (their sum),
+        ``foreground_probability``, and ``positive_probability``, each ``(cells, proteins)``,
+        averaged over ``n_samples`` posterior draws. ``efficiency`` multiplies every component (C7).
         """
         # generative() and the z_base background head read batch tensors straight from
         # ``tensors``; only inference() moves its inputs, so move them all here.
@@ -1360,11 +1507,20 @@ class HDProVAE(TOTALVAE):
                 "native_mean": back_mean * (py_["fore_scale"] - 1.0),
             }
         fg = 1.0 - torch.sigmoid(py_["mixing"])
+        pos_prob = self._bayes_posterior_positivity(
+            tensors[REGISTRY_KEYS.PROTEIN_EXP_KEY],
+            eff * py_["rate_back"],
+            eff * py_["rate_fore"],
+            None,
+            py_["r"],
+            mixing_logits=py_["mixing"],
+        )
         res = {
             "native": eff * fg * py_["native_mean"],
             "ambient": eff * py_["ambient_mean"].expand_as(fg),
             "nonspecific": eff * py_["nonspecific_mean"].expand_as(fg),
             "foreground_probability": fg,
+            "positive_probability": pos_prob,
         }
         res["observed"] = res["native"] + res["ambient"] + res["nonspecific"]
         if n_samples > 1:
