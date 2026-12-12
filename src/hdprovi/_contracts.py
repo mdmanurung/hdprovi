@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import warnings
 from typing import TYPE_CHECKING
 
@@ -371,3 +372,117 @@ def validate_sample_metadata(
         duplicated = info.index[info.index.duplicated()].unique().tolist()
         raise ValueError(f"Ambiguous sample metadata mappings for samples: {duplicated}.")
     return selected, info.loc[selected]
+
+
+def _multinomial_permutations(counts: Sequence[int]) -> int:
+    """Return ``sum(counts)! / prod(c!)`` for non-negative integer group sizes."""
+    total = int(sum(counts))
+    denom = 1
+    for count in counts:
+        denom *= math.factorial(int(count))
+    return math.factorial(total) // denom
+
+
+def check_design(
+    adata: AnnData | pd.DataFrame,
+    *,
+    sample_key: str,
+    covariate_keys: str | Sequence[str],
+    donor_key: str | None = None,
+    batch_key: str | None = None,
+    sample_subset: Sequence[Any] | None = None,
+) -> pd.DataFrame:
+    """Audit sample-level study design, donor nesting, batch aliasing, and permutation size.
+
+    Parameters
+    ----------
+    adata
+        ``AnnData`` whose ``obs`` table is inspected, or a ``DataFrame`` of cell metadata.
+    sample_key
+        Column identifying biological samples.
+    covariate_keys
+        One or more sample-level covariate columns to audit.
+    donor_key
+        Optional column identifying biological donors when donors contribute multiple
+        samples (for example, longitudinal timepoints).
+    batch_key
+        Optional technical batch or capture-lane column checked for perfect confounding
+        (aliasing) with each covariate.
+    sample_subset
+        Optional subset of samples to restrict the audit to.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per covariate with columns ``covariate``, ``design``
+        (``"unblocked"``, ``"between_donor"``, ``"within_donor_paired"``, or ``"mixed"``),
+        ``n_samples``, ``n_donors``, ``n_levels``, ``min_samples_per_level``,
+        ``min_donors_per_level``, ``batch_aliased``, and ``n_permutations``.
+    """
+    obs = adata if isinstance(adata, pd.DataFrame) else adata.obs
+    cov_list = [covariate_keys] if isinstance(covariate_keys, str) else list(covariate_keys)
+    if not cov_list:
+        raise ValueError("covariate_keys must contain at least one column name.")
+
+    validate_keys = list(dict.fromkeys([*cov_list, *([batch_key] if batch_key is not None else [])]))
+    _, info = validate_sample_metadata(
+        obs,
+        sample_key=sample_key,
+        covariate_keys=validate_keys,
+        donor_key=donor_key,
+        sample_subset=sample_subset,
+    )
+
+    n_samples = int(len(info))
+    n_donors = int(info[donor_key].nunique()) if donor_key is not None else n_samples
+    n_batches = int(info[batch_key].nunique()) if batch_key is not None else 0
+
+    rows: list[dict[str, Any]] = []
+    for cov in cov_list:
+        level_sample_counts = info.groupby(cov, observed=True).size()
+        n_levels = int(len(level_sample_counts))
+        min_samples_per_level = int(level_sample_counts.min()) if n_levels > 0 else 0
+
+        if donor_key is None:
+            design = "unblocked"
+            min_donors_per_level = min_samples_per_level
+            n_permutations = _multinomial_permutations(level_sample_counts.tolist()) if n_levels >= 2 else 0
+        else:
+            per_donor_cov = info.groupby(donor_key, observed=True)[cov].nunique(dropna=False)
+            per_donor_size = info.groupby(donor_key, observed=True).size()
+            level_donor_counts = info.groupby(cov, observed=True)[donor_key].nunique(dropna=False)
+            min_donors_per_level = int(level_donor_counts.min()) if n_levels > 0 else 0
+
+            if bool((per_donor_cov == 1).all()):
+                design = "between_donor"
+                n_permutations = _multinomial_permutations(level_donor_counts.tolist()) if n_levels >= 2 else 0
+            elif n_levels >= 2 and bool((per_donor_cov == n_levels).all()) and bool((per_donor_size == n_levels).all()):
+                design = "within_donor_paired"
+                n_permutations = math.factorial(n_levels) ** n_donors
+            else:
+                design = "mixed"
+                n_permutations = 0
+
+        if batch_key is None or n_levels < 2 or n_batches < 2:
+            batch_aliased = False
+        elif batch_key == cov:
+            batch_aliased = True
+        else:
+            per_batch_levels = info.groupby(batch_key, observed=True)[cov].nunique(dropna=False)
+            batch_aliased = bool((per_batch_levels == 1).all())
+
+        rows.append(
+            {
+                "covariate": cov,
+                "design": design,
+                "n_samples": n_samples,
+                "n_donors": n_donors,
+                "n_levels": n_levels,
+                "min_samples_per_level": min_samples_per_level,
+                "min_donors_per_level": min_donors_per_level,
+                "batch_aliased": batch_aliased,
+                "n_permutations": n_permutations,
+            }
+        )
+
+    return pd.DataFrame(rows)
