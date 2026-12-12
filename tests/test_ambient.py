@@ -121,12 +121,18 @@ def test_isotype_columns_have_no_native_term(sim):
     assert torch.all(out["native"][:, iso] == 0)
 
 
-def test_counterfactual_decoding_fails_closed_in_opt_in_modes(sim):
-    model, _ = _model(sim, protein_noise_model="ambient")
-    with pytest.raises(NotImplementedError, match="not implemented"):
-        model.module._deterministic_decoder_parameters(
-            torch.zeros(2, 4), torch.ones(2, 1), torch.zeros(2, 1, dtype=torch.long)
-        )
+def test_counterfactual_decoding_succeeds_ambient_clean_in_opt_in_modes(sim):
+    model, _ = _model(sim, protein_noise_model="ambient_isotype", isotype_names=ISOTYPES)
+    z = torch.zeros(2, model.module.n_latent)
+    lib = torch.ones(2, 1)
+    batch = torch.zeros(2, 1, dtype=torch.long)
+    out = model.module.decode_counterfactual(z, lib, batch)
+    assert out["protein_native"].shape == (2, model.module.n_input_proteins)
+    iso = model.module.isotype_index
+    assert torch.isnan(out["protein_native"][:, iso]).all()
+    target_cols = [i for i in range(model.module.n_input_proteins) if i not in set(iso.tolist())]
+    assert torch.isfinite(out["protein_native"][:, target_cols]).all()
+    assert (out["protein_native"][:, target_cols] >= 0).all()
 
 
 def test_zbase_background_ignores_sample_switch(sim):

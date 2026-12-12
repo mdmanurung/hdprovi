@@ -71,6 +71,22 @@ from ._migration import (
     read_v2_sidecars,
     write_v2_sidecars,
 )
+from ._pseudobulk import export_pseudobulk as _export_pseudobulk
+from ._v2_counterfactual import (
+    attribute_sample_shifts as _attribute_sample_shifts,
+)
+from ._v2_counterfactual import (
+    donor_bootstrapped_differential_expression as _donor_bootstrapped_de,
+)
+from ._v2_counterfactual import (
+    get_sample_covariate_effects as _get_sample_covariate_effects,
+)
+from ._v2_counterfactual import (
+    local_sample_distances_in_feature_space as _local_sample_distances_feature_space,
+)
+from ._v2_counterfactual import (
+    sample_counterfactual_expression as _sample_counterfactual_expression,
+)
 
 if TYPE_CHECKING:
     from typing import Literal
@@ -1590,6 +1606,7 @@ class HDProVI(TOTALVI):
             )
 
         sample_ambient_rates: np.ndarray | None = None
+        sample_ambient_log_scale: np.ndarray | None = None
         if isinstance(ambient_profile, dict):
             # One profile per registered batch (ADR-0011 C4 alternative), stacked in
             # the batch registry order.
@@ -1656,6 +1673,16 @@ class HDProVI(TOTALVI):
                             aligned_cite = profile.align_to_samples(citeseq_samples)
                             cite_idx = [i for i, ok in enumerate(has_prot_sample) if ok]
                             sample_ambient_rates[cite_idx] = aligned_cite
+                    if profile.droplet_counts is not None and profile.n_empty_droplets is not None and profile.index:
+                        idx_map = {str(k): i for i, k in enumerate(profile.index)}
+                        row_totals = np.asarray(profile.droplet_counts, dtype=np.float64).sum(axis=-1)
+                        log_scales = np.zeros(len(sample_order), dtype=np.float64)
+                        for s_i, (sid, ok) in enumerate(zip(sample_order, has_prot_sample, strict=True)):
+                            if ok and sid in idx_map:
+                                n_emp = max(int(profile.n_empty_droplets.get(sid, 1)), 1)
+                                mean_emp = float(row_totals[idx_map[sid]]) / n_emp
+                                log_scales[s_i] = float(np.log(max(mean_emp, 1e-3)))
+                        sample_ambient_log_scale = log_scales
                 else:
                     obs_df = self._get_obs_df(self.adata)
                     if sample_key is None or profile.index_key not in obs_df.columns:
@@ -1678,6 +1705,18 @@ class HDProVI(TOTALVI):
                             aligned_cite = profile.align_to_samples(citeseq_samples, sample_to_group=sample_to_group)
                             cite_idx = [i for i, ok in enumerate(has_prot_sample) if ok]
                             sample_ambient_rates[cite_idx] = aligned_cite
+                    if profile.droplet_counts is not None and profile.n_empty_droplets is not None and profile.index:
+                        idx_map = {str(k): i for i, k in enumerate(profile.index)}
+                        row_totals = np.asarray(profile.droplet_counts, dtype=np.float64).sum(axis=-1)
+                        log_scales = np.zeros(len(sample_order), dtype=np.float64)
+                        for s_i, (sid, ok) in enumerate(zip(sample_order, has_prot_sample, strict=True)):
+                            if ok and sid in sample_to_group:
+                                grp_k = str(sample_to_group[sid])
+                                if grp_k in idx_map:
+                                    n_emp = max(int(profile.n_empty_droplets.get(grp_k, 1)), 1)
+                                    mean_emp = float(row_totals[idx_map[grp_k]]) / n_emp
+                                    log_scales[s_i] = float(np.log(max(mean_emp, 1e-3)))
+                        sample_ambient_log_scale = log_scales
         else:
             profile = None
         if profile is not None:
@@ -1704,6 +1743,7 @@ class HDProVI(TOTALVI):
             n_nuisance=n_nuisance,
             background_mixing_reg=background_mixing_reg,
             sample_ambient_rates=sample_ambient_rates,
+            sample_ambient_log_scale=sample_ambient_log_scale,
             sample_protein_mask=sample_protein_mask,
             feature_digest=prot_digest,
         )
@@ -2429,38 +2469,183 @@ class HDProVI(TOTALVI):
             allow_untrained_samples=allow_untrained_samples,
         )
 
+    def sample_counterfactual_expression(
+        self,
+        adata: AnnData | MuData | None = None,
+        *,
+        indices: npt.ArrayLike | None = None,
+        target_samples: Sequence[Any] | None = None,
+        n_samples: int = 10,
+        library_size: float = 1e4,
+        batch_idx: int = 0,
+        batch_size: int = 256,
+        max_gb: float = 2.0,
+        random_state: int = 0,
+    ) -> xr.Dataset:
+        """Draw MC ambient-clean counterfactual RNA and native protein predictions."""
+        return _sample_counterfactual_expression(
+            self,
+            adata=adata,
+            indices=indices,
+            target_samples=target_samples,
+            n_samples=n_samples,
+            library_size=library_size,
+            batch_idx=batch_idx,
+            batch_size=batch_size,
+            max_gb=max_gb,
+            random_state=random_state,
+        )
+
+    def attribute_sample_shifts(
+        self,
+        adata: AnnData | MuData | None = None,
+        *,
+        group1: str | Sequence[Any],
+        group2: str | Sequence[Any],
+        groupby: str | None = None,
+        cell_type_key: str | None = None,
+        marker_pairs: Mapping[str, str] | Sequence[tuple[str, str]] | None = None,
+        indices: npt.ArrayLike | None = None,
+        batch_size: int = 256,
+        library_size: float = 1e4,
+        batch_idx: int = 0,
+        pseudocount: float = 1e-2,
+        protein_pseudocount: float = 0.5,
+        discordance_lfc_threshold: float = 0.5,
+    ) -> dict[str, Any]:
+        """Decompose group1-vs-group2 counterfactual shifts into RNA vs native protein."""
+        return _attribute_sample_shifts(
+            self,
+            adata=adata,
+            group1=group1,
+            group2=group2,
+            groupby=groupby,
+            cell_type_key=cell_type_key,
+            marker_pairs=marker_pairs,
+            indices=indices,
+            batch_size=batch_size,
+            library_size=library_size,
+            batch_idx=batch_idx,
+            pseudocount=pseudocount,
+            protein_pseudocount=protein_pseudocount,
+            discordance_lfc_threshold=discordance_lfc_threshold,
+        )
+
+    def get_sample_covariate_effects(
+        self,
+        adata: AnnData | MuData | None = None,
+        *,
+        covariate_keys: str | Sequence[str],
+        sample_subset: Sequence[Any] | None = None,
+        indices: npt.ArrayLike | None = None,
+        ridge_alpha: float = 1e-2,
+        include_features: bool = False,
+        groupby: str | None = None,
+        batch_size: int = 256,
+        library_size: float = 1e4,
+        batch_idx: int = 0,
+        pseudocount: float = 1e-2,
+    ) -> xr.Dataset:
+        """Closed-form ridge OLS (unpenalized intercept) of sample covariates onto ``eps`` and features."""
+        return _get_sample_covariate_effects(
+            self,
+            adata=adata,
+            covariate_keys=covariate_keys,
+            sample_subset=sample_subset,
+            indices=indices,
+            ridge_alpha=ridge_alpha,
+            include_features=include_features,
+            groupby=groupby,
+            batch_size=batch_size,
+            library_size=library_size,
+            batch_idx=batch_idx,
+            pseudocount=pseudocount,
+        )
+
+    def export_pseudobulk(
+        self,
+        adata: AnnData | MuData | None = None,
+        *,
+        groupby: str,
+        sample_key: str | None = None,
+        min_cells: int = 10,
+        protein_gate_threshold: float = 0.5,
+        n_samples: int = 10,
+        batch_size: int = 256,
+        as_mudata: bool = False,
+    ) -> dict[str, Any]:
+        """Export noise-aware sample-level pseudobulk objects per ``groupby`` level."""
+        return _export_pseudobulk(
+            self,
+            adata=adata,
+            groupby=groupby,
+            sample_key=sample_key,
+            min_cells=min_cells,
+            protein_gate_threshold=protein_gate_threshold,
+            n_samples=n_samples,
+            batch_size=batch_size,
+            as_mudata=as_mudata,
+        )
+
     def differential_expression(
         self,
-        adata: AnnData | None = None,
-        sample_cov_keys: list[str] | None = None,
-        sample_subset: list[str] | None = None,
+        adata: AnnData | MuData | None = None,
+        *,
+        group1: str | Sequence[Any] | None = None,
+        group2: str | Sequence[Any] | None = None,
+        groupby: str | None = None,
+        cell_subset_key: str | None = None,
+        cell_subset: str | Sequence[str] | None = None,
         indices: npt.ArrayLike | None = None,
-        batch_size: int = 128,
-        normalize_design_matrix: bool = True,
-        mc_samples: int = 50,
-        filter_inadmissible_samples: bool = False,
-        store_lfc: bool = False,
-        donor_key: str | None = None,
-        delta: float | None = 0.3,
-        lambd: float = 0.0,
-        store_baseline: bool = False,
-        eps_lfc: float = 1e-6,
+        n_bootstrap: int = 500,
+        delta: float = 0.5,
+        fdr_target: float = 0.05,
+        exclude_switched_off: bool = True,
+        switched_off_proteins: Sequence[str] | None = None,
+        batch_size: int = 256,
+        library_size: float = 1e4,
+        batch_idx: int = 0,
+        pseudocount: float = 1e-2,
+        protein_pseudocount: float = 0.5,
+        random_state: int = 0,
         use_vmap: bool = False,
-        **filter_samples_kwargs,
-    ) -> xr.Dataset:
-        """Refuse public cell-level DE/LFC for every HDProVI hierarchy.
+    ) -> dict[str, pd.DataFrame]:
+        """Donor-bootstrapped counterfactual differential expression for RNA and native protein.
 
-        Biological differential expression requires a donor-pseudobulk method
-        such as PyDESeq2, edgeR, or dreamlet. Historical latent-space machinery
-        is retained only in a private reproducibility method and is not a
-        calibrated inferential API.
+        Requires explicit donor groups ``group1`` and ``group2`` (>= 2 donors per group).
+        Calling without donor groups refuses ungrouped cell-level DE; for frequentist
+        count-based DE, use :meth:`export_pseudobulk` with donor-pseudobulk PyDESeq2,
+        edgeR, or dreamlet.
         """
         if use_vmap:
             raise NotImplementedError("use_vmap=True is not implemented for HDProVI statistics.")
-        raise RuntimeError(
-            "HDProVI.differential_expression() is disabled: legacy and "
-            "centered-v2 cell-level p-values/LFC are not validated for biological "
-            "inference. Use donor-pseudobulk PyDESeq2, edgeR, or dreamlet."
+        if group1 is None or group2 is None:
+            raise RuntimeError(
+                "HDProVI.differential_expression() requires explicit donor groups (group1 and group2) "
+                "for donor-bootstrapped counterfactual DE; ungrouped cell-level DE is disabled. "
+                "For frequentist count-based DE, use export_pseudobulk() with donor-pseudobulk "
+                "PyDESeq2, edgeR, or dreamlet."
+            )
+        return _donor_bootstrapped_de(
+            self,
+            adata=adata,
+            group1=group1,
+            group2=group2,
+            groupby=groupby,
+            cell_subset_key=cell_subset_key,
+            cell_subset=cell_subset,
+            indices=indices,
+            n_bootstrap=n_bootstrap,
+            delta=delta,
+            fdr_target=fdr_target,
+            exclude_switched_off=exclude_switched_off,
+            switched_off_proteins=switched_off_proteins,
+            batch_size=batch_size,
+            library_size=library_size,
+            batch_idx=batch_idx,
+            pseudocount=pseudocount,
+            protein_pseudocount=protein_pseudocount,
+            random_state=random_state,
         )
 
     def _legacy_differential_expression_for_reproducibility(
@@ -3350,6 +3535,9 @@ class HDProVI(TOTALVI):
         keep_cell: bool = True,
         max_gb: float | None = 4.0,
         *,
+        space: Literal["latent", "rna", "protein_native"] = "latent",
+        library_size: float = 1e4,
+        batch_idx: int = 0,
         admissibility: xr.DataArray | None = None,
         allow_untrained_samples: bool = False,
     ) -> xr.DataArray | xr.Dataset:
@@ -3406,6 +3594,23 @@ class HDProVI(TOTALVI):
         """
         self._check_if_trained(warn=False)
         _refuse_untrained_targets(self, np.arange(len(self.sample_order)), allow_untrained_samples)
+        if space not in ("latent", "rna", "protein_native"):
+            raise ValueError(f"Unsupported space {space!r}; choose 'latent', 'rna', or 'protein_native'.")
+        if space != "latent":
+            return _local_sample_distances_feature_space(
+                self,
+                adata=adata,
+                space=space,
+                indices=indices,
+                batch_size=batch_size,
+                use_mean=use_mean,
+                norm=norm,
+                groupby=groupby,
+                keep_cell=keep_cell,
+                max_gb=max_gb,
+                library_size=library_size,
+                batch_idx=batch_idx,
+            )
         adata = self._validate_anndata(adata)
         if norm not in ("l2", "l1"):
             raise ValueError(f"Unsupported norm '{norm}'. Choose 'l2' or 'l1'.")

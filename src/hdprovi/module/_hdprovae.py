@@ -185,6 +185,11 @@ class HDProVAE(TOTALVAE):
             persistent=False,
         )
         self.register_buffer(
+            "sample_ambient_log_scale",
+            torch.zeros(n_samp_buf, dtype=torch.float32),
+            persistent=False,
+        )
+        self.register_buffer(
             "sample_protein_mask",
             torch.ones((n_samp_buf, n_input_proteins), dtype=torch.bool),
             persistent=False,
@@ -342,6 +347,11 @@ class HDProVAE(TOTALVAE):
             self.register_buffer(
                 "sample_ambient_rates",
                 torch.zeros((max(int(n_sample), 1), self.n_input_proteins), dtype=torch.float32, device=dev),
+                persistent=False,
+            )
+            self.register_buffer(
+                "sample_ambient_log_scale",
+                torch.zeros(max(int(n_sample), 1), dtype=torch.float32, device=dev),
                 persistent=False,
             )
             self.register_buffer(
@@ -1184,6 +1194,7 @@ class HDProVAE(TOTALVAE):
         background_mixing_reg: float = 1e-3,
         *,
         sample_ambient_rates: np.ndarray | None = None,
+        sample_ambient_log_scale: np.ndarray | None = None,
         sample_protein_mask: np.ndarray | None = None,
         feature_digest: str | None = None,
     ) -> None:
@@ -1241,6 +1252,15 @@ class HDProVAE(TOTALVAE):
                     raise ValueError("sample_ambient_rates needs a positive row sum for every sample.")
                 rates = rates / rates.sum(axis=1, keepdims=True)
                 self.register_buffer("sample_ambient_rates", torch.as_tensor(rates), persistent=False)
+                if sample_ambient_log_scale is not None:
+                    log_sc = np.asarray(sample_ambient_log_scale, dtype=np.float32).reshape(-1)
+                    if log_sc.shape != (n_samp,) or not np.all(np.isfinite(log_sc)):
+                        raise ValueError(f"sample_ambient_log_scale must be finite with shape ({n_samp},).")
+                    self.register_buffer("sample_ambient_log_scale", torch.as_tensor(log_sc), persistent=False)
+                else:
+                    self.register_buffer(
+                        "sample_ambient_log_scale", torch.zeros(n_samp, dtype=torch.float32), persistent=False
+                    )
                 self.register_buffer("ambient_profile", torch.as_tensor(rates))
                 self.ambient_indexing = "sample"
             else:
@@ -1416,9 +1436,14 @@ class HDProVAE(TOTALVAE):
                 raise NotImplementedError(f"protein_noise_model={mode!r} needs the ambient burden from inference.")
             if getattr(self, "ambient_indexing", "batch") == "sample":
                 amb_rows = self._context_rows(self.sample_ambient_rates, sample_index)
+                s_idx_amb = sample_index.reshape(-1).to(torch.long)
+                amb_log_scale = self.sample_ambient_log_scale[s_idx_amb].unsqueeze(-1)
+                if log_c.ndim > amb_log_scale.ndim:
+                    amb_log_scale = amb_log_scale.unsqueeze(0)
+                ambient = torch.exp(log_c + amb_log_scale) * amb_rows
             else:
                 amb_rows = self._context_rows(self.ambient_composition(), b_idx)
-            ambient = torch.exp(log_c) * amb_rows
+                ambient = torch.exp(log_c) * amb_rows
             if mode == "ambient":
                 py_["rate_back"] = ambient + py_["rate_back"]
                 py_["rate_fore"] = ambient + (py_["rate_back"] - ambient) * fore_scale
@@ -1527,6 +1552,98 @@ class HDProVAE(TOTALVAE):
             res = {k: v.mean(dim=0) for k, v in res.items()}
         return res
 
+    @torch.inference_mode()
+    def compute_counterfactual_z(
+        self,
+        u: torch.Tensor,
+        target_sample_indices: torch.Tensor,
+        *,
+        target_chunk_size: int | None = None,
+    ) -> torch.Tensor:
+        """Compute counterfactual ``z`` for cells ``u`` across ``target_sample_indices``.
+
+        Parameters
+        ----------
+        u
+            Shared cell-state representation of shape ``(n_cells, n_latent_u)`` or
+            ``(n_draws, n_cells, n_latent_u)``.
+        target_sample_indices
+            1D integer tensor of registered target sample indices ``(n_targets,)``.
+        target_chunk_size
+            Optional chunk size over target samples to bound peak memory.
+
+        Returns
+        -------
+        torch.Tensor
+            Counterfactual latent tensor of shape ``(..., n_cells, n_targets, n_latent)``.
+        """
+        targets = torch.as_tensor(target_sample_indices, dtype=torch.long, device=u.device).reshape(-1)
+        if targets.numel() == 0:
+            raise ValueError("target_sample_indices must be non-empty.")
+        if int(targets.min().item()) < 0 or int(targets.max().item()) >= self._n_sample:
+            raise ValueError(f"target_sample_indices out of bounds for n_sample={self._n_sample}.")
+
+        if self.hierarchy_mode == "centered_v2":
+            _, _, _, z_all = self._all_sample_residuals(u, target_chunk_size=target_chunk_size)
+            sample_dim = 1 if u.ndim == 2 else 2
+            return z_all.index_select(sample_dim, targets)
+
+        # Legacy mode: evaluate qz directly for requested target samples
+        step = targets.numel() if target_chunk_size is None else max(1, int(target_chunk_size))
+        chunks: list[torch.Tensor] = []
+        if u.ndim == 2:
+            n_cells = u.shape[0]
+            for start in range(0, targets.numel(), step):
+                t_chunk = targets[start : start + step]
+                k = t_chunk.numel()
+                u_exp = u.unsqueeze(1).expand(n_cells, k, u.shape[-1]).reshape(n_cells * k, u.shape[-1])
+                t_exp = t_chunk.unsqueeze(0).expand(n_cells, k).reshape(n_cells * k, 1)
+                z_base, eps, _ = self.qz(u_exp, t_exp)
+                chunks.append((z_base + eps).reshape(n_cells, k, self.n_latent))
+            return torch.cat(chunks, dim=1)
+
+        n_draws, n_cells, u_dim = u.shape
+        for start in range(0, targets.numel(), step):
+            t_chunk = targets[start : start + step]
+            k = t_chunk.numel()
+            u_exp = u.unsqueeze(2).expand(n_draws, n_cells, k, u_dim).reshape(n_draws * n_cells * k, u_dim)
+            t_exp = t_chunk.view(1, 1, k).expand(n_draws, n_cells, k).reshape(n_draws * n_cells * k, 1)
+            z_base, eps, _ = self.qz(u_exp, t_exp)
+            chunks.append((z_base + eps).reshape(n_draws, n_cells, k, self.n_latent))
+        return torch.cat(chunks, dim=2)
+
+    @torch.inference_mode()
+    def decode_counterfactual(
+        self,
+        z: torch.Tensor,
+        library_size: torch.Tensor,
+        batch_index: torch.Tensor,
+        cont_covs: torch.Tensor | None = None,
+        cat_covs: torch.Tensor | None = None,
+        *,
+        mask_isotypes: bool = True,
+    ) -> dict[str, torch.Tensor]:
+        """Decode ambient-clean counterfactual RNA and native protein means from ``z``.
+
+        In ``ambient_isotype`` and ``ambient`` modes, ``protein_native`` is the pure
+        native biological signal ``efficiency * (1 - pi(z)) * S(z)`` completely decoupled
+        from ambient soup ``A`` and nonspecific binding ``N``. Isotype columns are set to
+        ``NaN`` when ``mask_isotypes=True`` in ``ambient_isotype`` mode.
+        """
+        out = self._deterministic_decode(z, library_size, batch_index, cont_covs, cat_covs)
+        protein_native = out["protein_native_mean"]
+        fg_prob = out["protein_foreground_probability"]
+        if mask_isotypes and self.protein_noise_model == "ambient_isotype" and hasattr(self, "isotype_index"):
+            protein_native = protein_native.clone()
+            fg_prob = fg_prob.clone()
+            protein_native[..., self.isotype_index] = float("nan")
+            fg_prob[..., self.isotype_index] = float("nan")
+        return {
+            **out,
+            "protein_native": protein_native,
+            "protein_foreground_probability": fg_prob,
+        }
+
     def _deterministic_decoder_parameters(
         self,
         z: torch.Tensor,
@@ -1547,7 +1664,6 @@ class HDProVAE(TOTALVAE):
         cont_covs: torch.Tensor | None = None,
         cat_covs: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
-        self._require_default_protein_model("Deterministic counterfactual decoding")
         if cont_covs is None:
             decoder_input = z
         else:
@@ -1616,11 +1732,33 @@ class HDProVAE(TOTALVAE):
                 self.log_per_batch_efficiency,
             )
         )
-        background = efficiency * torch.exp(back_alpha + 0.5 * back_beta.square())
-        foreground = background * fore_scale
         foreground_probability = 1.0 - torch.sigmoid(mixing)
-        background_contribution = (1.0 - foreground_probability) * background
-        foreground_contribution = foreground_probability * foreground
+        mode = getattr(self, "protein_noise_model", "totalvi")
+        if mode == "ambient_isotype":
+            # Ambient-clean pure native biological signal: e_{bp} * (1 - pi) * exp(alpha) * fore_scale * target_mask
+            native_component = efficiency * torch.exp(back_alpha) * fore_scale * self.target_mask
+            protein_native_mean = foreground_probability * native_component
+            background = torch.zeros_like(native_component)
+            foreground = native_component
+            background_contribution = background
+            foreground_contribution = protein_native_mean
+            protein_total_mean = protein_native_mean
+        elif mode == "ambient":
+            # Ambient-clean counterfactual decoupled from c * a
+            background = efficiency * torch.exp(back_alpha + 0.5 * back_beta.square())
+            native_component = background * (fore_scale - 1.0)
+            protein_native_mean = foreground_probability * native_component
+            foreground = background * fore_scale
+            background_contribution = (1.0 - foreground_probability) * background
+            foreground_contribution = foreground_probability * foreground
+            protein_total_mean = background_contribution + foreground_contribution
+        else:
+            background = efficiency * torch.exp(back_alpha + 0.5 * back_beta.square())
+            foreground = background * fore_scale
+            protein_native_mean = foreground_probability * (foreground - background)
+            background_contribution = (1.0 - foreground_probability) * background
+            foreground_contribution = foreground_probability * foreground
+            protein_total_mean = background_contribution + foreground_contribution
         rna_rate = library_size * rna_scale
         rna_extra = {}
         if self.gene_likelihood == "zinb":
@@ -1635,12 +1773,13 @@ class HDProVAE(TOTALVAE):
             "rna_scale": rna_scale,
             "rna_rate": rna_rate,
             **rna_extra,
+            "protein_native_mean": protein_native_mean,
             "protein_background_component_mean": background,
             "protein_foreground_component_mean": foreground,
             "protein_foreground_probability": foreground_probability,
             "protein_background_contribution": background_contribution,
             "protein_foreground_contribution": foreground_contribution,
-            "protein_total_mean": background_contribution + foreground_contribution,
+            "protein_total_mean": protein_total_mean,
             "protein_batch_efficiency": efficiency,
         }
 
