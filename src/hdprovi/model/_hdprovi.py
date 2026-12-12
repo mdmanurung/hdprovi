@@ -2053,6 +2053,85 @@ class HDProVI(TOTALVI):
             include_ppc=include_ppc,
         )
 
+    def add_decontamination_diff(
+        self,
+        adata: AnnData | MuData | None = None,
+        *,
+        threshold: float = 0.5,
+        raw_min_count: float = 1.0,
+        inplace: bool = True,
+        key_prefix: str = "hdprovi_",
+        n_samples: int = 10,
+        batch_size: int = 256,
+    ) -> pd.DataFrame:
+        """Compute per-cell pre/post decontamination diffs and optionally store them in ``adata.obs``.
+
+        Analogous to ``scCustomize::Add_CellBender_Diff`` with explicit ambient vs.
+        nonspecific attribution and partial-panel/RNA-only masking.
+        """
+        from hdprovi.diagnostics import protein_cell_diff
+
+        self._check_if_trained(warn=False)
+        return protein_cell_diff(
+            self,
+            adata=adata,
+            threshold=threshold,
+            raw_min_count=raw_min_count,
+            inplace=inplace,
+            key_prefix=key_prefix,
+            n_samples=n_samples,
+            batch_size=batch_size,
+        )
+
+    def get_decontamination_diff(
+        self,
+        adata: AnnData | MuData | None = None,
+        *,
+        groupby: str | None = None,
+        threshold: float = 0.5,
+        raw_min_count: float = 1.0,
+        n_samples: int = 10,
+        batch_size: int = 256,
+    ) -> dict[str, pd.DataFrame]:
+        """Return pre/post decontamination diff tables at cell, sample, and feature levels.
+
+        Returns a dictionary with keys ``"cell_diff"``, ``"feature_diff"``, and
+        ``"sample_summary"`` computed from a single posterior noise decomposition pass.
+        """
+        from hdprovi.diagnostics import protein_cell_diff, protein_feature_diff, summarize_cell_diff_by_sample
+
+        self._check_if_trained(warn=False)
+        target = self.adata if adata is None else adata
+        decomp = self.get_protein_noise_decomposition(
+            target, n_samples=n_samples, batch_size=batch_size, mask_unmeasured=True
+        )
+        cell_df = protein_cell_diff(
+            self,
+            target,
+            decomp=decomp,
+            threshold=threshold,
+            raw_min_count=raw_min_count,
+            inplace=False,
+            n_samples=n_samples,
+            batch_size=batch_size,
+        )
+        feat_df = protein_feature_diff(
+            self,
+            target,
+            decomp=decomp,
+            groupby=groupby,
+            threshold=threshold,
+            raw_min_count=raw_min_count,
+            n_samples=n_samples,
+            batch_size=batch_size,
+        )
+        sample_df = summarize_cell_diff_by_sample(self, cell_df, target)
+        return {
+            "cell_diff": cell_df,
+            "feature_diff": feat_df,
+            "sample_summary": sample_df,
+        }
+
     @torch.inference_mode()
     def _protein_decomposition(
         self,

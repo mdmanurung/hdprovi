@@ -18,6 +18,9 @@ from .diagnostics import (
     DiagnosticThresholds,
     audit_sample_effects,
     latent_stability,
+    plot_decontamination_diff,
+    protein_cell_diff,
+    protein_feature_diff,
     run_diagnostics,
 )
 from .model._cohort_v2 import decompose_sample_divergence, sample_group_test
@@ -51,6 +54,9 @@ __all__ = [
     "estimate_adt_ambient",
     "estimate_adt_ambient_per_sample",
     "latent_stability",
+    "plot_decontamination_diff",
+    "protein_cell_diff",
+    "protein_feature_diff",
     "run_autotune",
     "run_diagnostics",
     "sample_group_test",

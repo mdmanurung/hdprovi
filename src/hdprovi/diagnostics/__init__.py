@@ -7,10 +7,17 @@ from ._latent import (
     check_seed_stability,
     latent_stability,
 )
+from ._plots import (
+    plot_decontamination_diff,
+    plot_diagnostic_report,
+)
 from ._protein import (
     check_ambient_isotype_calibration,
     check_protein_collapse,
     check_rna_protein_concordance,
+    protein_cell_diff,
+    protein_feature_diff,
+    summarize_cell_diff_by_sample,
 )
 from ._report import (
     DiagnosticFlag,
@@ -31,5 +38,10 @@ __all__ = [
     "check_rna_protein_concordance",
     "check_seed_stability",
     "latent_stability",
+    "plot_decontamination_diff",
+    "plot_diagnostic_report",
+    "protein_cell_diff",
+    "protein_feature_diff",
     "run_diagnostics",
+    "summarize_cell_diff_by_sample",
 ]

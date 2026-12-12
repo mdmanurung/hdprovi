@@ -245,8 +245,102 @@ def test_model_run_diagnostics_across_all_noise_modes(synthetic_multidonor_cites
     assert isinstance(report, DiagnosticReport)
     assert "protein_collapse" in report.tables
     assert "ambient_calibration" in report.tables
+    assert "protein_feature_diff" in report.tables
+    assert "protein_cell_diff_by_sample" in report.tables
     assert "rna_protein_concordance" in report.tables
     assert "latent_disentanglement" in report.tables
     assert "donor_ppc" in report.tables
     assert report.metrics["protein_noise_model"] == mode
     assert isinstance(report.to_markdown(), str)
+
+
+def test_pre_post_decontamination_diffs_and_plot(synthetic_multidonor_citeseq, synthetic_mixed_panel_mudata, tmp_path):
+    """scCustomize-style cell/feature decontamination diffs work on AnnData, partial-panel MuData, and plotting."""
+    from hdprovi.diagnostics import plot_decontamination_diff, protein_cell_diff, protein_feature_diff
+
+    model, adata = _train_multidonor_model(synthetic_multidonor_citeseq, noise_model="ambient_isotype", max_epochs=20)
+
+    # 1. Cell-level diff (inplace=True writes hdprovi_* columns into adata.obs)
+    cell_df = model.add_decontamination_diff(adata, inplace=True, n_samples=5)
+    expected_cols = {
+        "n_proteins_measured",
+        "raw_adt_total",
+        "native_adt_total",
+        "ambient_adt_total",
+        "nonspecific_adt_total",
+        "adt_removed",
+        "pct_adt_removed",
+        "ambient_pct_of_observed",
+        "nonspecific_pct_of_observed",
+        "n_proteins_raw",
+        "n_proteins_positive",
+        "n_proteins_diff",
+        "pct_proteins_diff",
+    }
+    assert expected_cols <= set(cell_df.columns)
+    assert len(cell_df) == adata.n_obs
+    for col in expected_cols:
+        assert f"hdprovi_{col}" in adata.obs.columns
+    np.testing.assert_allclose(
+        cell_df["adt_removed"].to_numpy(),
+        cell_df["raw_adt_total"].to_numpy() - cell_df["native_adt_total"].to_numpy(),
+        rtol=1e-6,
+        atol=1e-6,
+    )
+
+    # 2. Cohort-wide and sample-stratified feature diffs via convenience wrapper
+    bundle = model.get_decontamination_diff(adata, groupby="sample", n_samples=5)
+    assert {"cell_diff", "feature_diff", "sample_summary"} == set(bundle.keys())
+    strat = bundle["feature_diff"]
+    assert {"group", "protein", "raw_sum", "native_sum", "count_diff", "pct_diff", "ambient_pct"} <= set(strat.columns)
+    assert len(bundle["sample_summary"]) == len(model.sample_order)
+
+    feat_all = protein_feature_diff(model, adata, n_samples=5)
+    assert feat_all.index.name == "protein"
+    # High-ambient P_2/P_3 must have higher estimated ambient share than lineage marker P_4
+    assert feat_all.loc["P_2", "ambient_pct"] > feat_all.loc["P_4", "ambient_pct"]
+    assert feat_all.loc["P_3", "ambient_pct"] > feat_all.loc["P_4", "ambient_pct"]
+
+    # 3. Partial-panel & RNA-only MuData masks unmeasured cells cleanly to NaN
+    mdata = synthetic_mixed_panel_mudata["mdata"]
+    HDProVI.setup_mudata(
+        mdata,
+        rna_layer="counts",
+        protein_layer="counts",
+        sample_key="sample",
+        batch_key="batch",
+        modalities={"rna_layer": "rna", "protein_layer": "prot", "sample_key": "rna", "batch_key": "rna"},
+    )
+    measured_by_sample = synthetic_mixed_panel_mudata["measured_by_sample"]
+    m_model = HDProVI(
+        mdata,
+        sample_key="sample",
+        protein_noise_model="totalvi",
+        measured_proteins_by_sample=measured_by_sample,
+        n_latent=4,
+        n_latent_u=4,
+    )
+    m_model.train(max_epochs=2, accelerator="cpu", batch_size=64)
+    m_cell = protein_cell_diff(m_model, mdata, n_samples=3)
+    rna_only_samples = [sid for sid, prots in measured_by_sample.items() if len(prots) == 0]
+    assert len(rna_only_samples) > 0
+    rna_only_mask = mdata.mod["rna"].obs["sample"].astype(str).isin(rna_only_samples).to_numpy()
+    assert (m_cell.loc[rna_only_mask, "n_proteins_measured"] == 0).all()
+    assert m_cell.loc[rna_only_mask, "pct_adt_removed"].isna().all()
+    assert m_cell.loc[~rna_only_mask, "pct_adt_removed"].notna().all()
+
+    # 4. Lazy headless plotting (if matplotlib is installed in the test env)
+    matplotlib = pytest.importorskip("matplotlib")
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    png_path = tmp_path / "decontam_diff.png"
+    fig = plot_decontamination_diff(
+        feat_all,
+        cell_df,
+        sample_ids=adata.obs["sample"].astype(str).to_numpy(),
+        pct_diff_threshold=20.0,
+        save_path=str(png_path),
+    )
+    assert png_path.exists() and png_path.stat().st_size > 0
+    plt.close(fig)

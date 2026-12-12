@@ -158,6 +158,28 @@ class DiagnosticReport:
 
         return plot_diagnostic_report(self, save_path=save_path)
 
+    def plot_decontamination(
+        self,
+        *,
+        pct_diff_threshold: float = 25.0,
+        num_features: int | None = None,
+        label: bool = True,
+        save_path: str | None = None,
+    ) -> Any:
+        """Render the pre/post decontamination scatter plot from ``tables['protein_feature_diff']``."""
+        from ._plots import plot_decontamination_diff
+
+        feat = self.tables.get("protein_feature_diff")
+        if feat is None or len(feat) == 0:
+            raise ValueError("DiagnosticReport does not contain a non-empty 'protein_feature_diff' table.")
+        return plot_decontamination_diff(
+            feat,
+            pct_diff_threshold=pct_diff_threshold,
+            num_features=num_features,
+            label=label,
+            save_path=save_path,
+        )
+
 
 def run_diagnostics(
     model: HDProVI,
@@ -205,6 +227,9 @@ def run_diagnostics(
         check_ambient_isotype_calibration,
         check_protein_collapse,
         check_rna_protein_concordance,
+        protein_cell_diff,
+        protein_feature_diff,
+        summarize_cell_diff_by_sample,
     )
 
     thr = DiagnosticThresholds() if thresholds is None else thresholds
@@ -239,6 +264,17 @@ def run_diagnostics(
     flags.extend(p_cal.flags)
     tables.update(p_cal.tables)
     metrics.update(p_cal.metrics)
+
+    # Pre/post decontamination diff tables (scCustomize-style feature & per-sample summaries)
+    feat_diff = protein_feature_diff(model, target, decomp=decomp, n_samples=n_samples, batch_size=batch_size)
+    cell_diff = protein_cell_diff(model, target, decomp=decomp, n_samples=n_samples, batch_size=batch_size)
+    sample_diff = summarize_cell_diff_by_sample(model, cell_diff, target)
+    tables["protein_feature_diff"] = feat_diff
+    tables["protein_cell_diff_by_sample"] = sample_diff
+    if len(feat_diff) and feat_diff["pct_diff"].notna().any():
+        metrics["median_feature_pct_diff"] = float(feat_diff["pct_diff"].median())
+    if len(cell_diff) and cell_diff["pct_adt_removed"].notna().any():
+        metrics["median_cell_pct_adt_removed"] = float(cell_diff["pct_adt_removed"].median())
 
     if marker_pairs:
         p_conc = check_rna_protein_concordance(

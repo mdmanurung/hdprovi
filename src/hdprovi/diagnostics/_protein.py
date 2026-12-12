@@ -425,3 +425,346 @@ def check_rna_protein_concordance(
         metrics={"median_marker_rho_native": median_rho_native},
         thresholds=thr,
     )
+
+
+def _sample_labels_for_obs(model: HDProVI, target: Any) -> np.ndarray:
+    """Resolve string sample labels aligned to ``target.obs_names`` for AnnData or MuData."""
+    manager = model.get_anndata_manager(target)
+    codes = np.asarray(manager.get_from_registry(REGISTRY_KEYS.SAMPLE_KEY), dtype=int).reshape(-1)
+    mapping = [str(s) for s in manager.get_state_registry(REGISTRY_KEYS.SAMPLE_KEY).categorical_mapping]
+    return np.asarray([mapping[c] for c in codes], dtype=object)
+
+
+def _positive_probability_matrix(decomp: Mapping[str, pd.DataFrame]) -> np.ndarray:
+    """Return posterior positivity probability array, falling back to foreground prob on flat proteins."""
+    pos = decomp["positive_probability"].to_numpy(dtype=np.float64)
+    fg = decomp["foreground_probability"].to_numpy(dtype=np.float64)
+    nat = decomp["native"].to_numpy(dtype=np.float64)
+    measured = np.isfinite(nat)
+    return np.where(measured, np.where(np.isfinite(pos), pos, fg), np.nan)
+
+
+def protein_cell_diff(
+    model: HDProVI,
+    adata: AnnData | Any | None = None,
+    *,
+    decomp: Mapping[str, pd.DataFrame] | None = None,
+    threshold: float = 0.5,
+    raw_min_count: float = 1.0,
+    inplace: bool = False,
+    key_prefix: str = "hdprovi_",
+    n_samples: int = 10,
+    batch_size: int = 256,
+) -> pd.DataFrame:
+    """Compute per-cell pre/post decontamination count and feature diffs.
+
+    Modeled after ``scCustomize::Add_CellBender_Diff`` and extended for HDProVI's
+    decomposed protein noise model (splitting removed signal into ambient soup and
+    nonspecific binding) and partial-panel / RNA-only sample masks.
+
+    Parameters
+    ----------
+    model
+        A trained :class:`~hdprovi.HDProVI` instance.
+    adata
+        Optional AnnData or MuData (defaults to ``model.adata``).
+    decomp
+        Optional pre-computed output from :meth:`~hdprovi.HDProVI.get_protein_noise_decomposition`.
+    threshold
+        Posterior positivity threshold for calling a protein detected post-denoising.
+    raw_min_count
+        Minimum raw ADT count to count a protein as detected pre-denoising.
+    inplace
+        If ``True``, also write columns prefixed by ``key_prefix`` into ``adata.obs``.
+    key_prefix
+        Prefix applied to column names when ``inplace=True`` (default ``"hdprovi_"``).
+    n_samples
+        Posterior MC draws if ``decomp`` is not supplied.
+    batch_size
+        Minibatch size if ``decomp`` is not supplied.
+
+    Returns
+    -------
+    :class:`pandas.DataFrame`
+        Cell-indexed table with columns ``n_proteins_measured``, ``raw_adt_total``,
+        ``native_adt_total``, ``ambient_adt_total``, ``nonspecific_adt_total``,
+        ``adt_removed``, ``pct_adt_removed``, ``ambient_pct_of_observed``,
+        ``nonspecific_pct_of_observed``, ``n_proteins_raw``, ``n_proteins_positive``,
+        ``n_proteins_diff``, and ``pct_proteins_diff``. RNA-only cells (zero measured
+        proteins) receive ``NaN`` for count and percentage metrics.
+    """
+    target = model.adata if adata is None else adata
+    if decomp is None:
+        decomp = model.get_protein_noise_decomposition(
+            target, n_samples=n_samples, batch_size=batch_size, mask_unmeasured=True
+        )
+
+    native_df = decomp["native"]
+    prots = list(native_df.columns)
+    raw_df = _raw_protein_frame(model, target)[prots]
+
+    raw = raw_df.to_numpy(dtype=np.float64)
+    nat = native_df.to_numpy(dtype=np.float64)
+    amb = decomp["ambient"][prots].to_numpy(dtype=np.float64)
+    nsp = decomp["nonspecific"][prots].to_numpy(dtype=np.float64)
+    obs = decomp["observed"][prots].to_numpy(dtype=np.float64)
+    pos = _positive_probability_matrix(decomp)
+
+    measured = np.isfinite(nat)
+    n_meas = measured.sum(axis=1)
+    has_meas = n_meas > 0
+
+    def _masked_sum(arr: np.ndarray) -> np.ndarray:
+        vals = np.where(measured & np.isfinite(arr), arr, 0.0).sum(axis=1)
+        return np.where(has_meas, vals, np.nan)
+
+    raw_tot = _masked_sum(raw)
+    nat_tot = _masked_sum(nat)
+    amb_tot = _masked_sum(amb)
+    nsp_tot = _masked_sum(nsp)
+    obs_tot = _masked_sum(obs)
+
+    adt_removed = raw_tot - nat_tot
+    with np.errstate(divide="ignore", invalid="ignore"):
+        pct_removed = np.where(
+            ~has_meas,
+            np.nan,
+            np.where(raw_tot > 0.0, 100.0 * adt_removed / raw_tot, 0.0),
+        )
+        amb_pct = np.where(
+            ~has_meas,
+            np.nan,
+            np.where(obs_tot > 0.0, 100.0 * amb_tot / obs_tot, 0.0),
+        )
+        nsp_pct = np.where(
+            ~has_meas,
+            np.nan,
+            np.where(obs_tot > 0.0, 100.0 * nsp_tot / obs_tot, 0.0),
+        )
+
+    n_prot_raw = np.where(has_meas, (measured & (raw >= float(raw_min_count))).sum(axis=1).astype(float), np.nan)
+    n_prot_pos = np.where(has_meas, (measured & (pos >= float(threshold))).sum(axis=1).astype(float), np.nan)
+    n_prot_diff = n_prot_raw - n_prot_pos
+    with np.errstate(divide="ignore", invalid="ignore"):
+        pct_prot_diff = np.where(
+            ~has_meas,
+            np.nan,
+            np.where(n_prot_raw > 0.0, 100.0 * n_prot_diff / n_prot_raw, 0.0),
+        )
+
+    out = pd.DataFrame(
+        {
+            "n_proteins_measured": n_meas.astype(int),
+            "raw_adt_total": raw_tot,
+            "native_adt_total": nat_tot,
+            "ambient_adt_total": amb_tot,
+            "nonspecific_adt_total": nsp_tot,
+            "adt_removed": adt_removed,
+            "pct_adt_removed": pct_removed,
+            "ambient_pct_of_observed": amb_pct,
+            "nonspecific_pct_of_observed": nsp_pct,
+            "n_proteins_raw": n_prot_raw,
+            "n_proteins_positive": n_prot_pos,
+            "n_proteins_diff": n_prot_diff,
+            "pct_proteins_diff": pct_prot_diff,
+        },
+        index=native_df.index,
+    )
+
+    if inplace:
+        for col in out.columns:
+            target.obs[f"{key_prefix}{col}"] = out[col].to_numpy()
+
+    return out
+
+
+def summarize_cell_diff_by_sample(
+    model: HDProVI,
+    cell_diff: pd.DataFrame,
+    adata: AnnData | Any | None = None,
+) -> pd.DataFrame:
+    """Aggregate per-cell decontamination diffs into a compact per-sample summary table."""
+    target = model.adata if adata is None else adata
+    samples = _sample_labels_for_obs(model, target)
+    df = cell_diff.copy()
+    df["_sample"] = samples
+
+    rows: list[dict[str, Any]] = []
+    for sid in [str(s) for s in model.sample_order]:
+        sub = df[df["_sample"] == sid]
+        if len(sub) == 0:
+            continue
+        meas = sub[sub["n_proteins_measured"] > 0]
+        rows.append(
+            {
+                "sample": sid,
+                "n_cells": int(len(sub)),
+                "n_measured_cells": int(len(meas)),
+                "median_raw_adt_total": float(np.nanmedian(meas["raw_adt_total"])) if len(meas) else float("nan"),
+                "median_native_adt_total": float(np.nanmedian(meas["native_adt_total"])) if len(meas) else float("nan"),
+                "median_pct_adt_removed": float(np.nanmedian(meas["pct_adt_removed"])) if len(meas) else float("nan"),
+                "median_ambient_pct": float(np.nanmedian(meas["ambient_pct_of_observed"]))
+                if len(meas)
+                else float("nan"),
+                "median_nonspecific_pct": float(np.nanmedian(meas["nonspecific_pct_of_observed"]))
+                if len(meas)
+                else float("nan"),
+                "median_n_proteins_diff": float(np.nanmedian(meas["n_proteins_diff"])) if len(meas) else float("nan"),
+            }
+        )
+    return pd.DataFrame(rows).set_index("sample") if rows else pd.DataFrame()
+
+
+def protein_feature_diff(
+    model: HDProVI,
+    adata: AnnData | Any | None = None,
+    *,
+    decomp: Mapping[str, pd.DataFrame] | None = None,
+    groupby: str | None = None,
+    threshold: float = 0.5,
+    raw_min_count: float = 1.0,
+    n_samples: int = 10,
+    batch_size: int = 256,
+) -> pd.DataFrame:
+    """Compute per-protein summed count diffs before vs. after HDProVI denoising.
+
+    Modeled after ``scCustomize::CellBender_Feature_Diff`` and extended with
+    explicit ``ambient_sum`` / ``nonspecific_sum`` attribution, positivity-call
+    shifts, partial-panel masking, and optional per-group (e.g., sample or
+    cell-type) stratification.
+
+    Parameters
+    ----------
+    model
+        A trained :class:`~hdprovi.HDProVI` instance.
+    adata
+        Optional AnnData or MuData (defaults to ``model.adata``).
+    decomp
+        Optional pre-computed output from :meth:`~hdprovi.HDProVI.get_protein_noise_decomposition`.
+    groupby
+        Optional ``obs`` column name (or ``model.sample_key``) to stratify feature
+        diffs by group (e.g., sample or cell type). When ``None``, summarizes
+        cohort-wide indexed by protein name.
+    threshold
+        Posterior positivity threshold for denoised cell-level detection counts.
+    raw_min_count
+        Minimum raw ADT count for pre-denoising detection counts.
+    n_samples
+        Posterior MC draws if ``decomp`` is not supplied.
+    batch_size
+        Minibatch size if ``decomp`` is not supplied.
+
+    Returns
+    -------
+    :class:`pandas.DataFrame`
+        Sorted descending by ``pct_diff``. Columns: ``n_measured_cells``, ``raw_sum``,
+        ``native_sum``, ``ambient_sum``, ``nonspecific_sum``, ``observed_sum``,
+        ``count_diff``, ``pct_diff``, ``ambient_pct``, ``nonspecific_pct``,
+        ``n_cells_raw_pos``, ``n_cells_denoised_pos``, ``pct_cells_diff`` (plus
+        ``group`` and ``protein`` columns when ``groupby`` is provided).
+    """
+    target = model.adata if adata is None else adata
+    if decomp is None:
+        decomp = model.get_protein_noise_decomposition(
+            target, n_samples=n_samples, batch_size=batch_size, mask_unmeasured=True
+        )
+
+    native_df = decomp["native"]
+    prots = list(native_df.columns)
+    raw_df = _raw_protein_frame(model, target)[prots]
+    pos_mat = _positive_probability_matrix(decomp)
+
+    raw_arr = raw_df.to_numpy(dtype=np.float64)
+    nat_arr = native_df.to_numpy(dtype=np.float64)
+    amb_arr = decomp["ambient"][prots].to_numpy(dtype=np.float64)
+    nsp_arr = decomp["nonspecific"][prots].to_numpy(dtype=np.float64)
+    obs_arr = decomp["observed"][prots].to_numpy(dtype=np.float64)
+
+    def _summarize_slice(mask_rows: np.ndarray, group_label: str | None) -> list[dict[str, Any]]:
+        out_rows: list[dict[str, Any]] = []
+        for j, prot in enumerate(prots):
+            nat_col = nat_arr[mask_rows, j]
+            valid = np.isfinite(nat_col)
+            n_meas = int(valid.sum())
+            if n_meas == 0:
+                rec: dict[str, Any] = {
+                    "protein": prot,
+                    "n_measured_cells": 0,
+                    "raw_sum": float("nan"),
+                    "native_sum": float("nan"),
+                    "ambient_sum": float("nan"),
+                    "nonspecific_sum": float("nan"),
+                    "observed_sum": float("nan"),
+                    "count_diff": float("nan"),
+                    "pct_diff": float("nan"),
+                    "ambient_pct": float("nan"),
+                    "nonspecific_pct": float("nan"),
+                    "n_cells_raw_pos": 0,
+                    "n_cells_denoised_pos": 0,
+                    "pct_cells_diff": float("nan"),
+                }
+            else:
+                raw_v = raw_arr[mask_rows, j][valid]
+                nat_v = nat_col[valid]
+                amb_v = amb_arr[mask_rows, j][valid]
+                nsp_v = nsp_arr[mask_rows, j][valid]
+                obs_v = obs_arr[mask_rows, j][valid]
+                pos_v = pos_mat[mask_rows, j][valid]
+
+                raw_sum = float(np.sum(raw_v))
+                nat_sum = float(np.sum(nat_v))
+                amb_sum = float(np.sum(amb_v))
+                nsp_sum = float(np.sum(nsp_v))
+                obs_sum = float(np.sum(obs_v))
+                count_diff = raw_sum - nat_sum
+                pct_diff = 100.0 * count_diff / raw_sum if raw_sum > 0.0 else 0.0
+                amb_pct = 100.0 * amb_sum / obs_sum if obs_sum > 0.0 else 0.0
+                nsp_pct = 100.0 * nsp_sum / obs_sum if obs_sum > 0.0 else 0.0
+                n_raw_pos = int(np.sum(raw_v >= float(raw_min_count)))
+                n_den_pos = int(np.sum(pos_v >= float(threshold)))
+                pct_cells_diff = 100.0 * (n_raw_pos - n_den_pos) / n_raw_pos if n_raw_pos > 0 else 0.0
+                rec = {
+                    "protein": prot,
+                    "n_measured_cells": n_meas,
+                    "raw_sum": raw_sum,
+                    "native_sum": nat_sum,
+                    "ambient_sum": amb_sum,
+                    "nonspecific_sum": nsp_sum,
+                    "observed_sum": obs_sum,
+                    "count_diff": count_diff,
+                    "pct_diff": pct_diff,
+                    "ambient_pct": amb_pct,
+                    "nonspecific_pct": nsp_pct,
+                    "n_cells_raw_pos": n_raw_pos,
+                    "n_cells_denoised_pos": n_den_pos,
+                    "pct_cells_diff": pct_cells_diff,
+                }
+            if group_label is not None:
+                rec = {"group": group_label, **rec}
+            out_rows.append(rec)
+        return out_rows
+
+    if groupby is None:
+        all_rows = _summarize_slice(np.ones(len(native_df), dtype=bool), None)
+        df = pd.DataFrame(all_rows).set_index("protein") if all_rows else pd.DataFrame()
+        if len(df):
+            df = df.sort_values("pct_diff", ascending=False, na_position="last")
+        return df
+
+    if groupby == model.sample_key:
+        group_vals = _sample_labels_for_obs(model, target)
+    else:
+        obs_df = model._get_obs_df(target)
+        if groupby not in obs_df.columns:
+            raise KeyError(f"groupby={groupby!r} not found in metadata columns.")
+        group_vals = obs_df[groupby].astype(str).to_numpy()
+
+    strat_rows: list[dict[str, Any]] = []
+    for g in pd.unique(group_vals):
+        strat_rows.extend(_summarize_slice(group_vals == g, str(g)))
+    df_strat = pd.DataFrame(strat_rows)
+    if len(df_strat):
+        df_strat = df_strat.sort_values(["group", "pct_diff"], ascending=[True, False], na_position="last").reset_index(
+            drop=True
+        )
+    return df_strat
