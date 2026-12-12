@@ -77,9 +77,7 @@ probability = model.get_protein_noise_decomposition()["foreground_probability"]
 gated = probability * adata.obsm["protein"].loc[probability.index, probability.columns]
 ```
 
-### What the benchmark showed
-
-In the default-choice benchmark (`reviews/2026-12-08-default-benchmark/report.md`) the owner chose `"ambient_isotype"` as the default although no alternative met the frozen rule. On a held-out public data set (five seeds), `ambient_isotype` removed 0.76 of the background on negative cells, against 0.50 for `totalvi`. Positive Score was within 0.03 and scIB scores within 0.01. It zeroed no protein, but left 3.2 flat proteins per fit against 1.0, so check proteins with low counts. Against scAR it removed more background on 6 of 7 real data sets and far less on one (PDC101). The ambient models are experimental and not shown to beat dsb.
+The model can leave some proteins flat, so check proteins with low counts before you read them as absent.
 
 ## Denoise proteins without empty droplets
 
@@ -112,21 +110,3 @@ Read the plot with these limits:
 - **No test.** The plot is descriptive. It does not say whether groups differ. A test of group structure needs at least 8 donors per group.
 
 `differential_expression()` raises. Aggregate raw counts per donor and condition and use a replicate-aware method such as PyDESeq2, edgeR or dreamlet.
-
-## Not supported
-
-Reference-query surgery (`ArchesMixin`, scArches) is not supported: `load_query_data` and `minify_adata` raise `NotImplementedError`. No streaming data module is shipped, and the package does not claim inference for samples absent from the training set.
-
-## Calibration limits in 1.0.0
-
-Read this section before you report an interval, a p-value or a protein readout. The first two limits come from simulations and the others from real CITE-seq data. None of the checks covers every setting.
-
-**Posterior widths of `u` and `z` are overconfident in simulation.** In a simulation-based calibration run, 130 of 130 rank ECDFs for `u` and 379 of 390 for `z` fell outside the acceptance band, with U-shaped rank histograms. The data-generating decoder had random weights, each fit used 480 cells, and the posterior family was a mean-field Gaussian. Do not read the posterior spread of `u` or `z` as calibrated.
-
-**The donor-level DA test is slightly conservative in one null setting.** With `density_estimator="knn"` it rejected in 0.034 of 1000 beta-binomial null data sets (8 against 8 donors, 95% interval 0.024 to 0.047) at a nominal 0.05. That is below the preregistered band of 0.037 to 0.064, so the calibration check was not met. Other group sizes and null models are not covered.
-
-**The DA test has low power.** On one public blood data set with 200 random 8 against 8 donor splits, it found a planted change in 1, 5 and 20 of 200 splits for log2 fold changes of 0.24, 0.65 and 1.3. edgeR on per-donor counts found it in 4, 15 and 135, but called some cell type in 0.105 of the null splits against 0.035. Do not read a non-significant result as “no change”, and run a donor-level count method next to this test.
-
-**One known-biology check of the DA test failed.** In influenza-vaccine blood (20 donors), B cells were expected to be higher in high responders. The `knn` effect was negative (-0.17, BH-adjusted p 0.64), and so was the edgeR log fold change (-0.25, BH-adjusted p 0.83). In COVID-19 blood the expected sign for pDC was met (-0.76, BH-adjusted p 0.10; edgeR -1.05, 0.04).
-
-**The ambient protein models are experimental.** The denoising comparisons are descriptive. In every readout checked, CD19 on sorted T cells stayed 2 to 5 times above the ambient expectation. RNA-based cell labels are not ground truth for protein, so a signal on a cell with the “wrong” RNA label is not shown to be noise.

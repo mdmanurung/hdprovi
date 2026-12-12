@@ -1129,7 +1129,7 @@ class EncoderUZ(nn.Module):
 class AmbientNuisanceEncoder(nn.Module):
     """Amortised posteriors for the ambient burden ``log c`` and isotype factor ``h``.
 
-    ADR-0011: ``q(log c | y) = Normal`` from ``log1p`` protein counts and the log total;
+    ``q(log c | y) = Normal`` from ``log1p`` protein counts and the log total;
     ``q(h | y_iso) = Normal`` from the isotype block only, so ``h`` is identified by the
     controls rather than by target proteins.
 

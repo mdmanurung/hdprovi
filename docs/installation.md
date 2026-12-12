@@ -49,7 +49,5 @@ On a shared machine, start Ray with a CPU cap first, for example `ray.init(num_c
 hdprovi depends on scvi-tools, which pulls in PyTorch.
 For a GPU or CPU-only build, install PyTorch first by following the [PyTorch install guide][pytorch].
 
-To work on hdprovi itself, see {doc}`contributing`.
-
 [uv]: https://docs.astral.sh/uv/
 [pytorch]: https://pytorch.org/get-started/locally/

@@ -25,7 +25,6 @@ api.md
 :maxdepth: 1
 
 changelog.md
-contributing.md
 citation.md
 references.md
 ```
