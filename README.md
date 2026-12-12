@@ -21,7 +21,7 @@ It builds on [scvi-tools][] (>= 1.5.2).
 hdprovi needs Python 3.12 or newer. It is not on PyPI yet, so install it from GitHub:
 
 ```bash
-pip install git+https://github.com/mdmanurung/hdprovi.git          # development version, described here
+pip install git+https://github.com/mdmanurung/hdprovi.git          # latest
 pip install git+https://github.com/mdmanurung/hdprovi.git@v1.0.0   # 1.0.0 release
 ```
 
@@ -136,7 +136,7 @@ u = model.get_latent_representation()  # cell state (default); donor information
 z = model.get_latent_representation(give_z=True)  # cell state with the sample residual
 ```
 
-The ambient protein models are experimental. The [user guide][] shows the evidence, the check for proteins the fit switches off and the calibration limits. The [API reference][] lists every method.
+The ambient protein models are experimental. The [user guide][] shows the check for proteins the fit switches off. The [API reference][] lists every method.
 
 ## Citation
 

@@ -34,7 +34,7 @@ html_static_path = ["_static"]
 html_css_files = ["css/custom.css"]
 
 # Review notes and their scripts are working records, not part of the site.
-exclude_patterns = ["_build", "reviews/**", "release_readiness.md", "adr/**"]
+exclude_patterns = ["_build", "reviews/**", "release_readiness.md", "adr/**", "contributing.md"]
 
 # Core scverse packages (incl. scvi-tools) plus the libraries HDProVI's signatures name.
 intersphinx_mapping = intersphinx() | {

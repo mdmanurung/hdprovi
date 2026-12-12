@@ -33,7 +33,7 @@ RESIDUAL_ACTIVE_THRESHOLD = 0.01
 
 
 def residual_collapse_metrics(eps: torch.Tensor, z: torch.Tensor) -> dict[str, torch.Tensor]:
-    """Minibatch collapse diagnostics of the donor residual ``eps`` (ADR-0013).
+    """Minibatch collapse diagnostics of the donor residual ``eps``.
 
     Pass posterior means: the loss passes the mean of ``q(eps)`` when ``use_map=False``.
 
@@ -1057,7 +1057,7 @@ class HDProVAE(TOTALVAE):
         n_nuisance: int = 1,
         background_mixing_reg: float = 1e-3,
     ) -> None:
-        """Switch on an opt-in protein noise model (ADR-0011).
+        """Switch on an opt-in protein noise model.
 
         ``"totalvi"`` keeps the stock mixture. ``"ambient"`` adds the free-ambient
         term ``A = c * a`` to both mixture means. ``"ambient_isotype"`` replaces the
@@ -1150,7 +1150,7 @@ class HDProVAE(TOTALVAE):
             getattr(self, "protein_noise_model", "totalvi") != "totalvi"
             or getattr(self, "protein_background_source", "z") != "z"
         ):
-            raise NotImplementedError(f"{what} is not implemented for the opt-in ADR-0011 protein noise models yet.")
+            raise NotImplementedError(f"{what} is not implemented for the opt-in protein noise models yet.")
 
     def _get_generative_input(self, tensors, inference_outputs):
         base = super()._get_generative_input(tensors, inference_outputs)
@@ -1209,7 +1209,7 @@ class HDProVAE(TOTALVAE):
         log_c=None,
         h=None,
     ):
-        """TOTALVAE generative step, extended by the opt-in ADR-0011 protein model."""
+        """TOTALVAE generative step, extended by the opt-in protein model."""
         mode = getattr(self, "protein_noise_model", "totalvi")
         source = getattr(self, "protein_background_source", "z")
         # With source "z_base" the z pass's background BatchNorm update is dropped, so that head
@@ -1262,7 +1262,7 @@ class HDProVAE(TOTALVAE):
 
     @torch.inference_mode()
     def protein_components(self, tensors: dict[str, torch.Tensor], n_samples: int = 1) -> dict[str, torch.Tensor]:
-        """Posterior expected protein components on the raw count scale (ADR-0011).
+        """Posterior expected protein components on the raw count scale.
 
         Returns ``native``, ``ambient``, ``nonspecific``, ``observed`` (their sum) and
         ``foreground_probability``, each ``(cells, proteins)``, averaged over

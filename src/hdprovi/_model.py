@@ -241,7 +241,7 @@ class HDProVI(TOTALVI):
         keeps monitoring ``elbo_validation``, so it does not track the weighted objective. Under
         ``protein_noise_model="ambient"`` or ``"ambient_isotype"`` the weight also scales the nuisance KL
         terms (``qc``, ``qh``), because they sit in ``kl_div_back_pro``; under ``"totalvi"`` those terms are 0.
-        Whether to scale them is an open choice. The weight is saved in ``init_params_``. Do not also pass
+        The weight is saved in ``init_params_``. Do not also pass
         a different ``pro_recons_weight`` in ``plan_kwargs``: that raises ``ValueError``. Checkpoints without
         it load with ``1.0``.
     init_prior_from_data
@@ -253,8 +253,8 @@ class HDProVI(TOTALVI):
     freeze_prior_after_init
         If ``True`` and ``u_prior="vamp"``, freeze the VampPrior pseudo-input
         parameters after data-driven initialisation so they do not drift during
-        training.  This configuration is an unvalidated candidate; no
-        differential-abundance stability improvement is established.
+        training.  Its effect on
+        differential abundance is not shown.
     use_batch_norm
         Where to apply batch normalisation (``"encoder"``, ``"decoder"``,
         ``"both"``, ``"none"``).  Defaults to ``"none"``; layer normalisation
@@ -1534,8 +1534,7 @@ class HDProVI(TOTALVI):
         -----
         The scores are descriptive: they are not a test and carry no p-value. Under an
         equal-population null, ``"posterior"`` put about 60% of cells beyond a twofold
-        density ratio, while ``"knn"`` puts almost none there
-        (``docs/reviews/2026-11-23/abundance_null.png``). For inference, use a
+        density ratio, while ``"knn"`` puts almost none there. For inference, use a
         donor-level test such as donor pseudobulk with edgeR or miloR.
         """
         adata = self._validate_anndata(adata)

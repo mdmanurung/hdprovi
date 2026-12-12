@@ -43,7 +43,7 @@ First stable release.
 
 ### Fixed
 
-Several fixes change results compared with pre-release versions:
+These fixes change results:
 
 - A second `train()` call, or `train()` after `load`, now runs in training mode.
 - `differential_abundance(omit_original_sample=False)` no longer lets a cell count itself.
@@ -59,9 +59,3 @@ Several fixes change results compared with pre-release versions:
 - Posterior widths of `u` and `z` are too narrow in simulation.
 - The differential abundance test was checked in one null setting only (type-I error 0.034 at a nominal 0.05, 8 against 8 donors).
 - The ambient protein models are not shown to beat dsb. `"totalvi"` and the ambient models can set some proteins to zero or leave them flat, so check proteins with low counts.
-
-## 0.1.0.dev0 (2026-11-17)
-
-The model became a standalone package built on scvi-tools 1.5.2.
-
-The [full development log](https://github.com/mdmanurung/hdprovi/blob/v1.0.0/CHANGELOG.md) up to 1.0.0 is on GitHub.
