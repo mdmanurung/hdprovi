@@ -614,7 +614,7 @@ def test_da_is_descriptive_and_uses_validated_declared_order(monkeypatch):
         captured.update(kwargs)
         return xr.Dataset()
 
-    monkeypatch.setattr("hdprovi._model._differential_abundance", fake_da)
+    monkeypatch.setattr("hdprovi.model._hdprovi._differential_abundance", fake_da)
     with pytest.warns(UserWarning, match="descriptive, non-inferential"):
         result = model.differential_abundance(
             sample_cov_keys=["condition"],
@@ -641,7 +641,7 @@ def test_public_de_refuses_before_legacy_statistics(monkeypatch, hierarchy_mode)
         reached = True
         raise AssertionError("legacy statistics must not run")
 
-    monkeypatch.setattr("hdprovi._model._differential_expression", forbidden)
+    monkeypatch.setattr("hdprovi.model._hdprovi._differential_expression", forbidden)
     with pytest.raises(RuntimeError, match="donor-pseudobulk PyDESeq2, edgeR, or dreamlet"):
         model.differential_expression()
     assert not reached
@@ -658,7 +658,7 @@ def test_use_vmap_true_refuses_before_any_statistics(monkeypatch):
         reached = True
         raise AssertionError("statistics must not run")
 
-    monkeypatch.setattr("hdprovi._model._differential_expression", forbidden)
+    monkeypatch.setattr("hdprovi.model._hdprovi._differential_expression", forbidden)
     with pytest.raises(NotImplementedError, match="use_vmap=True"):
         model.differential_expression(use_vmap=True)
     assert not reached
@@ -679,7 +679,7 @@ def test_private_legacy_de_false_loop_path_validates_inputs(monkeypatch):
         captured.update(kwargs)
         return xr.Dataset()
 
-    monkeypatch.setattr("hdprovi._model._differential_expression", fake_de)
+    monkeypatch.setattr("hdprovi.model._hdprovi._differential_expression", fake_de)
     result = model._legacy_differential_expression_for_reproducibility(
         sample_cov_keys=["condition"],
         sample_subset=["donor_3", "donor_1"],

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ._model import HDProVI
+from .model._hdprovi import HDProVI
 
 if TYPE_CHECKING:
     from typing import Any, Literal

@@ -1,0 +1,634 @@
+"""Ambient ADT calibration from cell-free droplets.
+
+The default estimator follows scAR's ``setup_anndata`` (Novartis/scar): non-cell
+droplets with at least ``min_raw_counts`` total counts are iteratively scored under a
+multinomial with the current ambient profile over the full feature axis (RNA + ADT),
+retaining droplets with joint log-probability >= ``log(prob) * n_features``.
+
+An optional ``method="umi_window"`` estimator selects non-cell droplets within an
+explicit total-UMI window, and :func:`estimate_adt_ambient_per_sample` builds a
+sample- or lane-indexed :class:`AmbientProfile` with optional empirical Bayes
+Dirichlet shrinkage toward the cohort mean.
+"""
+
+from __future__ import annotations
+
+import warnings
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+import numpy as np
+import pandas as pd
+import scipy.sparse as sp
+
+from hdprovi._exceptions import AmbientProfileError, FeatureMismatchError
+from hdprovi.preprocessing._digest import feature_digest
+
+MIN_CELL_FREE_DROPLETS = 50
+DSB_PSEUDOCOUNT = 10.0
+_STAT_CHUNK_ROWS = 8192
+
+
+@dataclass(frozen=True)
+class LaneAmbientInput:
+    """Unfiltered droplet inputs for estimating ambient ADT rates in one capture lane or sample.
+
+    Parameters
+    ----------
+    raw_counts
+        Unfiltered droplets x features count matrix (dense or scipy sparse).
+    raw_barcodes
+        Unique barcode identifiers corresponding to the rows of ``raw_counts``.
+    cell_barcodes
+        Barcodes called as cells; strictly excluded from empty droplets.
+    feature_names
+        Ordered feature names corresponding to columns of ``raw_counts``.
+    adt_features
+        Optional subset of ``feature_names`` to profile; defaults to ``feature_names``.
+    """
+
+    raw_counts: Any
+    raw_barcodes: Sequence[str] | np.ndarray
+    cell_barcodes: Sequence[str] | np.ndarray
+    feature_names: Sequence[str]
+    adt_features: Sequence[str] | None = None
+
+
+def _coerce_row_key(value: Any) -> str:
+    """Canonical string key for sample/lane/batch identifiers (1 and 1.0 agree)."""
+    if isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, (bool, np.bool_)):
+        if float(value).is_integer():
+            return str(int(value))
+    return str(value)
+
+
+@dataclass(frozen=True)
+class AmbientProfile:
+    """Immutable pooled or sample/lane-indexed ambient ADT calibration with provenance.
+
+    Parameters
+    ----------
+    feature_names
+        Ordered protein names the statistics refer to.
+    profile
+        Ambient composition, shape ``(P,)`` for a pooled profile or ``(K, P)`` for an
+        indexed multi-row profile. Each row sums to one.
+    log1p_mean, log1p_sd
+        Per-protein mean and SD of ``log1p`` counts over cell-free droplets.
+    dsb_log_mean, dsb_log_sd
+        Per-protein mean and SD of ``log(x + 10)`` over cell-free droplets.
+    n_cell_free
+        Total number of droplets called cell-free in the final selection.
+    settings
+        Algorithm settings, for provenance.
+    droplet_counts
+        Summed ADT counts over the cell-free droplets, shape ``(P,)`` or ``(K, P)``.
+    index
+        Ordered row identifiers (sample or lane IDs) when indexed; ``None`` for a
+        single pooled profile.
+    index_key
+        Name of the metadata axis indexing rows (e.g. ``"sample"``, ``"lane"``,
+        ``"batch"``), or ``None`` for a pooled profile.
+    n_empty_droplets
+        Per-row empty-droplet count mapping. Defaults to ``{"pooled": n_cell_free}``
+        for pooled profiles.
+    """
+
+    feature_names: list[str]
+    profile: np.ndarray
+    log1p_mean: np.ndarray
+    log1p_sd: np.ndarray
+    dsb_log_mean: np.ndarray
+    dsb_log_sd: np.ndarray
+    n_cell_free: int
+    settings: dict[str, Any] = field(default_factory=dict)
+    droplet_counts: np.ndarray | None = None
+    index: tuple[str, ...] | None = None
+    index_key: str | None = None
+    n_empty_droplets: dict[str, int] | None = None
+
+    def __post_init__(self) -> None:
+        names = [str(n) for n in self.feature_names]
+        if not names or len(set(names)) != len(names):
+            raise AmbientProfileError("AmbientProfile feature_names must be non-empty and unique.")
+        object.__setattr__(self, "feature_names", names)
+
+        prof = np.asarray(self.profile, dtype=np.float64)
+        if prof.ndim not in (1, 2) or prof.shape[-1] != len(names):
+            raise AmbientProfileError(
+                f"AmbientProfile.profile has shape {prof.shape}; expected ({len(names)},) or (K, {len(names)})."
+            )
+        object.__setattr__(self, "profile", prof)
+        object.__setattr__(self, "log1p_mean", np.asarray(self.log1p_mean, dtype=np.float64))
+        object.__setattr__(self, "log1p_sd", np.asarray(self.log1p_sd, dtype=np.float64))
+        object.__setattr__(self, "dsb_log_mean", np.asarray(self.dsb_log_mean, dtype=np.float64))
+        object.__setattr__(self, "dsb_log_sd", np.asarray(self.dsb_log_sd, dtype=np.float64))
+        object.__setattr__(self, "n_cell_free", int(self.n_cell_free))
+        object.__setattr__(self, "settings", dict(self.settings))
+        if self.droplet_counts is not None:
+            object.__setattr__(self, "droplet_counts", np.asarray(self.droplet_counts, dtype=np.float64))
+
+        if self.index is not None:
+            idx = tuple(_coerce_row_key(k) for k in self.index)
+            if len(set(idx)) != len(idx):
+                raise AmbientProfileError("AmbientProfile index labels must be unique.")
+            expected_rows = 1 if prof.ndim == 1 else prof.shape[0]
+            if len(idx) != expected_rows:
+                raise AmbientProfileError(f"AmbientProfile index has {len(idx)} entries, expected {expected_rows}.")
+            object.__setattr__(self, "index", idx)
+        elif prof.ndim == 2:
+            inferred = tuple(str(i) for i in range(prof.shape[0]))
+            object.__setattr__(self, "index", inferred)
+
+        if self.n_empty_droplets is None:
+            if self.index is None:
+                object.__setattr__(self, "n_empty_droplets", {"pooled": int(self.n_cell_free)})
+            else:
+                object.__setattr__(self, "n_empty_droplets", {k: int(self.n_cell_free) for k in self.index})
+        else:
+            object.__setattr__(
+                self,
+                "n_empty_droplets",
+                {_coerce_row_key(k): int(v) for k, v in self.n_empty_droplets.items()},
+            )
+
+    @property
+    def digest(self) -> str:
+        """SHA-256 digest of ``feature_names`` in exact order."""
+        return feature_digest(self.feature_names)
+
+    @property
+    def feature_digest(self) -> str:
+        """SHA-256 digest of ``feature_names`` in exact order."""
+        return feature_digest(self.feature_names)
+
+    @property
+    def is_pooled(self) -> bool:
+        """Whether this profile represents a single pooled ambient composition."""
+        return self.index_key is None and self.profile.ndim == 1
+
+    @property
+    def rates(self) -> pd.DataFrame:
+        """Ambient composition as a ``DataFrame`` indexed by sample/lane (or ``'pooled'``)."""
+        if self.profile.ndim == 1:
+            row_index = list(self.index) if self.index is not None else ["pooled"]
+            data = self.profile[None, :]
+        else:
+            row_index = list(self.index) if self.index is not None else [str(i) for i in range(self.profile.shape[0])]
+            data = self.profile
+        return pd.DataFrame(data.copy(), index=row_index, columns=list(self.feature_names))
+
+    def align_to_features(self, names: Sequence[Any]) -> AmbientProfile:
+        """Return a copy reordered to ``names``; raises :class:`FeatureMismatchError` on mismatch."""
+        target = [str(n) for n in names]
+        own = list(self.feature_names)
+        if sorted(target) != sorted(own) or len(set(target)) != len(target):
+            raise FeatureMismatchError(
+                "Ambient profile features do not match the registered protein axis: "
+                f"missing {sorted(set(target) - set(own))}, extra {sorted(set(own) - set(target))}."
+            )
+        order = np.array([own.index(n) for n in target], dtype=np.int64)
+        return AmbientProfile(
+            feature_names=target,
+            profile=self.profile[..., order],
+            log1p_mean=self.log1p_mean[..., order],
+            log1p_sd=self.log1p_sd[..., order],
+            dsb_log_mean=self.dsb_log_mean[..., order],
+            dsb_log_sd=self.dsb_log_sd[..., order],
+            n_cell_free=self.n_cell_free,
+            settings=dict(self.settings),
+            droplet_counts=None if self.droplet_counts is None else self.droplet_counts[..., order],
+            index=self.index,
+            index_key=self.index_key,
+            n_empty_droplets=None if self.n_empty_droplets is None else dict(self.n_empty_droplets),
+        )
+
+    def aligned(self, names: Sequence[Any]) -> AmbientProfile:
+        """Alias for :meth:`align_to_features` (v1.0 compatibility)."""
+        return self.align_to_features(names)
+
+    def align_to_samples(
+        self,
+        sample_names: Sequence[Any],
+        *,
+        sample_to_group: Mapping[Any, Any] | None = None,
+        allow_pooled_broadcast: bool = False,
+    ) -> np.ndarray:
+        """Align ambient rates to an ordered sequence of registered sample names.
+
+        Enforces strict no-silent-broadcast: a pooled profile is refused for multi-sample
+        cohorts unless ``allow_pooled_broadcast=True`` is explicitly passed. When
+        ``index_key`` indexes capture lanes or batches rather than samples directly,
+        supply ``sample_to_group`` (mapping each sample ID to its lane/batch ID).
+        """
+        ordered_samples = [_coerce_row_key(s) for s in sample_names]
+        if not ordered_samples:
+            raise AmbientProfileError("sample_names must not be empty.")
+
+        if self.is_pooled:
+            if len(ordered_samples) > 1 and not allow_pooled_broadcast:
+                raise AmbientProfileError(
+                    "Refusing to silently broadcast a single pooled AmbientProfile across "
+                    f"{len(ordered_samples)} samples. Estimate per-sample/per-lane profiles via "
+                    "estimate_adt_ambient_per_sample(), or pass allow_pooled_broadcast=True explicitly."
+                )
+            return np.repeat(self.profile[None, :], len(ordered_samples), axis=0)
+
+        rates_df = self.rates
+        available = set(rates_df.index)
+
+        if sample_to_group is not None:
+            group_map = {_coerce_row_key(k): _coerce_row_key(v) for k, v in sample_to_group.items()}
+            missing_samples = [s for s in ordered_samples if s not in group_map]
+            if missing_samples:
+                raise AmbientProfileError(
+                    f"sample_to_group is missing mappings for registered samples: {missing_samples}."
+                )
+            target_keys = [group_map[s] for s in ordered_samples]
+        else:
+            target_keys = ordered_samples
+
+        missing_groups = sorted({k for k in target_keys if k not in available})
+        if missing_groups:
+            raise AmbientProfileError(
+                f"No ambient profile rows for {self.index_key or 'group'} keys {missing_groups}; "
+                f"available keys: {sorted(available)}."
+            )
+        return rates_df.loc[target_keys].to_numpy(dtype=np.float64, copy=True)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize this profile to a JSON-compatible dictionary."""
+        return {
+            "version": "2.0",
+            "feature_names": list(self.feature_names),
+            "feature_digest": self.feature_digest,
+            "profile": self.profile.tolist(),
+            "log1p_mean": self.log1p_mean.tolist(),
+            "log1p_sd": self.log1p_sd.tolist(),
+            "dsb_log_mean": self.dsb_log_mean.tolist(),
+            "dsb_log_sd": self.dsb_log_sd.tolist(),
+            "n_cell_free": int(self.n_cell_free),
+            "settings": dict(self.settings),
+            "droplet_counts": None if self.droplet_counts is None else self.droplet_counts.tolist(),
+            "index": None if self.index is None else list(self.index),
+            "index_key": self.index_key,
+            "n_empty_droplets": None if self.n_empty_droplets is None else dict(self.n_empty_droplets),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AmbientProfile:
+        """Reconstruct an :class:`AmbientProfile` from :meth:`to_dict` output."""
+        feature_names = [str(n) for n in data["feature_names"]]
+        stored_digest = data.get("feature_digest")
+        if stored_digest is not None and stored_digest != feature_digest(feature_names):
+            raise FeatureMismatchError(
+                "Stored AmbientProfile feature_digest does not match feature_names; file may be corrupted."
+            )
+        droplet_counts = data.get("droplet_counts")
+        index_val = data.get("index")
+        return cls(
+            feature_names=feature_names,
+            profile=np.asarray(data["profile"], dtype=np.float64),
+            log1p_mean=np.asarray(data["log1p_mean"], dtype=np.float64),
+            log1p_sd=np.asarray(data["log1p_sd"], dtype=np.float64),
+            dsb_log_mean=np.asarray(data["dsb_log_mean"], dtype=np.float64),
+            dsb_log_sd=np.asarray(data["dsb_log_sd"], dtype=np.float64),
+            n_cell_free=int(data["n_cell_free"]),
+            settings=dict(data.get("settings", {})),
+            droplet_counts=None if droplet_counts is None else np.asarray(droplet_counts, dtype=np.float64),
+            index=None if index_val is None else tuple(str(k) for k in index_val),
+            index_key=data.get("index_key"),
+            n_empty_droplets=data.get("n_empty_droplets"),
+        )
+
+
+def _log_stats(counts: sp.csr_matrix, pseudocount: float) -> tuple[np.ndarray, np.ndarray]:
+    """Column mean and ddof=1 SD of ``log(counts + pseudocount)``, densifying one row chunk at a time."""
+    n = counts.shape[0]
+    chunks = [counts[i : i + _STAT_CHUNK_ROWS] for i in range(0, n, _STAT_CHUNK_ROWS)]
+    mean = sum(np.log(c.toarray() + pseudocount).sum(axis=0) for c in chunks) / n
+    ss = sum(((np.log(c.toarray() + pseudocount) - mean) ** 2).sum(axis=0) for c in chunks)
+    return mean, np.sqrt(ss / (n - 1))
+
+
+def estimate_adt_ambient(
+    raw_counts: Any,
+    raw_barcodes: Sequence[str] | np.ndarray,
+    cell_barcodes: Sequence[str] | np.ndarray,
+    feature_names: Sequence[str],
+    adt_features: Sequence[str] | None = None,
+    prob: float = 0.995,
+    min_raw_counts: int = 2,
+    iterations: int = 3,
+    *,
+    method: Literal["scar", "umi_window"] = "scar",
+    umi_bounds: tuple[int, int] | None = None,
+    min_empty_droplets: int = MIN_CELL_FREE_DROPLETS,
+) -> AmbientProfile:
+    """Estimate a pooled ambient ADT profile from unfiltered droplets.
+
+    Under the default ``method="scar"``, droplets are selected on every feature of
+    ``raw_counts`` (RNA and ADT) using scAR's iterative multinomial cutoff
+    ``log(prob) * n_features``. Under ``method="umi_window"``, non-cell droplets with
+    total counts in ``umi_bounds`` are used directly.
+
+    Parameters
+    ----------
+    raw_counts
+        Unfiltered droplets x features count matrix (dense or scipy sparse).
+    raw_barcodes
+        Barcodes of the rows of ``raw_counts``.
+    cell_barcodes
+        Barcodes called as cells; never used as cell-free droplets.
+    feature_names
+        Names of the columns of ``raw_counts``.
+    adt_features
+        The ADT features to profile; ``None`` uses every column.
+    prob, min_raw_counts, iterations
+        scAR ``setup_anndata`` defaults.
+    method
+        Droplet selection strategy: ``"scar"`` (default) or ``"umi_window"``.
+    umi_bounds
+        ``(low, high)`` inclusive total-UMI bounds for ``method="umi_window"``
+        (also acts as an optional pre-filter when provided with ``method="scar"``).
+    min_empty_droplets
+        Minimum required number of selected empty droplets.
+
+    Returns
+    -------
+    :class:`~hdprovi.preprocessing.AmbientProfile`
+        Pooled ambient composition and log statistics of the cell-free droplets, over ``adt_features``.
+    """
+    if method not in {"scar", "umi_window"}:
+        raise AmbientProfileError(f"method must be 'scar' or 'umi_window'; got {method!r}.")
+    raw_barcodes_arr = np.asarray(raw_barcodes).astype(str)
+    if len(set(raw_barcodes_arr)) != raw_barcodes_arr.size:
+        raise AmbientProfileError("raw_barcodes must be unique.")
+    feature_list = [str(n) for n in feature_names]
+    if len(set(feature_list)) != len(feature_list):
+        raise AmbientProfileError("feature_names must be unique.")
+    adt_list = feature_list if adt_features is None else [str(n) for n in adt_features]
+    if len(set(adt_list)) != len(adt_list):
+        raise AmbientProfileError("adt_features must be unique.")
+    missing = sorted(set(adt_list) - set(feature_list))
+    if missing:
+        raise FeatureMismatchError(f"adt_features not in feature_names: {missing}.")
+    counts = sp.csr_matrix(raw_counts, dtype=np.float64)
+    if counts.shape != (raw_barcodes_arr.size, len(feature_list)):
+        raise AmbientProfileError(
+            f"raw_counts has shape {counts.shape}; expected ({raw_barcodes_arr.size}, {len(feature_list)})."
+        )
+    data = counts.data
+    if (
+        not np.all(np.isfinite(data))
+        or (data.size and data.min() < 0)
+        or not np.allclose(data, np.rint(data), rtol=0.0, atol=1e-8)
+    ):
+        raise AmbientProfileError("raw_counts must be finite non-negative integer counts.")
+    if not 0.0 < prob < 1.0:
+        raise AmbientProfileError("prob must lie in (0, 1).")
+    if int(iterations) != iterations or iterations < 1:
+        raise AmbientProfileError("iterations must be a positive integer.")
+    if min_empty_droplets < 2:
+        raise AmbientProfileError("min_empty_droplets must be at least 2.")
+
+    cell_barcodes_arr = np.asarray(cell_barcodes).astype(str)
+    if cell_barcodes_arr.size == 0:
+        raise AmbientProfileError("cell_barcodes is empty; pass the barcodes called as cells.")
+    is_cell = np.isin(raw_barcodes_arr, cell_barcodes_arr)
+    n_absent = len(set(cell_barcodes_arr) - set(raw_barcodes_arr))
+    if n_absent:
+        raise AmbientProfileError(
+            f"{n_absent} of {len(set(cell_barcodes_arr))} cell_barcodes are not in raw_barcodes; "
+            "pass only the cells that are rows of raw_counts."
+        )
+
+    totals_all = np.asarray(counts.sum(axis=1)).ravel()
+    keep = totals_all >= min_raw_counts
+    if umi_bounds is not None:
+        low, high = umi_bounds
+        if low < 0 or high < low:
+            raise AmbientProfileError(f"Invalid umi_bounds={umi_bounds}; require 0 <= low <= high.")
+        keep = keep & (totals_all >= low) & (totals_all <= high)
+
+    candidates = counts[keep & ~is_cell]
+    if candidates.shape[0] < min_empty_droplets:
+        raise AmbientProfileError(
+            f"Only {candidates.shape[0]} non-cell droplets pass min_raw_counts={min_raw_counts}; "
+            f"at least {min_empty_droplets} are needed."
+        )
+
+    if method == "scar":
+        from scipy.special import gammaln
+
+        pooled = np.asarray(counts[keep].sum(axis=0)).ravel()
+        profile_all = pooled / pooled.sum()
+        threshold = np.log(prob) * counts.shape[1]
+        totals = np.asarray(candidates.sum(axis=1)).ravel()
+        log_coef = (
+            gammaln(totals + 1)
+            - np.asarray(candidates.copy().tocsr()._with_data(gammaln(candidates.data + 1)).sum(axis=1)).ravel()
+        )
+        selected = np.ones(candidates.shape[0], dtype=bool)
+        for _ in range(iterations):
+            log_prob = log_coef + candidates @ np.log(np.clip(profile_all, 1e-300, None))
+            selected = log_prob >= threshold
+            if selected.sum() < min_empty_droplets:
+                raise AmbientProfileError(
+                    f"Only {int(selected.sum())} cell-free droplets at prob={prob} over "
+                    f"{counts.shape[1]} features; at least {min_empty_droplets} are needed. "
+                    "scAR's cutoff assumes droplets scored over the whole transcriptome."
+                )
+            summed = np.asarray(candidates[selected].sum(axis=0)).ravel()
+            profile_all = summed / summed.sum()
+        method_label = "scar_iterative_pooled"
+    else:
+        selected = np.ones(candidates.shape[0], dtype=bool)
+        method_label = "umi_window_pooled"
+
+    cols = [feature_list.index(n) for n in adt_list]
+    cell_free = candidates[selected][:, cols]
+    adt_sum = np.asarray(cell_free.sum(axis=0)).ravel()
+    if adt_sum.sum() <= 0:
+        raise AmbientProfileError("Cell-free droplets carry no ADT counts.")
+    profile = adt_sum / adt_sum.sum()
+    absent = [n for n, total in zip(adt_list, adt_sum, strict=True) if total == 0]
+    if absent:
+        warnings.warn(
+            f"No ADT counts in any cell-free droplet for {absent}; their ambient statistics are not estimable.",
+            UserWarning,
+            stacklevel=2,
+        )
+    l1_mean, l1_sd = _log_stats(cell_free, 1.0)
+    dsb_mean, dsb_sd = _log_stats(cell_free, DSB_PSEUDOCOUNT)
+    stats = (profile, l1_mean, l1_sd, dsb_mean, dsb_sd)
+    if not all(np.all(np.isfinite(x)) for x in stats):
+        raise AmbientProfileError("Ambient statistics are not finite.")
+    n_selected = int(selected.sum())
+    return AmbientProfile(
+        feature_names=list(adt_list),
+        profile=profile,
+        log1p_mean=l1_mean,
+        log1p_sd=l1_sd,
+        dsb_log_mean=dsb_mean,
+        dsb_log_sd=dsb_sd,
+        n_cell_free=n_selected,
+        settings={
+            "method": method_label,
+            "prob": prob,
+            "min_raw_counts": min_raw_counts,
+            "iterations": iterations,
+            "umi_bounds": list(umi_bounds) if umi_bounds is not None else None,
+            "n_selection_features": int(counts.shape[1]),
+            "n_candidates": int(candidates.shape[0]),
+        },
+        droplet_counts=adt_sum,
+        index=None,
+        index_key=None,
+        n_empty_droplets={"pooled": n_selected},
+    )
+
+
+def estimate_adt_ambient_per_sample(
+    lanes: Mapping[Any, LaneAmbientInput | Mapping[str, Any]],
+    *,
+    adt_features: Sequence[str] | None = None,
+    index_key: str = "sample",
+    method: Literal["scar", "umi_window"] = "scar",
+    prob: float = 0.995,
+    min_raw_counts: int = 2,
+    iterations: int = 3,
+    umi_bounds: tuple[int, int] | None = None,
+    shrinkage: Literal["none", "empirical_bayes"] = "none",
+    eb_prior_strength: float = 100.0,
+    min_empty_droplets: int = MIN_CELL_FREE_DROPLETS,
+) -> AmbientProfile:
+    """Estimate a sample- or lane-indexed ambient ADT profile across multiple capture lanes.
+
+    Parameters
+    ----------
+    lanes
+        Mapping from sample or capture-lane ID to :class:`LaneAmbientInput` (or dict with
+        ``raw_counts``/``raw_X``, ``raw_barcodes``, ``cell_barcodes``, ``feature_names``,
+        and optional ``adt_features``).
+    adt_features
+        Ordered ADT feature names shared across all lanes. If ``None``, inferred from the
+        first lane's ``adt_features`` or ``feature_names``.
+    index_key
+        Name of the metadata axis indexing the returned profile (e.g. ``"sample"`` or ``"lane"``).
+    method, prob, min_raw_counts, iterations, umi_bounds, min_empty_droplets
+        Passed through to :func:`estimate_adt_ambient` for each lane.
+    shrinkage
+        ``"none"`` (default) keeps raw per-lane compositions; ``"empirical_bayes"``
+        shrinks each lane's composition toward the pooled cohort composition with
+        Dirichlet prior strength ``eb_prior_strength``.
+    eb_prior_strength
+        Total prior pseudo-counts for ``shrinkage="empirical_bayes"`` (must be > 0).
+
+    Returns
+    -------
+    :class:`AmbientProfile`
+        Multi-row indexed ambient profile with ``index_key=index_key``.
+    """
+    if not lanes:
+        raise AmbientProfileError("lanes must contain at least one sample or capture lane.")
+    if shrinkage not in {"none", "empirical_bayes"}:
+        raise AmbientProfileError(f"shrinkage must be 'none' or 'empirical_bayes'; got {shrinkage!r}.")
+    if shrinkage == "empirical_bayes" and (not np.isfinite(eb_prior_strength) or eb_prior_strength <= 0):
+        raise AmbientProfileError("eb_prior_strength must be finite and > 0.")
+
+    lane_keys: list[str] = []
+    per_lane: dict[str, AmbientProfile] = {}
+    canonical_adt: list[str] | None = None if adt_features is None else [str(n) for n in adt_features]
+
+    for raw_key, spec in lanes.items():
+        key = _coerce_row_key(raw_key)
+        if key in per_lane:
+            raise AmbientProfileError(f"Lane/sample keys collide as strings: {key!r}.")
+        lane_keys.append(key)
+
+        if isinstance(spec, LaneAmbientInput):
+            raw_counts = spec.raw_counts
+            raw_barcodes = spec.raw_barcodes
+            cell_barcodes = spec.cell_barcodes
+            feature_names = spec.feature_names
+            lane_adt = spec.adt_features if canonical_adt is None else canonical_adt
+        elif isinstance(spec, Mapping):
+            raw_counts = spec["raw_counts"] if "raw_counts" in spec else spec["raw_X"]
+            raw_barcodes = spec["raw_barcodes"]
+            cell_barcodes = spec["cell_barcodes"]
+            feature_names = spec["feature_names"]
+            lane_adt = spec.get("adt_features") if canonical_adt is None else canonical_adt
+        else:
+            raise TypeError(
+                f"Each entry in lanes must be a LaneAmbientInput or mapping; got {type(spec).__name__} for {key!r}."
+            )
+
+        prof = estimate_adt_ambient(
+            raw_counts=raw_counts,
+            raw_barcodes=raw_barcodes,
+            cell_barcodes=cell_barcodes,
+            feature_names=feature_names,
+            adt_features=lane_adt,
+            prob=prob,
+            min_raw_counts=min_raw_counts,
+            iterations=iterations,
+            method=method,
+            umi_bounds=umi_bounds,
+            min_empty_droplets=min_empty_droplets,
+        )
+        if canonical_adt is None:
+            canonical_adt = list(prof.feature_names)
+        else:
+            prof = prof.align_to_features(canonical_adt)
+        per_lane[key] = prof
+
+    assert canonical_adt is not None
+    parts = [per_lane[k] for k in lane_keys]
+    raw_profiles = np.stack([p.profile for p in parts], axis=0)
+    droplet_counts = np.stack([np.asarray(p.droplet_counts, dtype=np.float64) for p in parts], axis=0)
+
+    if shrinkage == "empirical_bayes":
+        total_counts = droplet_counts.sum(axis=1, keepdims=True)
+        pooled_counts = droplet_counts.sum(axis=0, keepdims=True)
+        pooled_rate = pooled_counts / pooled_counts.sum()
+        alpha = float(eb_prior_strength)
+        profiles = (droplet_counts + alpha * pooled_rate) / (total_counts + alpha)
+        profiles = profiles / profiles.sum(axis=1, keepdims=True)
+    else:
+        profiles = raw_profiles
+
+    return AmbientProfile(
+        feature_names=canonical_adt,
+        profile=profiles,
+        log1p_mean=np.stack([p.log1p_mean for p in parts], axis=0),
+        log1p_sd=np.stack([p.log1p_sd for p in parts], axis=0),
+        dsb_log_mean=np.stack([p.dsb_log_mean for p in parts], axis=0),
+        dsb_log_sd=np.stack([p.dsb_log_sd for p in parts], axis=0),
+        n_cell_free=sum(p.n_cell_free for p in parts),
+        settings={
+            "method": f"{method}_per_{index_key}",
+            "prob": prob,
+            "min_raw_counts": min_raw_counts,
+            "iterations": iterations,
+            "umi_bounds": list(umi_bounds) if umi_bounds is not None else None,
+            "shrinkage": shrinkage,
+            "eb_prior_strength": float(eb_prior_strength) if shrinkage == "empirical_bayes" else None,
+        },
+        droplet_counts=droplet_counts,
+        index=tuple(lane_keys),
+        index_key=index_key,
+        n_empty_droplets={k: per_lane[k].n_cell_free for k in lane_keys},
+    )
+
+
+__all__ = [
+    "DSB_PSEUDOCOUNT",
+    "MIN_CELL_FREE_DROPLETS",
+    "AmbientProfile",
+    "LaneAmbientInput",
+    "estimate_adt_ambient",
+    "estimate_adt_ambient_per_sample",
+    "feature_digest",
+]

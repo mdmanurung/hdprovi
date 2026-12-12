@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import inspect
-import sys
 import warnings
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -23,8 +22,7 @@ from scvi.module._constants import MODULE_KEYS
 from scvi.utils import setup_anndata_dsp
 from tqdm import tqdm
 
-from ._ambient import AmbientProfile
-from ._contracts import (
+from hdprovi._contracts import (
     authoritative_protein_names,
     ordered_indices_sha256,
     resolve_u_prior,
@@ -33,27 +31,42 @@ from ._contracts import (
     validate_anndata_counts,
     validate_sample_metadata,
 )
+from hdprovi._exceptions import AmbientProfileError, FeatureMismatchError
+from hdprovi.module._hdprovae import HDProVAE
+from hdprovi.preprocessing._ambient import AmbientProfile
+from hdprovi.preprocessing._digest import feature_digest
+
+from ._cohort import (
+    _as_indices,
+    _differential_expression,
+    _loader_order,
+    _restore_request_order,
+    classical_mds,
+    sample_divergence,
+)
+from ._cohort import (
+    differential_abundance as _differential_abundance,
+)
+from ._cohort import (
+    differential_abundance_test as _da_test,
+)
+from ._cohort import (
+    get_aggregated_posterior as _get_aggregated_posterior,
+)
+from ._cohort import (
+    get_outlier_cell_sample_pairs as _get_outlier_cell_sample_pairs,
+)
 from ._counterfactual import _refuse_untrained_targets
 from ._counterfactual import (
     get_counterfactual_expression as _get_counterfactual_expression,
 )
 from ._counterfactual import get_counterfactual_latent as _get_counterfactual_latent
 from ._counterfactual import local_sample_enrichment as _local_sample_enrichment
-from ._module import HDProVAE
-from ._stats import (
-    _as_indices,
-    _differential_expression,
-    _loader_order,
-    _restore_request_order,
-)
-from ._stats import (
-    differential_abundance as _differential_abundance,
-)
-from ._stats import (
-    get_aggregated_posterior as _get_aggregated_posterior,
-)
-from ._stats import (
-    get_outlier_cell_sample_pairs as _get_outlier_cell_sample_pairs,
+from ._migration import (
+    _LEGACY_MODEL_NAMES,
+    _legacy_module_aliases,
+    read_v2_sidecars,
+    write_v2_sidecars,
 )
 
 if TYPE_CHECKING:
@@ -67,28 +80,6 @@ if TYPE_CHECKING:
 # lr=2e-3 and no plateau schedule (candidate p05, user 2026-11-18).
 # True only while ``load`` rebuilds the model in this thread; see the empty-donor check in __init__.
 _LOADING_CHECKPOINT: ContextVar[bool] = ContextVar("hdprovi_loading_checkpoint", default=False)
-# Checkpoints written before the rename record this class name.
-_LEGACY_MODEL_NAMES: tuple[str, ...] = ("MrTotalVI",)
-# Checkpoints written before the rename pickle classes (an ambient profile) under the old package name.
-_LEGACY_MODULE_NAMES: tuple[str, ...] = ("mrtotalvi",)
-
-
-@contextmanager
-def _legacy_module_aliases():
-    """Resolve the pre-rename package name to this package while a checkpoint unpickles; nothing stays afterwards."""
-    added = []
-    for legacy in _LEGACY_MODULE_NAMES:
-        for name, module in list(sys.modules.items()):
-            if name == "hdprovi" or name.startswith("hdprovi."):
-                alias = legacy + name[len("hdprovi") :]
-                if alias not in sys.modules:
-                    sys.modules[alias] = module
-                    added.append(alias)
-    try:
-        yield
-    finally:
-        for alias in added:
-            sys.modules.pop(alias, None)
 
 
 DEFAULT_QZ_KWARGS: dict = {"stop_gradients_mlp": True, "dropout_rate": 0.03}
@@ -529,6 +520,7 @@ class HDProVI(TOTALVI):
             ambient_burden_prior=ambient_burden_prior,
             n_nuisance=n_nuisance,
             background_mixing_reg=background_mixing_reg,
+            sample_key=sample_key,
         )
 
         registered_sample_key = self.adata_manager.registry.get("setup_args", {}).get("sample_key")
@@ -723,6 +715,40 @@ class HDProVI(TOTALVI):
             "See docs/user_guide.md (ArchesMixin / scArches surgery)."
         )
 
+    def save(
+        self,
+        dir_path,
+        prefix: str | None = None,
+        overwrite: bool = False,
+        save_anndata: bool = False,
+        **anndata_write_kwargs,
+    ) -> None:
+        """Save the model checkpoint plus v2.0 metadata, ambient profile, and protein mask sidecars."""
+        super().save(
+            dir_path,
+            prefix=prefix,
+            overwrite=overwrite,
+            save_anndata=save_anndata,
+            **anndata_write_kwargs,
+        )
+        protein_names = [
+            str(n) for n in self.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names
+        ]
+        gene_names = [str(n) for n in _get_var_names_from_manager(self.adata_manager)]
+        sample_names = [str(s) for s in self.sample_order]
+        mask_arr = self.module.sample_protein_mask.detach().cpu().numpy().astype(bool)
+        write_v2_sidecars(
+            dir_path,
+            prefix=prefix,
+            protein_names=protein_names,
+            gene_names=gene_names,
+            sample_names=sample_names,
+            protein_noise_model=getattr(self.module, "protein_noise_model", "totalvi"),
+            isotype_names=getattr(self, "isotype_names", None),
+            ambient_profile=getattr(self, "_ambient_profile", None),
+            sample_protein_mask=mask_arr,
+        )
+
     @classmethod
     def load(
         cls,
@@ -738,7 +764,7 @@ class HDProVI(TOTALVI):
         Missing mode metadata is handled by the constructor defaults. A
         differing override requires ``allow_semantic_override=True`` because it
         changes model meaning without changing tensor topology. Checkpoints saved
-        as MrTotalVI (before the rename) load unchanged.
+        as MrTotalVI (before the rename) or HDProVI v1.0 load unchanged.
 
         Parameters
         ----------
@@ -773,20 +799,39 @@ class HDProVI(TOTALVI):
         bound_call = inspect.signature(TOTALVI.load).bind_partial(dir_path, *args, **kwargs)
         bound = bound_call.arguments
         query = bound.get("adata")
+        prefix = bound.get("prefix")
+        v2_meta, v2_ambient, v2_mask = read_v2_sidecars(dir_path, prefix=prefix)
         if query is not None:
             with _legacy_module_aliases():
                 _, trained_names, _, _ = _load_saved_files(
                     dir_path,
                     False,
-                    prefix=bound.get("prefix"),
+                    prefix=prefix,
                     map_location="cpu",
                     backup_url=bound.get("backup_url"),
                 )
             if trained_names is not None and list(query.var_names) != list(trained_names):
-                raise ValueError(
+                raise FeatureMismatchError(
                     "adata.var_names do not match the genes the checkpoint was trained on; "
                     "subset and reorder the genes to the trained order."
                 )
+            if v2_meta is not None:
+                expected_proteins = [str(n) for n in v2_meta["protein_names"]]
+                expected_digest = v2_meta.get("protein_feature_digest") or feature_digest(expected_proteins)
+                query_proteins: list[str] | None = None
+                if hasattr(query, "obsm"):
+                    for cand_key in query.obsm:
+                        mat = query.obsm[cand_key]
+                        if isinstance(mat, pd.DataFrame) and mat.shape[1] == len(expected_proteins):
+                            query_proteins = [str(c) for c in mat.columns]
+                            break
+                if query_proteins is not None and (
+                    query_proteins != expected_proteins or feature_digest(query_proteins) != expected_digest
+                ):
+                    raise FeatureMismatchError(
+                        "Protein feature names or order do not match the saved v2.0 checkpoint "
+                        f"(expected digest {expected_digest[:12]}...)."
+                    )
 
         token = _LOADING_CHECKPOINT.set(True)
         try:
@@ -799,6 +844,18 @@ class HDProVI(TOTALVI):
         finally:
             _LOADING_CHECKPOINT.reset(token)
         model._check_feature_names(model.adata)
+        if v2_ambient is not None:
+            model._ambient_profile = v2_ambient
+        if v2_mask is not None:
+            model.module.register_buffer(
+                "sample_protein_mask",
+                torch.as_tensor(v2_mask, dtype=torch.bool, device=model.device),
+                persistent=False,
+            )
+        if v2_meta is not None:
+            model.module.feature_digest = str(
+                v2_meta.get("protein_feature_digest") or feature_digest(v2_meta["protein_names"])
+            )
         loaded_hierarchy_mode = model.hierarchy_mode
         loaded_u_encoder_mode = model.u_encoder_mode
         resolved_hierarchy_mode = loaded_hierarchy_mode if hierarchy_mode_override is None else hierarchy_mode_override
@@ -1202,13 +1259,19 @@ class HDProVI(TOTALVI):
         ambient_burden_prior,
         n_nuisance,
         background_mixing_reg=1e-3,
+        *,
+        sample_key: str | None = None,
     ) -> None:
         names = [str(n) for n in self.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names]
+        sample_order = list(self.adata_manager.get_state_registry(REGISTRY_KEYS.SAMPLE_KEY).categorical_mapping)
+        prot_digest = feature_digest(names)
         if protein_noise_model != "totalvi" and ambient_profile is None:
             raise ValueError(
                 f"protein_noise_model={protein_noise_model!r} needs `ambient_profile` (from estimate_adt_ambient) "
                 "and, for 'ambient_isotype', `isotype_names`. Pass protein_noise_model='totalvi' to fit without them."
             )
+
+        sample_ambient_rates: np.ndarray | None = None
         if isinstance(ambient_profile, dict):
             # One profile per registered batch (ADR-0011 C4 alternative), stacked in
             # the batch registry order.
@@ -1251,10 +1314,33 @@ class HDProVI(TOTALVI):
                     if any(p.droplet_counts is None for p in parts)
                     else np.stack([p.droplet_counts for p in parts])
                 ),
+                index=tuple(batches),
+                index_key="batch",
+                n_empty_droplets={b: by_name[b].n_cell_free for b in batches},
             )
             profile = stacked
+        elif ambient_profile is not None:
+            if not isinstance(ambient_profile, AmbientProfile):
+                raise TypeError(f"ambient_profile must be an AmbientProfile or dict; got {type(ambient_profile)}.")
+            profile = ambient_profile.align_to_features(names)
+            if profile.index_key is not None:
+                # Dual sample- or lane-indexed AmbientProfile
+                if profile.index_key == "sample" or (sample_key is not None and profile.index_key == sample_key):
+                    sample_ambient_rates = profile.align_to_samples(sample_order)
+                else:
+                    if sample_key is None or profile.index_key not in self.adata.obs.columns:
+                        raise AmbientProfileError(
+                            f"AmbientProfile.index_key={profile.index_key!r} is absent from adata.obs columns."
+                        )
+                    _, info = validate_sample_metadata(
+                        self.adata.obs,
+                        sample_key=sample_key,
+                        covariate_keys=[profile.index_key],
+                    )
+                    sample_to_group = {str(s): info.loc[s, profile.index_key] for s in sample_order}
+                    sample_ambient_rates = profile.align_to_samples(sample_order, sample_to_group=sample_to_group)
         else:
-            profile = ambient_profile.aligned(names) if ambient_profile is not None else None
+            profile = None
         if profile is not None:
             for stat in ("profile", "log1p_mean", "log1p_sd", "dsb_log_mean", "dsb_log_sd"):
                 if not np.all(np.isfinite(getattr(profile, stat))):
@@ -1269,6 +1355,7 @@ class HDProVI(TOTALVI):
             if unknown:
                 raise ValueError(f"Isotype names not on the protein axis: {unknown}.")
             isotype_mask = np.isin(names, [str(n) for n in isotype_names])
+        self._ambient_profile = profile
         self.module.configure_protein_noise(
             protein_noise_model=protein_noise_model,
             protein_background_source=protein_background_source,
@@ -1277,6 +1364,8 @@ class HDProVI(TOTALVI):
             ambient_burden_prior=tuple(ambient_burden_prior),
             n_nuisance=n_nuisance,
             background_mixing_reg=background_mixing_reg,
+            sample_ambient_rates=sample_ambient_rates,
+            feature_digest=prot_digest,
         )
         self.isotype_names = (
             None if isotype_mask is None else [n for n, m in zip(names, isotype_mask, strict=True) if m]
@@ -1636,8 +1725,6 @@ class HDProVI(TOTALVI):
         ``pvalue``, ``padj`` and the design (levels, samples per level, number of splits,
         ``exact``).
         """
-        from ._stats import differential_abundance_test as _da_test
-
         self._check_if_trained(warn=False)
         adata = self._validate_anndata(adata)
         if groupby not in adata.obs:
@@ -2656,7 +2743,7 @@ class HDProVI(TOTALVI):
         """
         registered_rna = self.adata_manager.get_state_registry(REGISTRY_KEYS.X_KEY).get("column_names")
         if registered_rna is not None and list(adata.var_names) != list(registered_rna):
-            raise ValueError(
+            raise FeatureMismatchError(
                 "adata.var_names do not match the registered RNA names and order; "
                 "subset and reorder the genes to the registry."
             )
@@ -2665,7 +2752,7 @@ class HDProVI(TOTALVI):
         if isinstance(matrix, pd.DataFrame):
             registered = list(self.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names)
             if list(matrix.columns) != registered:
-                raise ValueError(
+                raise FeatureMismatchError(
                     f"adata.obsm['{key}'] columns do not match the registered protein names "
                     "and order; reorder the protein matrix to the registry."
                 )
@@ -2691,7 +2778,7 @@ class HDProVI(TOTALVI):
             return
         registered = list(self.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names)
         if list(adata.uns[names_key]) != registered:
-            raise ValueError(
+            raise FeatureMismatchError(
                 f"adata.uns['{names_key}'] does not match the registered protein names "
                 "and order; reorder the protein matrix to the registry."
             )
@@ -3022,8 +3109,6 @@ class HDProVI(TOTALVI):
         ``min_cells``, are left out. The coordinate ``n_cells`` holds the number of cells each
         sample contributed, and ``attrs["dropped"]`` lists the samples left out by ``min_cells``.
         """
-        from ._gloscope import sample_divergence
-
         self._check_if_trained(warn=False)
         adata = self._validate_anndata(adata)
         # A divergence depends only on each sample's set of cells, so sorted unique indices
@@ -3110,8 +3195,6 @@ class HDProVI(TOTALVI):
         ``negative_share`` (negative eigenvalues over the positive sum; the divergence is not a
         metric, so it can be above zero) and ``dropped``.
         """
-        from ._gloscope import classical_mds
-
         if divergence is None:
             divergence = self.get_sample_divergence(**kwargs)
         elif kwargs:

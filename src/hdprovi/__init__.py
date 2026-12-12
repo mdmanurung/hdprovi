@@ -3,9 +3,9 @@
 from importlib.metadata import PackageNotFoundError, version
 
 from ._autotune import run_autotune
-from ._model import HDProVI
-from ._module import HDProVAE
-from ._seed import combine_hdprovi_seed_results
+from ._ensemble import combine_hdprovi_seed_results
+from .model._hdprovi import HDProVI
+from .module._hdprovae import HDProVAE
 
 try:
     __version__ = version("hdprovi")

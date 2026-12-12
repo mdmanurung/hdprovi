@@ -29,6 +29,7 @@ classifiers = [
 dynamic = [ "version" ]
 dependencies = [
   "dask",
+  "mudata>=0.3",
   # Private scvi-tools API is imported (scvi.model._totalvi, scvi.module._totalvae and others), so
   # a new scvi-tools minor release can break this package. Only 1.5.2 is tested, so the next minor is excluded.
   "scvi-tools>=1.5.2,<1.6",
@@ -39,6 +40,7 @@ dependencies = [
 ]
 optional-dependencies.autotune = [ "scvi-tools[autotune]>=1.5.2,<1.6" ]
 optional-dependencies.lamin = [ "lamindb" ]
+optional-dependencies.plots = [ "matplotlib>=3.7" ]
 urls.Changelog = "https://github.com/mdmanurung/hdprovi/blob/main/CHANGELOG.md"
 # https://docs.pypi.org/project_metadata/#project-urls
 urls.Documentation = "https://hdprovi.readthedocs.io/"

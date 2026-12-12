@@ -16,8 +16,8 @@ from torch.distributions import Categorical, Independent, MixtureSameFamily, Nor
 
 from hdprovi import HDProVI
 from hdprovi._datamodule import _InMemoryProteinMappedDataset
-from hdprovi._seed import combine_hdprovi_seed_results
-from hdprovi._stats import (
+from hdprovi._ensemble import combine_hdprovi_seed_results
+from hdprovi.model._cohort import (
     _knn_log_density,
     _knn_sample_counts,
     differential_abundance,
@@ -220,7 +220,7 @@ def test_own_sample_pairs_fail_about_quantile_by_design():
 
 
 def test_sqrtm_batch_is_finite_for_singular_matrices():
-    from hdprovi._stats import _sqrtm_batch
+    from hdprovi.model._cohort import _sqrtm_batch
 
     batch = torch.zeros(2, 3, 3)
     batch[1] = torch.eye(3) * 4

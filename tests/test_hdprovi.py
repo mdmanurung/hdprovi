@@ -526,7 +526,7 @@ def test_hdprovi_registered_covariates_with_default_encode_covariates(adata_basi
 
 def test_hdprovi_encode_u_params_matches_training_qu_with_encoded_covariates(adata_basic):
     """The u-parameter helper must feed qu the same inputs as inference."""
-    from hdprovi._counterfactual import _encode_u_params
+    from hdprovi.model._counterfactual import _encode_u_params
 
     adata = adata_basic.copy()
     HDProVI.setup_anndata(
@@ -851,7 +851,7 @@ def test_differential_abundance_matches_analytic_log_density():
     import torch
     from torch.distributions import Categorical, Independent, MixtureSameFamily, Normal
 
-    from hdprovi._stats import differential_abundance
+    from hdprovi.model._cohort import differential_abundance
 
     centres = {"A": 0.0, "B": 4.0}
     obs = pd.DataFrame(
@@ -2211,7 +2211,7 @@ def test_collect_u_posterior_falls_back_to_qz(adata_basic, monkeypatch):
     import torch
     from torch.distributions import Normal
 
-    from hdprovi._stats import collect_u_posterior
+    from hdprovi.model._cohort import collect_u_posterior
 
     model, adata = _untrained_model(adata_basic)
     real_inference = model.module.inference
@@ -2234,7 +2234,7 @@ def test_collect_u_posterior_falls_back_to_qz_m_and_qz_v(adata_basic, monkeypatc
     """The oldest shape -- raw `qz_m`/`qz_v` tensors rather than a distribution object."""
     import torch
 
-    from hdprovi._stats import collect_u_posterior
+    from hdprovi.model._cohort import collect_u_posterior
 
     model, adata = _untrained_model(adata_basic)
     real_inference = model.module.inference
@@ -2262,7 +2262,7 @@ def test_collect_u_posterior_falls_back_to_qz_m_and_qz_v(adata_basic, monkeypatc
 def test_construct_design_matrix_normalizes_numeric_and_dummies_categorical():
     import pandas as pd
 
-    from hdprovi._stats import _construct_design_matrix
+    from hdprovi.model._cohort import _construct_design_matrix
 
     df = pd.DataFrame({"cond": ["a", "b", "a", "b"], "num": [1.0, 2.0, 3.0, 4.0]})
 
@@ -2280,7 +2280,7 @@ def test_construct_design_matrix_constant_column_does_not_divide_by_zero():
     import pandas as pd
     import torch
 
-    from hdprovi._stats import _construct_design_matrix
+    from hdprovi.model._cohort import _construct_design_matrix
 
     df = pd.DataFrame({"const": [5.0, 5.0, 5.0]})
 
@@ -2294,7 +2294,7 @@ def test_construct_design_matrix_donor_key_from_index_name():
     """`donor_key` matching the index name adds donor dummies after the fixed effects."""
     import pandas as pd
 
-    from hdprovi._stats import _construct_design_matrix
+    from hdprovi.model._cohort import _construct_design_matrix
 
     df = pd.DataFrame(
         {"cond": ["a", "b", "a"]},

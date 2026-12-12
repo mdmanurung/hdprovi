@@ -175,6 +175,24 @@ class HDProVAE(TOTALVAE):
         # opt-in modes are configured by ``configure_protein_noise``.
         self.protein_noise_model = "totalvi"
         self.protein_background_source = "z"
+        self.ambient_indexing = "batch"
+        self.feature_digest = ""
+        n_samp_buf = max(int(n_sample or 1), 1)
+        self.register_buffer(
+            "sample_ambient_rates",
+            torch.zeros((n_samp_buf, n_input_proteins), dtype=torch.float32),
+            persistent=False,
+        )
+        self.register_buffer(
+            "sample_protein_mask",
+            torch.ones((n_samp_buf, n_input_proteins), dtype=torch.bool),
+            persistent=False,
+        )
+        self.register_buffer(
+            "isotype_mask",
+            torch.zeros(n_input_proteins, dtype=torch.bool),
+            persistent=False,
+        )
         # Store hyperparams so _setup_hierarchy can use them if called deferred
         self._n_sample = n_sample
         self._n_latent_sample = n_latent_sample
@@ -318,6 +336,18 @@ class HDProVAE(TOTALVAE):
         self._use_map = use_map
         self.hierarchy_mode = hierarchy_mode
         self.u_encoder_mode = u_encoder_mode
+        if self.sample_ambient_rates.shape[0] != max(int(n_sample), 1):
+            dev = self.sample_ambient_rates.device
+            self.register_buffer(
+                "sample_ambient_rates",
+                torch.zeros((max(int(n_sample), 1), self.n_input_proteins), dtype=torch.float32, device=dev),
+                persistent=False,
+            )
+            self.register_buffer(
+                "sample_protein_mask",
+                torch.ones((max(int(n_sample), 1), self.n_input_proteins), dtype=torch.bool, device=dev),
+                persistent=False,
+            )
         self._scale_observations = scale_observations
         if n_labels is not None:
             self.n_labels = int(n_labels)
@@ -1056,6 +1086,10 @@ class HDProVAE(TOTALVAE):
         ambient_burden_prior: tuple[float, float] = (0.0, 2.0),
         n_nuisance: int = 1,
         background_mixing_reg: float = 1e-3,
+        *,
+        sample_ambient_rates: np.ndarray | None = None,
+        sample_protein_mask: np.ndarray | None = None,
+        feature_digest: str | None = None,
     ) -> None:
         """Switch on an opt-in protein noise model.
 
@@ -1084,21 +1118,53 @@ class HDProVAE(TOTALVAE):
         P = self.n_input_proteins
         self.protein_noise_model = protein_noise_model
         self.protein_background_source = protein_background_source
+        if feature_digest is not None:
+            self.feature_digest = str(feature_digest)
+
+        n_samp = max(int(self._n_sample or 1), 1)
+        if sample_protein_mask is not None:
+            sp_mask = np.asarray(sample_protein_mask, dtype=bool)
+            if sp_mask.shape != (n_samp, P):
+                raise ValueError(f"sample_protein_mask has shape {sp_mask.shape}; expected ({n_samp}, {P}).")
+            self.register_buffer("sample_protein_mask", torch.as_tensor(sp_mask, dtype=torch.bool), persistent=False)
+
+        if isotype_mask is not None:
+            iso_bool = np.asarray(isotype_mask, dtype=bool)
+            if iso_bool.shape == (P,):
+                self.register_buffer("isotype_mask", torch.as_tensor(iso_bool, dtype=torch.bool), persistent=False)
 
         if protein_noise_model != "totalvi":
-            if ambient_profile is None:
-                raise ValueError(f"protein_noise_model={protein_noise_model!r} needs an ambient profile.")
-            profile = np.atleast_2d(np.asarray(ambient_profile, dtype=np.float32))
-            if profile.shape[1] != P or not np.all(np.isfinite(profile)) or profile.min() < 0:
-                raise ValueError("ambient_profile must be finite, non-negative, with one column per protein.")
-            if profile.shape[0] not in {1, self.n_batch}:
-                raise ValueError("ambient_profile needs one pooled row or one row per batch.")
-            if not np.all(profile.sum(axis=1) > 0):
-                raise ValueError(
-                    "ambient_profile needs a positive row sum for every row; an all-zero row has no composition."
-                )
-            profile = profile / profile.sum(axis=1, keepdims=True)
-            self.register_buffer("ambient_profile", torch.as_tensor(profile))
+            if sample_ambient_rates is not None:
+                rates = np.asarray(sample_ambient_rates, dtype=np.float32)
+                if rates.ndim != 2 or rates.shape != (n_samp, P) or not np.all(np.isfinite(rates)) or rates.min() < 0:
+                    raise ValueError(
+                        f"sample_ambient_rates must be finite, non-negative with shape ({n_samp}, {P}); "
+                        f"got {rates.shape}."
+                    )
+                if not np.all(rates.sum(axis=1) > 0):
+                    raise ValueError("sample_ambient_rates needs a positive row sum for every sample.")
+                rates = rates / rates.sum(axis=1, keepdims=True)
+                self.register_buffer("sample_ambient_rates", torch.as_tensor(rates), persistent=False)
+                self.register_buffer("ambient_profile", torch.as_tensor(rates))
+                self.ambient_indexing = "sample"
+            else:
+                if ambient_profile is None:
+                    raise ValueError(f"protein_noise_model={protein_noise_model!r} needs an ambient profile.")
+                profile = np.atleast_2d(np.asarray(ambient_profile, dtype=np.float32))
+                if profile.shape[1] != P or not np.all(np.isfinite(profile)) or profile.min() < 0:
+                    raise ValueError("ambient_profile must be finite, non-negative, with one column per protein.")
+                if profile.shape[0] not in {1, self.n_batch}:
+                    raise ValueError("ambient_profile needs one pooled row or one row per batch.")
+                if not np.all(profile.sum(axis=1) > 0):
+                    raise ValueError(
+                        "ambient_profile needs a positive row sum for every row; an all-zero row has no composition."
+                    )
+                profile = profile / profile.sum(axis=1, keepdims=True)
+                self.register_buffer("ambient_profile", torch.as_tensor(profile))
+                self.ambient_indexing = "batch"
+                if profile.shape[0] == 1:
+                    expanded = np.repeat(profile, n_samp, axis=0)
+                    self.register_buffer("sample_ambient_rates", torch.as_tensor(expanded), persistent=False)
             loc, scale = ambient_burden_prior
             if not (np.isfinite(loc) and np.isfinite(scale) and scale > 0):
                 raise ValueError("ambient_burden_prior must be a finite (loc, scale) with scale > 0.")
@@ -1117,6 +1183,7 @@ class HDProVAE(TOTALVAE):
                 n_iso = int(mask.sum())
                 target = (~mask).astype(np.float32)
                 self.register_buffer("isotype_index", torch.as_tensor(np.flatnonzero(mask), dtype=torch.long))
+                self.register_buffer("isotype_mask", torch.as_tensor(mask, dtype=torch.bool), persistent=False)
                 self.nuisance_eta = nn.Parameter(torch.zeros(max(self.n_batch, 1), P))
                 self.nuisance_lambda = nn.Parameter(0.1 * torch.ones(int(n_nuisance), P))
             self.register_buffer("target_mask", torch.as_tensor(target))
@@ -1161,6 +1228,8 @@ class HDProVAE(TOTALVAE):
             base["z_base"] = inference_outputs.get("z_base")
             base["log_c"] = inference_outputs.get("log_c")
             base["h"] = inference_outputs.get("h")
+            if getattr(self, "ambient_indexing", "batch") == "sample":
+                base["sample_index"] = tensors[REGISTRY_KEYS.SAMPLE_KEY]
         return base
 
     def _snapshot_background_bn(self):
@@ -1208,6 +1277,7 @@ class HDProVAE(TOTALVAE):
         z_base=None,
         log_c=None,
         h=None,
+        sample_index=None,
     ):
         """TOTALVAE generative step, extended by the opt-in protein model."""
         mode = getattr(self, "protein_noise_model", "totalvi")
@@ -1239,7 +1309,11 @@ class HDProVAE(TOTALVAE):
         else:
             if log_c is None:
                 raise NotImplementedError(f"protein_noise_model={mode!r} needs the ambient burden from inference.")
-            ambient = torch.exp(log_c) * self._context_rows(self.ambient_composition(), b_idx)
+            if getattr(self, "ambient_indexing", "batch") == "sample":
+                amb_rows = self._context_rows(self.sample_ambient_rates, sample_index)
+            else:
+                amb_rows = self._context_rows(self.ambient_composition(), b_idx)
+            ambient = torch.exp(log_c) * amb_rows
             if mode == "ambient":
                 py_["rate_back"] = ambient + py_["rate_back"]
                 py_["rate_fore"] = ambient + (py_["rate_back"] - ambient) * fore_scale

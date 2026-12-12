@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from hdprovi import HDProVI
-from hdprovi._gloscope import _gmm, classical_mds, sample_divergence
+from hdprovi.model._cohort import _gmm, classical_mds, sample_divergence
 from tests._simulate_adt import simulate_citeseq
 
 
@@ -148,7 +148,7 @@ def _three_samples(seed=1, n=300):
 @pytest.mark.parametrize("metric", ["KL", "JS"])
 def test_gmm_draws_fresh_points_per_pair_and_direction(monkeypatch, metric):
     # Two draws (one per direction) for each of the 3 pairs; no draw is reused between pairs.
-    from hdprovi import _gloscope
+    from hdprovi.model import _cohort as _gloscope
 
     real = _gloscope._sample_gmm
     draws = []
@@ -204,7 +204,7 @@ def test_knn_output_unchanged():
 
 
 def test_gmm_draw_counts_follow_hard_classification():
-    from hdprovi._gloscope import _sample_gmm
+    from hdprovi.model._cohort import _sample_gmm
 
     rng = np.random.default_rng(0)
     x = np.vstack([rng.normal(size=(300, 2)), rng.normal(size=(100, 2)) + 20])

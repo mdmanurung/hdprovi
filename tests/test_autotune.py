@@ -10,7 +10,7 @@ import torch
 
 import hdprovi
 from hdprovi import HDProVI
-from hdprovi._module import residual_collapse_metrics
+from hdprovi.module._hdprovae import residual_collapse_metrics
 from tests._simulate_adt import simulate_citeseq
 
 needs_ray = pytest.mark.skipif(importlib.util.find_spec("ray") is None, reason="needs hdprovi[autotune]")

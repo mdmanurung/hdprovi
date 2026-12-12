@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 import scvi
 
-import hdprovi._stats as stats
+import hdprovi.model._cohort as stats
 from hdprovi import HDProVI
 
 
