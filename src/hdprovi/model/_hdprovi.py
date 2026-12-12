@@ -59,6 +59,18 @@ from ._cohort import (
 from ._cohort import (
     get_outlier_cell_sample_pairs as _get_outlier_cell_sample_pairs,
 )
+from ._cohort_v2 import (
+    audit_sample_effects as _audit_sample_effects,
+)
+from ._cohort_v2 import (
+    decompose_sample_divergence as _decompose_sample_divergence,
+)
+from ._cohort_v2 import (
+    procrustes_mds_stability as _procrustes_mds_stability,
+)
+from ._cohort_v2 import (
+    sample_group_test as _sample_group_test,
+)
 from ._counterfactual import _refuse_untrained_targets
 from ._counterfactual import (
     get_counterfactual_expression as _get_counterfactual_expression,
@@ -2041,6 +2053,7 @@ class HDProVI(TOTALVI):
         n_mc_samples: int = 1,
         density_estimator: Literal["posterior", "knn"] = "posterior",
         knn_k: int = 50,
+        max_components_per_sample: int | None = 2000,
     ) -> xr.Dataset:
         """Compute descriptive MrVI-style abundance scores over ``u``.
 
@@ -2120,6 +2133,7 @@ class HDProVI(TOTALVI):
             validated_sample_order=selected_samples,
             density_estimator=density_estimator,
             knn_k=knn_k,
+            max_components_per_sample=max_components_per_sample,
         )
         if density_estimator != "posterior":
             result.attrs["density_estimator"] = density_estimator
@@ -2145,6 +2159,8 @@ class HDProVI(TOTALVI):
         min_samples_per_group: int = 8,
         max_exact: int = 10000,
         n_permutations: int = 9999,
+        donor_key: str | None = None,
+        strata_key: str | None = None,
         random_state: int | None = None,
     ) -> pd.DataFrame:
         """Donor-level permutation test of differential abundance per cell group.
@@ -2191,13 +2207,15 @@ class HDProVI(TOTALVI):
         """
         self._check_if_trained(warn=False)
         adata = self._validate_anndata(adata)
-        if groupby not in adata.obs:
+        obs_df = self._get_obs_df(adata)
+        if groupby not in obs_df:
             raise KeyError(f"groupby column {groupby!r} is not in adata.obs.")
+        cov_keys = [sample_cov_key, *([strata_key] if strata_key is not None else [])]
         selected_samples, _ = validate_sample_metadata(
-            adata.obs,
+            obs_df,
             sample_key=self.sample_key,
-            covariate_keys=[sample_cov_key],
-            donor_key=None,
+            covariate_keys=cov_keys,
+            donor_key=donor_key,
             sample_subset=sample_subset,
             authoritative_order=self.sample_order,
         )
@@ -2214,6 +2232,8 @@ class HDProVI(TOTALVI):
             min_samples_per_group=min_samples_per_group,
             max_exact=max_exact,
             n_permutations=n_permutations,
+            donor_key=donor_key,
+            strata_key=strata_key,
             random_state=random_state,
         )
         result.attrs["density_estimator"] = density_estimator
@@ -3715,6 +3735,7 @@ class HDProVI(TOTALVI):
         gmm_model: Literal["full"] = "full",
         min_cells: int | None = None,
         max_cells_per_sample: int | None = None,
+        latent: Literal["z", "u"] = "z",
     ) -> xr.DataArray:
         """GloScope divergence between the cell distributions of every pair of samples.
 
@@ -3777,14 +3798,23 @@ class HDProVI(TOTALVI):
         sample contributed, and ``attrs["dropped"]`` lists the samples left out by ``min_cells``.
         """
         self._check_if_trained(warn=False)
+        if latent not in ("z", "u"):
+            raise ValueError(f"latent must be 'z' or 'u'; got {latent!r}.")
         adata = self._validate_anndata(adata)
         # A divergence depends only on each sample's set of cells, so sorted unique indices
         # keep the latent rows and obs rows aligned for backed data and drop repeats.
         if indices is not None:
             indices = np.asarray(indices)
             indices = np.unique(np.flatnonzero(indices) if indices.dtype == bool else indices)
-        z = self.get_latent_representation(adata, indices=indices, give_mean=True, give_z=True, batch_size=batch_size)
-        obs = adata.obs if indices is None else adata.obs.iloc[indices]
+        z = self.get_latent_representation(
+            adata,
+            indices=indices,
+            give_mean=True,
+            give_z=(latent == "z"),
+            batch_size=batch_size,
+        )
+        obs_all = self._get_obs_df(adata)
+        obs = obs_all if indices is None else obs_all.iloc[indices]
         sample_ids = obs[self.sample_key].to_numpy()
         counts = pd.Series(sample_ids).value_counts()
         dropped = []
@@ -3832,13 +3862,15 @@ class HDProVI(TOTALVI):
                 "n_cells": ("sample_x", n_cells.reindex(samples).to_numpy()),
             },
             name="sample_divergence",
-            attrs={"dens": dens, "dist_metric": dist_metric, "latent": "z", "dropped": dropped},
+            attrs={"dens": dens, "dist_metric": dist_metric, "latent": latent, "dropped": dropped},
         )
 
     def get_sample_embedding(
         self,
         divergence: xr.DataArray | None = None,
         n_components: int = 2,
+        *,
+        stability_n_boot: int | None = None,
         **kwargs,
     ) -> pd.DataFrame:
         """Sample-level embedding: classical MDS of the GloScope divergence matrix.
@@ -3891,4 +3923,137 @@ class HDProVI(TOTALVI):
         frame.attrs["dropped"] = dropped
         if "n_cells" in divergence.coords:
             frame["n_cells"] = divergence["n_cells"].values
+        if stability_n_boot is not None:
+            adata_stab = self._validate_anndata(kwargs.get("adata"))
+            latent_kind = divergence.attrs.get("latent", kwargs.get("latent", "z"))
+            emb = self.get_latent_representation(
+                adata_stab,
+                indices=kwargs.get("indices"),
+                give_mean=True,
+                give_z=(latent_kind == "z"),
+                batch_size=kwargs.get("batch_size"),
+            )
+            obs_all = self._get_obs_df(adata_stab)
+            idx_opt = kwargs.get("indices")
+            obs_sub = obs_all if idx_opt is None else obs_all.iloc[idx_opt]
+            sids = obs_sub[self.sample_key].to_numpy()
+            stab = _procrustes_mds_stability(
+                emb,
+                sids,
+                samples=list(frame.index),
+                base_coords=coords,
+                n_boot=int(stability_n_boot),
+                n_components=coords.shape[1],
+                dens=divergence.attrs.get("dens", kwargs.get("dens", "KNN")),
+                dist_metric=divergence.attrs.get("dist_metric", kwargs.get("dist_metric", "KL")),
+                k=int(kwargs.get("k", 50)),
+                random_state=int(kwargs.get("random_state") or 0),
+            )
+            frame.attrs["procrustes_stability"] = stab
+            frame["displacement_sd"] = stab["sample_displacement_sd"].reindex(frame.index).to_numpy()
         return frame
+
+    def sample_group_test(
+        self,
+        group_key: str,
+        *,
+        divergence: xr.DataArray | None = None,
+        adata: AnnData | MuData | None = None,
+        donor_key: str | None = None,
+        strata_key: str | None = None,
+        batch_key: str | None = None,
+        min_samples_per_group: int = 8,
+        max_exact: int = 10000,
+        n_permutations: int = 9999,
+        pairwise: bool = True,
+        random_state: int | None = 0,
+        **divergence_kwargs,
+    ) -> dict[str, Any]:
+        """Donor-aware PERMANOVA + PERMDISP + confounder audit on sample divergences."""
+        target = self._validate_anndata(adata)
+        if divergence is None:
+            divergence = self.get_sample_divergence(adata=target, **divergence_kwargs)
+        obs = self._get_obs_df(target)
+        return _sample_group_test(
+            divergence,
+            obs,
+            sample_key=self.sample_key,
+            group_key=group_key,
+            donor_key=donor_key,
+            strata_key=strata_key,
+            batch_key=batch_key,
+            min_samples_per_group=min_samples_per_group,
+            max_exact=max_exact,
+            n_permutations=n_permutations,
+            pairwise=pairwise,
+            random_state=random_state,
+        )
+
+    def decompose_sample_divergence(
+        self,
+        cell_type_key: str,
+        adata: AnnData | MuData | None = None,
+        *,
+        indices: npt.ArrayLike | None = None,
+        latent: Literal["z", "u"] = "z",
+        method: Literal["gaussian", "knn"] = "gaussian",
+        k: int = 20,
+        min_cells_per_type: int = 5,
+        batch_size: int | None = None,
+    ) -> xr.Dataset:
+        """Chain-rule decomposition of sample KL into cell-type composition vs within-type state shift."""
+        self._check_if_trained(warn=False)
+        target = self._validate_anndata(adata)
+        obs_all = self._get_obs_df(target)
+        if cell_type_key not in obs_all.columns:
+            raise KeyError(f"cell_type_key={cell_type_key!r} is absent from obs.")
+        emb = self.get_latent_representation(
+            target, indices=indices, give_mean=True, give_z=(latent == "z"), batch_size=batch_size
+        )
+        obs_sub = obs_all if indices is None else obs_all.iloc[indices]
+        sids = obs_sub[self.sample_key].astype(str).to_numpy()
+        cts = obs_sub[cell_type_key].astype(str).to_numpy()
+        present = [str(s) for s in self.sample_order if str(s) in set(sids.tolist())]
+        return _decompose_sample_divergence(
+            emb,
+            sids,
+            cts,
+            samples=present,
+            method=method,
+            k=k,
+            min_cells_per_type=min_cells_per_type,
+        )
+
+    def audit_sample_effects(
+        self,
+        adata: AnnData | MuData | None = None,
+        *,
+        indices: npt.ArrayLike | None = None,
+        latent: Literal["z", "u"] = "z",
+        k: int = 20,
+        n_splits: int = 5,
+        dens: Literal["KNN", "GMM"] = "KNN",
+        dist_metric: Literal["KL", "JS"] = "KL",
+        random_state: int = 0,
+        batch_size: int | None = None,
+    ) -> dict[str, Any]:
+        """Half-sample split null-floor audit comparing within-sample noise vs between-sample divergence."""
+        self._check_if_trained(warn=False)
+        target = self._validate_anndata(adata)
+        emb = self.get_latent_representation(
+            target, indices=indices, give_mean=True, give_z=(latent == "z"), batch_size=batch_size
+        )
+        obs_all = self._get_obs_df(target)
+        obs_sub = obs_all if indices is None else obs_all.iloc[indices]
+        sids = obs_sub[self.sample_key].astype(str).to_numpy()
+        present = [str(s) for s in self.sample_order if str(s) in set(sids.tolist())]
+        return _audit_sample_effects(
+            emb,
+            sids,
+            samples=present,
+            k=k,
+            n_splits=n_splits,
+            dens=dens,
+            dist_metric=dist_metric,
+            random_state=random_state,
+        )

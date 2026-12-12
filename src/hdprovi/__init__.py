@@ -16,9 +16,11 @@ from .diagnostics import (
     DiagnosticFlag,
     DiagnosticReport,
     DiagnosticThresholds,
+    audit_sample_effects,
     latent_stability,
     run_diagnostics,
 )
+from .model._cohort_v2 import decompose_sample_divergence, sample_group_test
 from .model._hdprovi import HDProVI
 from .module._hdprovae import HDProVAE
 from .preprocessing import AmbientProfile, LaneAmbientInput, estimate_adt_ambient, estimate_adt_ambient_per_sample
@@ -42,12 +44,15 @@ __all__ = [
     "HDProVIError",
     "LaneAmbientInput",
     "MaskConfigurationError",
+    "audit_sample_effects",
     "check_design",
     "combine_hdprovi_seed_results",
+    "decompose_sample_divergence",
     "estimate_adt_ambient",
     "estimate_adt_ambient_per_sample",
     "latent_stability",
     "run_autotune",
     "run_diagnostics",
+    "sample_group_test",
     "summarize_protein_seed_stability",
 ]

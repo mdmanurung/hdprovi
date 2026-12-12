@@ -17,6 +17,8 @@ from sklearn.metrics import balanced_accuracy_score, silhouette_score
 from sklearn.model_selection import StratifiedKFold
 from sklearn.neighbors import NearestNeighbors
 
+from hdprovi.model._cohort_v2 import audit_sample_effects
+
 from ._protein import _dense_array, _raw_protein_frame, _safe_spearman
 from ._report import DiagnosticFlag, DiagnosticReport, DiagnosticThresholds
 
@@ -589,3 +591,4 @@ def check_seed_stability(
 _ = sparse
 _ = _dense_array
 _ = spearmanr
+_ = audit_sample_effects

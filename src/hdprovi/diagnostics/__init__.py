@@ -1,6 +1,7 @@
 """Unified executable diagnostics suite for HDProVI v2.0."""
 
 from ._latent import (
+    audit_sample_effects,
     check_donor_ppc,
     check_latent_disentanglement,
     check_seed_stability,
@@ -22,6 +23,7 @@ __all__ = [
     "DiagnosticFlag",
     "DiagnosticReport",
     "DiagnosticThresholds",
+    "audit_sample_effects",
     "check_ambient_isotype_calibration",
     "check_donor_ppc",
     "check_latent_disentanglement",

@@ -146,6 +146,7 @@ def get_aggregated_posterior(
     sample: str | int | None = None,
     indices=None,
     batch_size: int = 256,
+    max_components_per_sample: int | None = None,
 ) -> MixtureSameFamily:
     """Compute the aggregated posterior mixture over ``u``."""
     model._check_if_trained(warn=False)
@@ -155,6 +156,12 @@ def get_aggregated_posterior(
         indices = np.intersect1d(indices, np.where(adata.obs[sample_key] == sample)[0])
     if len(indices) == 0:
         raise ValueError("Cannot build an aggregated posterior from zero cells.")
+    if max_components_per_sample is not None:
+        if max_components_per_sample < 1:
+            raise ValueError("max_components_per_sample must be >= 1.")
+        if len(indices) > max_components_per_sample:
+            rng = np.random.default_rng(0)
+            indices = np.sort(rng.choice(indices, size=int(max_components_per_sample), replace=False))
 
     loc, scale = collect_u_posterior(model, adata=adata, indices=indices, batch_size=batch_size)
     weights = torch.ones(loc.shape[0], device=loc.device, dtype=loc.dtype) / loc.shape[0]
@@ -310,6 +317,7 @@ def differential_abundance(
     validated_sample_order: list | None = None,
     density_estimator: Literal["posterior", "knn"] = "posterior",
     knn_k: int = 50,
+    max_components_per_sample: int | None = 2000,
     _return_aggregator: bool = False,
 ) -> xr.Dataset:
     """Compute MrVI-style differential abundance log probabilities over ``u``.
@@ -497,23 +505,34 @@ def differential_abundance(
     else:
         sample_sequence = sample_values
     for sample_name in tqdm(sample_sequence, desc="Aggregated posterior log probabilities"):
-        ap = model.get_aggregated_posterior(
-            adata=adata,
-            sample=sample_name,
-            batch_size=batch_size,
-        )
+        in_sample = np.where(adata.obs[sample_key].to_numpy() == sample_name)[0]
+        if max_components_per_sample is not None and in_sample.shape[0] > max_components_per_sample:
+            rng_sub = np.random.default_rng(0)
+            comp_indices = np.sort(rng_sub.choice(in_sample, size=int(max_components_per_sample), replace=False))
+            ap = model.get_aggregated_posterior(
+                adata=adata,
+                sample=sample_name,
+                indices=comp_indices,
+                batch_size=batch_size,
+            )
+        else:
+            comp_indices = in_sample
+            ap = model.get_aggregated_posterior(
+                adata=adata,
+                sample=sample_name,
+                batch_size=batch_size,
+            )
         if density_estimator == "posterior" and not log_probs:
             _warn_if_posterior_below_spacing(ap, us_list[0])
         _dtype = ap.component_distribution.base_dist.loc.dtype
         _device = ap.component_distribution.base_dist.loc.device
-        # Component j of ``ap`` is the j-th cell (in adata order) of this sample. With
+        # Component j of ``ap`` is the j-th selected cell of this sample. With
         # omit_original_sample=False a cell of this sample must not score against its own
-        # component, so ``own_component`` maps each cell to that component (-1 = not in sample).
+        # component, so ``own_component`` maps each cell to that component (-1 = not in ap).
         own_component = None
         if not omit_original_sample:
             own_component = np.full(adata.n_obs, -1, dtype=np.int64)
-            in_sample = np.where(adata.obs[sample_key].to_numpy() == sample_name)[0]
-            own_component[in_sample] = np.arange(in_sample.shape[0])
+            own_component[comp_indices] = np.arange(comp_indices.shape[0])
         draw_log_probs = []
         for us in us_list:
             chunk_lps = []
@@ -700,36 +719,65 @@ def differential_abundance_test(
     min_samples_per_group: int = 8,
     max_exact: int = 10000,
     n_permutations: int = 9999,
+    donor_key: str | None = None,
+    strata_key: str | None = None,
     random_state: int | None = None,
 ) -> pd.DataFrame:
     """Donor-level permutation test of differential abundance per cell group.
 
-    The per-cell score is the log-enrichment of group A against group B of the two-level
-    sample covariate ``sample_cov_key``. The statistic of a cell group (``groupby``, for
-    example cell-type labels) is the mean score over its cells. Sample labels are permuted:
-    every split when there are at most ``max_exact`` of them (exact test, the observed split
-    included), else ``n_permutations`` random splits with ``p = (1 + b) / (1 + n)``. The test
-    is two-sided on ``|statistic|``. ``padj`` is Benjamini-Hochberg over the cell groups.
+    Supports unblocked, stratified (``strata_key``), between-donor block (``donor_key``
+    constant per donor), and within-donor paired longitudinal (``donor_key`` with both
+    levels per donor) designs. Mixed designs are refused via :func:`~hdprovi.check_design`.
+    For paired longitudinal designs, per-donor x cell-group paired log-ratios are tested
+    via within-donor sign-flip permutations and attached in ``result.attrs["donor_log_ratios"]``.
     """
     from scipy.stats import false_discovery_control
+
+    from hdprovi._contracts import check_design
+    from hdprovi.model._cohort_v2 import generate_design_permutations
 
     if density_estimator != "knn":
         raise ValueError(
             "differential_abundance_test needs density_estimator='knn'; 'posterior' is not calibrated under a null."
         )
-    sample_info = adata.obs[[sample_key, sample_cov_key]].drop_duplicates(subset=sample_key).set_index(sample_key)
+    obs = model._get_obs_df(adata) if hasattr(model, "_get_obs_df") else adata.obs
+    extra_cols = [c for c in (donor_key, strata_key) if c is not None]
+    sample_info = (
+        obs[[sample_key, sample_cov_key, *extra_cols]].drop_duplicates(subset=sample_key).set_index(sample_key)
+    )
     samples = [s for s in validated_sample_order if s in sample_info.index]
     levels = pd.unique(sample_info.loc[samples, sample_cov_key])
     if len(levels) != 2:
         raise ValueError(f"{sample_cov_key!r} must have exactly two levels across samples, found {len(levels)}.")
     level_a, level_b = sorted(levels, key=str)
+
+    design_df = check_design(
+        obs,
+        sample_key=sample_key,
+        covariate_keys=[sample_cov_key],
+        donor_key=donor_key,
+        sample_subset=samples,
+    )
+    design_row = design_df.iloc[0]
+    design_type = str(design_row["design"])
+    if design_type == "mixed":
+        raise ValueError(
+            f"Mixed between/within-donor design for {sample_cov_key!r} with donor_key={donor_key!r} "
+            "is unsupported. Subset to a pure between-donor or paired longitudinal cohort."
+        )
+
     labels = sample_info.loc[samples, sample_cov_key].to_numpy()
     n_a, n_b = int((labels == level_a).sum()), int((labels == level_b).sum())
-    if min(n_a, n_b) < min_samples_per_group:
+    n_donors = int(design_row["n_donors"])
+    min_unit = int(design_row["min_donors_per_level"]) if donor_key is not None else min(n_a, n_b)
+    if min_unit < min_samples_per_group:
+        unit_name = "donors" if donor_key is not None else "samples"
         raise ValueError(
-            f"Each group needs at least {min_samples_per_group} samples; found {level_a}={n_a}, {level_b}={n_b}."
+            f"Each group needs at least {min_samples_per_group} {unit_name}; "
+            f"found {level_a}={n_a}, {level_b}={n_b} (min {unit_name}={min_unit})."
         )
-    _, aggregate = differential_abundance(
+
+    da_ds, aggregate = differential_abundance(
         model,
         adata=adata,
         sample_key=sample_key,
@@ -741,10 +789,70 @@ def differential_abundance_test(
         knn_k=knn_k,
         _return_aggregator=True,
     )
-    groups = adata.obs[groupby].astype(str).to_numpy()
+    groups = obs[groupby].astype(str).to_numpy()
     group_names = np.unique(groups)
     members = [groups == g for g in group_names]
     samples_arr = np.asarray(samples)
+    rng = np.random.default_rng(random_state if random_state is not None else settings.seed)
+
+    donor_arr = sample_info.loc[samples, donor_key].to_numpy() if donor_key is not None else None
+    strata_arr = sample_info.loc[samples, strata_key].to_numpy() if strata_key is not None else None
+
+    if design_type == "within_donor_paired" and donor_arr is not None:
+        # Per-donor x cell-group paired log-ratios tested via exact/MC within-donor sign-flips
+        lp_mat = np.asarray(da_ds["log_probs"].values, dtype=np.float64)  # (n_cells, n_samples)
+        donor_order = list(pd.unique(donor_arr))
+        donor_deltas = np.empty((len(donor_order), len(group_names)), dtype=np.float64)
+        for d_i, d in enumerate(donor_order):
+            idx_a = int(np.flatnonzero((donor_arr == d) & (labels == level_a))[0])
+            idx_b = int(np.flatnonzero((donor_arr == d) & (labels == level_b))[0])
+            cell_diff = lp_mat[:, idx_a] - lp_mat[:, idx_b]
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                donor_deltas[d_i] = [np.nanmean(cell_diff[m]) for m in members]
+        observed = np.nanmean(donor_deltas, axis=0)
+        n_d = len(donor_order)
+        if 2**n_d <= max_exact:
+            import itertools
+
+            signs_list = [np.asarray(bits, dtype=np.float64) for bits in itertools.product((-1.0, 1.0), repeat=n_d)]
+            exact = True
+        else:
+            signs_list = [rng.choice((-1.0, 1.0), size=n_d) for _ in range(n_permutations)]
+            exact = False
+        exceed = np.zeros(len(group_names), dtype=np.float64)
+        for signs in signs_list:
+            perm_stat = np.nanmean(signs[:, None] * donor_deltas, axis=0)
+            exceed += np.abs(perm_stat) >= np.abs(observed) - 1e-12
+        n_perms_used = len(signs_list)
+        pvalue = exceed / n_perms_used if exact else (1.0 + exceed) / (1.0 + n_perms_used)
+        finite = np.isfinite(observed)
+        padj = np.full(len(group_names), np.nan)
+        padj[finite] = false_discovery_control(pvalue[finite], method="bh")
+        df = pd.DataFrame(
+            {
+                "statistic": observed,
+                "n_cells": [int(m.sum()) for m in members],
+                "pvalue": np.where(finite, pvalue, np.nan),
+                "padj": padj,
+            },
+            index=pd.Index(group_names, name=groupby),
+        ).assign(
+            level_a=str(level_a),
+            level_b=str(level_b),
+            n_samples_a=n_a,
+            n_samples_b=n_b,
+            n_donors=n_donors,
+            design=design_type,
+            n_permutations=n_perms_used,
+            exact=exact,
+        )
+        df.attrs["donor_log_ratios"] = pd.DataFrame(
+            donor_deltas,
+            index=pd.Index([str(d) for d in donor_order], name=donor_key),
+            columns=pd.Index(group_names, name=groupby),
+        )
+        return df
 
     def statistic(a_idx: np.ndarray) -> np.ndarray:
         in_a = np.zeros(len(samples), dtype=bool)
@@ -755,12 +863,25 @@ def differential_abundance_test(
             return np.asarray([np.nanmean(score[m]) for m in members])
 
     observed = statistic(np.flatnonzero(labels == level_a))
-    rng = np.random.default_rng(random_state if random_state is not None else settings.seed)
-    splits, exact = _label_permutations(n_a, len(samples), max_exact, n_permutations, rng)
+    if donor_arr is None and strata_arr is None:
+        splits, exact = _label_permutations(n_a, len(samples), max_exact, n_permutations, rng)
+        perm_a_indices = splits
+        resolved_design = "unblocked"
+    else:
+        perm_labels, exact, resolved_design = generate_design_permutations(
+            labels,
+            donor_ids=donor_arr,
+            strata=strata_arr,
+            max_exact=max_exact,
+            n_permutations=n_permutations,
+            rng=rng,
+        )
+        perm_a_indices = [np.flatnonzero(p == level_a) for p in perm_labels]
+
     exceed = np.zeros(len(group_names))
-    for a_idx in splits:
+    for a_idx in perm_a_indices:
         exceed += np.abs(statistic(a_idx)) >= np.abs(observed) - 1e-12
-    pvalue = exceed / len(splits) if exact else (1 + exceed) / (1 + len(splits))
+    pvalue = exceed / len(perm_a_indices) if exact else (1 + exceed) / (1 + len(perm_a_indices))
     finite = np.isfinite(observed)
     padj = np.full(len(group_names), np.nan)
     padj[finite] = false_discovery_control(pvalue[finite], method="bh")
@@ -777,7 +898,9 @@ def differential_abundance_test(
         level_b=str(level_b),
         n_samples_a=n_a,
         n_samples_b=n_b,
-        n_permutations=len(splits),
+        n_donors=n_donors,
+        design=resolved_design,
+        n_permutations=len(perm_a_indices),
         exact=exact,
     )
 
