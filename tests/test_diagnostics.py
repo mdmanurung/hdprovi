@@ -473,3 +473,70 @@ def test_audit_regressions_diagnostics_json_integer_proteins_and_flags(synthetic
     rep_seed = check_seed_stability({0: ds_s0, 1: ds_s1})
     assert rep_seed.metrics["seed_protein_median_spearman"] > 0.99
     assert "seed_latent_stability" in rep_seed.tables
+
+
+def test_plot_diagnostic_report_summarize_cell_diff_and_flag(synthetic_multidonor_citeseq, tmp_path):
+    """Directly test plot_diagnostic_report (full & empty), summarize_cell_diff_by_sample, and DiagnosticFlag."""
+    import json
+
+    import hdprovi
+    from hdprovi.diagnostics import (
+        DiagnosticFlag,
+        DiagnosticReport,
+        plot_diagnostic_report,
+        protein_cell_diff,
+        summarize_cell_diff_by_sample,
+    )
+
+    # 1. Direct DiagnosticFlag construction and strict JSON/Markdown serialization
+    flag = DiagnosticFlag(
+        code="TEST_FLAG",
+        severity="WARN",
+        scope="protein",
+        target="P_0",
+        value=0.05,
+        threshold=0.1,
+        message="Synthetic warning flag for serialization check.",
+    )
+    empty_rep = DiagnosticReport(flags=[flag], tables={}, metrics={"custom_nan": float("nan")})
+    assert empty_rep.flags[0].code == "TEST_FLAG"
+    d = empty_rep.to_dict()
+    assert d["metrics"]["custom_nan"] is None
+    assert json.loads(json.dumps(d, allow_nan=False))["flags"][0]["code"] == "TEST_FLAG"
+    assert "TEST_FLAG" in empty_rep.to_markdown()
+
+    # 2. Direct summarize_cell_diff_by_sample (including RNA-only sample NaN handling)
+    model, adata = _train_multidonor_model(synthetic_multidonor_citeseq, noise_model="totalvi", max_epochs=2)
+    cell_diff = protein_cell_diff(model, adata, n_samples=3)
+    # Mark S_0 rows as unmeasured to exercise the n_measured_cells == 0 NaN branch
+    cell_diff_mod = cell_diff.copy()
+    s0_mask = adata.obs["sample"].astype(str).to_numpy() == "S_0"
+    cell_diff_mod.loc[s0_mask, "n_proteins_measured"] = 0
+    summary = summarize_cell_diff_by_sample(model, cell_diff_mod, adata)
+    assert list(summary.index) == [str(s) for s in model.sample_order]
+    assert int(summary.loc["S_0", "n_measured_cells"]) == 0
+    assert np.isnan(summary.loc["S_0", "median_raw_adt_total"])
+    assert int(summary.loc["S_1", "n_measured_cells"]) == int(summary.loc["S_1", "n_cells"])
+    assert np.isfinite(summary.loc["S_1", "median_raw_adt_total"])
+
+    # 3. Direct headless plot_diagnostic_report on full report (with UNMEASURED row) and empty report
+    assert hdprovi.plot_diagnostic_report is plot_diagnostic_report
+    matplotlib = pytest.importorskip("matplotlib")
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    full_rep = model.run_diagnostics(adata, cell_type_key="cell_type", n_samples=3, include_ppc=True)
+    # Inject an UNMEASURED status row to cover the gray-bar branch
+    collapse_tbl = full_rep.tables["protein_collapse"].copy()
+    collapse_tbl.loc[collapse_tbl.index[0], "status"] = "UNMEASURED"
+    full_rep.tables["protein_collapse"] = collapse_tbl
+
+    full_png = tmp_path / "diag_report_full.png"
+    fig_full = plot_diagnostic_report(full_rep, save_path=str(full_png))
+    assert full_png.exists() and full_png.stat().st_size > 0
+    plt.close(fig_full)
+
+    empty_png = tmp_path / "diag_report_empty.png"
+    fig_empty = plot_diagnostic_report(empty_rep, save_path=str(empty_png))
+    assert empty_png.exists() and empty_png.stat().st_size > 0
+    plt.close(fig_empty)
