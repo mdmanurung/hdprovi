@@ -98,7 +98,9 @@ With `totalvi`, `native` is the foreground excess over background and is exactly
 ```python
 from hdprovi import check_design, sample_group_test
 
-design = check_design(adata.obs, sample_key="donor", covariate_keys=["condition"], donor_key="subject", batch_key="batch")
+design = check_design(
+    adata.obs, sample_key="donor", covariate_keys=["condition"], donor_key="subject", batch_key="batch"
+)
 da = model.differential_abundance_test(sample_cov_key="condition", groupby="cell_type")
 distances = model.get_local_sample_distances(space="protein_native", groupby="cell_type", keep_cell=False)
 shifts = model.attribute_sample_shifts(group1="disease", group2="control", group_key="condition")
@@ -128,7 +130,9 @@ Read the plot with these limits:
 For formal replicate-aware hypothesis testing (PyDESeq2, edgeR, dreamlet), export donor-by-cell-type pseudobulk tables directly:
 
 ```python
-pb = model.export_pseudobulk(groupby="cell_type")  # dict[cell_type, AnnData] with RNA in .X/.layers["counts"] and proteins in .obsm["protein_raw"|"protein_native"|"protein_gated"]
+pb = model.export_pseudobulk(
+    groupby="cell_type"
+)  # dict[cell_type, AnnData] with RNA in .X/.layers["counts"] and proteins in .obsm["protein_raw"|"protein_native"|"protein_gated"]
 ```
 
 For quick exploratory donor-level contrasts directly from ambient-clean counterfactual decoding, pass explicit `group1` and `group2` to `model.differential_expression(group1=..., group2=..., group_key="condition", cell_subset_key="cell_type", cell_subset="T_cell")`. Ungrouped cell-level `differential_expression()` remains disabled to avoid cell-level pseudoreplication.
@@ -137,7 +141,9 @@ For quick exploratory donor-level contrasts directly from ambient-clean counterf
 
 ```python
 prepared = HDProVI.prepare_query_anndata(query_adata, ref_model)
-q_model = HDProVI.load_query_data(prepared, ref_model, ambient_profile=query_ambient)  # omit ambient_profile for RNA-only queries
+q_model = HDProVI.load_query_data(
+    prepared, ref_model, ambient_profile=query_ambient
+)  # omit ambient_profile for RNA-only queries
 q_model.train(max_epochs=30)
 ood = q_model.get_query_ood_diagnostics(prepared)
 ```

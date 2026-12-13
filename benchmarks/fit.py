@@ -174,8 +174,9 @@ def main():
             scvi.model.TOTALVI.setup_anndata(adata, protein_expression_obsm_key="protein", batch_key="batch")
             model = scvi.model.TOTALVI(adata)
     else:
-        import hdprovi
         import hdprovi._ambient
+
+        import hdprovi
 
         clone, init = candidate_kwargs(arm, key, ambient_sha)
         package_sha, package_file = FROZEN["package_sha"], hdprovi.__file__
