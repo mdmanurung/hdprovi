@@ -70,43 +70,76 @@ The `ambient_isotype` protein model. A burden encoder reads the protein counts a
 
 `ambient_isotype` models each count as foreground plus ambient plus a nonspecific term. The ambient part comes from the empty-droplet profile. The nonspecific part is driven by the isotype controls, which are fitted with background only. [How the ambient isotype model works](ambient_isotype.md) gives the equations and a plate diagram. `docs/examples/first_fit.py` runs this end to end on one public 10x data set.
 
-To keep the observed counts where the model is confident the signal is real, multiply them by the foreground probability:
+To gate proteins with exact Bayes posterior positivity ($P(\text{fg} \mid y, z, c, h)$) and inspect pre/post decontamination diffs:
 
 ```python
-probability = model.get_protein_noise_decomposition()["foreground_probability"]
-gated = probability * adata.obsm["protein"].loc[probability.index, probability.columns]
+decomp = model.get_protein_noise_decomposition(n_samples=10)
+pos_prob = decomp["positive_probability"]  # Bayes posterior positivity
+calls = model.gate_proteins(threshold=0.5)  # nullable boolean DataFrame
+
+# Unified executable diagnostic report & scCustomize-style decontamination diffs
+report = model.run_diagnostics(adata, cell_type_key="cell_type", marker_pairs={"CD3": "CD3E"})
+diff = model.get_decontamination_diff(adata, groupby="sample")
+model.add_decontamination_diff(adata, inplace=True)  # writes hdprovi_* metrics to adata.obs
 ```
 
-The model can leave some proteins flat, so check proteins with low counts before you read them as absent.
+For multi-donor or hashed-lane CITE-seq cohorts, estimate per-sample or per-lane ambient profiles with `estimate_adt_ambient_per_sample()` and pass `MuData` directly via `HDProVI.setup_mudata()` (including partial-panel or RNA-only donors via `measured_proteins_by_sample`).
+
+The model can leave some proteins flat, so check `report.switched_off_proteins` and `diff["feature_diff"]` before you read a protein as absent.
 
 ## Denoise proteins without empty droplets
 
 Set `protein_noise_model="totalvi"`. With the default and no `ambient_profile` or `isotype_names`, the constructor raises `ValueError`.
 
-With `totalvi`, `native` is the foreground excess over background and is exactly 0 for a protein whose foreground scale the fit left at 1. On one CITE-seq set it was about 0 in every cell for 6 to 11 proteins, on a second for 26 to 50 of 277, and on a third for 0 to 2. Check `native.max() < 1e-3` per protein before you read a protein as absent.
+With `totalvi`, `native` is the foreground excess over background and is exactly 0 for a protein whose foreground scale the fit left at 1. On one CITE-seq set it was about 0 in every cell for 6 to 11 proteins, on a second for 26 to 50 of 277, and on a third for 0 to 2. Check `report.switched_off_proteins` or `native.max() < 1e-3` per protein before you read a protein as absent.
 
 ## Compare samples
 
 ```python
+from hdprovi import check_design, sample_group_test
+
+design = check_design(adata.obs, sample_key="donor", condition_key="condition", donor_key="subject", batch_key="batch")
 da = model.differential_abundance_test(sample_cov_key="condition", groupby="cell_type", density_estimator="knn")
-distances = model.get_local_sample_distances(groupby="cluster", keep_cell=False)
+distances = model.get_local_sample_distances(space="protein_native", groupby="cell_type", keep_cell=False)
+shifts = model.attribute_sample_shifts(group1="disease", group2="control", sample_cov_key="condition")
 ```
 
-### Embed the samples
+### Embed and test sample clouds
 
-`get_sample_divergence` measures how far apart two samples’ cell clouds are in `z`, and `get_sample_embedding` turns the matrix into coordinates by classical MDS (GloScope, Wang et al., Genome Biol 2024).
+`get_sample_divergence` measures how far apart two samples’ cell clouds are in `z` (default) or `u` (`latent="u"`), `get_sample_embedding` turns the matrix into coordinates by classical MDS with optional Procrustes bootstrap stability (`stability_n_boot`), `sample_group_test` runs design-aware PERMANOVA/PERMDISP, `decompose_sample_divergence` separates composition from cell-state shifts, and `audit_sample_effects` estimates the half-sample null floor.
 
 ```python
 divergence = model.get_sample_divergence(dens="KNN", k=50, min_cells=500, max_cells_per_sample=2000)
-embedding = model.get_sample_embedding(divergence=divergence)
+embedding = model.get_sample_embedding(divergence=divergence, stability_n_boot=25)
 share = embedding.attrs["variance_share"]  # share of the whole configuration carried by each axis
+perm = sample_group_test(divergence, model.sample_info.set_index("donor"), condition_key="condition")
+audit = model.audit_sample_effects(divergence=divergence)
 ```
 
 Read the plot with these limits:
 
 - **Axis shares.** Use `variance_share` on the axis labels. Two axes often carry well under half of the variance. `negative_share` is above 0 when the divergence is not a metric, as it is not.
 - **Cells per sample.** The k-NN estimator uses distances to the k-th neighbour, which grow when a sample has few cells, so a small sample can look far from all the others. A sample needs more than `k` cells or it gets NaN and is left out, by name. Use `min_cells` to leave small samples out and `max_cells_per_sample` to put every sample on one footing; the `n_cells` column shows what each sample contributed.
-- **Which latent.** The embedding is built on `z`, which carries each sample's own effect. Samples can sit apart because the model conditioned on them. Do not read distance as a donor difference by itself.
-- **No test.** The plot is descriptive. It does not say whether groups differ. A test of group structure needs at least 8 donors per group.
+- **Which latent.** The embedding defaults to `z`, which carries each sample's own effect. Pair it with `audit_sample_effects()` or compare against `latent="u"` before interpreting donor separation.
+- **Design awareness.** Group tests require replicate donors; check `check_design()` for effective donor counts and batch aliasing.
 
-`differential_expression()` raises. Aggregate raw counts per donor and condition and use a replicate-aware method such as PyDESeq2, edgeR or dreamlet.
+### Differential expression & pseudobulk export
+
+For formal replicate-aware hypothesis testing (PyDESeq2, edgeR, dreamlet), export donor-by-cell-type pseudobulk tables directly:
+
+```python
+pb = model.export_pseudobulk(groupby="cell_type")  # {"rna": AnnData, "protein_raw": AnnData, "protein_native": AnnData}
+```
+
+For quick exploratory donor-level contrasts directly from ambient-clean counterfactual decoding, pass explicit `group1` and `group2` to `model.differential_expression(group1=..., group2=..., sample_cov_key="condition", cell_type_key="cell_type")`. Ungrouped cell-level `differential_expression()` remains disabled to avoid cell-level pseudoreplication.
+
+## Map new query donors onto a reference
+
+```python
+prepared = HDProVI.prepare_query_anndata(query_adata, ref_model)
+q_model = HDProVI.load_query_data(prepared, ref_model, ambient_profile=query_ambient)  # omit ambient_profile for RNA-only queries
+q_model.train(max_epochs=30)
+ood = q_model.get_query_ood_diagnostics(prepared)
+```
+
+Legacy `v1.0` and pre-rename checkpoints can be upgraded to `v2.0` sidecar format via `HDProVI.convert_legacy_save(old_dir, new_dir)`.

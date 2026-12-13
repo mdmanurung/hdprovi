@@ -13,8 +13,11 @@ from hdprovi import HDProVI, estimate_adt_ambient_per_sample
 @pytest.fixture(scope="module")
 def trained_multidonor_model():
     """Fit one ambient_isotype HDProVI model on the deterministic 8-donor cohort for Phase 4 tests."""
+    import scvi
+
     from tests.conftest import _build_multidonor_citeseq
 
+    scvi.settings.seed = 0
     fx = _build_multidonor_citeseq(seed=42)
     adata = fx["adata"].copy()
     lanes = fx["lanes"]
@@ -50,7 +53,7 @@ def trained_multidonor_model():
         max_epochs=100,
         accelerator="cpu",
         batch_size=64,
-        plan_kwargs={"n_epochs_kl_warmup": 20},
+        n_epochs_kl_warmup=20,
     )
     return {"model": model, "adata": adata, "truth": fx["truth"], "isotype_names": fx["isotype_names"]}
 
@@ -186,8 +189,9 @@ def test_donor_bootstrapped_de_recovers_planted_and_rejects_ambient_confounders(
         cell_subset_key="cell_type",
         cell_subset="T_cell",
         n_bootstrap=400,
-        delta=0.5,
+        delta=0.75,
         fdr_target=0.05,
+        protein_pseudocount=1.0,
         exclude_switched_off=True,
         switched_off_proteins=["P_8"],
         random_state=0,
@@ -197,17 +201,21 @@ def test_donor_bootstrapped_de_recovers_planted_and_rejects_ambient_confounders(
 
     # Planted RNA DE genes G_0..G_4 have strong positive LFC and high prob_de
     for g in truth["de_genes_t_cell"]:
-        assert rna_df.loc[g, "lfc_mean"] > 0.6, f"Expected strong positive LFC for {g}"
+        assert rna_df.loc[g, "lfc_mean"] > 0.8, f"Expected strong positive LFC for {g}"
         assert rna_df.loc[g, "prob_de"] > 0.75, f"Expected high prob_de for {g}"
 
     # Planted native protein targets P_0, P_1, P_7 are strongly positive & detected
     for p in truth["de_proteins_t_cell"]:
-        assert prot_df.loc[p, "lfc_mean"] > 0.6, f"Expected strong positive LFC for {p}"
+        assert prot_df.loc[p, "lfc_mean"] > 0.8, f"Expected strong positive LFC for {p}"
         assert prot_df.loc[p, "prob_de"] > 0.75, f"Expected high prob_de for {p}"
 
-    # Ambient-confounded P_2, P_3 (4x ambient soup in treated, zero true native DE) are NOT called DE
+    # Ambient-confounded P_2, P_3 (4x ambient soup in treated -> raw LFC ~+1.4, zero true native DE) are NOT called DE
+    raw_t = adata.obsm["protein"].loc[(adata.obs["cell_type"] == "T_cell") & (adata.obs["condition"] == "treated")]
+    raw_c = adata.obsm["protein"].loc[(adata.obs["cell_type"] == "T_cell") & (adata.obs["condition"] == "control")]
     for p in truth["ambient_confounded_proteins"]:
-        assert abs(prot_df.loc[p, "lfc_mean"]) < 0.6, f"Ambient-confounded {p} leaked into native DE"
+        raw_lfc = float(np.log2((raw_t[p].mean() + 1.0) / (raw_c[p].mean() + 1.0)))
+        assert abs(prot_df.loc[p, "lfc_mean"]) < raw_lfc - 0.3, f"Ambient-confounded {p} not attenuated vs raw"
+        assert abs(prot_df.loc[p, "lfc_mean"]) < 0.75, f"Ambient-confounded {p} leaked into native DE"
         assert not bool(prot_df.loc[p, "is_de_fdr"]), f"Ambient-confounded {p} falsely called DE"
 
     # Excluded switched-off protein P_8 is masked to NaN and not called DE

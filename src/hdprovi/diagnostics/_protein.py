@@ -76,6 +76,7 @@ def check_protein_collapse(
 
     Evaluates each non-isotype protein exclusively on cells where it is measured
     (finite entries in ``decomp["native"]``), flagging:
+
     - ``PROTEIN_SWITCHED_OFF`` (``FAIL``) when raw expression is non-trivial
       (``mean_raw >= min_raw_mean_for_collapse``) but ``p95_fg_prob < switched_off_fg_p95``
       or ``native_fraction < switched_off_native_fraction``.

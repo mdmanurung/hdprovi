@@ -206,7 +206,7 @@ def run_diagnostics(
     marker_pairs
         Optional mapping ``{protein_name: gene_name}`` for RNA-protein concordance checks.
     seed_results
-        Optional multi-seed results (embeddings, decompositions, or ``xarray.Dataset``s)
+        Optional multi-seed results (embeddings, decompositions, or ``xarray.Dataset`` objects)
         for cross-seed stability checks.
     thresholds
         Optional :class:`DiagnosticThresholds` overriding defaults.

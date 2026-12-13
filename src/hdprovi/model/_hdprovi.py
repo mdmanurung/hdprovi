@@ -330,7 +330,7 @@ class HDProVI(TOTALVI):
     background_mixing_reg
         Weight of totalVI's background-mixing pull in the opt-in modes.
     **model_kwargs
-        Additional keyword arguments forwarded to :class:`~._module.HDProVAE`
+        Additional keyword arguments forwarded to :class:`~hdprovi.HDProVAE`
         (and transitively to :class:`~scvi.module._totalvae.TOTALVAE`).
 
     Notes
@@ -352,7 +352,7 @@ class HDProVI(TOTALVI):
 
     See Also
     --------
-    :class:`~._module.HDProVAE`
+    :class:`~hdprovi.HDProVAE`
     """
 
     _module_cls = HDProVAE
@@ -2037,7 +2037,7 @@ class HDProVI(TOTALVI):
         batch_size: int = 256,
         include_ppc: bool = True,
     ):
-        """Run the unified HDProVI v2.0 diagnostic suite and return a :class:`~hdprovi.DiagnosticReport`."""
+        """Run the unified HDProVI v2.0 diagnostic suite and return a :class:`~hdprovi.diagnostics.DiagnosticReport`."""
         from hdprovi.diagnostics import run_diagnostics as _run_diagnostics
 
         self._check_if_trained(warn=False)

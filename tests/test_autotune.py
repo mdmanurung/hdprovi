@@ -113,6 +113,58 @@ def test_wrapper_rejects_a_conflicting_sample_key(adata):
         )
 
 
+@needs_ray
+def test_wrapper_accepts_mudata_ambient_and_mask(synthetic_mixed_panel_mudata, monkeypatch):
+    """run_autotune forwards MuData, per-sample AmbientProfile, isotypes, and panel mask."""
+    mdata = synthetic_mixed_panel_mudata["mdata"]
+    lanes = synthetic_mixed_panel_mudata["lanes"]
+    adt_features = synthetic_mixed_panel_mudata["adt_features"]
+    isotypes = synthetic_mixed_panel_mudata["isotype_names"]
+    measured_by_sample = synthetic_mixed_panel_mudata["measured_by_sample"]
+
+    HDProVI.setup_mudata(
+        mdata,
+        rna_layer="counts",
+        protein_layer="counts",
+        sample_key="sample",
+        batch_key="batch",
+        modalities={"rna_layer": "rna", "protein_layer": "prot", "sample_key": "rna", "batch_key": "rna"},
+    )
+    ambient = hdprovi.estimate_adt_ambient_per_sample(
+        {sid: lanes[sid] for sid, prots in measured_by_sample.items() if prots},
+        adt_features=adt_features,
+        index_key="sample",
+        method="umi_window",
+    )
+
+    seen = {}
+
+    def fake(model_cls, data, metrics, mode, search_space, num_samples, **kwargs):
+        seen.update(model_cls=model_cls, data=data, search_space=search_space)
+        return "experiment"
+
+    monkeypatch.setattr("scvi.autotune.run_autotune", fake)
+    out = hdprovi.run_autotune(
+        mdata,
+        metrics="elbo_validation",
+        mode="min",
+        search_space={"model_params": {"n_latent": [4, 8]}},
+        num_samples=2,
+        protein_noise_model="ambient_isotype",
+        ambient_profile=ambient,
+        isotype_names=isotypes,
+        measured_proteins_by_sample=measured_by_sample,
+    )
+    assert out == "experiment"
+    assert seen["data"] is mdata
+    mp = seen["search_space"]["model_params"]
+    assert mp["sample_key"] == "sample"
+    assert mp["protein_noise_model"] == "ambient_isotype"
+    assert mp["ambient_profile"] is ambient
+    assert mp["isotype_names"] == list(isotypes)
+    assert mp["measured_proteins_by_sample"] == measured_by_sample
+
+
 @pytest.mark.slow
 @needs_ray
 def test_run_autotune_end_to_end(adata, tmp_path):
@@ -130,6 +182,7 @@ def test_run_autotune_end_to_end(adata, tmp_path):
             "train_params": {"max_epochs": 2, "batch_size": 64},
         },
         num_samples=2,
+        protein_noise_model="totalvi",
         scheduler="fifo",
         searcher="random",
         seed=0,

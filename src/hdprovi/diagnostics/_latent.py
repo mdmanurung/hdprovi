@@ -478,6 +478,7 @@ def check_seed_stability(
     """Assess cross-seed stability on embeddings or per-seed protein decompositions.
 
     Accepts:
+
     - Mapping ``seed -> np.ndarray`` (or sequence of arrays) of latent embeddings, OR
     - Mapping ``seed -> dict`` containing ``"latent"`` and/or ``"decomposition"``
       (output of :meth:`~hdprovi.HDProVI.get_protein_noise_decomposition`), OR

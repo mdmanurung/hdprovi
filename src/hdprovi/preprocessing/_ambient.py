@@ -180,7 +180,7 @@ class AmbientProfile:
         return pd.DataFrame(data.copy(), index=row_index, columns=list(self.feature_names))
 
     def align_to_features(self, names: Sequence[Any]) -> AmbientProfile:
-        """Return a copy reordered to ``names``; raises :class:`FeatureMismatchError` on mismatch."""
+        """Return a copy reordered to ``names``; raises :class:`~hdprovi.FeatureMismatchError` on mismatch."""
         target = [str(n) for n in names]
         own = list(self.feature_names)
         if sorted(target) != sorted(own) or len(set(target)) != len(target):

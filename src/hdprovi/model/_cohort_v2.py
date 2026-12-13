@@ -550,6 +550,7 @@ def decompose_sample_divergence(
     """Chain-rule decomposition of symmetric sample KL into composition vs within-type state shift.
 
     For each sample pair ``(s, t)``:
+
     - ``composition``: symmetric KL between cell-type proportion vectors ``pi_s`` and ``pi_t``.
     - ``cell_state``: proportion-weighted sum of within-cell-type conditional KL divergences
       ``sum_c pi_s(c) KL(p_s(z|c) || p_t(z|c)) + sum_c pi_t(c) KL(p_t(z|c) || p_s(z|c))``.
