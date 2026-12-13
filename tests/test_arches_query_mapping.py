@@ -259,6 +259,9 @@ def test_audit_regressions_arches_save_reload_vamp_pz_scale_and_mudata(synthetic
 
     # Load from disk checkpoint -> preserves ref sample_ambient_log_scale & does NOT mutate prepared.obs
     q_m = HDProVI.load_query_data(prepared, ref_dir, ambient_profile=q_amb)
+    # scvi-tools unfrozen=True unfreezes all backbone parameters cleanly
+    q_unfrozen = HDProVI.load_query_data(prepared, ref_dir, ambient_profile=q_amb, unfrozen=True)
+    assert all(p.requires_grad for p in q_unfrozen.module.decoder.parameters())
     pd.testing.assert_series_equal(prepared.obs["sample"], orig_sample_dtype)
     np.testing.assert_allclose(
         q_m.module.sample_ambient_log_scale.detach().cpu().numpy()[: len(ref_samples)],

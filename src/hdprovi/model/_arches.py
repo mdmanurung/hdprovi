@@ -305,6 +305,7 @@ def load_query_data(
     *,
     ambient_profile: AmbientProfile | None = None,
     measured_proteins_by_sample: Mapping[Any, Sequence[str]] | None = None,
+    unfrozen: bool = False,
     freeze_encoder: bool = True,
     freeze_decoder: bool = True,
     freeze_reference_samples: bool = True,
@@ -785,6 +786,11 @@ def load_query_data(
         query_model.init_params_["non_kwargs"]["ambient_profile"] = combined_ambient_profile
 
     # 10. Apply surgical parameter freezing & reference-row gradient + weight-decay guards
+    if unfrozen:
+        freeze_encoder = False
+        freeze_decoder = False
+        freeze_reference_samples = False
+        freeze_nuisance = False
     surgery_cfg = {
         "n_ref_samples": n_ref_samples,
         "freeze_encoder": bool(freeze_encoder),

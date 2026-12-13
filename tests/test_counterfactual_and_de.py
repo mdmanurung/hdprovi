@@ -132,7 +132,7 @@ def test_local_sample_distances_spaces_and_shift_attribution(trained_multidonor_
         adata,
         group1="treated",
         group2="control",
-        groupby="condition",
+        group_key="condition",
         cell_type_key="cell_type",
         marker_pairs={"P_7": "G_13", "P_0": "G_0"},
         discordance_lfc_threshold=0.5,
@@ -157,7 +157,7 @@ def test_sample_covariate_effects_ridge_ols(trained_multidonor_model):
 
     eff = model.get_sample_covariate_effects(
         adata,
-        covariate_keys=["condition", "age"],
+        sample_cov_keys=["condition", "age"],
         ridge_alpha=1e-2,
         include_features=True,
         groupby="cell_type",
@@ -185,7 +185,7 @@ def test_donor_bootstrapped_de_recovers_planted_and_rejects_ambient_confounders(
         adata,
         group1="treated",
         group2="control",
-        groupby="condition",
+        group_key="condition",
         cell_subset_key="cell_type",
         cell_subset="T_cell",
         n_bootstrap=400,
@@ -372,14 +372,32 @@ def test_audit_regressions_counterfactual_covariates_masking_and_pseudobulk(synt
     assert np.isfinite(d_ct.sel(sample_x="S_0", sample_y="S_1").values).all()
     assert np.isnan(d_ct.sel(sample_x="S_0", sample_y="S_7").values).all()
 
-    shifts = model.attribute_sample_shifts(adata, group1="treated", group2="control", groupby="condition")
+    # impute_unmeasured=True exposed on HDProVI.get_local_sample_distances computes finite distances for S_7
+    dists_imp = model.get_local_sample_distances(
+        adata,
+        indices=np.arange(20),
+        space="protein_native",
+        groupby="cell_type",
+        keep_cell=False,
+        impute_unmeasured=True,
+    )
+    assert np.isfinite(dists_imp["cell_type_distances"].sel(sample_x="S_0", sample_y="S_7").values).all()
+
+    shifts = model.attribute_sample_shifts(adata, group1="treated", group2="control", group_key="condition")
     assert np.isfinite(shifts["rna_lfc"].to_numpy()).all()
 
-    cov_ds = model.get_sample_covariate_effects(adata, covariate_keys="condition", include_features=True)
+    cov_ds = model.get_sample_covariate_effects(adata, sample_cov_keys="condition", include_features=True)
     assert np.isfinite(cov_ds["rna_log2_beta"].values).all()
     assert np.isfinite(cov_ds["protein_native_log2_beta"].sel(protein=target_prots).values).all()
 
-    de = model.differential_expression(adata, group1="treated", group2="control", groupby="condition", n_bootstrap=50)
+    # MRVI-style use_mean alias on get_latent_representation and update_sample_info()
+    u_gm = model.get_latent_representation(adata, give_mean=True, give_z=False)
+    u_um = model.get_latent_representation(adata, use_mean=True, give_z=False)
+    np.testing.assert_allclose(u_um, u_gm, rtol=0.0, atol=0.0)
+    info_refreshed = model.update_sample_info(adata)
+    assert list(info_refreshed[model.sample_key].astype(str)) == [str(s) for s in model.sample_order]
+
+    de = model.differential_expression(adata, group1="treated", group2="control", group_key="condition", n_bootstrap=50)
     assert np.isfinite(de["rna"]["lfc_mean"].to_numpy()).all()
 
     # Duplicate donor rejection in DE

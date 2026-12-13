@@ -719,7 +719,7 @@ def differential_abundance_test(
     sample_cov_key: str,
     groupby: str,
     validated_sample_order: list,
-    density_estimator: Literal["knn"],
+    density_estimator: Literal["knn"] = "knn",
     knn_k: int = 50,
     batch_size: int = 128,
     min_samples_per_group: int = 8,

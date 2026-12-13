@@ -120,6 +120,8 @@ if TYPE_CHECKING:
     from anndata import AnnData
     from mudata import MuData
 
+    from hdprovi.diagnostics._report import DiagnosticReport
+
 logger = logging.getLogger(__name__)
 
 # Defaults taken from released MrVI (scvi.external.mrvi: DEFAULT_QZ_ATTENTION_KWARGS and
@@ -633,15 +635,7 @@ class HDProVI(TOTALVI):
         self.label_order = self.adata_manager.get_state_registry(REGISTRY_KEYS.LABELS_KEY).categorical_mapping
         # One row per registered sample, in ``sample_order`` (the embedding row order),
         # as in MrVI. ``drop_duplicates`` alone follows the order of first appearance.
-        obs_df = self._get_obs_df(self.adata)
-        self.sample_info = (
-            obs_df[[sample_key]]
-            .drop_duplicates()
-            .assign(_order=lambda d: d[sample_key].map({s: i for i, s in enumerate(self.sample_order)}))
-            .sort_values("_order")
-            .drop(columns="_order")
-            .reset_index(drop=True)
-        )
+        self.update_sample_info(self.adata)
 
         # Overwrite init_params_ from TOTALVI with HDProVI's full local scope
         self.init_params_ = self._get_init_params(locals())
@@ -763,6 +757,26 @@ class HDProVI(TOTALVI):
         self.vamp_initialization_seed_ = self.u_prior_init_seed
         self._refresh_model_summary()
 
+    def update_sample_info(self, adata: AnnData | MuData | None = None) -> pd.DataFrame:
+        """Refresh ``self.sample_info`` from ``adata`` in canonical ``sample_order`` (MrVI convention)."""
+        target = self.adata if adata is None else adata
+        obs_df = self._get_obs_df(target)
+        sample_key = self.sample_key
+        order_map = {s: i for i, s in enumerate(self.sample_order)}
+        str_order_map = {str(s): i for i, s in enumerate(self.sample_order)}
+        order_series = obs_df[sample_key].map(order_map)
+        if order_series.isna().any():
+            order_series = obs_df[sample_key].astype(str).map(str_order_map)
+        self.sample_info = (
+            obs_df[[sample_key]]
+            .drop_duplicates()
+            .assign(_order=lambda d: d[sample_key].map(order_map).fillna(d[sample_key].astype(str).map(str_order_map)))
+            .sort_values("_order")
+            .drop(columns="_order")
+            .reset_index(drop=True)
+        )
+        return self.sample_info
+
     @classmethod
     def prepare_query_anndata(
         cls,
@@ -794,6 +808,7 @@ class HDProVI(TOTALVI):
         *,
         ambient_profile: AmbientProfile | None = None,
         measured_proteins_by_sample: Mapping[Any, Sequence[str]] | None = None,
+        unfrozen: bool = False,
         freeze_encoder: bool = True,
         freeze_decoder: bool = True,
         freeze_reference_samples: bool = True,
@@ -808,6 +823,7 @@ class HDProVI(TOTALVI):
             reference_model,
             ambient_profile=ambient_profile,
             measured_proteins_by_sample=measured_proteins_by_sample,
+            unfrozen=unfrozen,
             freeze_encoder=freeze_encoder,
             freeze_decoder=freeze_decoder,
             freeze_reference_samples=freeze_reference_samples,
@@ -2161,7 +2177,7 @@ class HDProVI(TOTALVI):
         n_samples: int = 10,
         batch_size: int = 256,
         include_ppc: bool = True,
-    ):
+    ) -> DiagnosticReport:
         """Run the unified HDProVI v2.0 diagnostic suite and return a :class:`~hdprovi.diagnostics.DiagnosticReport`."""
         from hdprovi.diagnostics import run_diagnostics as _run_diagnostics
 
@@ -2328,7 +2344,7 @@ class HDProVI(TOTALVI):
 
     def get_aggregated_posterior(
         self,
-        adata: AnnData | None = None,
+        adata: AnnData | MuData | None = None,
         sample: str | int | None = None,
         indices: npt.ArrayLike | None = None,
         batch_size: int = 256,
@@ -2367,7 +2383,7 @@ class HDProVI(TOTALVI):
 
     def differential_abundance(
         self,
-        adata: AnnData | None = None,
+        adata: AnnData | MuData | None = None,
         sample_cov_keys: list[str] | None = None,
         sample_subset: list[str] | None = None,
         compute_log_enrichment: bool = False,
@@ -2475,9 +2491,9 @@ class HDProVI(TOTALVI):
         self,
         sample_cov_key: str,
         groupby: str,
-        adata: AnnData | None = None,
+        adata: AnnData | MuData | None = None,
         *,
-        density_estimator: Literal["knn"],
+        density_estimator: Literal["knn"] = "knn",
         knn_k: int = 50,
         sample_subset: list[str] | None = None,
         batch_size: int = 128,
@@ -2566,7 +2582,7 @@ class HDProVI(TOTALVI):
 
     def get_outlier_cell_sample_pairs(
         self,
-        adata: AnnData | None = None,
+        adata: AnnData | MuData | None = None,
         subsample_size: int | None = 5_000,
         quantile_threshold: float = 0.05,
         admissibility_threshold: float = 0.0,
@@ -2612,7 +2628,7 @@ class HDProVI(TOTALVI):
 
     def get_counterfactual_latent(
         self,
-        adata: AnnData | None = None,
+        adata: AnnData | MuData | None = None,
         indices: npt.ArrayLike | None = None,
         *,
         target_samples=None,
@@ -2675,7 +2691,7 @@ class HDProVI(TOTALVI):
 
     def get_counterfactual_expression(
         self,
-        adata: AnnData | None = None,
+        adata: AnnData | MuData | None = None,
         indices: npt.ArrayLike | None = None,
         *,
         target_samples=None,
@@ -2699,7 +2715,10 @@ class HDProVI(TOTALVI):
         zarr_chunks=None,
         allow_untrained_samples: bool = False,
     ) -> xr.Dataset:
-        """Return deterministic RNA and protein expectations by registered sample.
+        """Return deterministic RNA and protein expectations by registered sample (v1 policy/Zarr API).
+
+        For ambient-clean native protein counterfactual sampling under ``ambient_isotype``
+        or ``ambient`` noise models, prefer :meth:`sample_counterfactual_expression`.
 
         A target donor with no training cells raises a ``ValueError`` unless
         ``allow_untrained_samples=True``; its outputs are not backed by training data.
@@ -2756,7 +2775,7 @@ class HDProVI(TOTALVI):
 
     def local_sample_enrichment(
         self,
-        adata: AnnData | None = None,
+        adata: AnnData | MuData | None = None,
         indices: npt.ArrayLike | None = None,
         *,
         target_samples=None,
@@ -2829,7 +2848,13 @@ class HDProVI(TOTALVI):
         impute_unmeasured: bool = False,
         allow_untrained_samples: bool = False,
     ) -> xr.Dataset:
-        """Draw MC ambient-clean counterfactual RNA and native protein predictions."""
+        """Draw MC ambient-clean counterfactual RNA and native protein predictions (v2 primary API).
+
+        Supports ``ambient_isotype``, ``ambient``, and ``totalvi`` noise models, masking
+        unmeasured sample-protein entries to ``NaN`` unless ``impute_unmeasured=True``.
+        For v1 policy-based deterministic expectations or Zarr streaming under ``totalvi``,
+        see :meth:`get_counterfactual_expression`.
+        """
         return _sample_counterfactual_expression(
             self,
             adata=adata,
@@ -2851,7 +2876,7 @@ class HDProVI(TOTALVI):
         *,
         group1: str | Sequence[Any],
         group2: str | Sequence[Any],
-        groupby: str | None = None,
+        group_key: str | None = None,
         cell_type_key: str | None = None,
         marker_pairs: Mapping[str, str] | Sequence[tuple[str, str]] | None = None,
         indices: npt.ArrayLike | None = None,
@@ -2870,7 +2895,7 @@ class HDProVI(TOTALVI):
             adata=adata,
             group1=group1,
             group2=group2,
-            groupby=groupby,
+            group_key=group_key,
             cell_type_key=cell_type_key,
             marker_pairs=marker_pairs,
             indices=indices,
@@ -2888,7 +2913,7 @@ class HDProVI(TOTALVI):
         self,
         adata: AnnData | MuData | None = None,
         *,
-        covariate_keys: str | Sequence[str],
+        sample_cov_keys: str | Sequence[str],
         sample_subset: Sequence[Any] | None = None,
         indices: npt.ArrayLike | None = None,
         ridge_alpha: float = 1e-2,
@@ -2906,7 +2931,7 @@ class HDProVI(TOTALVI):
         return _get_sample_covariate_effects(
             self,
             adata=adata,
-            covariate_keys=covariate_keys,
+            sample_cov_keys=sample_cov_keys,
             sample_subset=sample_subset,
             indices=indices,
             ridge_alpha=ridge_alpha,
@@ -2952,7 +2977,7 @@ class HDProVI(TOTALVI):
         *,
         group1: str | Sequence[Any] | None = None,
         group2: str | Sequence[Any] | None = None,
-        groupby: str | None = None,
+        group_key: str | None = None,
         cell_subset_key: str | None = None,
         cell_subset: str | Sequence[str] | None = None,
         indices: npt.ArrayLike | None = None,
@@ -2992,7 +3017,7 @@ class HDProVI(TOTALVI):
             adata=adata,
             group1=group1,
             group2=group2,
-            groupby=groupby,
+            group_key=group_key,
             cell_subset_key=cell_subset_key,
             cell_subset=cell_subset,
             indices=indices,
@@ -3497,11 +3522,13 @@ class HDProVI(TOTALVI):
 
     def get_latent_representation(
         self,
-        adata: AnnData | None = None,
+        adata: AnnData | MuData | None = None,
         indices: npt.ArrayLike | None = None,
         give_mean: bool = True,
         batch_size: int | None = None,
         give_z: bool = False,
+        *,
+        use_mean: bool | None = None,
         **kwargs,
     ) -> npt.NDArray:
         """Compute the latent representation of the data.
@@ -3545,6 +3572,8 @@ class HDProVI(TOTALVI):
                 f"arguments {sorted(kwargs)}; mc_samples, return_dist and dataloader "
                 "from the base class are not implemented."
             )
+        if use_mean is not None:
+            give_mean = bool(use_mean)
         self._check_if_trained(warn=False)
         adata = self._validate_anndata(adata)
         loader_indices, inverse = _loader_order(adata, indices)
@@ -3821,7 +3850,7 @@ class HDProVI(TOTALVI):
 
     def get_local_sample_representation(
         self,
-        adata: AnnData | None = None,
+        adata: AnnData | MuData | None = None,
         indices: npt.ArrayLike | None = None,
         batch_size: int = 256,
         use_mean: bool = True,
@@ -3890,7 +3919,7 @@ class HDProVI(TOTALVI):
 
     def get_local_sample_distances(
         self,
-        adata: AnnData | None = None,
+        adata: AnnData | MuData | None = None,
         indices: npt.ArrayLike | None = None,
         batch_size: int = 256,
         use_mean: bool = True,
@@ -3903,6 +3932,7 @@ class HDProVI(TOTALVI):
         library_size: float = 1e4,
         batch_idx: int = 0,
         admissibility: xr.DataArray | None = None,
+        impute_unmeasured: bool = False,
         allow_untrained_samples: bool = False,
     ) -> xr.DataArray | xr.Dataset:
         """Compute cell-specific pairwise donor distance matrices.
@@ -3975,6 +4005,7 @@ class HDProVI(TOTALVI):
                 max_gb=max_gb,
                 library_size=library_size,
                 batch_idx=batch_idx,
+                impute_unmeasured=impute_unmeasured,
             )
         adata = self._validate_anndata(adata)
         if norm not in ("l2", "l1"):
@@ -4068,7 +4099,7 @@ class HDProVI(TOTALVI):
 
     def get_sample_divergence(
         self,
-        adata: AnnData | None = None,
+        adata: AnnData | MuData | None = None,
         indices: npt.ArrayLike | None = None,
         dens: Literal["GMM", "KNN"] = "GMM",
         dist_metric: Literal["KL", "JS"] = "KL",

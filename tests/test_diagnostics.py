@@ -330,6 +330,10 @@ def test_pre_post_decontamination_diffs_and_plot(synthetic_multidonor_citeseq, s
     assert m_cell.loc[~rna_only_mask, "pct_adt_removed"].notna().all()
 
     # 4. Lazy headless plotting (if matplotlib is installed in the test env)
+    import hdprovi
+
+    assert hdprovi.plot_diagnostic_report is not None
+    assert hdprovi.plot_decontamination_diff is plot_decontamination_diff
     matplotlib = pytest.importorskip("matplotlib")
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt

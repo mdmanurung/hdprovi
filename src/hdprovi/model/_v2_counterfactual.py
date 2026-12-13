@@ -70,27 +70,27 @@ def _resolve_donor_groups(
     *,
     group1: str | Sequence[Any],
     group2: str | Sequence[Any],
-    groupby: str | None = None,
+    group_key: str | None = None,
 ) -> tuple[np.ndarray, list[str], np.ndarray, list[str]]:
     """Resolve ``group1`` and ``group2`` to registered sample index arrays and names."""
     order = [str(s) for s in model.sample_order]
     name_to_idx = {s: i for i, s in enumerate(order)}
 
-    if groupby is not None:
+    if group_key is not None:
         obs_df = model._get_obs_df(adata)
-        _, info = validate_sample_metadata(obs_df, sample_key=model.sample_key, covariate_keys=[groupby])
+        _, info = validate_sample_metadata(obs_df, sample_key=model.sample_key, covariate_keys=[group_key])
         info_str = info.copy()
         info_str.index = info_str.index.astype(str)
         present_order = [s for s in order if s in info_str.index]
-        g1_names = [s for s in present_order if str(info_str.loc[s, groupby]) == str(group1)]
-        g2_names = [s for s in present_order if str(info_str.loc[s, groupby]) == str(group2)]
+        g1_names = [s for s in present_order if str(info_str.loc[s, group_key]) == str(group1)]
+        g2_names = [s for s in present_order if str(info_str.loc[s, group_key]) == str(group2)]
         if not g1_names:
-            raise ValueError(f"No samples found for group1={group1!r} in {groupby!r}.")
+            raise ValueError(f"No samples found for group1={group1!r} in {group_key!r}.")
         if not g2_names:
-            raise ValueError(f"No samples found for group2={group2!r} in {groupby!r}.")
+            raise ValueError(f"No samples found for group2={group2!r} in {group_key!r}.")
     else:
         if isinstance(group1, str) or isinstance(group2, str):
-            raise ValueError("Pass groupby='<obs_col>' when specifying group1/group2 as group level strings.")
+            raise ValueError("Pass group_key='<obs_col>' when specifying group1/group2 as group level strings.")
         g1_names = [str(s) for s in group1]
         g2_names = [str(s) for s in group2]
         if len(set(g1_names)) != len(g1_names):
@@ -622,7 +622,7 @@ def attribute_sample_shifts(
     *,
     group1: str | Sequence[Any],
     group2: str | Sequence[Any],
-    groupby: str | None = None,
+    group_key: str | None = None,
     cell_type_key: str | None = None,
     marker_pairs: Mapping[str, str] | Sequence[tuple[str, str]] | None = None,
     indices: Any | None = None,
@@ -657,7 +657,7 @@ def attribute_sample_shifts(
     if cell_idx.size == 0:
         raise ValueError("No cells selected for attribute_sample_shifts().")
     g1_idx, g1_names, g2_idx, g2_names = _resolve_donor_groups(
-        model, target, group1=group1, group2=group2, groupby=groupby
+        model, target, group1=group1, group2=group2, group_key=group_key
     )
     all_targets = np.concatenate([g1_idx, g2_idx])
     _refuse_untrained_targets(model, all_targets, allow_untrained_samples)
@@ -812,7 +812,7 @@ def get_sample_covariate_effects(
     model: HDProVI,
     adata: AnnData | Any | None = None,
     *,
-    covariate_keys: str | Sequence[str],
+    sample_cov_keys: str | Sequence[str],
     sample_subset: Sequence[Any] | None = None,
     indices: Any | None = None,
     ridge_alpha: float = 1e-2,
@@ -839,9 +839,9 @@ def get_sample_covariate_effects(
     if pseudocount <= 0 or protein_pseudocount <= 0:
         raise ValueError("pseudocount and protein_pseudocount must be positive.")
     batch_idx = _validate_batch_idx(model, batch_idx)
-    cov_list = [covariate_keys] if isinstance(covariate_keys, str) else list(covariate_keys)
+    cov_list = [sample_cov_keys] if isinstance(sample_cov_keys, str) else list(sample_cov_keys)
     if not cov_list:
-        raise ValueError("covariate_keys must contain at least one column name.")
+        raise ValueError("sample_cov_keys must contain at least one column name.")
 
     target = model._validate_anndata(adata)
     obs_df = model._get_obs_df(target)
@@ -1104,7 +1104,7 @@ def donor_bootstrapped_differential_expression(
     *,
     group1: str | Sequence[Any],
     group2: str | Sequence[Any],
-    groupby: str | None = None,
+    group_key: str | None = None,
     cell_subset_key: str | None = None,
     cell_subset: str | Sequence[str] | None = None,
     indices: Any | None = None,
@@ -1160,7 +1160,7 @@ def donor_bootstrapped_differential_expression(
         raise ValueError("No cells selected for differential_expression().")
 
     g1_idx, g1_names, g2_idx, g2_names = _resolve_donor_groups(
-        model, target, group1=group1, group2=group2, groupby=groupby
+        model, target, group1=group1, group2=group2, group_key=group_key
     )
     all_targets = np.concatenate([g1_idx, g2_idx])
     _refuse_untrained_targets(model, all_targets, allow_untrained_samples)
