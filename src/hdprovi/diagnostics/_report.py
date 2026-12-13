@@ -103,16 +103,33 @@ class DiagnosticReport:
         return pd.DataFrame([f.to_dict() for f in self.flags])[cols]
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize the report to a plain dictionary (JSON-compatible)."""
-        return {
-            "has_failures": self.has_failures,
-            "has_warnings": self.has_warnings,
-            "switched_off_proteins": self.switched_off_proteins,
-            "metrics": dict(self.metrics),
-            "thresholds": asdict(self.thresholds),
-            "flags": [f.to_dict() for f in self.flags],
-            "tables": {k: v.to_dict(orient="index") for k, v in self.tables.items()},
-        }
+        """Serialize the report to a strict JSON-compatible plain dictionary."""
+        import math
+
+        import numpy as np
+
+        def _sanitize(obj: Any) -> Any:
+            if isinstance(obj, np.generic):
+                obj = obj.item()
+            if isinstance(obj, float):
+                return None if not math.isfinite(obj) else obj
+            if isinstance(obj, dict):
+                return {str(k): _sanitize(v) for k, v in obj.items()}
+            if isinstance(obj, (list, tuple)):
+                return [_sanitize(v) for v in obj]
+            return obj
+
+        return _sanitize(
+            {
+                "has_failures": self.has_failures,
+                "has_warnings": self.has_warnings,
+                "switched_off_proteins": self.switched_off_proteins,
+                "metrics": dict(self.metrics),
+                "thresholds": asdict(self.thresholds),
+                "flags": [f.to_dict() for f in self.flags],
+                "tables": {k: v.to_dict(orient="index") for k, v in self.tables.items()},
+            }
+        )
 
     def to_markdown(self) -> str:
         """Render a concise, human-readable Markdown summary of the report."""

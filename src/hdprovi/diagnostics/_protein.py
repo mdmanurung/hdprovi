@@ -42,25 +42,46 @@ def _safe_spearman(x: np.ndarray, y: np.ndarray) -> float:
     return float(res.statistic)
 
 
-def _raw_protein_frame(model: HDProVI, adata: Any) -> pd.DataFrame:
-    manager = model.get_anndata_manager(adata)
+def _lookup_col(df: pd.DataFrame, col: Any) -> Any:
+    """Resolve a column key in ``df`` matching either exact dtype or string representation."""
+    if col in df.columns:
+        return col
+    target_str = str(col)
+    for c in df.columns:
+        if str(c) == target_str:
+            return c
+    raise KeyError(f"Column {col!r} not found in DataFrame columns.")
+
+
+def _raw_protein_frame(model: HDProVI, adata: Any, *, row_index: pd.Index | None = None) -> pd.DataFrame:
+    target = model._validate_anndata(adata)
+    manager = model.get_anndata_manager(target, required=True)
     prot_mat = manager.get_from_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY)
-    names = [str(n) for n in manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names]
-    return pd.DataFrame(_dense_array(prot_mat), index=adata.obs_names, columns=names)
+    names = list(manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names)
+    df = pd.DataFrame(_dense_array(prot_mat), index=target.obs_names, columns=names)
+    if row_index is not None and not df.index.equals(row_index):
+        df = df.loc[row_index]
+    return df
 
 
-def _raw_rna_column(model: HDProVI, adata: Any, gene: str) -> np.ndarray:
-    manager = model.get_anndata_manager(adata)
+def _raw_rna_column(model: HDProVI, adata: Any, gene: str, *, row_index: pd.Index | None = None) -> np.ndarray:
+    target = model._validate_anndata(adata)
+    manager = model.get_anndata_manager(target, required=True)
     x_reg = manager.get_state_registry(REGISTRY_KEYS.X_KEY)
     genes = [str(g) for g in x_reg.column_names]
-    if gene not in genes:
+    if str(gene) not in genes:
         raise KeyError(f"Gene {gene!r} is absent from the registered RNA axis.")
-    idx = genes.index(gene)
+    idx = genes.index(str(gene))
     x_mat = manager.get_from_registry(REGISTRY_KEYS.X_KEY)
     col = x_mat[:, idx]
-    if sparse.issparse(col):
-        return np.asarray(col.toarray(), dtype=np.float64).reshape(-1)
-    return np.asarray(col, dtype=np.float64).reshape(-1)
+    arr = (
+        np.asarray(col.toarray(), dtype=np.float64).reshape(-1)
+        if sparse.issparse(col)
+        else np.asarray(col, dtype=np.float64).reshape(-1)
+    )
+    if row_index is not None and not target.obs_names.equals(row_index):
+        return pd.Series(arr, index=target.obs_names).loc[row_index].to_numpy(dtype=np.float64)
+    return arr
 
 
 def check_protein_collapse(
@@ -83,14 +104,14 @@ def check_protein_collapse(
     - ``PROTEIN_LOW_SIGNAL`` (``WARN``) when ``native_fraction < low_signal_native_fraction``.
     """
     thr = DiagnosticThresholds() if thresholds is None else thresholds
-    target = model.adata if adata is None else adata
+    target = model._validate_anndata(adata)
     if decomp is None:
         decomp = model.get_protein_noise_decomposition(
             target, n_samples=n_samples, batch_size=batch_size, mask_unmeasured=True
         )
 
-    raw_df = _raw_protein_frame(model, target)
     native_df = decomp["native"]
+    raw_df = _raw_protein_frame(model, target, row_index=native_df.index)
     ambient_df = decomp["ambient"]
     nsp_df = decomp["nonspecific"]
     obs_df = decomp["observed"]
@@ -125,7 +146,8 @@ def check_protein_collapse(
             )
             continue
 
-        raw_v = raw_df[prot].to_numpy(dtype=np.float64)[valid]
+        raw_col = _lookup_col(raw_df, prot)
+        raw_v = raw_df[raw_col].to_numpy(dtype=np.float64)[valid]
         nat_v = nat[valid]
         amb_v = ambient_df[prot].to_numpy(dtype=np.float64)[valid]
         nsp_v = nsp_df[prot].to_numpy(dtype=np.float64)[valid]
@@ -227,7 +249,7 @@ def check_ambient_isotype_calibration(
 ) -> DiagnosticReport:
     """Audit isotype control leakage and ambient calibration drift."""
     thr = DiagnosticThresholds() if thresholds is None else thresholds
-    target = model.adata if adata is None else adata
+    target = model._validate_anndata(adata)
     mode = getattr(model.module, "protein_noise_model", "totalvi")
     flags: list[DiagnosticFlag] = []
     metrics: dict[str, Any] = {}
@@ -237,7 +259,7 @@ def check_ambient_isotype_calibration(
             target, n_samples=n_samples, batch_size=batch_size, mask_unmeasured=True
         )
 
-    raw_df = _raw_protein_frame(model, target)
+    raw_df = _raw_protein_frame(model, target, row_index=decomp["ambient"].index)
     rows: list[dict[str, Any]] = []
 
     # 1. Isotype leakage check (only when isotypes are configured)
@@ -246,17 +268,22 @@ def check_ambient_isotype_calibration(
         full_decomp = model._protein_decomposition(
             target, None, n_samples, batch_size, drop_isotypes=False, mask_unmeasured=True
         )
+        full_raw_df = _raw_protein_frame(model, target, row_index=full_decomp["native"].index)
         max_iso_native = 0.0
         for iso in isotypes:
-            if iso not in full_decomp["native"].columns:
+            try:
+                iso_col = _lookup_col(full_decomp["native"], iso)
+            except KeyError:
                 continue
-            nat_iso = full_decomp["native"][iso].to_numpy(dtype=np.float64)
+            nat_iso = full_decomp["native"][iso_col].to_numpy(dtype=np.float64)
             valid = np.isfinite(nat_iso)
             if not valid.any():
                 continue
             iso_nat_mean = float(np.mean(np.abs(nat_iso[valid])))
-            iso_obs_mean = float(np.mean(full_decomp["observed"][iso].to_numpy(dtype=np.float64)[valid]))
-            iso_raw_mean = float(np.mean(raw_df[iso].to_numpy(dtype=np.float64)[valid]))
+            iso_obs_mean = float(np.mean(full_decomp["observed"][iso_col].to_numpy(dtype=np.float64)[valid]))
+            iso_raw_mean = float(
+                np.mean(full_raw_df[_lookup_col(full_raw_df, iso_col)].to_numpy(dtype=np.float64)[valid])
+            )
             max_iso_native = max(max_iso_native, iso_nat_mean)
             if iso_nat_mean > thr.isotype_native_leak_tol:
                 flags.append(
@@ -272,12 +299,12 @@ def check_ambient_isotype_calibration(
                 )
             rows.append(
                 {
-                    "feature": iso,
+                    "feature": str(iso),
                     "role": "isotype",
                     "mean_raw": iso_raw_mean,
-                    "mean_ambient": float(np.mean(full_decomp["ambient"][iso].to_numpy(dtype=np.float64)[valid])),
+                    "mean_ambient": float(np.mean(full_decomp["ambient"][iso_col].to_numpy(dtype=np.float64)[valid])),
                     "mean_nonspecific": float(
-                        np.mean(full_decomp["nonspecific"][iso].to_numpy(dtype=np.float64)[valid])
+                        np.mean(full_decomp["nonspecific"][iso_col].to_numpy(dtype=np.float64)[valid])
                     ),
                     "mean_observed": iso_obs_mean,
                     "log2_obs_over_raw": float(np.log2((iso_obs_mean + 1e-6) / (iso_raw_mean + 1e-6))),
@@ -293,7 +320,7 @@ def check_ambient_isotype_calibration(
         valid = np.isfinite(amb) & np.isfinite(obs)
         if not valid.any():
             continue
-        mean_raw = float(np.mean(raw_df[prot].to_numpy(dtype=np.float64)[valid]))
+        mean_raw = float(np.mean(raw_df[_lookup_col(raw_df, prot)].to_numpy(dtype=np.float64)[valid]))
         mean_amb = float(np.mean(amb[valid]))
         mean_obs = float(np.mean(obs[valid]))
         amb_share = mean_amb / max(mean_obs, 1e-12)
@@ -367,24 +394,26 @@ def check_rna_protein_concordance(
 ) -> DiagnosticReport:
     """Compare raw vs denoised native protein correlation with cognate RNA markers."""
     thr = DiagnosticThresholds() if thresholds is None else thresholds
-    target = model.adata if adata is None else adata
+    target = model._validate_anndata(adata)
     if decomp is None:
         decomp = model.get_protein_noise_decomposition(
             target, n_samples=n_samples, batch_size=batch_size, mask_unmeasured=True
         )
 
-    raw_df = _raw_protein_frame(model, target)
     native_df = decomp["native"]
+    raw_df = _raw_protein_frame(model, target, row_index=native_df.index)
     rows: list[dict[str, Any]] = []
     flags: list[DiagnosticFlag] = []
 
     for prot, gene in marker_pairs.items():
-        if prot not in native_df.columns:
-            raise KeyError(f"Marker protein {prot!r} is absent from protein decomposition columns.")
-        rna_log1p = np.log1p(_raw_rna_column(model, target, gene))
-        nat = native_df[prot].to_numpy(dtype=np.float64)
+        try:
+            prot_col = _lookup_col(native_df, prot)
+        except KeyError as exc:
+            raise KeyError(f"Marker protein {prot!r} is absent from protein decomposition columns.") from exc
+        rna_log1p = np.log1p(_raw_rna_column(model, target, gene, row_index=native_df.index))
+        nat = native_df[prot_col].to_numpy(dtype=np.float64)
         valid = np.isfinite(nat)
-        raw_log1p = np.log1p(raw_df[prot].to_numpy(dtype=np.float64))
+        raw_log1p = np.log1p(raw_df[_lookup_col(raw_df, prot_col)].to_numpy(dtype=np.float64))
         rho_raw = _safe_spearman(raw_log1p[valid], rna_log1p[valid])
         rho_native = _safe_spearman(np.log1p(np.clip(nat[valid], 0.0, None)), rna_log1p[valid])
         delta = rho_native - rho_raw
@@ -419,7 +448,8 @@ def check_rna_protein_concordance(
         )
 
     table = pd.DataFrame(rows).set_index("protein") if rows else pd.DataFrame()
-    median_rho_native = float(np.nanmedian(table["rho_native"])) if len(table) else float("nan")
+    finite_rhos = table["rho_native"].dropna() if len(table) else pd.Series(dtype=float)
+    median_rho_native = float(finite_rhos.median()) if len(finite_rhos) else float("nan")
     return DiagnosticReport(
         flags=flags,
         tables={"rna_protein_concordance": table},
@@ -428,12 +458,16 @@ def check_rna_protein_concordance(
     )
 
 
-def _sample_labels_for_obs(model: HDProVI, target: Any) -> np.ndarray:
-    """Resolve string sample labels aligned to ``target.obs_names`` for AnnData or MuData."""
-    manager = model.get_anndata_manager(target)
+def _sample_labels_for_obs(model: HDProVI, target: Any, *, row_index: pd.Index | None = None) -> np.ndarray:
+    """Resolve string sample labels aligned to ``row_index`` (or ``target.obs_names``) for AnnData or MuData."""
+    validated = model._validate_anndata(target)
+    manager = model.get_anndata_manager(validated, required=True)
     codes = np.asarray(manager.get_from_registry(REGISTRY_KEYS.SAMPLE_KEY), dtype=int).reshape(-1)
     mapping = [str(s) for s in manager.get_state_registry(REGISTRY_KEYS.SAMPLE_KEY).categorical_mapping]
-    return np.asarray([mapping[c] for c in codes], dtype=object)
+    labels = np.asarray([mapping[c] for c in codes], dtype=object)
+    if row_index is not None and not validated.obs_names.equals(row_index):
+        return pd.Series(labels, index=validated.obs_names).loc[row_index].to_numpy(dtype=object)
+    return labels
 
 
 def _positive_probability_matrix(decomp: Mapping[str, pd.DataFrame]) -> np.ndarray:
@@ -494,7 +528,7 @@ def protein_cell_diff(
         ``n_proteins_diff``, and ``pct_proteins_diff``. RNA-only cells (zero measured
         proteins) receive ``NaN`` for count and percentage metrics.
     """
-    target = model.adata if adata is None else adata
+    target = model._validate_anndata(adata)
     if decomp is None:
         decomp = model.get_protein_noise_decomposition(
             target, n_samples=n_samples, batch_size=batch_size, mask_unmeasured=True
@@ -502,7 +536,8 @@ def protein_cell_diff(
 
     native_df = decomp["native"]
     prots = list(native_df.columns)
-    raw_df = _raw_protein_frame(model, target)[prots]
+    raw_full = _raw_protein_frame(model, target, row_index=native_df.index)
+    raw_df = raw_full[[_lookup_col(raw_full, p) for p in prots]]
 
     raw = raw_df.to_numpy(dtype=np.float64)
     nat = native_df.to_numpy(dtype=np.float64)
@@ -573,8 +608,14 @@ def protein_cell_diff(
     )
 
     if inplace:
-        for col in out.columns:
-            target.obs[f"{key_prefix}{col}"] = out[col].to_numpy()
+        if target.obs_names.equals(out.index):
+            for col in out.columns:
+                target.obs[f"{key_prefix}{col}"] = out[col].to_numpy()
+        else:
+            for col in out.columns:
+                target.obs[f"{key_prefix}{col}"] = pd.Series(out[col].to_numpy(), index=out.index).reindex(
+                    target.obs_names
+                )
 
     return out
 
@@ -585,8 +626,8 @@ def summarize_cell_diff_by_sample(
     adata: AnnData | Any | None = None,
 ) -> pd.DataFrame:
     """Aggregate per-cell decontamination diffs into a compact per-sample summary table."""
-    target = model.adata if adata is None else adata
-    samples = _sample_labels_for_obs(model, target)
+    target = model._validate_anndata(adata)
+    samples = _sample_labels_for_obs(model, target, row_index=cell_diff.index)
     df = cell_diff.copy()
     df["_sample"] = samples
 
@@ -664,7 +705,7 @@ def protein_feature_diff(
         ``n_cells_raw_pos``, ``n_cells_denoised_pos``, ``pct_cells_diff`` (plus
         ``group`` and ``protein`` columns when ``groupby`` is provided).
     """
-    target = model.adata if adata is None else adata
+    target = model._validate_anndata(adata)
     if decomp is None:
         decomp = model.get_protein_noise_decomposition(
             target, n_samples=n_samples, batch_size=batch_size, mask_unmeasured=True
@@ -672,7 +713,8 @@ def protein_feature_diff(
 
     native_df = decomp["native"]
     prots = list(native_df.columns)
-    raw_df = _raw_protein_frame(model, target)[prots]
+    raw_full = _raw_protein_frame(model, target, row_index=native_df.index)
+    raw_df = raw_full[[_lookup_col(raw_full, p) for p in prots]]
     pos_mat = _positive_probability_matrix(decomp)
 
     raw_arr = raw_df.to_numpy(dtype=np.float64)
@@ -753,11 +795,15 @@ def protein_feature_diff(
         return df
 
     if groupby == model.sample_key:
-        group_vals = _sample_labels_for_obs(model, target)
+        group_vals = _sample_labels_for_obs(model, target, row_index=native_df.index)
     else:
         obs_df = model._get_obs_df(target)
+        if not obs_df.index.equals(native_df.index):
+            obs_df = obs_df.loc[native_df.index]
         if groupby not in obs_df.columns:
             raise KeyError(f"groupby={groupby!r} not found in metadata columns.")
+        if obs_df[groupby].isna().any():
+            raise ValueError(f"groupby={groupby!r} contains missing values.")
         group_vals = obs_df[groupby].astype(str).to_numpy()
 
     strat_rows: list[dict[str, Any]] = []

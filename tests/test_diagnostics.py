@@ -344,3 +344,128 @@ def test_pre_post_decontamination_diffs_and_plot(synthetic_multidonor_citeseq, s
     )
     assert png_path.exists() and png_path.stat().st_size > 0
     plt.close(fig)
+
+
+def test_audit_regressions_diagnostics_json_integer_proteins_and_flags(synthetic_multidonor_citeseq):
+    """Regressions for Batch 4 diagnostics findings: strict JSON, int protein names, PZ_SCALE_CLAMPED, DONOR_LEAKAGE_IN_U, xr.Dataset seed stability."""
+    import json
+
+    import xarray as xr
+
+    from hdprovi.diagnostics import (
+        check_latent_disentanglement,
+        check_seed_stability,
+        protein_cell_diff,
+        run_diagnostics,
+    )
+
+    # 1. Integer-named proteins + unregistered copied adata + strict JSON serialization (allow_nan=False)
+    adata = synthetic_multidonor_citeseq["adata"][:120].copy()
+    adata.obs["sample"] = adata.obs["sample"].cat.remove_unused_categories()
+    adata.obs["batch"] = adata.obs["batch"].cat.remove_unused_categories()
+    int_cols = list(range(adata.obsm["protein"].shape[1]))
+    adata.obsm["protein"] = pd.DataFrame(
+        adata.obsm["protein"].to_numpy(dtype=np.float32),
+        index=adata.obs_names,
+        columns=int_cols,
+    )
+    HDProVI.setup_anndata(
+        adata,
+        layer="counts",
+        protein_expression_obsm_key="protein",
+        sample_key="sample",
+        batch_key="batch",
+    )
+    model = HDProVI(
+        adata,
+        sample_key="sample",
+        protein_noise_model="totalvi",
+        learn_z_u_prior_scale=True,
+        z_u_prior_scale=-4.0,
+        n_latent=4,
+        n_latent_u=4,
+    )
+    model.train(max_epochs=2, accelerator="cpu", batch_size=64)
+
+    # Force pz_scale <= -3.9 -> PZ_SCALE_CLAMPED must fire
+    with torch.no_grad():
+        model.module.pz_scale.fill_(-4.0)
+    copied = adata.copy()
+    copied.uns.pop("_scvi_uuid", None)
+    rep = run_diagnostics(model, copied, cell_type_key="cell_type", n_samples=2, include_ppc=True)
+    assert "PZ_SCALE_CLAMPED" in {f.code for f in rep.flags}
+    # Strict JSON (allow_nan=False) must succeed with zero numpy scalar / NaN errors
+    payload = json.dumps(rep.to_dict(), allow_nan=False)
+    assert isinstance(payload, str) and len(payload) > 0
+
+    # Subset decomp alignment in protein_cell_diff(inplace=True)
+    sub_decomp = model.get_protein_noise_decomposition(adata, indices=np.arange(10), n_samples=2)
+    cell_diff_sub = protein_cell_diff(model, adata, decomp=sub_decomp, inplace=True, key_prefix="sub_")
+    assert len(cell_diff_sub) == 10
+    assert adata.obs["sub_raw_adt_total"].notna().sum() == 10
+
+    # 2. Single-donor centered_v2 must NOT fire RESIDUAL_COLLAPSE
+    single_ad = adata[adata.obs["sample"] == adata.obs["sample"].iloc[0]].copy()
+    single_ad.obs["sample"] = single_ad.obs["sample"].cat.remove_unused_categories()
+    single_ad.obs["batch"] = single_ad.obs["batch"].cat.remove_unused_categories()
+    HDProVI.setup_anndata(
+        single_ad,
+        layer="counts",
+        protein_expression_obsm_key="protein",
+        sample_key="sample",
+        batch_key="batch",
+    )
+    m_single = HDProVI(single_ad, sample_key="sample", protein_noise_model="totalvi", n_latent=4, n_latent_u=4)
+    m_single.train(max_epochs=1, accelerator="cpu", batch_size=32)
+    rep_single = check_latent_disentanglement(m_single, single_ad)
+    assert "RESIDUAL_COLLAPSE" not in {f.code for f in rep_single.flags}
+
+    # 3. 2-donor completely disjoint latent u must trigger DONOR_LEAKAGE_IN_U (balanced_acc ~1.0 > 0.75)
+    two_ad = adata[adata.obs["sample"].isin(list(adata.obs["sample"].cat.categories[:2]))].copy()
+    two_ad.obs["sample"] = two_ad.obs["sample"].cat.remove_unused_categories()
+    two_ad.obs["batch"] = two_ad.obs["batch"].cat.remove_unused_categories()
+    s0_mask = (two_ad.obs["sample"] == two_ad.obs["sample"].cat.categories[0]).to_numpy()
+    # Make genes completely disjoint between the two donors so u carries donor identity
+    x_sep = two_ad.layers["counts"].copy()
+    x_sep[s0_mask, :10] = 50.0
+    x_sep[s0_mask, 10:] = 0.0
+    x_sep[~s0_mask, :10] = 0.0
+    x_sep[~s0_mask, 10:] = 50.0
+    two_ad.layers["counts"] = x_sep
+    HDProVI.setup_anndata(
+        two_ad,
+        layer="counts",
+        protein_expression_obsm_key="protein",
+        sample_key="sample",
+        batch_key="batch",
+    )
+    m_two = HDProVI(two_ad, sample_key="sample", protein_noise_model="totalvi", n_latent=4, n_latent_u=4)
+    m_two.train(max_epochs=4, accelerator="cpu", batch_size=32)
+    rep_two = check_latent_disentanglement(m_two, two_ad)
+    assert rep_two.metrics["sample_probe_acc_u"] > 0.75
+    assert "DONOR_LEAKAGE_IN_U" in {f.code for f in rep_two.flags}
+
+    # 4. check_seed_stability accepts xr.Dataset directly
+    ds_s0 = xr.Dataset(
+        {
+            "latent": (("cell", "dim"), np.arange(40, dtype=np.float64).reshape(20, 2)),
+            "native": (
+                ("cell", "protein"),
+                np.arange(60, dtype=np.float64).reshape(20, 3) + 1.0,
+            ),
+        },
+        coords={"protein": ["P0", "P1", "P2"]},
+    )
+    ds_s1 = xr.Dataset(
+        {
+            "latent": (("cell", "dim"), np.arange(40, dtype=np.float64).reshape(20, 2) + 0.01),
+            "native": (
+                ("cell", "protein"),
+                np.arange(60, dtype=np.float64).reshape(20, 3) + 1.01,
+            ),
+        },
+        coords={"protein": ["P0", "P1", "P2"]},
+    )
+    rep_seed = check_seed_stability({0: ds_s0, 1: ds_s1})
+    assert rep_seed.metrics["seed_protein_median_spearman"] > 0.99
+    assert "seed_latent_stability" in rep_seed.tables

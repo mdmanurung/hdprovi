@@ -227,3 +227,92 @@ def test_da_max_components_per_sample_guard_is_deterministic(synthetic_multidono
 
     np.testing.assert_allclose(da1["log_probs"].values, da2["log_probs"].values, rtol=0.0, atol=1e-6)
     assert np.isfinite(da1["log_probs"].values).all()
+
+
+def test_audit_regressions_paired_da_unequal_counts_mudata_and_contracts(synthetic_mixed_panel_mudata):
+    """Regressions for Batch 3 DA/contract audit findings: paired unequal counts, MuData DA/check_design, asymmetric batch aliasing."""
+    from hdprovi import check_design
+    from hdprovi.model._cohort import differential_abundance_test
+
+    # 1. Paired longitudinal DA null with strongly unequal cell counts (60 vs 180) does NOT produce false positives
+    rng = np.random.default_rng(123)
+    obs_rows = []
+    u_blocks = []
+    sample_order = []
+    for d in range(12):
+        for tp, n_cells in (("pre", 60), ("post", 180)):
+            sid = f"D{d}_{tp}"
+            sample_order.append(sid)
+            # Identical 50/50 cell-type proportions across pre and post!
+            cts = ["T_cell"] * (n_cells // 2) + ["B_cell"] * (n_cells - n_cells // 2)
+            for ct in cts:
+                center = np.array([3.0, 0.0, 0.0, 0.0]) if ct == "T_cell" else np.array([-3.0, 0.0, 0.0, 0.0])
+                u_blocks.append(center + rng.normal(0.0, 0.5, size=4))
+                obs_rows.append({"sample": sid, "donor": f"D{d}", "timepoint": tp, "cell_type": ct})
+    u_lat = np.vstack(u_blocks).astype(np.float32)
+    obs_df = pd.DataFrame(obs_rows)
+    ad_null = AnnData(X=np.zeros((len(obs_df), 2), dtype=np.float32), obs=obs_df)
+    ad_null.obs["sample"] = pd.Categorical(ad_null.obs["sample"], categories=sample_order)
+
+    class _StubModel:
+        def __init__(self, u):
+            self._u = u
+
+        def _validate_anndata(self, adata):
+            return adata
+
+        def _get_obs_df(self, adata):
+            return adata.obs
+
+        def get_latent_representation(self, adata=None, give_z=False, **kwargs):
+            return self._u
+
+    res_null = differential_abundance_test(
+        _StubModel(u_lat),
+        adata=ad_null,
+        sample_key="sample",
+        sample_cov_key="timepoint",
+        groupby="cell_type",
+        validated_sample_order=sample_order,
+        density_estimator="knn",
+        knn_k=20,
+        donor_key="donor",
+        min_samples_per_group=8,
+        max_exact=500,
+        n_permutations=499,
+        random_state=0,
+    )
+    assert res_null["design"].iloc[0] == "within_donor_paired"
+    assert abs(float(res_null.loc["T_cell", "statistic"])) < 0.25
+    assert float(res_null.loc["T_cell", "pvalue"]) > 0.05
+
+    # 2. Asymmetric batch aliasing detected by check_design (3 batches: b0->ctrl, b1->ctrl, b2->trt)
+    obs_asym = pd.DataFrame(
+        {
+            "sample": ["s0", "s1", "s2", "s3"],
+            "batch": ["b0", "b1", "b2", "b2"],
+            "condition": ["ctrl", "ctrl", "trt", "trt"],
+        }
+    )
+    report_asym = check_design(obs_asym, sample_key="sample", covariate_keys=["condition"], batch_key="batch")
+    assert bool(report_asym["batch_aliased"].iloc[0]) is True
+
+    # 3. check_design & HDProVI.differential_abundance work natively on MuData
+    mdata = synthetic_mixed_panel_mudata["mdata"]
+    md_design = check_design(mdata, sample_key="sample", covariate_keys=["condition"], batch_key="batch")
+    assert int(md_design["n_samples"].iloc[0]) == len(synthetic_mixed_panel_mudata["measured_by_sample"])
+    HDProVI.setup_mudata(
+        mdata,
+        rna_layer="counts",
+        protein_layer="counts",
+        sample_key="sample",
+        batch_key="batch",
+        modalities={"rna_layer": "rna", "protein_layer": "prot", "sample_key": "rna", "batch_key": "rna"},
+    )
+    m_model = HDProVI(mdata, sample_key="sample", protein_noise_model="totalvi", n_latent=4, n_latent_u=4)
+    m_model.train(max_epochs=2, accelerator="cpu", batch_size=64)
+    with pytest.raises(ValueError, match="max_components_per_sample"):
+        m_model.differential_abundance(mdata, max_components_per_sample=0)
+    with pytest.warns(UserWarning, match="descriptive, non-inferential"):
+        da_md = m_model.differential_abundance(mdata, max_components_per_sample=10)
+    assert np.isfinite(da_md["log_probs"].values).all()

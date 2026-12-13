@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numbers
 import warnings
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -315,18 +315,46 @@ def combine_hdprovi_seed_results(
 
 
 def summarize_protein_seed_stability(
-    decompositions_by_seed: Mapping[int, Mapping[str, pd.DataFrame]],
+    decompositions_by_seed: Mapping[Any, Mapping[str, pd.DataFrame]],
     *,
     component: str = "native",
 ) -> pd.DataFrame:
     """Compute per-protein median pairwise Spearman and foreground-probability SD across seeds."""
     if len(decompositions_by_seed) < 2:
         raise ValueError("summarize_protein_seed_stability requires at least two training seeds.")
-    seeds = sorted(int(s) for s in decompositions_by_seed)
-    prots = list(decompositions_by_seed[seeds[0]][component].columns)
+    raw_keys = list(decompositions_by_seed.keys())
+    if any(isinstance(k, (bool, np.bool_)) for k in raw_keys):
+        raise TypeError("Seed keys must not be booleans.")
+    try:
+        seeds = sorted(raw_keys)
+    except TypeError:
+        seeds = sorted(raw_keys, key=str)
+
+    first_df = decompositions_by_seed[seeds[0]][component]
+    ref_index = first_df.index
+    prots = list(first_df.columns)
+    if not prots:
+        empty = pd.DataFrame(columns=["median_spearman", "fg_prob_sd"])
+        empty.index.name = "protein"
+        return empty
+
+    aligned_comp: dict[Any, pd.DataFrame] = {seeds[0]: first_df}
+    for s in seeds[1:]:
+        df_s = decompositions_by_seed[s][component]
+        if set(df_s.columns) != set(prots):
+            raise ValueError(f"Seed {s!r} columns do not match seed {seeds[0]!r}.")
+        aligned_comp[s] = df_s if df_s.index.equals(ref_index) else df_s.reindex(ref_index)
+
+    has_fg = all("foreground_probability" in decompositions_by_seed[s] for s in seeds)
+    aligned_fg: dict[Any, pd.DataFrame] = {}
+    if has_fg:
+        for s in seeds:
+            fg_s = decompositions_by_seed[s]["foreground_probability"]
+            aligned_fg[s] = fg_s if fg_s.index.equals(ref_index) else fg_s.reindex(ref_index)
+
     rows = []
     for prot in prots:
-        vecs = [decompositions_by_seed[s][component][prot].to_numpy(dtype=np.float64) for s in seeds]
+        vecs = [aligned_comp[s][prot].to_numpy(dtype=np.float64) for s in seeds]
         pair_r: list[float] = []
         for i in range(len(vecs)):
             for j in range(i + 1, len(vecs)):
@@ -335,12 +363,10 @@ def summarize_protein_seed_stability(
                     pair_r.append(float(spearmanr(vecs[i][valid], vecs[j][valid]).statistic))
         med_rho = float(np.median(pair_r)) if pair_r else float("nan")
         fg_sd = float("nan")
-        if all("foreground_probability" in decompositions_by_seed[s] for s in seeds):
-            fg_stack = np.stack(
-                [decompositions_by_seed[s]["foreground_probability"][prot].to_numpy(dtype=np.float64) for s in seeds],
-                axis=0,
-            )
-            with np.errstate(invalid="ignore"):
-                fg_sd = float(np.nanmean(np.nanstd(fg_stack, axis=0, ddof=1)))
+        if has_fg and all(prot in aligned_fg[s].columns for s in seeds):
+            fg_stack = np.stack([aligned_fg[s][prot].to_numpy(dtype=np.float64) for s in seeds], axis=0)
+            valid_cols = np.isfinite(fg_stack).sum(axis=0) >= 2
+            if valid_cols.any():
+                fg_sd = float(np.nanmean(np.nanstd(fg_stack[:, valid_cols], axis=0, ddof=1)))
         rows.append({"protein": prot, "median_spearman": med_rho, "fg_prob_sd": fg_sd})
     return pd.DataFrame(rows).set_index("protein")

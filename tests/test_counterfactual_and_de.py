@@ -282,3 +282,126 @@ def test_export_pseudobulk_conservation_and_mudata_option(trained_multidonor_mod
     assert "rna" in pb_md["T_cell"].mod and "prot" in pb_md["T_cell"].mod
     assert "native" in pb_md["T_cell"].mod["prot"].layers
     assert isinstance(pb["T_cell"].obsm["protein_gated"], pd.DataFrame)
+
+
+def test_audit_regressions_counterfactual_covariates_masking_and_pseudobulk(synthetic_multidonor_citeseq):
+    """Regressions for Batch 2 audit findings: covariates, partial-panel masking, DE delta=0/ties, pseudobulk."""
+    from scipy import sparse
+
+    from hdprovi import estimate_adt_ambient_per_sample
+    from hdprovi.model._v2_counterfactual import _dirichlet_bootstrap_de_table
+
+    # 1. DE delta=0.0 directional null + tie-group FDP consistency
+    rng = np.random.default_rng(7)
+    g1 = np.exp(rng.normal(0.0, 0.2, size=(4, 5)))
+    g2 = np.exp(rng.normal(0.0, 0.2, size=(4, 5)))
+    # Force an identical pair of features so their prob_de ties exactly
+    g1[:, 0] = 50.0
+    g2[:, 0] = 1.0
+    g1[:, 1] = 50.0
+    g2[:, 1] = 1.0
+    tbl0 = _dirichlet_bootstrap_de_table(
+        g1,
+        g2,
+        ["f0", "f1", "f2", "f3", "f4"],
+        n_bootstrap=200,
+        delta=0.0,
+        fdr_target=0.05,
+        pseudocount=0.01,
+        rng=np.random.default_rng(0),
+    )
+    # Null features at delta=0.0 should NOT have prob_de == 1.0
+    assert float(tbl0.loc["f2", "prob_de"]) < 0.99
+    # Tied features get identical is_de_fdr calls
+    assert bool(tbl0.loc["f0", "is_de_fdr"]) == bool(tbl0.loc["f1", "is_de_fdr"])
+
+    # 2. Counterfactuals, shifts, DE, covariate effects & pseudobulk with registered covariates + partial-panel masking
+    adata = synthetic_multidonor_citeseq["adata"].copy()
+    adata.obs["cat_cov"] = pd.Categorical(["c0" if i % 2 == 0 else "c1" for i in range(adata.n_obs)])
+    adata.obs["cont_cov"] = np.linspace(0.0, 1.0, adata.n_obs, dtype=np.float32)
+    prots = list(adata.obsm["protein"].columns)
+    iso = list(synthetic_multidonor_citeseq["isotype_names"])
+    # Make S_7 RNA-only and drop P_0 from S_6
+    measured = {f"S_{i}": prots for i in range(6)}
+    measured["S_6"] = [p for p in prots if p != "P_0"]
+    measured["S_7"] = []
+    lanes = synthetic_multidonor_citeseq["lanes"]
+    amb = estimate_adt_ambient_per_sample(
+        {f"S_{i}": lanes[f"S_{i}"] for i in range(7)},
+        adt_features=prots,
+        index_key="sample",
+        method="umi_window",
+    )
+    HDProVI.setup_anndata(
+        adata,
+        layer="counts",
+        protein_expression_obsm_key="protein",
+        sample_key="sample",
+        batch_key="batch",
+        categorical_covariate_keys=["cat_cov"],
+        continuous_covariate_keys=["cont_cov"],
+    )
+    model = HDProVI(
+        adata,
+        sample_key="sample",
+        protein_noise_model="ambient_isotype",
+        ambient_profile=amb,
+        isotype_names=iso,
+        measured_proteins_by_sample=measured,
+        protein_background_source="z_base",
+        n_latent=4,
+        n_latent_u=4,
+        n_latent_sample=4,
+    )
+    model.train(max_epochs=2, accelerator="cpu", batch_size=64)
+
+    # All counterfactual / shift / covariate / DE / distance methods run cleanly with registered covariates
+    cf = model.sample_counterfactual_expression(
+        adata, indices=np.arange(20), target_samples=["S_0", "S_6", "S_7"], n_samples=2
+    )
+    # Unmeasured S_7 proteins & S_6 P_0 are NaN by default (impute_unmeasured=False); measured target proteins on S_0 are finite
+    target_prots = [p for p in prots if p not in iso]
+    assert np.isnan(cf["protein_native"].sel(target_sample="S_7").values).all()
+    assert np.isnan(cf["protein_native"].sel(target_sample="S_6", protein="P_0").values).all()
+    assert np.isfinite(cf["protein_native"].sel(target_sample="S_0", protein=target_prots).values).all()
+
+    dists = model.get_local_sample_distances(
+        adata, indices=np.arange(20), space="protein_native", groupby="cell_type", keep_cell=False
+    )
+    d_ct = dists["cell_type_distances"]
+    assert np.isfinite(d_ct.sel(sample_x="S_0", sample_y="S_1").values).all()
+    assert np.isnan(d_ct.sel(sample_x="S_0", sample_y="S_7").values).all()
+
+    shifts = model.attribute_sample_shifts(adata, group1="treated", group2="control", groupby="condition")
+    assert np.isfinite(shifts["rna_lfc"].to_numpy()).all()
+
+    cov_ds = model.get_sample_covariate_effects(adata, covariate_keys="condition", include_features=True)
+    assert np.isfinite(cov_ds["rna_log2_beta"].values).all()
+    assert np.isfinite(cov_ds["protein_native_log2_beta"].sel(protein=target_prots).values).all()
+
+    de = model.differential_expression(adata, group1="treated", group2="control", groupby="condition", n_bootstrap=50)
+    assert np.isfinite(de["rna"]["lfc_mean"].to_numpy()).all()
+
+    # Duplicate donor rejection in DE
+    with pytest.raises(ValueError, match="duplicate"):
+        model.differential_expression(adata, group1=["S_0", "S_0", "S_1"], group2=["S_2", "S_3"], n_bootstrap=20)
+
+    # export_pseudobulk: unregistered copied adata, RNA-only NaN log_c, and int64/float64 precision > 2^24
+    copied = adata.copy()
+    copied.uns.pop("_scvi_uuid", None)
+    pb = model.export_pseudobulk(copied, groupby="cell_type", min_cells=5, n_samples=2)
+    t_pb = pb["T_cell"]
+    if "S_7" in t_pb.obs_names:
+        assert np.isnan(t_pb.obs.loc["S_7", "mean_log_ambient_burden"])
+    # High-count sparse RNA conservation above float32 precision limit (2^24 = 16,777,216)
+    big_ad = adata.copy()
+    big_x = np.asarray(big_ad.layers["counts"], dtype=np.float64)
+    big_x[0, 0] = 20_000_001.0
+    big_ad.layers["counts"] = sparse.csr_matrix(big_x)
+    pb_big = model.export_pseudobulk(big_ad, groupby="cell_type", min_cells=5, n_samples=2)
+    ct0 = str(big_ad.obs["cell_type"].iloc[0])
+    s0 = str(big_ad.obs["sample"].iloc[0])
+    expected_s0_g0 = float(
+        big_x[(big_ad.obs["cell_type"].astype(str) == ct0) & (big_ad.obs["sample"].astype(str) == s0), 0].sum()
+    )
+    assert float(pb_big[ct0].layers["counts"][pb_big[ct0].obs_names.get_loc(s0), 0]) == expected_s0_g0

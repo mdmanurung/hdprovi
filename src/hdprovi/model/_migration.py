@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import shutil
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -90,6 +91,7 @@ def write_v2_sidecars(
     isotype_names: list[str] | None,
     ambient_profile: AmbientProfile | None,
     sample_protein_mask: np.ndarray,
+    query_surgery: dict[str, Any] | None = None,
 ) -> None:
     """Write v2.0 checkpoint metadata, ambient profile JSON, and sample-protein mask NPZ."""
     meta_path = _prefixed_path(dir_path, META_FILENAME, prefix)
@@ -104,6 +106,7 @@ def write_v2_sidecars(
         "isotype_names": None if isotype_names is None else list(isotype_names),
         "has_ambient_profile": ambient_profile is not None,
         "ambient_index_key": None if ambient_profile is None else ambient_profile.index_key,
+        "query_surgery": query_surgery,
     }
     meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True), encoding="utf-8")
 
@@ -121,8 +124,8 @@ def write_v2_sidecars(
     np.savez_compressed(
         mask_path,
         mask=mask_arr,
-        sample_names=np.asarray(sample_names, dtype=object),
-        protein_names=np.asarray(protein_names, dtype=object),
+        sample_names=np.asarray([str(s) for s in sample_names], dtype=str),
+        protein_names=np.asarray([str(p) for p in protein_names], dtype=str),
     )
 
 
@@ -145,6 +148,10 @@ def read_v2_sidecars(
     expected_digest = meta.get("protein_feature_digest")
     if expected_digest is not None and feature_digest(protein_names) != expected_digest:
         raise FeatureMismatchError("Corrupted hdprovi_meta.json: protein_feature_digest disagrees with protein_names.")
+    gene_names = [str(n) for n in meta.get("gene_names", [])]
+    expected_gene_digest = meta.get("gene_feature_digest")
+    if expected_gene_digest is not None and feature_digest(gene_names) != expected_gene_digest:
+        raise FeatureMismatchError("Corrupted hdprovi_meta.json: gene_feature_digest disagrees with gene_names.")
 
     ambient_profile: AmbientProfile | None = None
     ambient_path = _prefixed_path(dir_path, AMBIENT_FILENAME, prefix)
@@ -154,7 +161,7 @@ def read_v2_sidecars(
     mask: np.ndarray | None = None
     mask_path = _prefixed_path(dir_path, MASK_FILENAME, prefix)
     if mask_path.exists():
-        with np.load(mask_path, allow_pickle=True) as npz:
+        with np.load(mask_path, allow_pickle=False) as npz:
             mask = np.asarray(npz["mask"], dtype=bool)
 
     return meta, ambient_profile, mask
@@ -243,6 +250,12 @@ def convert_legacy_save(
             # Convert per-batch dict to single multi-row AmbientProfile
             keys = sorted(saved_amb.keys(), key=str)
             parts = [saved_amb[k].align_to_features(protein_names) for k in keys]
+            droplet_counts = (
+                None
+                if any(p.droplet_counts is None for p in parts)
+                else np.stack([np.asarray(p.droplet_counts, dtype=np.float64) for p in parts])
+            )
+            n_empty_droplets = {str(k): int(p.n_cell_free) for k, p in zip(keys, parts, strict=True)}
             resolved_ambient = AmbientProfile(
                 feature_names=protein_names,
                 profile=np.stack([p.profile for p in parts]),
@@ -252,8 +265,10 @@ def convert_legacy_save(
                 dsb_log_sd=np.stack([p.dsb_log_sd for p in parts]),
                 n_cell_free=sum(p.n_cell_free for p in parts),
                 settings={"migrated_from": str(src_dir)},
+                droplet_counts=droplet_counts,
                 index=tuple(str(k) for k in keys),
                 index_key="batch",
+                n_empty_droplets=n_empty_droplets,
             )
 
     if sample_protein_mask is not None:
@@ -265,17 +280,28 @@ def convert_legacy_save(
     else:
         mask_arr = np.ones((len(sample_names), len(protein_names)), dtype=bool)
 
-    # Normalize registry model_name to canonical HDProVI and strip legacy module pickle refs
+    # Normalize registry model_name to canonical HDProVI and sync resolved ambient profile
     migrated_payload = dict(payload)
     migrated_attr = dict(attr_dict)
     migrated_reg = dict(registry)
     migrated_reg["model_name"] = "HDProVI"
     migrated_attr["registry_"] = migrated_reg
+    if resolved_ambient is not None:
+        migrated_init = dict(init_params)
+        migrated_non_kwargs = dict(migrated_init.get("non_kwargs", {}))
+        migrated_non_kwargs["ambient_profile"] = resolved_ambient
+        migrated_init["non_kwargs"] = migrated_non_kwargs
+        migrated_attr["init_params_"] = migrated_init
     migrated_payload["attr_dict"] = migrated_attr
 
     dst_dir.mkdir(parents=True, exist_ok=True)
     dst_pt = _prefixed_path(dst_dir, "model.pt", prefix)
     torch.save(migrated_payload, dst_pt)
+
+    for adata_name in ("adata.h5ad", "adata.h5mu"):
+        src_ad = _prefixed_path(src_dir, adata_name, prefix)
+        if src_ad.exists():
+            shutil.copy2(src_ad, _prefixed_path(dst_dir, adata_name, prefix))
 
     write_v2_sidecars(
         dst_dir,

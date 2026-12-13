@@ -144,14 +144,19 @@ class AmbientProfile:
         if self.n_empty_droplets is None:
             if self.index is None:
                 object.__setattr__(self, "n_empty_droplets", {"pooled": int(self.n_cell_free)})
-            else:
-                object.__setattr__(self, "n_empty_droplets", {k: int(self.n_cell_free) for k in self.index})
+            elif prof.ndim == 1:
+                object.__setattr__(self, "n_empty_droplets", {self.index[0]: int(self.n_cell_free)})
         else:
             object.__setattr__(
                 self,
                 "n_empty_droplets",
                 {_coerce_row_key(k): int(v) for k, v in self.n_empty_droplets.items()},
             )
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, AmbientProfile):
+            return NotImplemented
+        return self.to_dict() == other.to_dict()
 
     @property
     def digest(self) -> str:
@@ -404,6 +409,9 @@ def estimate_adt_ambient(
             "pass only the cells that are rows of raw_counts."
         )
 
+    if method == "scar" and min_raw_counts < 1:
+        raise AmbientProfileError(f"method='scar' requires min_raw_counts >= 1; got {min_raw_counts}.")
+
     totals_all = np.asarray(counts.sum(axis=1)).ravel()
     keep = totals_all >= min_raw_counts
     if umi_bounds is not None:
@@ -423,7 +431,10 @@ def estimate_adt_ambient(
         from scipy.special import gammaln
 
         pooled = np.asarray(counts[keep].sum(axis=0)).ravel()
-        profile_all = pooled / pooled.sum()
+        pooled_total = float(pooled.sum())
+        if pooled_total <= 0.0:
+            raise AmbientProfileError("No positive counts found across retained droplets for scAR ambient estimation.")
+        profile_all = pooled / pooled_total
         threshold = np.log(prob) * counts.shape[1]
         totals = np.asarray(candidates.sum(axis=1)).ravel()
         log_coef = (
@@ -441,7 +452,10 @@ def estimate_adt_ambient(
                     "scAR's cutoff assumes droplets scored over the whole transcriptome."
                 )
             summed = np.asarray(candidates[selected].sum(axis=0)).ravel()
-            profile_all = summed / summed.sum()
+            summed_total = float(summed.sum())
+            if summed_total <= 0.0:
+                raise AmbientProfileError("Selected cell-free droplets carry zero total counts.")
+            profile_all = summed / summed_total
         method_label = "scar_iterative_pooled"
     else:
         selected = np.ones(candidates.shape[0], dtype=bool)

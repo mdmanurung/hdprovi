@@ -151,9 +151,10 @@ def get_aggregated_posterior(
     """Compute the aggregated posterior mixture over ``u``."""
     model._check_if_trained(warn=False)
     adata = model._validate_anndata(adata)
+    obs = model._get_obs_df(adata) if hasattr(model, "_get_obs_df") else adata.obs
     indices = _as_indices(adata, indices)
     if sample is not None:
-        indices = np.intersect1d(indices, np.where(adata.obs[sample_key] == sample)[0])
+        indices = np.intersect1d(indices, np.where(obs[sample_key] == sample)[0])
     if len(indices) == 0:
         raise ValueError("Cannot build an aggregated posterior from zero cells.")
     if max_components_per_sample is not None:
@@ -432,19 +433,20 @@ def differential_abundance(
         if donor_key is not None:
             raise ValueError("donor_key is not supported with density_estimator='knn'.")
 
+    if max_components_per_sample is not None and max_components_per_sample < 1:
+        raise ValueError("max_components_per_sample must be >= 1.")
     if compute_log_enrichment and not sample_cov_keys:
         raise ValueError(
             "compute_log_enrichment=True needs sample_cov_keys: enrichment is computed per covariate level."
         )
+    obs = model._get_obs_df(adata) if hasattr(model, "_get_obs_df") else adata.obs
     if sample_cov_keys:
-        _validate_sample_level_covariates(adata.obs, sample_key, list(sample_cov_keys))
+        _validate_sample_level_covariates(obs, sample_key, list(sample_cov_keys))
 
     if validated_sample_order is not None:
         sample_values = list(validated_sample_order)
     else:
-        sample_values = (
-            list(model.sample_order) if hasattr(model, "sample_order") else list(adata.obs[sample_key].unique())
-        )
+        sample_values = list(model.sample_order) if hasattr(model, "sample_order") else list(obs[sample_key].unique())
         if sample_subset is not None:
             sample_values = [s for s in sample_values if s in set(sample_subset)]
 
@@ -464,7 +466,7 @@ def differential_abundance(
                 UserWarning,
                 stacklevel=2,
             )
-        sample_info_da = adata.obs[[sample_key, donor_key]].drop_duplicates(subset=sample_key).set_index(sample_key)
+        sample_info_da = obs[[sample_key, donor_key]].drop_duplicates(subset=sample_key).set_index(sample_key)
         single_sample_donors = []
         for donor_id in sample_info_da[donor_key].unique():
             donor_samples = set(sample_info_da.index[sample_info_da[donor_key] == donor_id].tolist())
@@ -496,7 +498,7 @@ def differential_abundance(
     knn_counts = knn_n_ref = None
     n_splits = max(int(np.ceil(adata.n_obs / batch_size)), 1)
     if density_estimator == "knn":
-        sample_codes = pd.Index(sample_values).get_indexer(adata.obs[sample_key].to_numpy())
+        sample_codes = pd.Index(sample_values).get_indexer(obs[sample_key].to_numpy())
         knn_counts, knn_n_ref = _knn_sample_counts(
             us_list[0], sample_codes, len(sample_values), int(knn_k), omit_original_sample
         )
@@ -505,7 +507,7 @@ def differential_abundance(
     else:
         sample_sequence = sample_values
     for sample_name in tqdm(sample_sequence, desc="Aggregated posterior log probabilities"):
-        in_sample = np.where(adata.obs[sample_key].to_numpy() == sample_name)[0]
+        in_sample = np.where(obs[sample_key].to_numpy() == sample_name)[0]
         if max_components_per_sample is not None and in_sample.shape[0] > max_components_per_sample:
             rng_sub = np.random.default_rng(0)
             comp_indices = np.sort(rng_sub.choice(in_sample, size=int(max_components_per_sample), replace=False))
@@ -575,7 +577,7 @@ def differential_abundance(
         return log_probs_ds
 
     for key in sample_cov_keys:
-        n_cov_values = len(adata.obs[key].unique())
+        n_cov_values = len(obs[key].unique())
         if n_cov_values > len(sample_values) / 2:
             warnings.warn(
                 f"The covariate '{key}' has {n_cov_values} unique values across "
@@ -586,7 +588,7 @@ def differential_abundance(
 
     # the sample key may itself be a covariate; a repeated column would make sample_info[key] a frame
     columns = [sample_key, *(key for key in sample_cov_keys if key != sample_key)]
-    sample_info = adata.obs[columns].drop_duplicates(subset=sample_key)
+    sample_info = obs[columns].drop_duplicates(subset=sample_key)
     agg_ds = xr.DataArray(
         agg_log_probs,
         dims=["cell_name", "sample"],
@@ -605,7 +607,7 @@ def differential_abundance(
         if omit_original_sample:
             sample_one_hot = np.zeros((adata.n_obs, len(samples)))
             for i, sample_name in enumerate(samples):
-                sample_one_hot[adata.obs[sample_key].to_numpy() == sample_name, i] = 1
+                sample_one_hot[obs[sample_key].to_numpy() == sample_name, i] = 1
             n_ref = (1 - sample_one_hot).sum(axis=1)
             sample_log_probs = np.where(sample_one_hot, -np.inf, sample_log_probs)
             result = logsumexp(sample_log_probs, axis=1) - np.log(np.maximum(n_ref, 1))
@@ -625,7 +627,7 @@ def differential_abundance(
     if density_estimator == "knn" and sample_cov_keys:
         # The fixed 0.5 pseudocount favours a group whose expected neighbour count is
         # below about 1.
-        cells_per_sample = adata.obs[sample_key].value_counts()
+        cells_per_sample = obs[sample_key].value_counts()
         n_reference = cells_per_sample.reindex(sample_values).fillna(0).sum()
         small_groups = []
         for key in sample_cov_keys:
@@ -691,7 +693,11 @@ def differential_abundance(
             data_vars[f"{key}_log_enrichs"] = (["cell_name", enrich_dim], arr)
 
     if _return_aggregator:
-        return xr.Dataset(data_vars, coords=coords), aggregate
+        out_ds = xr.Dataset(data_vars, coords=coords)
+        if knn_counts is not None and knn_n_ref is not None:
+            out_ds.attrs["_knn_counts"] = knn_counts
+            out_ds.attrs["_knn_n_ref"] = knn_n_ref
+        return out_ds, aggregate
     return xr.Dataset(data_vars, coords=coords)
 
 
@@ -789,6 +795,8 @@ def differential_abundance_test(
         knn_k=knn_k,
         _return_aggregator=True,
     )
+    if obs[groupby].isna().any():
+        raise ValueError(f"groupby={groupby!r} contains missing values.")
     groups = obs[groupby].astype(str).to_numpy()
     group_names = np.unique(groups)
     members = [groups == g for g in group_names]
@@ -799,17 +807,44 @@ def differential_abundance_test(
     strata_arr = sample_info.loc[samples, strata_key].to_numpy() if strata_key is not None else None
 
     if design_type == "within_donor_paired" and donor_arr is not None:
-        # Per-donor x cell-group paired log-ratios tested via exact/MC within-donor sign-flips
-        lp_mat = np.asarray(da_ds["log_probs"].values, dtype=np.float64)  # (n_cells, n_samples)
+        if strata_arr is not None:
+            for d in pd.unique(donor_arr):
+                if len(set(strata_arr[donor_arr == d].tolist())) != 1:
+                    raise ValueError(
+                        f"strata_key={strata_key!r} varies within donor {d!r}; "
+                        "within-donor paired sign-flip permutations cannot preserve differing strata."
+                    )
+        # Pool raw k-NN neighbor counts & reference totals per (donor, cell_group) BEFORE
+        # taking log-ratios so unequal sample sizes do not bias the +0.5 pseudocount.
+        knn_c = da_ds.attrs.get("_knn_counts")
+        knn_r = da_ds.attrs.get("_knn_n_ref")
+        lp_mat = np.asarray(da_ds["log_probs"].values, dtype=np.float64)
+        obs_sample_vals = obs[sample_key].to_numpy()
         donor_order = list(pd.unique(donor_arr))
         donor_deltas = np.empty((len(donor_order), len(group_names)), dtype=np.float64)
         for d_i, d in enumerate(donor_order):
             idx_a = int(np.flatnonzero((donor_arr == d) & (labels == level_a))[0])
             idx_b = int(np.flatnonzero((donor_arr == d) & (labels == level_b))[0])
-            cell_diff = lp_mat[:, idx_a] - lp_mat[:, idx_b]
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", RuntimeWarning)
-                donor_deltas[d_i] = [np.nanmean(cell_diff[m]) for m in members]
+            if knn_c is not None and knn_r is not None:
+                not_d = (obs_sample_vals != samples[idx_a]) & (obs_sample_vals != samples[idx_b])
+                for g_i, m in enumerate(members):
+                    q = m & not_d
+                    if not q.any():
+                        donor_deltas[d_i, g_i] = np.nan
+                        continue
+                    k_a = float(knn_c[q, idx_a].sum())
+                    n_a_ref = float(knn_r[q, idx_a].sum())
+                    k_b = float(knn_c[q, idx_b].sum())
+                    n_b_ref = float(knn_r[q, idx_b].sum())
+                    if n_a_ref <= 0.0 or n_b_ref <= 0.0:
+                        donor_deltas[d_i, g_i] = np.nan
+                    else:
+                        donor_deltas[d_i, g_i] = np.log((k_a + 0.5) / n_a_ref) - np.log((k_b + 0.5) / n_b_ref)
+            else:
+                cell_diff = lp_mat[:, idx_a] - lp_mat[:, idx_b]
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    donor_deltas[d_i] = [np.nanmean(cell_diff[m]) for m in members]
         observed = np.nanmean(donor_deltas, axis=0)
         n_d = len(donor_order)
         if 2**n_d <= max_exact:

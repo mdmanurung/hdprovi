@@ -190,3 +190,148 @@ def test_hdprovi_cohort_stats_latent_u_vs_z_and_procrustes_stability(synthetic_m
     aud = model.audit_sample_effects(adata=adata, k=10, n_splits=2)
     assert np.isfinite(aud["within_sample_floor_median"])
     assert np.isfinite(aud["between_sample_median"])
+
+
+def test_audit_regressions_cohort_stats_pcoa_permdisp_perms_and_audit():
+    """Regressions for Batch 3 cohort-stats findings: PCoA order, fast multiset perms, PERMDISP residuals, KNN bootstrap, null-floor SNR."""
+    import time
+
+    import xarray as xr
+
+    from hdprovi.model._cohort_v2 import (
+        audit_sample_effects,
+        decompose_sample_divergence,
+        generate_design_permutations,
+        procrustes_mds_stability,
+        sample_group_test,
+    )
+
+    # 1. Exact multiset permutations on unbalanced (12, 1, 1) finishes in milliseconds (not 14! hang)
+    t0 = time.perf_counter()
+    perms, is_exact, design = generate_design_permutations(
+        np.array(["A"] * 12 + ["B", "C"]),
+        max_exact=500,
+        n_permutations=100,
+        rng=np.random.default_rng(0),
+    )
+    elapsed = time.perf_counter() - t0
+    assert is_exact is True
+    assert design == "unblocked"
+    assert len(perms) == 182
+    assert elapsed < 1.0
+
+    # Confounded strata raises ValueError cleanly
+    with pytest.raises(ValueError, match="confounded"):
+        generate_design_permutations(
+            np.array(["ctrl", "ctrl", "trt", "trt"]),
+            strata=np.array(["s0", "s0", "s1", "s1"]),
+        )
+
+    # 2. PCoA PC1 aligns with dominant axis (n_cells correlation |rho| > 0.99) + centroid-centered PERMDISP under large location shift
+    n_s = 16
+    sids = [f"S_{i}" for i in range(n_s)]
+    n_cells = np.linspace(100, 1600, n_s)
+    # 1D metric distance purely proportional to n_cells -> PC1 must match n_cells monotonically
+    d_1d = np.abs(n_cells[:, None] - n_cells[None, :])
+    da_1d = xr.DataArray(
+        d_1d,
+        dims=("sample_x", "sample_y"),
+        coords={"sample_x": sids, "sample_y": sids, "n_cells": ("sample_x", n_cells)},
+    )
+    meta_1d = pd.DataFrame({"sample": sids, "condition": ["A"] * (n_s // 2) + ["B"] * (n_s // 2), "n_cells": n_cells})
+    res_1d = sample_group_test(
+        da_1d,
+        meta_1d,
+        sample_key="sample",
+        group_key="condition",
+        min_samples_per_group=4,
+        max_exact=100,
+        n_permutations=199,
+        random_state=0,
+    )
+    assert abs(res_1d["confounders"]["n_cells_pc1_spearman"]) > 0.99
+
+    # Large pure location shift with IDENTICAL within-group dispersion -> PERMDISP must NOT fire false positive
+    rng = np.random.default_rng(42)
+    pts_a = rng.normal(0.0, 1.0, size=(8, 3))
+    pts_b = rng.normal(0.0, 1.0, size=(8, 3)) + np.array([25.0, 0.0, 0.0])
+    pts = np.vstack([pts_a, pts_b])
+    d_shift = np.linalg.norm(pts[:, None, :] - pts[None, :, :], axis=-1)
+    da_shift = xr.DataArray(d_shift, dims=("sample_x", "sample_y"), coords={"sample_x": sids, "sample_y": sids})
+    res_shift = sample_group_test(
+        da_shift,
+        meta_1d,
+        sample_key="sample",
+        group_key="condition",
+        min_samples_per_group=4,
+        max_exact=100,
+        n_permutations=299,
+        random_state=0,
+    )
+    assert res_shift["permanova"]["pvalue"] < 0.01
+    assert res_shift["permdisp"]["pvalue"] > 0.05
+    assert res_shift["permdisp"]["dispersion_warning"] is False
+
+    # Degenerate zero distance matrix -> NaN F produces NaN p-value and dispersion_warning=False
+    da_zero = xr.DataArray(
+        np.zeros((n_s, n_s)), dims=("sample_x", "sample_y"), coords={"sample_x": sids, "sample_y": sids}
+    )
+    res_zero = sample_group_test(
+        da_zero,
+        meta_1d,
+        sample_key="sample",
+        group_key="condition",
+        min_samples_per_group=4,
+        n_permutations=49,
+        random_state=0,
+    )
+    assert res_zero["permanova"]["pvalue"] == 1.0
+    assert res_zero["permdisp"]["pvalue"] == 1.0
+    assert res_zero["permdisp"]["dispersion_warning"] is False
+
+    # Degenerate 1-sample-per-group (n == k -> NaN F) produces NaN p-values and dispersion_warning=False
+    da_deg = xr.DataArray(
+        np.array([[0.0, 1.0], [1.0, 0.0]]),
+        dims=("sample_x", "sample_y"),
+        coords={"sample_x": ["a", "b"], "sample_y": ["a", "b"]},
+    )
+    meta_deg = pd.DataFrame({"sample": ["a", "b"], "condition": ["A", "B"]})
+    res_deg = sample_group_test(
+        da_deg, meta_deg, sample_key="sample", group_key="condition", min_samples_per_group=1, random_state=0
+    )
+    assert np.isnan(res_deg["permanova"]["pvalue"])
+    assert np.isnan(res_deg["permdisp"]["pvalue"])
+    assert res_deg["permdisp"]["dispersion_warning"] is False
+
+    # 3. KNN Procrustes bootstrap uses subsample without replacement (no zero-distance collapse) -> 100% success
+    lat_boot = rng.normal(0.0, 1.0, size=(160, 4))
+    s_boot = np.repeat(["S0", "S1", "S2", "S3"], 40)
+    stab = procrustes_mds_stability(
+        lat_boot,
+        s_boot,
+        samples=["S0", "S1", "S2", "S3"],
+        base_coords=rng.normal(0.0, 1.0, size=(4, 2)),
+        n_boot=5,
+        dens="KNN",
+        k=3,
+        dist_metric="JS",
+        random_state=0,
+    )
+    assert stab["n_boot_succeeded"] == 5
+    assert np.isfinite(stab["procrustes_correlation_mean"])
+
+    # 4. audit_sample_effects matched half-sample null yields positive finite SNR near ~1
+    lat_null = rng.normal(0.0, 1.0, size=(400, 4))
+    s_null = np.repeat(["S0", "S1", "S2", "S3"], 100)
+    aud = audit_sample_effects(lat_null, s_null, k=10, n_splits=3, dens="KNN", dist_metric="KL", random_state=0)
+    assert aud["within_sample_floor_median"] > 0.0
+    assert 0.0 < aud["signal_to_noise_ratio"] < 3.0
+
+    # 5. decompose_sample_divergence reports covered_mass and warns when types are skipped
+    cts_sparse = np.array(["T"] * 20 + ["RARE"] * 2)
+    s_two = np.array(["S0"] * 11 + ["S1"] * 11)
+    lat_two = rng.normal(0.0, 1.0, size=(22, 3))
+    with pytest.warns(UserWarning, match="skipped"):
+        dec = decompose_sample_divergence(lat_two, s_two, cts_sparse, min_cells_per_type=5, method="gaussian")
+    assert "covered_mass" in dec.data_vars
+    assert float(dec["covered_mass"].sel(sample_x="S0", sample_y="S1").values) < 1.0

@@ -151,3 +151,84 @@ def test_convert_legacy_save_migrates_oracle_and_rejects_corrupt(tmp_path):
     torch.save({"not_a_checkpoint": True}, bad_dir / "model.pt")
     with pytest.raises(CheckpointMigrationError, match="missing required keys"):
         HDProVI.convert_legacy_save(bad_dir, tmp_path / "bad_out")
+
+
+def test_audit_regressions_v2_sidecar_no_pickle_gene_digest_and_legacy_batch_dict(
+    synthetic_multidonor_citeseq, tmp_path
+):
+    """Regressions for Batch 5 migration findings: allow_pickle=False npz, gene digest check, legacy per-batch dict droplet_counts."""
+    import json
+
+    from hdprovi import AmbientProfile, FeatureMismatchError
+    from hdprovi.model._migration import MASK_FILENAME, META_FILENAME, read_v2_sidecars
+
+    adata = synthetic_multidonor_citeseq["adata"][:120].copy()
+    adata.obs["sample"] = adata.obs["sample"].cat.remove_unused_categories()
+    adata.obs["batch"] = adata.obs["batch"].cat.remove_unused_categories()
+    prots = list(adata.obsm["protein"].columns)
+    iso = list(synthetic_multidonor_citeseq["isotype_names"])
+    b_amb = {
+        str(b): AmbientProfile(
+            feature_names=prots,
+            profile=np.full(len(prots), 1.0 / len(prots)),
+            log1p_mean=np.zeros(len(prots)),
+            log1p_sd=np.ones(len(prots)),
+            dsb_log_mean=np.zeros(len(prots)),
+            dsb_log_sd=np.ones(len(prots)),
+            n_cell_free=75,
+            droplet_counts=np.full(len(prots), 15.0),
+        )
+        for b in adata.obs["batch"].cat.categories
+    }
+    HDProVI.setup_anndata(
+        adata,
+        layer="counts",
+        protein_expression_obsm_key="protein",
+        sample_key="sample",
+        batch_key="batch",
+    )
+    m = HDProVI(
+        adata,
+        sample_key="sample",
+        protein_noise_model="ambient_isotype",
+        ambient_profile=b_amb,
+        isotype_names=iso,
+        n_latent=4,
+        n_latent_u=4,
+    )
+    m.train(max_epochs=1, accelerator="cpu", batch_size=64)
+
+    # 1. v2 sidecar NPZ loads cleanly with allow_pickle=False
+    v2_dir = tmp_path / "v2_nopickle"
+    m.save(v2_dir, overwrite=True, save_anndata=True)
+    with np.load(v2_dir / MASK_FILENAME, allow_pickle=False) as npz:
+        assert npz["mask"].dtype == bool
+        assert npz["sample_names"].dtype.kind in ("U", "S")
+        assert npz["protein_names"].dtype.kind in ("U", "S")
+
+    # 2. Corrupted gene_feature_digest raises FeatureMismatchError
+    meta_path = v2_dir / META_FILENAME
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["gene_feature_digest"] = "0" * 64
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    with pytest.raises(FeatureMismatchError, match="gene_feature_digest"):
+        read_v2_sidecars(v2_dir)
+
+    # 3. convert_legacy_save preserves droplet_counts, n_empty_droplets, and copies adata.h5ad
+    legacy_dir = tmp_path / "legacy_batch_dict"
+    m.save(legacy_dir, overwrite=True, save_anndata=True)
+    for fname in ("hdprovi_meta.json", "ambient_profile.json", "sample_protein_mask.npz"):
+        (legacy_dir / fname).unlink(missing_ok=True)
+    # Put per-batch dict back into saved init_params_ to exercise the dict->AmbientProfile migration path
+    payload = torch.load(legacy_dir / "model.pt", map_location="cpu", weights_only=False)
+    payload["attr_dict"]["init_params_"]["non_kwargs"]["ambient_profile"] = b_amb
+    torch.save(payload, legacy_dir / "model.pt")
+
+    migrated_dir = tmp_path / "migrated_batch_dict"
+    HDProVI.convert_legacy_save(legacy_dir, migrated_dir)
+    assert (migrated_dir / "adata.h5ad").exists()
+    _, mig_amb, _ = read_v2_sidecars(migrated_dir)
+    assert mig_amb is not None
+    assert mig_amb.droplet_counts is not None
+    assert mig_amb.n_empty_droplets is not None
+    assert all(v == 75 for v in mig_amb.n_empty_droplets.values())

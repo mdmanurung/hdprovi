@@ -42,7 +42,9 @@ def plot_diagnostic_report(
     if collapse is not None and len(collapse) and "native_fraction" in collapse.columns:
         vals = collapse["native_fraction"].fillna(0.0)
         colors = [
-            "#d62728" if s == "FAIL" else ("#ff7f0e" if s == "WARN" else "#2ca02c")
+            "#d62728"
+            if s == "FAIL"
+            else ("#ff7f0e" if s == "WARN" else ("#7f7f7f" if s == "UNMEASURED" else "#2ca02c"))
             for s in collapse.get("status", ["OK"] * len(vals))
         ]
         ax_prot.barh(list(vals.index), vals.to_numpy(), color=colors)
@@ -56,7 +58,10 @@ def plot_diagnostic_report(
     ppc = report.tables.get("donor_ppc")
     if ppc is not None and len(ppc) and {"observed_mean", "predicted_mean"}.issubset(ppc.columns):
         ax_ppc.scatter(ppc["observed_mean"], ppc["predicted_mean"], s=14, alpha=0.7)
-        lim = max(float(ppc["observed_mean"].max()), float(ppc["predicted_mean"].max()), 1.0)
+        obs_vals = ppc["observed_mean"].to_numpy(dtype=np.float64)
+        pred_vals = ppc["predicted_mean"].to_numpy(dtype=np.float64)
+        finite_vals = np.concatenate([obs_vals[np.isfinite(obs_vals)], pred_vals[np.isfinite(pred_vals)]])
+        lim = float(max(np.max(finite_vals), 1.0)) if finite_vals.size else 1.0
         ax_ppc.plot([0, lim], [0, lim], color="black", linestyle="--", lw=1)
         ax_ppc.set_xlabel("Observed mean")
         ax_ppc.set_ylabel("Predicted mean")
@@ -179,13 +184,18 @@ def plot_decontamination_diff(
     if ax_cell is not None and cell_diff is not None:
         pct_cell = cell_diff["pct_adt_removed"].to_numpy(dtype=np.float64)
         valid = np.isfinite(pct_cell)
-        if sample_ids is not None and len(sample_ids) == len(cell_diff):
+        if sample_ids is not None:
+            if len(sample_ids) != len(cell_diff):
+                raise ValueError(
+                    f"sample_ids length ({len(sample_ids)}) must match cell_diff length ({len(cell_diff)})."
+                )
             s_arr = np.asarray([str(s) for s in sample_ids])
             unique_s = list(dict.fromkeys(s_arr[valid]))
             groups = [pct_cell[valid & (s_arr == s)] for s in unique_s]
             if groups:
-                ax_cell.boxplot(groups, tick_labels=unique_s, showfliers=False)
-                ax_cell.tick_params(axis="x", rotation=45)
+                ax_cell.boxplot(groups, showfliers=False)
+                ax_cell.set_xticks(range(1, len(unique_s) + 1))
+                ax_cell.set_xticklabels(unique_s, rotation=45, ha="right")
             ax_cell.set_xlabel("Sample")
             ax_cell.set_ylabel("% ADT counts removed per cell")
             ax_cell.set_title("Per-Sample Decontamination Distribution")

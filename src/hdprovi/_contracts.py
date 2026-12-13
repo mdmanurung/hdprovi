@@ -419,7 +419,16 @@ def check_design(
         ``n_samples``, ``n_donors``, ``n_levels``, ``min_samples_per_level``,
         ``min_donors_per_level``, ``batch_aliased``, and ``n_permutations``.
     """
-    obs = adata if isinstance(adata, pd.DataFrame) else adata.obs
+    if isinstance(adata, pd.DataFrame):
+        obs = adata
+    elif hasattr(adata, "mod"):
+        obs = adata.obs.copy()
+        for mod_obj in adata.mod.values():
+            for col in mod_obj.obs.columns:
+                if col not in obs.columns:
+                    obs[col] = mod_obj.obs[col].reindex(obs.index)
+    else:
+        obs = adata.obs
     cov_list = [covariate_keys] if isinstance(covariate_keys, str) else list(covariate_keys)
     if not cov_list:
         raise ValueError("covariate_keys must contain at least one column name.")
@@ -469,7 +478,8 @@ def check_design(
             batch_aliased = True
         else:
             per_batch_levels = info.groupby(batch_key, observed=True)[cov].nunique(dropna=False)
-            batch_aliased = bool((per_batch_levels == 1).all())
+            per_cov_batches = info.groupby(cov, observed=True)[batch_key].nunique(dropna=False)
+            batch_aliased = bool((per_batch_levels == 1).all() or (per_cov_batches == 1).all())
 
         rows.append(
             {

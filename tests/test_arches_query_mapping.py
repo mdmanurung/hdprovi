@@ -197,3 +197,175 @@ def test_arches_prepare_query_mudata(synthetic_mixed_panel_mudata):
     q_model = HDProVI.load_query_data(prepared_md, ref_model)
     q_model.train(max_epochs=2, accelerator="cpu", batch_size=16)
     assert np.isfinite(q_model.get_latent_representation(prepared_md, give_z=False)).all()
+
+
+def test_audit_regressions_arches_save_reload_vamp_pz_scale_and_mudata(synthetic_multidonor_citeseq, tmp_path):
+    """Regressions for Batch 5 Arches findings: query save/reload, u_prior_scales & pz_scale frozen, Vamp preserved, caller obs unmutated."""
+    import mudata as md
+    import pandas as pd
+
+    from hdprovi import AmbientProfile, estimate_adt_ambient_per_sample
+
+    adata = synthetic_multidonor_citeseq["adata"].copy()
+    lanes = synthetic_multidonor_citeseq["lanes"]
+    prots = list(synthetic_multidonor_citeseq["adt_features"])
+    iso = list(synthetic_multidonor_citeseq["isotype_names"])
+    ref_samples = [f"S_{i}" for i in range(6)]
+    query_samples = ["S_6", "S_7"]
+
+    ref_ad = adata[adata.obs["sample"].isin(ref_samples)].copy()
+    ref_ad.obs["sample"] = ref_ad.obs["sample"].cat.remove_unused_categories()
+    q_ad = adata[adata.obs["sample"].isin(query_samples)].copy()
+    q_ad.obs["sample"] = q_ad.obs["sample"].cat.remove_unused_categories()
+
+    ref_amb = estimate_adt_ambient_per_sample(
+        {s: lanes[s] for s in ref_samples}, adt_features=prots, index_key="sample", method="umi_window"
+    )
+    q_amb = estimate_adt_ambient_per_sample(
+        {s: lanes[s] for s in query_samples}, adt_features=prots, index_key="sample", method="umi_window"
+    )
+
+    # 1. Frozen u_prior_scales & pz_scale + query save/load round-trip + disk ref log_scale + get_local_sample_distances
+    HDProVI.setup_anndata(
+        ref_ad, layer="counts", protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch"
+    )
+    ref_m = HDProVI(
+        ref_ad,
+        sample_key="sample",
+        protein_noise_model="ambient_isotype",
+        ambient_profile=ref_amb,
+        isotype_names=iso,
+        learn_z_u_prior_scale=True,
+        n_latent=4,
+        n_latent_u=4,
+        n_latent_sample=4,
+    )
+    ref_m.train(max_epochs=2, accelerator="cpu", batch_size=64)
+    ref_dir = tmp_path / "ref_saved"
+    ref_m.save(ref_dir, overwrite=True)
+
+    u_scales_before = ref_m.module.u_prior_scales.detach().clone()
+    pz_scale_before = ref_m.module.pz_scale.detach().clone()
+    ref_log_scales_before = ref_m.module.sample_ambient_log_scale.detach().cpu().numpy().copy()
+
+    prepared = HDProVI.prepare_query_anndata(q_ad, ref_dir)
+    orig_sample_dtype = prepared.obs["sample"].copy()
+
+    # Colliding sample IDs rejected
+    collide = prepared.copy()
+    collide.obs["sample"] = "S_0"
+    with pytest.raises(ValueError, match="collide"):
+        HDProVI.load_query_data(collide, ref_dir, ambient_profile=q_amb)
+
+    # Load from disk checkpoint -> preserves ref sample_ambient_log_scale & does NOT mutate prepared.obs
+    q_m = HDProVI.load_query_data(prepared, ref_dir, ambient_profile=q_amb)
+    pd.testing.assert_series_equal(prepared.obs["sample"], orig_sample_dtype)
+    np.testing.assert_allclose(
+        q_m.module.sample_ambient_log_scale.detach().cpu().numpy()[: len(ref_samples)],
+        ref_log_scales_before,
+        rtol=1e-5,
+        atol=1e-5,
+    )
+    q_m.train(max_epochs=3, accelerator="cpu", batch_size=32, lr=1e-2)
+
+    # u_prior_scales and pz_scale remain bit-identical after query training
+    torch.testing.assert_close(q_m.module.u_prior_scales.detach(), u_scales_before, rtol=0.0, atol=0.0)
+    torch.testing.assert_close(q_m.module.pz_scale.detach(), pz_scale_before, rtol=0.0, atol=0.0)
+
+    # get_local_sample_distances works on trained query model without untrained-target failure
+    dists = q_m.get_local_sample_distances(q_m.adata, indices=np.arange(10), keep_cell=True)
+    assert np.isfinite(dists.values).all()
+
+    # Save and reload trained ambient_isotype query model cleanly (no ambient_profile shape mismatch)
+    q_dir = tmp_path / "query_saved"
+    q_m.save(q_dir, overwrite=True)
+    reloaded = HDProVI.load(q_dir, adata=q_m.adata)
+    assert getattr(reloaded, "_is_query_model", False) is True
+    assert getattr(reloaded, "_n_ref_samples", 0) == len(ref_samples)
+    np.testing.assert_allclose(
+        reloaded.get_latent_representation(q_m.adata, give_z=False),
+        q_m.get_latent_representation(q_m.adata, give_z=False),
+        rtol=1e-5,
+        atol=1e-5,
+    )
+
+    # 2. Data-initialized Vamp reference preserves u_vamp_pseudo bit-identically across query_model.train()
+    ref_vamp_ad = ref_ad.copy()
+    HDProVI.setup_anndata(
+        ref_vamp_ad, layer="counts", protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch"
+    )
+    ref_vamp = HDProVI(
+        ref_vamp_ad,
+        sample_key="sample",
+        protein_noise_model="totalvi",
+        u_prior="vamp",
+        u_prior_mixture_k=6,
+        init_prior_from_data=True,
+        freeze_prior_after_init=True,
+        n_latent=4,
+        n_latent_u=4,
+    )
+    ref_vamp.train(max_epochs=2, accelerator="cpu", batch_size=64)
+    vamp_before = ref_vamp.module.u_vamp_pseudo.detach().clone()
+    q_vamp = HDProVI.load_query_data(HDProVI.prepare_query_anndata(q_ad, ref_vamp), ref_vamp)
+    q_vamp.train(max_epochs=2, accelerator="cpu", batch_size=32)
+    torch.testing.assert_close(q_vamp.module.u_vamp_pseudo.detach(), vamp_before, rtol=0.0, atol=0.0)
+
+    # 3. In-memory batch-dict reference preserves per-batch ambient composition (not zeros)
+    b_amb = {
+        str(b): AmbientProfile(
+            feature_names=prots,
+            profile=np.full(len(prots), 1.0 / len(prots)),
+            log1p_mean=np.zeros(len(prots)),
+            log1p_sd=np.ones(len(prots)),
+            dsb_log_mean=np.zeros(len(prots)),
+            dsb_log_sd=np.ones(len(prots)),
+            n_cell_free=100,
+        )
+        for b in ref_ad.obs["batch"].cat.categories
+    }
+    ref_bd_ad = ref_ad.copy()
+    HDProVI.setup_anndata(
+        ref_bd_ad, layer="counts", protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch"
+    )
+    ref_bd = HDProVI(
+        ref_bd_ad,
+        sample_key="sample",
+        protein_noise_model="ambient_isotype",
+        ambient_profile=b_amb,
+        isotype_names=iso,
+        n_latent=4,
+        n_latent_u=4,
+    )
+    ref_bd.train(max_epochs=1, accelerator="cpu", batch_size=64)
+    q_bd = HDProVI.load_query_data(HDProVI.prepare_query_anndata(q_ad, ref_bd), ref_bd, ambient_profile=q_amb)
+    assert np.all(q_bd.module.sample_ambient_rates.detach().cpu().numpy()[: len(ref_samples)].sum(axis=1) > 0.99)
+
+    # 4. prepare_query_mudata preserves top-level mdata.obs and works with top-level sample_key
+    rna_mod = AnnData(X=ref_ad.layers["counts"].copy(), obs=pd.DataFrame(index=ref_ad.obs_names), var=ref_ad.var.copy())
+    prot_mod = AnnData(
+        X=ref_ad.obsm["protein"].to_numpy(dtype=np.float32),
+        obs=pd.DataFrame(index=ref_ad.obs_names),
+        var=pd.DataFrame(index=ref_ad.obsm["protein"].columns),
+    )
+    ref_md = md.MuData({"rna": rna_mod, "prot": prot_mod})
+    ref_md.obs["sample"] = ref_ad.obs["sample"].copy()
+    ref_md.obs["batch"] = ref_ad.obs["batch"].copy()
+    HDProVI.setup_mudata(
+        ref_md, sample_key="sample", batch_key="batch", modalities={"rna_layer": "rna", "protein_layer": "prot"}
+    )
+    ref_md_m = HDProVI(ref_md, sample_key="sample", protein_noise_model="totalvi", n_latent=4, n_latent_u=4)
+    ref_md_m.train(max_epochs=1, accelerator="cpu", batch_size=64)
+
+    q_md = md.MuData(
+        {"rna": AnnData(X=q_ad.layers["counts"].copy(), obs=pd.DataFrame(index=q_ad.obs_names), var=q_ad.var.copy())}
+    )
+    q_md.obs["sample"] = q_ad.obs["sample"].copy()
+    q_md.obs["batch"] = q_ad.obs["batch"].copy()
+    q_md.uns["custom_note"] = "keep_me"
+    prep_md = HDProVI.prepare_query_mudata(q_md, ref_md_m)
+    assert "sample" in prep_md.obs.columns
+    assert prep_md.uns["custom_note"] == "keep_me"
+    q_md_m = HDProVI.load_query_data(prep_md, ref_md_m)
+    q_md_m.train(max_epochs=1, accelerator="cpu", batch_size=32)
+    assert np.isfinite(q_md_m.get_latent_representation(q_md_m.adata, give_z=False)).all()

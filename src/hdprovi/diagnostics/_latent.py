@@ -19,7 +19,7 @@ from sklearn.neighbors import NearestNeighbors
 
 from hdprovi.model._cohort_v2 import audit_sample_effects
 
-from ._protein import _dense_array, _raw_protein_frame, _safe_spearman
+from ._protein import _dense_array, _lookup_col, _raw_protein_frame, _safe_spearman, _sample_labels_for_obs
 from ._report import DiagnosticFlag, DiagnosticReport, DiagnosticThresholds
 
 if TYPE_CHECKING:
@@ -58,7 +58,7 @@ def _collect_latent_components(
                 row_idx = torch.arange(s_idx.shape[0], device=u_loc.device)
                 eps = eps_centered_all[row_idx, s_idx]
             else:
-                z_base, eps, _ = model.module.qz(u_loc, sample_idx)
+                z_base, eps, _ = model.module.qz(u_loc, sample_idx, deterministic=True)
             z = z_base + eps
             us.append(u_loc.detach().cpu().numpy())
             z_bases.append(z_base.detach().cpu().numpy())
@@ -125,10 +125,11 @@ def check_latent_disentanglement(
 ) -> DiagnosticReport:
     """Audit ``u``/``eps``/``z`` disentanglement, residual collapse, and donor leakage."""
     thr = DiagnosticThresholds() if thresholds is None else thresholds
-    target = model.adata if adata is None else adata
-    manager = model.get_anndata_manager(target)
+    target = model._validate_anndata(adata)
+    manager = model.get_anndata_manager(target, required=True)
     sample_codes = np.asarray(manager.get_from_registry(REGISTRY_KEYS.SAMPLE_KEY), dtype=np.int64).reshape(-1)
     n_samples = int(np.unique(sample_codes).size)
+    n_registered_samples = len(model.sample_order)
 
     u, z_base, eps, z = _collect_latent_components(model, target, batch_size=batch_size)
     eps_sq = float(np.mean(np.sum(eps**2, axis=1)))
@@ -146,43 +147,50 @@ def check_latent_disentanglement(
         obs_df = model._get_obs_df(target)
         if cell_type_key not in obs_df.columns:
             raise KeyError(f"cell_type_key={cell_type_key!r} is absent from obs columns.")
-        ct_labels = obs_df[cell_type_key].astype(str).to_numpy()
+        ct_series = obs_df[cell_type_key]
+        valid_ct = ct_series.notna().to_numpy()
+        ct_labels = ct_series[valid_ct].astype(str).to_numpy()
         if np.unique(ct_labels).size >= 2 and len(ct_labels) > np.unique(ct_labels).size:
-            cell_type_sil = float(silhouette_score(u, ct_labels))
+            cell_type_sil = float(silhouette_score(u[valid_ct], ct_labels))
 
     flags: list[DiagnosticFlag] = []
-    if r_eps < thr.residual_collapse_fail:
-        flags.append(
-            DiagnosticFlag(
-                code="RESIDUAL_COLLAPSE",
-                severity="FAIL",
-                scope="latent",
-                target="eps",
-                value=r_eps,
-                threshold=thr.residual_collapse_fail,
-                message=(
-                    f"Sample residual eps collapsed (r_eps={r_eps:.4g} < {thr.residual_collapse_fail:.4g}, "
-                    f"median ||eps||={median_eps_norm:.4g})."
-                ),
+    if n_registered_samples >= 2:
+        if r_eps < thr.residual_collapse_fail:
+            flags.append(
+                DiagnosticFlag(
+                    code="RESIDUAL_COLLAPSE",
+                    severity="FAIL",
+                    scope="latent",
+                    target="eps",
+                    value=r_eps,
+                    threshold=thr.residual_collapse_fail,
+                    message=(
+                        f"Sample residual eps collapsed (r_eps={r_eps:.4g} < {thr.residual_collapse_fail:.4g}, "
+                        f"median ||eps||={median_eps_norm:.4g})."
+                    ),
+                )
             )
-        )
-    elif r_eps < thr.residual_collapse_warn:
-        flags.append(
-            DiagnosticFlag(
-                code="RESIDUAL_COLLAPSE",
-                severity="WARN",
-                scope="latent",
-                target="eps",
-                value=r_eps,
-                threshold=thr.residual_collapse_warn,
-                message=(f"Sample residual eps is very small (r_eps={r_eps:.4g} < {thr.residual_collapse_warn:.4g})."),
+        elif r_eps < thr.residual_collapse_warn:
+            flags.append(
+                DiagnosticFlag(
+                    code="RESIDUAL_COLLAPSE",
+                    severity="WARN",
+                    scope="latent",
+                    target="eps",
+                    value=r_eps,
+                    threshold=thr.residual_collapse_warn,
+                    message=(
+                        f"Sample residual eps is very small (r_eps={r_eps:.4g} < {thr.residual_collapse_warn:.4g})."
+                    ),
+                )
             )
-        )
 
+    # Chance-adjusted leakage threshold stays strictly < 1.0 even for 2-donor cohorts (0.75)
+    leak_threshold = max(thr.donor_leakage_acc_u_warn, chance + 0.5 * (1.0 - chance))
     if (
         np.isfinite(acc_u)
         and np.isfinite(acc_z)
-        and acc_u > max(thr.donor_leakage_acc_u_warn, 2.0 * chance)
+        and acc_u > leak_threshold
         and acc_u > thr.donor_leakage_ratio_warn * max(acc_z, 1e-6)
     ):
         flags.append(
@@ -192,7 +200,7 @@ def check_latent_disentanglement(
                 scope="latent",
                 target="u",
                 value=acc_u,
-                threshold=thr.donor_leakage_acc_u_warn,
+                threshold=leak_threshold,
                 message=(
                     f"Donor identity is strongly predictable from u (acc_u={acc_u:.3f}, "
                     f"acc_z={acc_z:.3f}, chance={chance:.3f})."
@@ -201,10 +209,10 @@ def check_latent_disentanglement(
         )
 
     # Check pz_scale clamp if learn_z_u_prior_scale was enabled
-    pz_log_scale = getattr(model.module, "pz_log_scale", None)
+    pz_scale = getattr(model.module, "pz_scale", None)
     pz_scale_clamped = False
-    if isinstance(pz_log_scale, torch.Tensor):
-        min_log_scale = float(pz_log_scale.detach().min().item())
+    if isinstance(pz_scale, torch.nn.Parameter):
+        min_log_scale = float(pz_scale.detach().min().item())
         if min_log_scale <= -3.9:
             pz_scale_clamped = True
             flags.append(
@@ -212,10 +220,10 @@ def check_latent_disentanglement(
                     code="PZ_SCALE_CLAMPED",
                     severity="WARN",
                     scope="latent",
-                    target="pz_log_scale",
+                    target="pz_scale",
                     value=min_log_scale,
                     threshold=-3.9,
-                    message=f"Learned pz_log_scale hit the -4 clamp floor (min={min_log_scale:.3f}).",
+                    message=f"Learned pz_scale hit the -4 clamp floor (min={min_log_scale:.3f}).",
                 )
             )
 
@@ -250,23 +258,27 @@ def check_donor_ppc(
     and evaluates own-donor vs permuted-donor prediction error (``donor_specificity_margin``).
     """
     thr = DiagnosticThresholds() if thresholds is None else thresholds
-    target = model.adata if adata is None else adata
+    target = model._validate_anndata(adata)
     if decomp is None:
         decomp = model.get_protein_noise_decomposition(
             target, n_samples=n_samples, batch_size=batch_size, mask_unmeasured=True
         )
 
-    raw_df = _raw_protein_frame(model, target)
     pred_df = decomp["observed"]
-    obs_df = model._get_obs_df(target)
-    sample_col = obs_df[model.sample_key].astype(str).to_numpy()
+    raw_df = _raw_protein_frame(model, target, row_index=pred_df.index)
+    sample_col = _sample_labels_for_obs(model, target, row_index=pred_df.index)
     if group_key is not None:
+        obs_df = model._get_obs_df(target)
+        if not obs_df.index.equals(pred_df.index):
+            obs_df = obs_df.loc[pred_df.index]
         if group_key not in obs_df.columns:
             raise KeyError(f"group_key={group_key!r} is absent from obs columns.")
+        if obs_df[group_key].isna().any():
+            raise ValueError(f"group_key={group_key!r} contains missing values.")
         group_col = obs_df[group_key].astype(str).to_numpy()
         strata_keys = [f"{s}::{g}" for s, g in zip(sample_col, group_col, strict=True)]
     else:
-        strata_keys = list(sample_col)
+        strata_keys = [str(s) for s in sample_col]
 
     strata_arr = np.asarray(strata_keys, dtype=object)
     unique_strata = sorted(set(strata_keys))
@@ -280,7 +292,7 @@ def check_donor_ppc(
             valid = np.isfinite(pred_v)
             if not valid.any():
                 continue
-            raw_v = raw_df[prot].to_numpy(dtype=np.float64)[idx][valid]
+            raw_v = raw_df[_lookup_col(raw_df, prot)].to_numpy(dtype=np.float64)[idx][valid]
             p_v = pred_v[valid]
             obs_mean = float(np.mean(raw_v))
             pred_mean = float(np.mean(p_v))
@@ -316,7 +328,7 @@ def check_donor_ppc(
     for sid in donors:
         idx = sample_col == sid
         p_mat = pred_df.to_numpy(dtype=np.float64)[idx]
-        r_mat = raw_df[prots].to_numpy(dtype=np.float64)[idx]
+        r_mat = raw_df[[_lookup_col(raw_df, p) for p in prots]].to_numpy(dtype=np.float64)[idx]
         if not np.isfinite(p_mat).any():
             continue
         with np.errstate(invalid="ignore"):
@@ -423,7 +435,13 @@ def latent_stability(
 
     if len(mats) < 2:
         raise ValueError("latent_stability requires at least two seed embeddings.")
+    if k < 1:
+        raise ValueError("k must be >= 1.")
+    if max_cells < 2:
+        raise ValueError("max_cells must be >= 2.")
     n_cells = mats[0].shape[0]
+    if n_cells < 2:
+        raise ValueError("latent_stability requires at least 2 cells.")
     for mat in mats:
         if mat.ndim != 2 or mat.shape[0] != n_cells:
             raise ValueError("All seed embeddings must be 2D arrays with the same number of cells.")
@@ -497,6 +515,8 @@ def check_seed_stability(
     if len(items) < 2:
         raise ValueError("check_seed_stability requires at least two seeds.")
 
+    import xarray as xr
+
     first = next(iter(items.values()))
     embeddings: dict[Any, np.ndarray] = {}
     native_frames: dict[Any, pd.DataFrame] = {}
@@ -506,18 +526,48 @@ def check_seed_stability(
         embeddings = {k: np.asarray(v, dtype=np.float64) for k, v in items.items()}
     elif isinstance(first, pd.DataFrame):
         native_frames = dict(items)
-    elif isinstance(first, dict):
+    elif isinstance(first, xr.Dataset):
+        for k, ds in items.items():
+            if not isinstance(ds, xr.Dataset):
+                raise TypeError(f"Inconsistent seed_results element type for seed {k!r}: {type(ds)}.")
+            if "native" in ds.data_vars:
+                nat_da = ds["native"]
+                if "draw" in nat_da.dims:
+                    nat_da = nat_da.mean(dim="draw")
+                row_dim = next((d for d in nat_da.dims if d != "protein"), nat_da.dims[0])
+                nat_arr = nat_da.transpose(row_dim, "protein").values
+                row_idx = ds.coords[row_dim].values if row_dim in ds.coords else np.arange(nat_arr.shape[0])
+                prot_cols = ds.coords["protein"].values if "protein" in ds.coords else np.arange(nat_arr.shape[1])
+                native_frames[k] = pd.DataFrame(nat_arr, index=row_idx, columns=prot_cols)
+            if "foreground_probability" in ds.data_vars:
+                fg_da = ds["foreground_probability"]
+                if "draw" in fg_da.dims:
+                    fg_da = fg_da.mean(dim="draw")
+                row_dim = next((d for d in fg_da.dims if d != "protein"), fg_da.dims[0])
+                fg_arr = fg_da.transpose(row_dim, "protein").values
+                row_idx = ds.coords[row_dim].values if row_dim in ds.coords else np.arange(fg_arr.shape[0])
+                prot_cols = ds.coords["protein"].values if "protein" in ds.coords else np.arange(fg_arr.shape[1])
+                fg_frames[k] = pd.DataFrame(fg_arr, index=row_idx, columns=prot_cols)
+            if "latent" in ds.data_vars:
+                embeddings[k] = np.asarray(ds["latent"].values, dtype=np.float64)
+        if not embeddings and not native_frames:
+            raise ValueError("xarray.Dataset seed_results must contain 'native' and/or 'latent' data_vars.")
+    elif isinstance(first, Mapping):
         if "native" in first and isinstance(first["native"], pd.DataFrame):
             native_frames = {k: v["native"] for k, v in items.items()}
-            if "foreground_probability" in first:
+            if all("foreground_probability" in v for v in items.values()):
                 fg_frames = {k: v["foreground_probability"] for k, v in items.items()}
         else:
-            if "latent" in first:
+            if all("latent" in v for v in items.values()):
                 embeddings = {k: np.asarray(v["latent"], dtype=np.float64) for k, v in items.items()}
-            if "decomposition" in first:
+            if all("decomposition" in v for v in items.values()):
                 native_frames = {k: v["decomposition"]["native"] for k, v in items.items()}
-                if "foreground_probability" in first["decomposition"]:
+                if all("foreground_probability" in v["decomposition"] for v in items.values()):
                     fg_frames = {k: v["decomposition"]["foreground_probability"] for k, v in items.items()}
+        if not embeddings and not native_frames:
+            raise ValueError(
+                "Mapping seed_results must contain 'native', 'latent', or 'decomposition' entries across all seeds."
+            )
     else:
         raise TypeError(f"Unsupported seed_results element type: {type(first)}.")
 
@@ -544,7 +594,15 @@ def check_seed_stability(
 
     if native_frames:
         seed_keys = list(native_frames.keys())
+        ref_index = native_frames[seed_keys[0]].index
         prots = list(native_frames[seed_keys[0]].columns)
+        for s in seed_keys[1:]:
+            if set(native_frames[s].columns) != set(prots):
+                raise ValueError(f"Seed {s!r} protein columns do not match seed {seed_keys[0]!r}.")
+            if not native_frames[s].index.equals(ref_index):
+                native_frames[s] = native_frames[s].reindex(ref_index)
+            if fg_frames and s in fg_frames and not fg_frames[s].index.equals(ref_index):
+                fg_frames[s] = fg_frames[s].reindex(ref_index)
         prot_rows: list[dict[str, Any]] = []
         for prot in prots:
             vecs = [native_frames[s][prot].to_numpy(dtype=np.float64) for s in seed_keys]
@@ -555,10 +613,11 @@ def check_seed_stability(
             finite_rhos = [r for r in pair_rhos if np.isfinite(r)]
             med_rho = float(np.median(finite_rhos)) if finite_rhos else float("nan")
             fg_sd = float("nan")
-            if fg_frames:
+            if fg_frames and all(s in fg_frames and prot in fg_frames[s].columns for s in seed_keys):
                 fg_stack = np.stack([fg_frames[s][prot].to_numpy(dtype=np.float64) for s in seed_keys], axis=0)
-                with np.errstate(invalid="ignore"):
-                    fg_sd = float(np.nanmean(np.nanstd(fg_stack, axis=0, ddof=1)))
+                valid_cols = np.isfinite(fg_stack).sum(axis=0) >= 2
+                if valid_cols.any():
+                    fg_sd = float(np.nanmean(np.nanstd(fg_stack[:, valid_cols], axis=0, ddof=1)))
             if np.isfinite(med_rho) and med_rho < thr.seed_protein_spearman_warn:
                 flags.append(
                     DiagnosticFlag(
@@ -581,9 +640,15 @@ def check_seed_stability(
                     "fg_prob_sd": fg_sd,
                 }
             )
-        prot_table = pd.DataFrame(prot_rows).set_index("protein")
+        if prot_rows:
+            prot_table = pd.DataFrame(prot_rows).set_index("protein")
+            finite_sp = prot_table["median_spearman"].dropna()
+            metrics["seed_protein_median_spearman"] = float(finite_sp.median()) if len(finite_sp) else float("nan")
+        else:
+            prot_table = pd.DataFrame(columns=["median_spearman", "fg_prob_sd"])
+            prot_table.index.name = "protein"
+            metrics["seed_protein_median_spearman"] = float("nan")
         tables["seed_protein_stability"] = prot_table
-        metrics["seed_protein_median_spearman"] = float(np.nanmedian(prot_table["median_spearman"]))
 
     return DiagnosticReport(flags=flags, tables=tables, metrics=metrics, thresholds=thr)
 

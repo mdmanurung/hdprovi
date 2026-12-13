@@ -127,6 +127,8 @@ logger = logging.getLogger(__name__)
 # lr=2e-3 and no plateau schedule (candidate p05, user 2026-11-18).
 # True only while ``load`` rebuilds the model in this thread; see the empty-donor check in __init__.
 _LOADING_CHECKPOINT: ContextVar[bool] = ContextVar("hdprovi_loading_checkpoint", default=False)
+_LOADING_V2_MASK: ContextVar[np.ndarray | None] = ContextVar("hdprovi_loading_v2_mask", default=None)
+_LOADING_V2_AMBIENT: ContextVar[AmbientProfile | None] = ContextVar("hdprovi_loading_v2_ambient", default=None)
 
 
 DEFAULT_QZ_KWARGS: dict = {"stop_gradients_mlp": True, "dropout_rate": 0.03}
@@ -420,11 +422,32 @@ class HDProVI(TOTALVI):
             u_prior_mixture,
         )
         manager = self._get_most_recent_anndata_manager(adata, required=True)
-        resolved_sample_mask = self._resolve_sample_protein_mask(
-            manager,
-            measured_proteins_by_sample=measured_proteins_by_sample,
-            override_missing_proteins=bool(model_kwargs.get("override_missing_proteins", False)),
-        )
+        loaded_v2_mask = _LOADING_V2_MASK.get()
+        if loaded_v2_mask is not None:
+            n_reg_s = len(manager.get_state_registry(REGISTRY_KEYS.SAMPLE_KEY).categorical_mapping)
+            n_reg_p = len(manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names)
+            if loaded_v2_mask.shape == (n_reg_s, n_reg_p):
+                resolved_sample_mask = np.asarray(loaded_v2_mask, dtype=bool).copy()
+            else:
+                resolved_sample_mask = self._resolve_sample_protein_mask(
+                    manager,
+                    measured_proteins_by_sample=measured_proteins_by_sample,
+                    override_missing_proteins=bool(model_kwargs.get("override_missing_proteins", False)),
+                )
+        else:
+            resolved_sample_mask = self._resolve_sample_protein_mask(
+                manager,
+                measured_proteins_by_sample=measured_proteins_by_sample,
+                override_missing_proteins=bool(model_kwargs.get("override_missing_proteins", False)),
+            )
+        if measured_proteins_by_sample is not None:
+            model_kwargs.setdefault("override_missing_proteins", True)
+        if protein_noise_model == "ambient_isotype":
+            # TotalVI's GMM protein background prior is unused in ambient_isotype and crashes on sparse matrices.
+            model_kwargs.setdefault("empirical_protein_background_prior", False)
+        loaded_v2_ambient = _LOADING_V2_AMBIENT.get()
+        if loaded_v2_ambient is not None and ambient_profile is None and protein_noise_model != "totalvi":
+            ambient_profile = loaded_v2_ambient
         if not resolved_sample_mask.all() and not _LOADING_CHECKPOINT.get():
             qu_kwargs = {**(qu_kwargs or {})}
             qu_kwargs.setdefault("use_protein_mask_channels", True)
@@ -908,6 +931,23 @@ class HDProVI(TOTALVI):
 
         rna_adata = mdata.mod[rna_mod_name]
         prot_adata = mdata.mod[prot_mod_name]
+        if not rna_adata.obs_names.equals(mdata.obs_names):
+            raise ValueError(
+                f"MuData modality {rna_mod_name!r} obs_names do not match mdata.obs_names in exact order; "
+                "align and reindex modalities to mdata.obs_names before calling setup_mudata()."
+            )
+        if not prot_adata.obs_names.equals(mdata.obs_names):
+            raise ValueError(
+                f"MuData modality {prot_mod_name!r} obs_names do not match mdata.obs_names in exact order; "
+                "align/reindex (and zero-pad RNA-only cells in the protein modality) before calling setup_mudata()."
+            )
+        for mod_key, mod_name in modalities.items():
+            if mod_name is not None and mod_name in mdata.mod:
+                if not mdata.mod[mod_name].obs_names.equals(mdata.obs_names):
+                    raise ValueError(
+                        f"MuData modality {mod_name!r} (for {mod_key!r}) obs_names do not match mdata.obs_names "
+                        "in exact order; align modalities before calling setup_mudata()."
+                    )
         rna_mat = rna_adata.X if rna_layer is None else rna_adata.layers[rna_layer]
         prot_mat = prot_adata.X if protein_layer is None else prot_adata.layers[protein_layer]
         validate_count_matrix(rna_mat, name=f"mdata[{rna_mod_name!r}] RNA")
@@ -1080,6 +1120,20 @@ class HDProVI(TOTALVI):
         gene_names = [str(n) for n in _get_var_names_from_manager(self.adata_manager)]
         sample_names = [str(s) for s in self.sample_order]
         mask_arr = self.module.sample_protein_mask.detach().cpu().numpy().astype(bool)
+        query_surgery_meta: dict[str, Any] | None = None
+        if getattr(self, "_is_query_model", False):
+            cfg = dict(getattr(self, "_query_surgery_config", {}) or {})
+            if "n_ref_samples" not in cfg:
+                cfg["n_ref_samples"] = int(getattr(self, "_n_ref_samples", 0))
+            ref_counts = getattr(self, "_ref_train_cells_per_sample", None)
+            query_surgery_meta = {
+                "config": cfg,
+                "ref_sample_names": list(getattr(self, "_ref_sample_names", [])),
+                "query_sample_names": list(getattr(self, "_query_sample_names", [])),
+                "ref_train_cells_per_sample": (
+                    None if ref_counts is None else [int(c) for c in np.asarray(ref_counts).reshape(-1)]
+                ),
+            }
         write_v2_sidecars(
             dir_path,
             prefix=prefix,
@@ -1090,6 +1144,7 @@ class HDProVI(TOTALVI):
             isotype_names=getattr(self, "isotype_names", None),
             ambient_profile=getattr(self, "_ambient_profile", None),
             sample_protein_mask=mask_arr,
+            query_surgery=query_surgery_meta,
         )
 
     @classmethod
@@ -1146,28 +1201,44 @@ class HDProVI(TOTALVI):
         v2_meta, v2_ambient, v2_mask = read_v2_sidecars(dir_path, prefix=prefix)
         if query is not None:
             with _legacy_module_aliases():
-                _, trained_names, _, _ = _load_saved_files(
+                attr_dict, trained_names, _, _ = _load_saved_files(
                     dir_path,
                     False,
                     prefix=prefix,
                     map_location="cpu",
                     backup_url=bound.get("backup_url"),
                 )
+            saved_setup_args = (
+                attr_dict.get("registry_", {}).get("setup_args", {}) if isinstance(attr_dict, dict) else {}
+            )
             if hasattr(query, "mod"):
                 if v2_meta is not None:
                     expected_genes = [str(n) for n in v2_meta.get("gene_names", [])]
                     expected_proteins = [str(n) for n in v2_meta["protein_names"]]
                     expected_digest = v2_meta.get("protein_feature_digest") or feature_digest(expected_proteins)
-                    matched_rna = any([str(v) for v in mod.var_names] == expected_genes for mod in query.mod.values())
+                    saved_mods = saved_setup_args.get("modalities") or {}
+                    rna_mod_name = saved_mods.get("rna_layer")
+                    prot_mod_name = saved_mods.get("protein_layer")
+                    if rna_mod_name in query.mod:
+                        rna_vars = [str(v) for v in query.mod[rna_mod_name].var_names]
+                        matched_rna = rna_vars == expected_genes
+                    else:
+                        matched_rna = any(
+                            [str(v) for v in mod.var_names] == expected_genes for mod in query.mod.values()
+                        )
                     if expected_genes and not matched_rna:
                         raise FeatureMismatchError(
                             "MuData RNA modality var_names do not match the genes the checkpoint was trained on."
                         )
-                    matched_prot = any(
-                        [str(v) for v in mod.var_names] == expected_proteins
-                        and feature_digest([str(v) for v in mod.var_names]) == expected_digest
-                        for mod in query.mod.values()
-                    )
+                    if prot_mod_name in query.mod:
+                        prot_vars = [str(v) for v in query.mod[prot_mod_name].var_names]
+                        matched_prot = prot_vars == expected_proteins and feature_digest(prot_vars) == expected_digest
+                    else:
+                        matched_prot = any(
+                            [str(v) for v in mod.var_names] == expected_proteins
+                            and feature_digest([str(v) for v in mod.var_names]) == expected_digest
+                            for mod in query.mod.values()
+                        )
                     if not matched_prot:
                         raise FeatureMismatchError(
                             "MuData protein modality var_names or order do not match the saved v2.0 checkpoint "
@@ -1183,12 +1254,11 @@ class HDProVI(TOTALVI):
                     expected_proteins = [str(n) for n in v2_meta["protein_names"]]
                     expected_digest = v2_meta.get("protein_feature_digest") or feature_digest(expected_proteins)
                     query_proteins: list[str] | None = None
-                    if hasattr(query, "obsm"):
-                        for cand_key in query.obsm:
-                            mat = query.obsm[cand_key]
-                            if isinstance(mat, pd.DataFrame) and mat.shape[1] == len(expected_proteins):
-                                query_proteins = [str(c) for c in mat.columns]
-                                break
+                    prot_obsm_key = saved_setup_args.get("protein_expression_obsm_key")
+                    if hasattr(query, "obsm") and prot_obsm_key is not None and prot_obsm_key in query.obsm:
+                        mat = query.obsm[prot_obsm_key]
+                        if isinstance(mat, pd.DataFrame):
+                            query_proteins = [str(c) for c in mat.columns]
                     if query_proteins is not None and (
                         query_proteins != expected_proteins or feature_digest(query_proteins) != expected_digest
                     ):
@@ -1198,6 +1268,8 @@ class HDProVI(TOTALVI):
                         )
 
         token = _LOADING_CHECKPOINT.set(True)
+        mask_token = _LOADING_V2_MASK.set(v2_mask)
+        amb_token = _LOADING_V2_AMBIENT.set(v2_ambient)
         try:
             allowed = list(bound.get("allowed_classes_names_list") or [])
             bound_call.arguments["allowed_classes_names_list"] = allowed + [
@@ -1206,6 +1278,8 @@ class HDProVI(TOTALVI):
             with _legacy_module_aliases():
                 model = super().load(*bound_call.args, **bound_call.kwargs)
         finally:
+            _LOADING_V2_AMBIENT.reset(amb_token)
+            _LOADING_V2_MASK.reset(mask_token)
             _LOADING_CHECKPOINT.reset(token)
         model._check_feature_names(model.adata)
         if v2_ambient is not None:
@@ -1220,6 +1294,18 @@ class HDProVI(TOTALVI):
             model.module.feature_digest = str(
                 v2_meta.get("protein_feature_digest") or feature_digest(v2_meta["protein_names"])
             )
+            q_meta = v2_meta.get("query_surgery")
+            if isinstance(q_meta, dict) and isinstance(q_meta.get("config"), dict):
+                q_cfg = dict(q_meta["config"])
+                model.module.configure_query_surgery(**q_cfg)
+                model._is_query_model = True
+                model._n_ref_samples = int(q_cfg.get("n_ref_samples", 0))
+                model._query_surgery_config = q_cfg
+                model._ref_sample_names = list(q_meta.get("ref_sample_names") or [])
+                model._query_sample_names = list(q_meta.get("query_sample_names") or [])
+                ref_cnts = q_meta.get("ref_train_cells_per_sample")
+                if ref_cnts is not None:
+                    model._ref_train_cells_per_sample = np.asarray(ref_cnts, dtype=np.int64)
         loaded_hierarchy_mode = model.hierarchy_mode
         loaded_u_encoder_mode = model.u_encoder_mode
         resolved_hierarchy_mode = loaded_hierarchy_mode if hierarchy_mode_override is None else hierarchy_mode_override
@@ -1450,6 +1536,14 @@ class HDProVI(TOTALVI):
             sample_codes[np.asarray(train_indices, dtype=np.int64)],
             minlength=len(self.sample_order),
         )
+        if getattr(self, "_is_query_model", False):
+            n_ref = int(getattr(self, "_n_ref_samples", 0))
+            if n_ref > 0:
+                ref_counts = getattr(self, "_ref_train_cells_per_sample", None)
+                if ref_counts is not None and len(ref_counts) == n_ref:
+                    self.n_train_cells_per_sample_[:n_ref] = np.asarray(ref_counts, dtype=np.int64)
+                else:
+                    self.n_train_cells_per_sample_[:n_ref] = np.maximum(self.n_train_cells_per_sample_[:n_ref], 1)
         untrained = np.asarray(self.sample_order)[self.n_train_cells_per_sample_ == 0]
         if untrained.size:
             warnings.warn(
@@ -1697,13 +1791,27 @@ class HDProVI(TOTALVI):
         obs = target.obs.copy()
         setup_args = self.adata_manager.registry.get("setup_args", {})
         modalities = setup_args.get("modalities") or {}
+        # Explicitly registered modality columns take precedence over stale top-level mdata.obs copies.
+        for arg_name in ("sample_key", "batch_key", "labels_key", "panel_key", "size_factor_key"):
+            col_name = setup_args.get(arg_name)
+            mod_name = modalities.get(arg_name)
+            if col_name is not None and mod_name in target.mod and col_name in target.mod[mod_name].obs.columns:
+                obs[col_name] = target.mod[mod_name].obs[col_name].reindex(obs.index)
+        for arg_name in ("categorical_covariate_keys", "continuous_covariate_keys"):
+            col_names = setup_args.get(arg_name) or ()
+            mod_name = modalities.get(arg_name)
+            if mod_name in target.mod:
+                mod_obs = target.mod[mod_name].obs
+                for col_name in col_names:
+                    if col_name in mod_obs.columns:
+                        obs[col_name] = mod_obs[col_name].reindex(obs.index)
         rna_mod = modalities.get("rna_layer")
         candidate_mods = [m for m in [modalities.get("sample_key"), rna_mod, *target.mod.keys()] if m in target.mod]
         for mod_name in dict.fromkeys(candidate_mods):
             mod_obs = target.mod[mod_name].obs
             for col in mod_obs.columns:
                 if col not in obs.columns:
-                    obs[col] = mod_obs[col].values
+                    obs[col] = mod_obs[col].reindex(obs.index)
         return obs
 
     def _configure_protein_noise(
@@ -1785,7 +1893,13 @@ class HDProVI(TOTALVI):
             if not isinstance(ambient_profile, AmbientProfile):
                 raise TypeError(f"ambient_profile must be an AmbientProfile or dict; got {type(ambient_profile)}.")
             profile = ambient_profile.align_to_features(names)
+            if profile.index_key is None and profile.profile.ndim == 2:
+                raise AmbientProfileError(
+                    "Multi-row AmbientProfile requires a non-None index_key (e.g. 'sample' or 'lane')."
+                )
             if profile.index_key is not None:
+                from hdprovi.preprocessing._ambient import _coerce_row_key
+
                 # Dual sample- or lane-indexed AmbientProfile; RNA-only samples do not require empty droplets.
                 has_prot_sample = sample_protein_mask.any(axis=1)
                 citeseq_samples = [s for s, ok in zip(sample_order, has_prot_sample, strict=True) if ok]
@@ -1801,13 +1915,14 @@ class HDProVI(TOTALVI):
                             cite_idx = [i for i, ok in enumerate(has_prot_sample) if ok]
                             sample_ambient_rates[cite_idx] = aligned_cite
                     if profile.droplet_counts is not None and profile.n_empty_droplets is not None and profile.index:
-                        idx_map = {str(k): i for i, k in enumerate(profile.index)}
-                        row_totals = np.asarray(profile.droplet_counts, dtype=np.float64).sum(axis=-1)
+                        idx_map = {_coerce_row_key(k): i for i, k in enumerate(profile.index)}
+                        row_totals = np.atleast_2d(np.asarray(profile.droplet_counts, dtype=np.float64)).sum(axis=-1)
                         log_scales = np.zeros(len(sample_order), dtype=np.float64)
                         for s_i, (sid, ok) in enumerate(zip(sample_order, has_prot_sample, strict=True)):
-                            if ok and sid in idx_map:
-                                n_emp = max(int(profile.n_empty_droplets.get(sid, 1)), 1)
-                                mean_emp = float(row_totals[idx_map[sid]]) / n_emp
+                            sid_k = _coerce_row_key(sid)
+                            if ok and sid_k in idx_map:
+                                n_emp = max(int(profile.n_empty_droplets.get(sid_k, 1)), 1)
+                                mean_emp = float(row_totals[idx_map[sid_k]]) / n_emp
                                 log_scales[s_i] = float(np.log(max(mean_emp, 1e-3)))
                         sample_ambient_log_scale = log_scales
                 else:
@@ -1821,24 +1936,34 @@ class HDProVI(TOTALVI):
                         sample_key=sample_key,
                         covariate_keys=[profile.index_key],
                     )
-                    sample_to_group = {str(s): info.loc[s, profile.index_key] for s in citeseq_samples}
-                    if len(citeseq_samples) == len(sample_order):
-                        sample_ambient_rates = profile.align_to_samples(sample_order, sample_to_group=sample_to_group)
-                    else:
-                        sample_ambient_rates = np.full(
-                            (len(sample_order), len(names)), 1.0 / len(names), dtype=np.float64
+                    info_by_key = {_coerce_row_key(k): info.loc[k, profile.index_key] for k in info.index}
+                    present_citeseq = [
+                        s for s in citeseq_samples if _coerce_row_key(s) in info_by_key or not _LOADING_CHECKPOINT.get()
+                    ]
+                    missing_in_obs = [s for s in present_citeseq if _coerce_row_key(s) not in info_by_key]
+                    if missing_in_obs:
+                        raise AmbientProfileError(
+                            f"Registered sample(s) {missing_in_obs} are missing from obs[{sample_key!r}] "
+                            f"when resolving AmbientProfile.index_key={profile.index_key!r}."
                         )
-                        if citeseq_samples:
-                            aligned_cite = profile.align_to_samples(citeseq_samples, sample_to_group=sample_to_group)
-                            cite_idx = [i for i, ok in enumerate(has_prot_sample) if ok]
-                            sample_ambient_rates[cite_idx] = aligned_cite
+                    sample_to_group = {
+                        _coerce_row_key(s): _coerce_row_key(info_by_key[_coerce_row_key(s)]) for s in present_citeseq
+                    }
+                    sample_ambient_rates = np.full((len(sample_order), len(names)), 1.0 / len(names), dtype=np.float64)
+                    if present_citeseq:
+                        present_keys = [_coerce_row_key(s) for s in present_citeseq]
+                        aligned_cite = profile.align_to_samples(present_keys, sample_to_group=sample_to_group)
+                        present_set = set(present_citeseq)
+                        cite_idx = [i for i, s in enumerate(sample_order) if s in present_set]
+                        sample_ambient_rates[cite_idx] = aligned_cite
                     if profile.droplet_counts is not None and profile.n_empty_droplets is not None and profile.index:
-                        idx_map = {str(k): i for i, k in enumerate(profile.index)}
-                        row_totals = np.asarray(profile.droplet_counts, dtype=np.float64).sum(axis=-1)
+                        idx_map = {_coerce_row_key(k): i for i, k in enumerate(profile.index)}
+                        row_totals = np.atleast_2d(np.asarray(profile.droplet_counts, dtype=np.float64)).sum(axis=-1)
                         log_scales = np.zeros(len(sample_order), dtype=np.float64)
                         for s_i, (sid, ok) in enumerate(zip(sample_order, has_prot_sample, strict=True)):
-                            if ok and sid in sample_to_group:
-                                grp_k = str(sample_to_group[sid])
+                            sid_k = _coerce_row_key(sid)
+                            if ok and sid_k in sample_to_group:
+                                grp_k = sample_to_group[sid_k]
                                 if grp_k in idx_map:
                                     n_emp = max(int(profile.n_empty_droplets.get(grp_k, 1)), 1)
                                     mean_emp = float(row_totals[idx_map[grp_k]]) / n_emp
@@ -2185,7 +2310,12 @@ class HDProVI(TOTALVI):
         """Per-cell raw protein total over its median across all cells, in ``adata`` order."""
         # The registered protein field, as the model trains on it; rows follow adata.obs_names.
         counts = self.get_anndata_manager(adata).get_from_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY)
-        counts = np.asarray(counts, dtype=float)
+        if hasattr(counts, "toarray"):
+            counts = np.asarray(counts.toarray(), dtype=float)
+        elif isinstance(counts, pd.DataFrame):
+            counts = counts.to_numpy(dtype=float)
+        else:
+            counts = np.asarray(counts, dtype=float)
         available = self._protein_available(adata, np.arange(adata.n_obs))
         if available is not None:
             counts = np.where(available, counts, 0.0)
@@ -2298,8 +2428,9 @@ class HDProVI(TOTALVI):
         donor-level test such as donor pseudobulk with edgeR or miloR.
         """
         adata = self._validate_anndata(adata)
+        obs = self._get_obs_df(adata)
         selected_samples, _ = validate_sample_metadata(
-            adata.obs,
+            obs,
             sample_key=self.sample_key,
             covariate_keys=list(sample_cov_keys or []),
             donor_key=donor_key,
@@ -2695,6 +2826,8 @@ class HDProVI(TOTALVI):
         batch_size: int = 256,
         max_gb: float = 2.0,
         random_state: int = 0,
+        impute_unmeasured: bool = False,
+        allow_untrained_samples: bool = False,
     ) -> xr.Dataset:
         """Draw MC ambient-clean counterfactual RNA and native protein predictions."""
         return _sample_counterfactual_expression(
@@ -2708,6 +2841,8 @@ class HDProVI(TOTALVI):
             batch_size=batch_size,
             max_gb=max_gb,
             random_state=random_state,
+            impute_unmeasured=impute_unmeasured,
+            allow_untrained_samples=allow_untrained_samples,
         )
 
     def attribute_sample_shifts(
@@ -2726,6 +2861,8 @@ class HDProVI(TOTALVI):
         pseudocount: float = 1e-2,
         protein_pseudocount: float = 0.5,
         discordance_lfc_threshold: float = 0.5,
+        impute_unmeasured: bool = False,
+        allow_untrained_samples: bool = False,
     ) -> dict[str, Any]:
         """Decompose group1-vs-group2 counterfactual shifts into RNA vs native protein."""
         return _attribute_sample_shifts(
@@ -2743,6 +2880,8 @@ class HDProVI(TOTALVI):
             pseudocount=pseudocount,
             protein_pseudocount=protein_pseudocount,
             discordance_lfc_threshold=discordance_lfc_threshold,
+            impute_unmeasured=impute_unmeasured,
+            allow_untrained_samples=allow_untrained_samples,
         )
 
     def get_sample_covariate_effects(
@@ -2759,6 +2898,9 @@ class HDProVI(TOTALVI):
         library_size: float = 1e4,
         batch_idx: int = 0,
         pseudocount: float = 1e-2,
+        protein_pseudocount: float = 0.5,
+        impute_unmeasured: bool = False,
+        allow_untrained_samples: bool = False,
     ) -> xr.Dataset:
         """Closed-form ridge OLS (unpenalized intercept) of sample covariates onto ``eps`` and features."""
         return _get_sample_covariate_effects(
@@ -2774,6 +2916,9 @@ class HDProVI(TOTALVI):
             library_size=library_size,
             batch_idx=batch_idx,
             pseudocount=pseudocount,
+            protein_pseudocount=protein_pseudocount,
+            impute_unmeasured=impute_unmeasured,
+            allow_untrained_samples=allow_untrained_samples,
         )
 
     def export_pseudobulk(
@@ -2823,6 +2968,8 @@ class HDProVI(TOTALVI):
         protein_pseudocount: float = 0.5,
         random_state: int = 0,
         use_vmap: bool = False,
+        impute_unmeasured: bool = False,
+        allow_untrained_samples: bool = False,
     ) -> dict[str, pd.DataFrame]:
         """Donor-bootstrapped counterfactual differential expression for RNA and native protein.
 
@@ -2860,6 +3007,8 @@ class HDProVI(TOTALVI):
             pseudocount=pseudocount,
             protein_pseudocount=protein_pseudocount,
             random_state=random_state,
+            impute_unmeasured=impute_unmeasured,
+            allow_untrained_samples=allow_untrained_samples,
         )
 
     def _legacy_differential_expression_for_reproducibility(
@@ -2936,8 +3085,9 @@ class HDProVI(TOTALVI):
                 "The historical differential-expression implementation is not available for centered_v2 models."
             )
         adata = self._validate_anndata(adata)
+        obs = self._get_obs_df(adata)
         selected_samples, _ = validate_sample_metadata(
-            adata.obs,
+            obs,
             sample_key=self.sample_key,
             covariate_keys=list(sample_cov_keys or []),
             donor_key=donor_key,
@@ -3821,6 +3971,7 @@ class HDProVI(TOTALVI):
                 norm=norm,
                 groupby=groupby,
                 keep_cell=keep_cell,
+                admissibility=admissibility,
                 max_gb=max_gb,
                 library_size=library_size,
                 batch_idx=batch_idx,
@@ -4056,7 +4207,17 @@ class HDProVI(TOTALVI):
                 "n_cells": ("sample_x", n_cells.reindex(samples).to_numpy()),
             },
             name="sample_divergence",
-            attrs={"dens": dens, "dist_metric": dist_metric, "latent": latent, "dropped": dropped},
+            attrs={
+                "dens": dens,
+                "dist_metric": dist_metric,
+                "latent": latent,
+                "k": int(k),
+                "r": int(r),
+                "num_components": list(num_components),
+                "gmm_model": gmm_model,
+                "max_cells_per_sample": max_cells_per_sample,
+                "dropped": dropped,
+            },
         )
 
     def get_sample_embedding(
@@ -4131,6 +4292,13 @@ class HDProVI(TOTALVI):
             idx_opt = kwargs.get("indices")
             obs_sub = obs_all if idx_opt is None else obs_all.iloc[idx_opt]
             sids = obs_sub[self.sample_key].to_numpy()
+            stab_div_kwargs = {
+                "r": int(divergence.attrs.get("r", kwargs.get("r", 10000))),
+                "num_components": divergence.attrs.get(
+                    "num_components", kwargs.get("num_components", list(range(1, 10)))
+                ),
+                "gmm_model": divergence.attrs.get("gmm_model", kwargs.get("gmm_model", "full")),
+            }
             stab = _procrustes_mds_stability(
                 emb,
                 sids,
@@ -4140,8 +4308,9 @@ class HDProVI(TOTALVI):
                 n_components=coords.shape[1],
                 dens=divergence.attrs.get("dens", kwargs.get("dens", "KNN")),
                 dist_metric=divergence.attrs.get("dist_metric", kwargs.get("dist_metric", "KL")),
-                k=int(kwargs.get("k", 50)),
+                k=int(divergence.attrs.get("k", kwargs.get("k", 50))),
                 random_state=int(kwargs.get("random_state") or 0),
+                **stab_div_kwargs,
             )
             frame.attrs["procrustes_stability"] = stab
             frame["displacement_sd"] = stab["sample_displacement_sd"].reindex(frame.index).to_numpy()
@@ -4197,14 +4366,20 @@ class HDProVI(TOTALVI):
     ) -> xr.Dataset:
         """Chain-rule decomposition of sample KL into cell-type composition vs within-type state shift."""
         self._check_if_trained(warn=False)
+        if latent not in ("z", "u"):
+            raise ValueError(f"latent must be 'z' or 'u'; got {latent!r}.")
         target = self._validate_anndata(adata)
         obs_all = self._get_obs_df(target)
         if cell_type_key not in obs_all.columns:
             raise KeyError(f"cell_type_key={cell_type_key!r} is absent from obs.")
+        obs_sub = obs_all if indices is None else obs_all.iloc[indices]
+        if obs_sub[self.sample_key].isna().any():
+            raise ValueError(f"sample_key={self.sample_key!r} contains missing values.")
+        if obs_sub[cell_type_key].isna().any():
+            raise ValueError(f"cell_type_key={cell_type_key!r} contains missing values.")
         emb = self.get_latent_representation(
             target, indices=indices, give_mean=True, give_z=(latent == "z"), batch_size=batch_size
         )
-        obs_sub = obs_all if indices is None else obs_all.iloc[indices]
         sids = obs_sub[self.sample_key].astype(str).to_numpy()
         cts = obs_sub[cell_type_key].astype(str).to_numpy()
         present = [str(s) for s in self.sample_order if str(s) in set(sids.tolist())]
@@ -4233,12 +4408,16 @@ class HDProVI(TOTALVI):
     ) -> dict[str, Any]:
         """Half-sample split null-floor audit comparing within-sample noise vs between-sample divergence."""
         self._check_if_trained(warn=False)
+        if latent not in ("z", "u"):
+            raise ValueError(f"latent must be 'z' or 'u'; got {latent!r}.")
         target = self._validate_anndata(adata)
+        obs_all = self._get_obs_df(target)
+        obs_sub = obs_all if indices is None else obs_all.iloc[indices]
+        if obs_sub[self.sample_key].isna().any():
+            raise ValueError(f"sample_key={self.sample_key!r} contains missing values.")
         emb = self.get_latent_representation(
             target, indices=indices, give_mean=True, give_z=(latent == "z"), batch_size=batch_size
         )
-        obs_all = self._get_obs_df(target)
-        obs_sub = obs_all if indices is None else obs_all.iloc[indices]
         sids = obs_sub[self.sample_key].astype(str).to_numpy()
         present = [str(s) for s in self.sample_order if str(s) in set(sids.tolist())]
         return _audit_sample_effects(

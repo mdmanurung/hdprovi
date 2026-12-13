@@ -568,11 +568,16 @@ class HDProVAE(TOTALVAE):
             replaces ``sample_index`` in the :class:`~.EncoderUZ` forward pass.
             ``qu`` always uses ``sample_index`` (real donor).
         """
+        # Mask unmeasured protein entries before TotalVI's encoder pass so unmeasured
+        # counts / NaNs never leak into ql / library_gene (use_observed_lib_size=False).
+        cell_mask = self._cell_protein_mask(sample_index) if hasattr(self, "qz") else None
+        y_safe = torch.where(cell_mask, y.clamp_min(0.0), torch.zeros_like(y)) if cell_mask is not None else y
+
         # TotalVI encoder pass — we keep ql, library_gene, back_mean_prior, dispersions.
         # Its qz and z are discarded and replaced below.
         out = super()._regular_inference(
             x,
-            y,
+            y_safe,
             batch_index=batch_index,
             panel_index=panel_index,
             label=label,
@@ -587,11 +592,10 @@ class HDProVAE(TOTALVAE):
 
         # Pass technical covariates only when encode_covariates=True. Biological
         # sample conditioning is controlled separately by u_encoder_mode.
-        cell_mask = self._cell_protein_mask(sample_index)
         qu_batch_index = batch_index if self.qu_encode_covariates else None
         qu = self.qu(
             x,
-            y,
+            y_safe,
             sample_index,
             batch_index=qu_batch_index,
             cont_covs=cont_covs if self.qu_encode_covariates else None,
@@ -1356,7 +1360,7 @@ class HDProVAE(TOTALVAE):
             base["z_base"] = inference_outputs.get("z_base")
             base["log_c"] = inference_outputs.get("log_c")
             base["h"] = inference_outputs.get("h")
-            if getattr(self, "ambient_indexing", "batch") == "sample":
+            if REGISTRY_KEYS.SAMPLE_KEY in tensors:
                 base["sample_index"] = tensors[REGISTRY_KEYS.SAMPLE_KEY]
         return base
 
@@ -1443,13 +1447,16 @@ class HDProVAE(TOTALVAE):
                 amb_log_scale = self.sample_ambient_log_scale[s_idx_amb].unsqueeze(-1)
                 if log_c.ndim > amb_log_scale.ndim:
                     amb_log_scale = amb_log_scale.unsqueeze(0)
-                ambient = torch.exp(log_c + amb_log_scale) * amb_rows
+                amb_scale = torch.exp((log_c + amb_log_scale).clamp(max=20.0))
+                ambient = torch.where(amb_rows > 0, amb_scale * amb_rows, zeros)
             else:
                 amb_rows = self._context_rows(self.ambient_composition(), b_idx)
-                ambient = torch.exp(log_c) * amb_rows
+                amb_scale = torch.exp(log_c.clamp(max=20.0))
+                ambient = torch.where(amb_rows > 0, amb_scale * amb_rows, zeros)
             if mode == "ambient":
-                py_["rate_back"] = ambient + py_["rate_back"]
-                py_["rate_fore"] = ambient + (py_["rate_back"] - ambient) * fore_scale
+                raw_back = py_["rate_back"]
+                py_["rate_back"] = ambient + raw_back
+                py_["rate_fore"] = ambient + raw_back * fore_scale
                 nonspecific, native = back_mean, back_mean * (fore_scale - 1.0)
             else:
                 if h is None:
@@ -1464,8 +1471,12 @@ class HDProVAE(TOTALVAE):
                     if nonspecific.ndim > has_iso.ndim:
                         has_iso = has_iso.unsqueeze(0)
                     nonspecific = torch.where(has_iso, nonspecific, torch.zeros_like(nonspecific))
-                # S = exp(alpha) f (f >= 1, so S never vanishes).
-                native = torch.exp(py_["back_alpha"]) * fore_scale * self.target_mask
+                # S = exp(alpha) f (f >= 1, so S never vanishes); torch.where avoids inf * 0 = NaN on isotypes.
+                native = torch.where(
+                    self.target_mask.bool(),
+                    torch.exp(py_["back_alpha"].clamp(max=20.0)) * fore_scale,
+                    zeros,
+                )
                 py_["rate_back"] = ambient + nonspecific
                 py_["rate_fore"] = ambient + nonspecific + native
         py_["ambient_mean"] = ambient
@@ -1583,7 +1594,7 @@ class HDProVAE(TOTALVAE):
             for mod in (self.encoder, self.qu):
                 for p in mod.parameters():
                     p.requires_grad_(False)
-            for attr in ("u_prior_means", "u_prior_log_scales", "u_prior_logits", "u_vamp_pseudo"):
+            for attr in ("u_prior_means", "u_prior_scales", "u_prior_logits", "u_vamp_pseudo"):
                 p = getattr(self, attr, None)
                 if isinstance(p, torch.nn.Parameter):
                     p.requires_grad_(False)
@@ -1591,7 +1602,14 @@ class HDProVAE(TOTALVAE):
         if freeze_decoder:
             for p in self.decoder.parameters():
                 p.requires_grad_(False)
-            for attr in ("px_r", "py_r", "background_pro_alpha", "background_pro_log_beta", "log_per_batch_efficiency"):
+            for attr in (
+                "px_r",
+                "py_r",
+                "background_pro_alpha",
+                "background_pro_log_beta",
+                "log_per_batch_efficiency",
+                "pz_scale",
+            ):
                 p = getattr(self, attr, None)
                 if isinstance(p, torch.nn.Parameter):
                     p.requires_grad_(False)
@@ -1646,8 +1664,12 @@ class HDProVAE(TOTALVAE):
         target_sample_indices: torch.Tensor,
         *,
         target_chunk_size: int | None = None,
+        deterministic: bool = True,
     ) -> torch.Tensor:
         """Compute counterfactual ``z`` for cells ``u`` across ``target_sample_indices``.
+
+        ``deterministic=True`` (default) uses the posterior mean of ``eps`` in legacy
+        mode with ``use_map=False``, so mean-based estimators are reproducible.
 
         Parameters
         ----------
@@ -1685,7 +1707,7 @@ class HDProVAE(TOTALVAE):
                 k = t_chunk.numel()
                 u_exp = u.unsqueeze(1).expand(n_cells, k, u.shape[-1]).reshape(n_cells * k, u.shape[-1])
                 t_exp = t_chunk.unsqueeze(0).expand(n_cells, k).reshape(n_cells * k, 1)
-                z_base, eps, _ = self.qz(u_exp, t_exp)
+                z_base, eps, _ = self.qz(u_exp, t_exp, deterministic=deterministic)
                 chunks.append((z_base + eps).reshape(n_cells, k, self.n_latent))
             return torch.cat(chunks, dim=1)
 
@@ -1695,7 +1717,7 @@ class HDProVAE(TOTALVAE):
             k = t_chunk.numel()
             u_exp = u.unsqueeze(2).expand(n_draws, n_cells, k, u_dim).reshape(n_draws * n_cells * k, u_dim)
             t_exp = t_chunk.view(1, 1, k).expand(n_draws, n_cells, k).reshape(n_draws * n_cells * k, 1)
-            z_base, eps, _ = self.qz(u_exp, t_exp)
+            z_base, eps, _ = self.qz(u_exp, t_exp, deterministic=deterministic)
             chunks.append((z_base + eps).reshape(n_draws, n_cells, k, self.n_latent))
         return torch.cat(chunks, dim=2)
 
@@ -1708,6 +1730,7 @@ class HDProVAE(TOTALVAE):
         cont_covs: torch.Tensor | None = None,
         cat_covs: torch.Tensor | None = None,
         *,
+        z_base: torch.Tensor | None = None,
         mask_isotypes: bool = True,
     ) -> dict[str, torch.Tensor]:
         """Decode ambient-clean counterfactual RNA and native protein means from ``z``.
@@ -1717,7 +1740,7 @@ class HDProVAE(TOTALVAE):
         from ambient soup ``A`` and nonspecific binding ``N``. Isotype columns are set to
         ``NaN`` when ``mask_isotypes=True`` in ``ambient_isotype`` mode.
         """
-        out = self._deterministic_decode(z, library_size, batch_index, cont_covs, cat_covs)
+        out = self._deterministic_decode(z, library_size, batch_index, cont_covs, cat_covs, z_base=z_base)
         protein_native = out["protein_native_mean"]
         fg_prob = out["protein_foreground_probability"]
         if mask_isotypes and self.protein_noise_model == "ambient_isotype" and hasattr(self, "isotype_index"):
@@ -1738,9 +1761,11 @@ class HDProVAE(TOTALVAE):
         batch_index: torch.Tensor,
         cont_covs: torch.Tensor | None = None,
         cat_covs: torch.Tensor | None = None,
+        *,
+        z_base: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         """Decode RNA and protein means without using stochastic ``rate_back``."""
-        return self._deterministic_decode(z, library_size, batch_index, cont_covs, cat_covs)
+        return self._deterministic_decode(z, library_size, batch_index, cont_covs, cat_covs, z_base=z_base)
 
     @torch.inference_mode()
     def _deterministic_decode(
@@ -1750,11 +1775,19 @@ class HDProVAE(TOTALVAE):
         batch_index: torch.Tensor,
         cont_covs: torch.Tensor | None = None,
         cat_covs: torch.Tensor | None = None,
+        *,
+        z_base: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         if cont_covs is None:
             decoder_input = z
         else:
             decoder_input = torch.cat([z, cont_covs], dim=-1)
+        if getattr(self, "protein_background_source", "z") == "z_base":
+            if z_base is None:
+                raise ValueError("protein_background_source='z_base' requires z_base for counterfactual decoding.")
+            bg_decoder_input = z_base if cont_covs is None else torch.cat([z_base, cont_covs], dim=-1)
+        else:
+            bg_decoder_input = decoder_input
         categorical_input = tuple(torch.split(cat_covs, 1, dim=1)) if cat_covs is not None else ()
         decoder = self.decoder
         conditioning = (batch_index, *categorical_input)
@@ -1769,10 +1802,10 @@ class HDProVAE(TOTALVAE):
         )
 
         py_back = decoder.py_back_decoder(
-            decoder_input,
+            bg_decoder_input,
             *conditioning,
         )
-        py_back_cat_z = torch.cat([py_back, decoder_input], dim=-1)
+        py_back_cat_z = torch.cat([py_back, bg_decoder_input], dim=-1)
         back_alpha = decoder.py_back_mean_log_alpha(
             py_back_cat_z,
             *conditioning,
@@ -1823,7 +1856,11 @@ class HDProVAE(TOTALVAE):
         mode = getattr(self, "protein_noise_model", "totalvi")
         if mode == "ambient_isotype":
             # Ambient-clean pure native biological signal: e_{bp} * (1 - pi) * exp(alpha) * fore_scale * target_mask
-            native_component = efficiency * torch.exp(back_alpha) * fore_scale * self.target_mask
+            native_component = torch.where(
+                self.target_mask.bool(),
+                efficiency * torch.exp(back_alpha.clamp(max=20.0)) * fore_scale,
+                torch.zeros_like(fore_scale),
+            )
             protein_native_mean = foreground_probability * native_component
             background = torch.zeros_like(native_component)
             foreground = native_component

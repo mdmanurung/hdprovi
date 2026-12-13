@@ -215,3 +215,173 @@ def test_auto_inferred_sample_protein_mask_and_validation_errors(synthetic_mixed
     bad_prot["S_0"] = [*measured_by_sample["S_0"], "NOT_A_PROTEIN"]
     with pytest.raises(MaskConfigurationError, match="unknown protein"):
         HDProVI(mdata, sample_key="sample", protein_noise_model="totalvi", measured_proteins_by_sample=bad_prot)
+
+
+def test_audit_regressions_mudata_alignment_ambient_and_masking(synthetic_multidonor_citeseq, tmp_path):
+    """Regressions for Batch 1 audit findings: MuData alignment, ambient_isotype masking, sparse SF, subset load."""
+    import mudata as md
+    import pandas as pd
+    from anndata import AnnData
+    from scipy import sparse
+
+    from hdprovi import AmbientProfile, AmbientProfileError, estimate_adt_ambient, estimate_adt_ambient_per_sample
+
+    # 1. AmbientProfile equality works on arrays, min_raw_counts < 1 rejected, 2D profile keeps n_empty_droplets=None
+    p_arr = np.full((2, 4), 0.25, dtype=np.float64)
+    ap1 = AmbientProfile(
+        feature_names=["A", "B", "C", "D"],
+        profile=p_arr,
+        log1p_mean=np.zeros((2, 4)),
+        log1p_sd=np.ones((2, 4)),
+        dsb_log_mean=np.zeros((2, 4)),
+        dsb_log_sd=np.ones((2, 4)),
+        n_cell_free=100,
+        index=("s0", "s1"),
+        index_key="sample",
+    )
+    ap2 = AmbientProfile.from_dict(ap1.to_dict())
+    assert ap1 == ap2
+    assert ap1.n_empty_droplets is None
+    with pytest.raises(ValueError, match="min_raw_counts"):
+        estimate_adt_ambient(
+            np.ones((60, 4), dtype=np.float32),
+            np.array([f"bc_{i}" for i in range(60)]),
+            np.array(["bc_0"]),
+            ["A", "B", "C", "D"],
+            min_raw_counts=0,
+        )
+
+    # 2. Misaligned MuData obs_names rejected by setup_mudata
+    adata = synthetic_multidonor_citeseq["adata"].copy()
+    rna = AnnData(X=adata.layers["counts"].copy(), obs=adata.obs.copy(), var=adata.var.copy())
+    prot = AnnData(
+        X=adata.obsm["protein"].to_numpy(dtype=np.float32),
+        obs=adata.obs.iloc[::-1].copy(),
+        var=pd.DataFrame(index=adata.obsm["protein"].columns),
+    )
+    bad_md = md.MuData({"rna": rna, "prot": prot})
+    with pytest.raises(ValueError, match="obs_names do not match"):
+        HDProVI.setup_mudata(
+            bad_md,
+            sample_key="sample",
+            batch_key="batch",
+            modalities={"rna_layer": "rna", "protein_layer": "prot", "sample_key": "rna", "batch_key": "rna"},
+        )
+
+    # 3. ambient_isotype partial-panel no-isotype sample gets nonspecific == 0 under ambient_indexing == 'batch'
+    #    AND explicit measured_proteins_by_sample overrides protein_batch_mask AND sparse protein size factor works
+    sub = adata[adata.obs["sample"].isin(["S_0", "S_1"])].copy()
+    sub.obs["sample"] = sub.obs["sample"].cat.remove_unused_categories()
+    sub.obs["batch"] = sub.obs["batch"].cat.remove_unused_categories()
+    # Make S_1 have all-zero protein counts while keeping its measured mask explicit (no isotypes)
+    prots = list(sub.obsm["protein"].columns)
+    iso = list(synthetic_multidonor_citeseq["isotype_names"])
+    non_iso = [p for p in prots if p not in iso]
+    sub_prot = sub.obsm["protein"].copy()
+    sub_prot.loc[sub.obs["sample"] == "S_1", iso] = 0.0
+    sub.obsm["protein"] = sub_prot
+
+    HDProVI.setup_anndata(
+        sub,
+        layer="counts",
+        protein_expression_obsm_key="protein",
+        sample_key="sample",
+        batch_key="batch",
+    )
+    pooled_amb = AmbientProfile(
+        feature_names=prots,
+        profile=np.full(len(prots), 1.0 / len(prots)),
+        log1p_mean=np.zeros(len(prots)),
+        log1p_sd=np.ones(len(prots)),
+        dsb_log_mean=np.zeros(len(prots)),
+        dsb_log_sd=np.ones(len(prots)),
+        n_cell_free=100,
+    )
+    m_batch_amb = HDProVI(
+        sub,
+        sample_key="sample",
+        protein_noise_model="ambient_isotype",
+        ambient_profile=pooled_amb,
+        isotype_names=iso,
+        measured_proteins_by_sample={"S_0": prots, "S_1": non_iso},
+        use_observed_lib_size=False,
+        n_latent=4,
+        n_latent_u=4,
+    )
+    assert m_batch_amb.module.ambient_indexing == "batch"
+    m_batch_amb.train(max_epochs=2, accelerator="cpu", batch_size=32)
+    dec = m_batch_amb.get_protein_noise_decomposition(sub, n_samples=2, mask_unmeasured=False)
+    s1_rows = sub.obs["sample"].astype(str).to_numpy() == "S_1"
+    np.testing.assert_allclose(dec["nonspecific"].to_numpy()[s1_rows], 0.0, atol=1e-7)
+
+    # Sparse protein matrix size_factor="total_adt" works
+    sub_sp = sub.copy()
+    sub_sp.obsm["protein"] = sparse.csr_matrix(sub.obsm["protein"].to_numpy(dtype=np.float32))
+    sf = m_batch_amb._protein_size_factor(sub_sp)
+    assert sf.shape == (sub_sp.n_obs,) and np.isfinite(sf).all()
+
+    # 4. Lane-indexed ambient profile + sample-subset HDProVI.load() succeeds cleanly
+    sub2 = adata[adata.obs["sample"].isin(["S_0", "S_1", "S_2", "S_3"])].copy()
+    sub2.obs["sample"] = sub2.obs["sample"].cat.remove_unused_categories()
+    sub2.obs["lane"] = sub2.obs["sample"].map({"S_0": "L0", "S_1": "L0", "S_2": "L1", "S_3": "L1"}).astype(str)
+    lanes = synthetic_multidonor_citeseq["lanes"]
+    lane_amb = estimate_adt_ambient_per_sample(
+        {"L0": lanes["S_0"], "L1": lanes["S_2"]},
+        adt_features=prots,
+        index_key="lane",
+        method="umi_window",
+    )
+    HDProVI.setup_anndata(
+        sub2,
+        layer="counts",
+        protein_expression_obsm_key="protein",
+        sample_key="sample",
+        batch_key="batch",
+    )
+    m_lane = HDProVI(
+        sub2,
+        sample_key="sample",
+        protein_noise_model="ambient_isotype",
+        ambient_profile=lane_amb,
+        isotype_names=iso,
+        n_latent=4,
+        n_latent_u=4,
+    )
+    m_lane.train(max_epochs=2, accelerator="cpu", batch_size=64)
+    save_dir = tmp_path / "lane_model"
+    m_lane.save(save_dir, overwrite=True)
+    subset_s0 = sub2[sub2.obs["sample"] == "S_0"].copy()
+    loaded_sub = HDProVI.load(save_dir, adata=subset_s0)
+    assert np.isfinite(loaded_sub.get_latent_representation(subset_s0)).all()
+
+    # Multi-row AmbientProfile without index_key is rejected by HDProVI
+    multi_no_key = AmbientProfile(
+        feature_names=prots,
+        profile=np.full((2, len(prots)), 1.0 / len(prots)),
+        log1p_mean=np.zeros((2, len(prots))),
+        log1p_sd=np.ones((2, len(prots))),
+        dsb_log_mean=np.zeros((2, len(prots))),
+        dsb_log_sd=np.ones((2, len(prots))),
+        n_cell_free=100,
+        index=("a", "b"),
+        index_key=None,
+    )
+    sub2_fresh = sub2.copy()
+    sub2_fresh.uns.pop("_scvi_uuid", None)
+    HDProVI.setup_anndata(
+        sub2_fresh,
+        layer="counts",
+        protein_expression_obsm_key="protein",
+        sample_key="sample",
+        batch_key="batch",
+    )
+    with pytest.raises(AmbientProfileError, match="index_key"):
+        HDProVI(
+            sub2_fresh,
+            sample_key="sample",
+            protein_noise_model="ambient_isotype",
+            ambient_profile=multi_no_key,
+            isotype_names=iso,
+            n_latent=4,
+            n_latent_u=4,
+        )

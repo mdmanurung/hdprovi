@@ -98,10 +98,10 @@ With `totalvi`, `native` is the foreground excess over background and is exactly
 ```python
 from hdprovi import check_design, sample_group_test
 
-design = check_design(adata.obs, sample_key="donor", condition_key="condition", donor_key="subject", batch_key="batch")
+design = check_design(adata.obs, sample_key="donor", covariate_keys=["condition"], donor_key="subject", batch_key="batch")
 da = model.differential_abundance_test(sample_cov_key="condition", groupby="cell_type", density_estimator="knn")
 distances = model.get_local_sample_distances(space="protein_native", groupby="cell_type", keep_cell=False)
-shifts = model.attribute_sample_shifts(group1="disease", group2="control", sample_cov_key="condition")
+shifts = model.attribute_sample_shifts(group1="disease", group2="control", groupby="condition")
 ```
 
 ### Embed and test sample clouds
@@ -112,8 +112,8 @@ shifts = model.attribute_sample_shifts(group1="disease", group2="control", sampl
 divergence = model.get_sample_divergence(dens="KNN", k=50, min_cells=500, max_cells_per_sample=2000)
 embedding = model.get_sample_embedding(divergence=divergence, stability_n_boot=25)
 share = embedding.attrs["variance_share"]  # share of the whole configuration carried by each axis
-perm = sample_group_test(divergence, model.sample_info.set_index("donor"), condition_key="condition")
-audit = model.audit_sample_effects(divergence=divergence)
+perm = sample_group_test(divergence, adata.obs, sample_key="donor", group_key="condition")
+audit = model.audit_sample_effects()
 ```
 
 Read the plot with these limits:
@@ -128,10 +128,10 @@ Read the plot with these limits:
 For formal replicate-aware hypothesis testing (PyDESeq2, edgeR, dreamlet), export donor-by-cell-type pseudobulk tables directly:
 
 ```python
-pb = model.export_pseudobulk(groupby="cell_type")  # {"rna": AnnData, "protein_raw": AnnData, "protein_native": AnnData}
+pb = model.export_pseudobulk(groupby="cell_type")  # dict[cell_type, AnnData] with RNA in .X/.layers["counts"] and proteins in .obsm["protein_raw"|"protein_native"|"protein_gated"]
 ```
 
-For quick exploratory donor-level contrasts directly from ambient-clean counterfactual decoding, pass explicit `group1` and `group2` to `model.differential_expression(group1=..., group2=..., sample_cov_key="condition", cell_type_key="cell_type")`. Ungrouped cell-level `differential_expression()` remains disabled to avoid cell-level pseudoreplication.
+For quick exploratory donor-level contrasts directly from ambient-clean counterfactual decoding, pass explicit `group1` and `group2` to `model.differential_expression(group1=..., group2=..., groupby="condition", cell_subset_key="cell_type", cell_subset="T_cell")`. Ungrouped cell-level `differential_expression()` remains disabled to avoid cell-level pseudoreplication.
 
 ## Map new query donors onto a reference
 
