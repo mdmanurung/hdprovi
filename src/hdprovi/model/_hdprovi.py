@@ -87,6 +87,7 @@ from ._counterfactual import (
 )
 from ._counterfactual import get_counterfactual_latent as _get_counterfactual_latent
 from ._counterfactual import local_sample_enrichment as _local_sample_enrichment
+from ._devicedata import DataSplitter
 from ._migration import (
     _LEGACY_MODEL_NAMES,
     _legacy_module_aliases,
@@ -97,6 +98,7 @@ from ._migration import (
     convert_legacy_save as _convert_legacy_save,
 )
 from ._pseudobulk import export_pseudobulk as _export_pseudobulk
+from ._trainingplan import HDProVITrainingPlan, _BufferedSimpleLogger
 from ._v2_counterfactual import (
     attribute_sample_shifts as _attribute_sample_shifts,
 )
@@ -360,6 +362,8 @@ class HDProVI(TOTALVI):
     """
 
     _module_cls = HDProVAE
+    _training_plan_cls = HDProVITrainingPlan
+    _data_splitter_cls = DataSplitter
 
     def __init__(
         self,
@@ -1514,26 +1518,38 @@ class HDProVI(TOTALVI):
         # Lightning >= 2.6 no longer switches it back at fit start. A second train() call
         # would then run without dropout and skip the u-invariance penalty.
         self.module.train()
-        result = super().train(
-            max_epochs=max_epochs,
-            lr=lr,
-            accelerator=accelerator,
-            devices=devices,
-            train_size=train_size,
-            validation_size=validation_size,
-            shuffle_set_split=shuffle_set_split,
-            batch_size=batch_size,
-            early_stopping=early_stopping,
-            check_val_every_n_epoch=check_val_every_n_epoch,
-            reduce_lr_on_plateau=reduce_lr_on_plateau,
-            n_steps_kl_warmup=n_steps_kl_warmup,
-            n_epochs_kl_warmup=n_epochs_kl_warmup,
-            adversarial_classifier=adversarial_classifier,
-            datasplitter_kwargs=datasplitter_kwargs,
-            plan_kwargs=plan_kwargs,
-            external_indexing=resolved_external_indexing,
-            **kwargs,
-        )
+        # Distribution argument checks only raise, never change a value, and on a GPU each
+        # one waits for the device. Skip them while fitting and restore the setting after.
+        validate_args = torch.distributions.Distribution._validate_args
+        torch.distributions.Distribution.set_default_validate_args(False)
+        # scvi's default logger writes each logged value into a pandas DataFrame as it comes;
+        # this one builds the same history once, when it is read. A logger, a log directory
+        # or a strategy given by the caller keeps scvi's own choice.
+        if not any(key in kwargs for key in ("logger", "log_save_dir", "strategy")):
+            kwargs["logger"] = _BufferedSimpleLogger()
+        try:
+            result = super().train(
+                max_epochs=max_epochs,
+                lr=lr,
+                accelerator=accelerator,
+                devices=devices,
+                train_size=train_size,
+                validation_size=validation_size,
+                shuffle_set_split=shuffle_set_split,
+                batch_size=batch_size,
+                early_stopping=early_stopping,
+                check_val_every_n_epoch=check_val_every_n_epoch,
+                reduce_lr_on_plateau=reduce_lr_on_plateau,
+                n_steps_kl_warmup=n_steps_kl_warmup,
+                n_epochs_kl_warmup=n_epochs_kl_warmup,
+                adversarial_classifier=adversarial_classifier,
+                datasplitter_kwargs=datasplitter_kwargs,
+                plan_kwargs=plan_kwargs,
+                external_indexing=resolved_external_indexing,
+                **kwargs,
+            )
+        finally:
+            torch.distributions.Distribution.set_default_validate_args(validate_args)
         self.module.restore_frozen_reference_rows()
         self._record_train_cells_per_sample()
         return result

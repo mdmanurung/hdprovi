@@ -331,9 +331,13 @@ def check_donor_ppc(
         r_mat = raw_df[[_lookup_col(raw_df, p) for p in prots]].to_numpy(dtype=np.float64)[idx]
         if not np.isfinite(p_mat).any():
             continue
-        with np.errstate(invalid="ignore"):
-            obs_vec = np.nanmean(np.where(np.isfinite(p_mat), np.log1p(r_mat), np.nan), axis=0)
-            pred_vec = np.nanmean(np.log1p(np.clip(p_mat, 0.0, None)), axis=0)
+        valid_p = np.isfinite(p_mat)
+        cnt_p = valid_p.sum(axis=0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            obs_sum = np.where(valid_p, np.log1p(r_mat), 0.0).sum(axis=0)
+            pred_sum = np.where(valid_p, np.log1p(np.clip(np.where(valid_p, p_mat, 0.0), 0.0, None)), 0.0).sum(axis=0)
+            obs_vec = np.where(cnt_p > 0, obs_sum / np.maximum(cnt_p, 1), np.nan)
+            pred_vec = np.where(cnt_p > 0, pred_sum / np.maximum(cnt_p, 1), np.nan)
         donor_obs_vecs.append(obs_vec)
         donor_pred_vecs.append(pred_vec)
 
