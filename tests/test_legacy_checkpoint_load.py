@@ -87,8 +87,7 @@ def test_checkpoint_with_a_pickled_old_ambient_profile_loads(tmp_path):
     import importlib
     import sys
 
-    from hdprovi import _ambient
-    from hdprovi.preprocessing import estimate_adt_ambient
+    from hdprovi.preprocessing import _ambient, estimate_adt_ambient
     from tests._simulate_adt import simulate_citeseq
 
     adata, _, empties = simulate_citeseq(seed=0, cells_per_donor=20, n_empty=400)
@@ -109,7 +108,7 @@ def test_checkpoint_with_a_pickled_old_ambient_profile_loads(tmp_path):
     try:
         model.save(tmp_path / "old", save_anndata=False)
     finally:
-        _ambient.AmbientProfile.__module__ = "hdprovi._ambient"
+        _ambient.AmbientProfile.__module__ = "hdprovi.preprocessing._ambient"
         del sys.modules["mrtotalvi"], sys.modules["mrtotalvi._ambient"]
     with pytest.raises(ModuleNotFoundError, match="mrtotalvi"):
         torch.load(tmp_path / "old" / "model.pt", weights_only=False)

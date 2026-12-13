@@ -1,0 +1,341 @@
+"""Unified diagnostic report data structures and orchestrator for HDProVI v2.0."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from typing import TYPE_CHECKING, Any, Literal
+
+import pandas as pd
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+    from anndata import AnnData
+
+    from hdprovi.model._hdprovi import HDProVI
+
+Severity = Literal["OK", "WARN", "FAIL"]
+Scope = Literal["global", "protein", "sample", "latent"]
+
+
+@dataclass(frozen=True)
+class DiagnosticThresholds:
+    """Configurable thresholds for the HDProVI v2.0 executable diagnostics suite."""
+
+    # Protein collapse & signal
+    min_raw_mean_for_collapse: float = 0.5
+    switched_off_fg_p95: float = 0.10
+    switched_off_native_fraction: float = 0.05
+    low_signal_native_fraction: float = 0.15
+
+    # Ambient & isotype calibration
+    isotype_native_leak_tol: float = 1e-3
+    ambient_dominance_warn: float = 0.85
+    ambient_drift_log2_warn: float = 1.5
+
+    # RNA-protein marker concordance
+    concordance_drop_tol: float = 0.15
+    min_concordance_rho: float = 0.15
+
+    # Latent disentanglement & residual collapse
+    residual_collapse_fail: float = 1e-3
+    residual_collapse_warn: float = 1e-2
+    donor_leakage_acc_u_warn: float = 0.50
+    donor_leakage_ratio_warn: float = 0.70
+
+    # Donor PPC & specificity
+    ppc_min_corr_warn: float = 0.50
+    ppc_specificity_min_margin: float = 0.0
+
+    # Cross-seed stability
+    seed_protein_spearman_warn: float = 0.85
+    seed_knn_overlap_warn: float = 0.50
+
+
+@dataclass(frozen=True)
+class DiagnosticFlag:
+    """One structured diagnostic finding emitted by a check."""
+
+    code: str
+    severity: Severity
+    scope: Scope
+    target: str | None
+    message: str
+    value: float | None = None
+    threshold: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize this flag to a plain JSON-safe dictionary."""
+        return asdict(self)
+
+
+@dataclass
+class DiagnosticReport:
+    """Unified diagnostic report aggregating flags, per-feature/latent tables, and summary metrics."""
+
+    flags: list[DiagnosticFlag] = field(default_factory=list)
+    tables: dict[str, pd.DataFrame] = field(default_factory=dict)
+    metrics: dict[str, Any] = field(default_factory=dict)
+    thresholds: DiagnosticThresholds = field(default_factory=DiagnosticThresholds)
+
+    @property
+    def switched_off_proteins(self) -> list[str]:
+        """Names of proteins flagged with ``PROTEIN_SWITCHED_OFF``."""
+        return sorted(
+            {flag.target for flag in self.flags if flag.code == "PROTEIN_SWITCHED_OFF" and flag.target is not None}
+        )
+
+    @property
+    def has_failures(self) -> bool:
+        """Return ``True`` if any diagnostic flag has severity ``'FAIL'``."""
+        return any(flag.severity == "FAIL" for flag in self.flags)
+
+    @property
+    def has_warnings(self) -> bool:
+        """Return ``True`` if any diagnostic flag has severity ``'WARN'``."""
+        return any(flag.severity == "WARN" for flag in self.flags)
+
+    def flags_frame(self) -> pd.DataFrame:
+        """Return all flags as a tidy ``DataFrame``."""
+        cols = ["code", "severity", "scope", "target", "value", "threshold", "message"]
+        if not self.flags:
+            return pd.DataFrame(columns=cols)
+        return pd.DataFrame([f.to_dict() for f in self.flags])[cols]
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the report to a strict JSON-compatible plain dictionary."""
+        import math
+
+        import numpy as np
+
+        def _sanitize(obj: Any) -> Any:
+            if isinstance(obj, np.generic):
+                obj = obj.item()
+            if isinstance(obj, float):
+                return None if not math.isfinite(obj) else obj
+            if isinstance(obj, dict):
+                return {str(k): _sanitize(v) for k, v in obj.items()}
+            if isinstance(obj, (list, tuple)):
+                return [_sanitize(v) for v in obj]
+            return obj
+
+        return _sanitize(
+            {
+                "has_failures": self.has_failures,
+                "has_warnings": self.has_warnings,
+                "switched_off_proteins": self.switched_off_proteins,
+                "metrics": dict(self.metrics),
+                "thresholds": asdict(self.thresholds),
+                "flags": [f.to_dict() for f in self.flags],
+                "tables": {k: v.to_dict(orient="index") for k, v in self.tables.items()},
+            }
+        )
+
+    def to_markdown(self) -> str:
+        """Render a concise, human-readable Markdown summary of the report."""
+        n_fail = sum(f.severity == "FAIL" for f in self.flags)
+        n_warn = sum(f.severity == "WARN" for f in self.flags)
+        n_ok = sum(f.severity == "OK" for f in self.flags)
+        lines = [
+            "# HDProVI Diagnostic Report",
+            "",
+            f"- **Status:** {'FAIL' if self.has_failures else ('WARN' if self.has_warnings else 'OK')} "
+            f"({n_fail} FAIL, {n_warn} WARN, {n_ok} OK)",
+            f"- **Switched-off proteins:** {', '.join(self.switched_off_proteins) or 'None'}",
+        ]
+        if self.metrics:
+            lines.extend(["", "## Key Metrics", ""])
+            for key, val in sorted(self.metrics.items()):
+                if isinstance(val, float):
+                    lines.append(f"- `{key}`: `{val:.4f}`")
+                else:
+                    lines.append(f"- `{key}`: `{val}`")
+        if self.flags:
+            lines.extend(
+                [
+                    "",
+                    "## Flags",
+                    "",
+                    "| Severity | Code | Scope | Target | Value | Threshold | Message |",
+                    "|---|---|---|---|---|---|---|",
+                ]
+            )
+            for flag in self.flags:
+                val_s = "" if flag.value is None else f"{flag.value:.4g}"
+                thr_s = "" if flag.threshold is None else f"{flag.threshold:.4g}"
+                tgt_s = "" if flag.target is None else str(flag.target)
+                lines.append(
+                    f"| {flag.severity} | `{flag.code}` | {flag.scope} | {tgt_s} | {val_s} | {thr_s} | {flag.message} |"
+                )
+        return "\n".join(lines) + "\n"
+
+    def plot(self, *, save_path: str | None = None) -> Any:
+        """Render a diagnostic summary figure (requires optional ``matplotlib``)."""
+        from ._plots import plot_diagnostic_report
+
+        return plot_diagnostic_report(self, save_path=save_path)
+
+    def plot_decontamination(
+        self,
+        *,
+        pct_diff_threshold: float = 25.0,
+        num_features: int | None = None,
+        label: bool = True,
+        save_path: str | None = None,
+    ) -> Any:
+        """Render the pre/post decontamination scatter plot from ``tables['protein_feature_diff']``."""
+        from ._plots import plot_decontamination_diff
+
+        feat = self.tables.get("protein_feature_diff")
+        if feat is None or len(feat) == 0:
+            raise ValueError("DiagnosticReport does not contain a non-empty 'protein_feature_diff' table.")
+        return plot_decontamination_diff(
+            feat,
+            pct_diff_threshold=pct_diff_threshold,
+            num_features=num_features,
+            label=label,
+            save_path=save_path,
+        )
+
+
+def run_diagnostics(
+    model: HDProVI,
+    adata: AnnData | Any | None = None,
+    *,
+    cell_type_key: str | None = None,
+    marker_pairs: Mapping[str, str] | None = None,
+    seed_results: Mapping[Any, Any] | Sequence[Any] | None = None,
+    thresholds: DiagnosticThresholds | None = None,
+    n_samples: int = 10,
+    batch_size: int = 256,
+    include_ppc: bool = True,
+) -> DiagnosticReport:
+    """Run the unified HDProVI v2.0 diagnostic suite and return a :class:`DiagnosticReport`.
+
+    Parameters
+    ----------
+    model
+        A trained :class:`~hdprovi.HDProVI` instance.
+    adata
+        Optional AnnData or MuData (defaults to ``model.adata``).
+    cell_type_key
+        Optional obs column used for silhouette and group-level donor PPC diagnostics.
+    marker_pairs
+        Optional mapping ``{protein_name: gene_name}`` for RNA-protein concordance checks.
+    seed_results
+        Optional multi-seed results (embeddings, decompositions, or ``xarray.Dataset`` objects)
+        for cross-seed stability checks.
+    thresholds
+        Optional :class:`DiagnosticThresholds` overriding defaults.
+    n_samples
+        Posterior MC draws for protein decomposition and PPC checks.
+    batch_size
+        Minibatch size for evaluation loaders.
+    include_ppc
+        Whether to run donor posterior predictive checks (default ``True``).
+
+    Returns
+    -------
+    :class:`DiagnosticReport`
+        Aggregated report with flags, tables, and summary metrics.
+    """
+    from ._latent import check_donor_ppc, check_latent_disentanglement, check_seed_stability
+    from ._protein import (
+        check_ambient_isotype_calibration,
+        check_protein_collapse,
+        check_rna_protein_concordance,
+        protein_cell_diff,
+        protein_feature_diff,
+        summarize_cell_diff_by_sample,
+    )
+
+    thr = DiagnosticThresholds() if thresholds is None else thresholds
+    target = model.adata if adata is None else adata
+
+    # Compute protein noise decomposition once and share across protein checks
+    decomp = model.get_protein_noise_decomposition(
+        target,
+        n_samples=n_samples,
+        batch_size=batch_size,
+        mask_unmeasured=True,
+    )
+
+    flags: list[DiagnosticFlag] = []
+    tables: dict[str, pd.DataFrame] = {}
+    metrics: dict[str, Any] = {
+        "protein_noise_model": getattr(model.module, "protein_noise_model", "totalvi"),
+        "n_samples": int(len(model.sample_order)),
+        "n_cells": int(target.n_obs),
+    }
+
+    p_collapse = check_protein_collapse(
+        model, target, decomp=decomp, thresholds=thr, n_samples=n_samples, batch_size=batch_size
+    )
+    flags.extend(p_collapse.flags)
+    tables.update(p_collapse.tables)
+    metrics.update(p_collapse.metrics)
+
+    p_cal = check_ambient_isotype_calibration(
+        model, target, decomp=decomp, thresholds=thr, n_samples=n_samples, batch_size=batch_size
+    )
+    flags.extend(p_cal.flags)
+    tables.update(p_cal.tables)
+    metrics.update(p_cal.metrics)
+
+    # Pre/post decontamination diff tables (scCustomize-style feature & per-sample summaries)
+    feat_diff = protein_feature_diff(model, target, decomp=decomp, n_samples=n_samples, batch_size=batch_size)
+    cell_diff = protein_cell_diff(model, target, decomp=decomp, n_samples=n_samples, batch_size=batch_size)
+    sample_diff = summarize_cell_diff_by_sample(model, cell_diff, target)
+    tables["protein_feature_diff"] = feat_diff
+    tables["protein_cell_diff_by_sample"] = sample_diff
+    if len(feat_diff) and feat_diff["pct_diff"].notna().any():
+        metrics["median_feature_pct_diff"] = float(feat_diff["pct_diff"].median())
+    if len(cell_diff) and cell_diff["pct_adt_removed"].notna().any():
+        metrics["median_cell_pct_adt_removed"] = float(cell_diff["pct_adt_removed"].median())
+
+    if marker_pairs:
+        p_conc = check_rna_protein_concordance(
+            model,
+            target,
+            marker_pairs=marker_pairs,
+            decomp=decomp,
+            thresholds=thr,
+            n_samples=n_samples,
+            batch_size=batch_size,
+        )
+        flags.extend(p_conc.flags)
+        tables.update(p_conc.tables)
+        metrics.update(p_conc.metrics)
+
+    l_dis = check_latent_disentanglement(
+        model,
+        target,
+        cell_type_key=cell_type_key,
+        thresholds=thr,
+        batch_size=batch_size,
+    )
+    flags.extend(l_dis.flags)
+    tables.update(l_dis.tables)
+    metrics.update(l_dis.metrics)
+
+    if include_ppc:
+        ppc = check_donor_ppc(
+            model,
+            target,
+            group_key=cell_type_key,
+            decomp=decomp,
+            n_samples=n_samples,
+            batch_size=batch_size,
+            thresholds=thr,
+        )
+        flags.extend(ppc.flags)
+        tables.update(ppc.tables)
+        metrics.update(ppc.metrics)
+
+    if seed_results is not None:
+        stab = check_seed_stability(seed_results, thresholds=thr)
+        flags.extend(stab.flags)
+        tables.update(stab.tables)
+        metrics.update(stab.metrics)
+
+    return DiagnosticReport(flags=flags, tables=tables, metrics=metrics, thresholds=thr)

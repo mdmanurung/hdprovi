@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import numbers
 import warnings
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import pandas as pd
 import xarray as xr
+from scipy.stats import spearmanr
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -239,20 +241,48 @@ def combine_hdprovi_seed_results(
         # or sign flip fits equally well), so a between-seed mean/SD of latent
         # coordinates has no meaning; summarise only feature-space variables.
         if {"latent_dim", "latent_u_dim"} & set(variable.dims):
-            skipped_latent.append(variable_name)
+            skipped_latent.append(str(variable_name))
             continue
         # Raw latent densities live on each seed's own latent scale, so they do not average.
         if variable_name in _DENSITY_VARIABLES:
-            skipped_density.append(variable_name)
+            skipped_density.append(str(variable_name))
             continue
         additions[between_mean_name] = within_mean.mean("training_seed")
         additions[between_sd_name] = within_mean.std("training_seed", ddof=1)
         # Each within-seed mean carries draw noise of variance var_within / D; remove it.
         var_between = within_mean.var("training_seed", ddof=1)
         var_within = variable.var("draw", ddof=1).mean("training_seed")
-        corrected = np.sqrt((var_between - var_within / variable.sizes["draw"]).clip(min=0))
+        corrected: xr.DataArray = np.sqrt((var_between - var_within / variable.sizes["draw"]).clip(min=0))  # type: ignore[assignment]
         # With one shared draw stream the seeds' draw noise is correlated, so the subtraction is not valid.
         additions[corrected_sd_name] = corrected.where(not shared_stream)
+        if "protein" in within_mean.dims and len(seeds) >= 2:
+            prot_coords = within_mean.coords["protein"].values
+            rhos = np.full(len(prot_coords), np.nan, dtype=np.float64)
+            for p_idx in range(len(prot_coords)):
+                slices = [
+                    np.asarray(within_mean.isel(training_seed=s_i, protein=p_idx).values, dtype=np.float64).ravel()
+                    for s_i in range(len(seeds))
+                ]
+                pair_r: list[float] = []
+                for i in range(len(slices)):
+                    for j in range(i + 1, len(slices)):
+                        valid = np.isfinite(slices[i]) & np.isfinite(slices[j])
+                        if valid.sum() >= 3 and np.std(slices[i][valid]) > 1e-12 and np.std(slices[j][valid]) > 1e-12:
+                            pair_r.append(float(spearmanr(slices[i][valid], slices[j][valid]).statistic))
+                if pair_r:
+                    rhos[p_idx] = float(np.median(pair_r))
+            spearman_name = f"{variable_name}_protein_median_spearman"
+            if spearman_name not in combined.data_vars and spearman_name not in additions:
+                additions[spearman_name] = xr.DataArray(
+                    rhos,
+                    dims=("protein",),
+                    coords={"protein": prot_coords},
+                )
+            if variable_name == "foreground_probability" and "fg_prob_sd" not in combined.data_vars:
+                other_dims = tuple(d for d in additions[between_sd_name].dims if d != "protein")
+                additions["fg_prob_sd"] = (
+                    additions[between_sd_name].mean(other_dims) if other_dims else additions[between_sd_name]
+                )
         n_partial = int((within_mean.isnull().any("training_seed") & within_mean.notnull().any("training_seed")).sum())
         if n_partial:
             partial_variables.append(f"{variable_name} ({n_partial})")
@@ -282,3 +312,61 @@ def combine_hdprovi_seed_results(
         "it is NaN when seeds share one random_state"
     )
     return combined
+
+
+def summarize_protein_seed_stability(
+    decompositions_by_seed: Mapping[Any, Mapping[str, pd.DataFrame]],
+    *,
+    component: str = "native",
+) -> pd.DataFrame:
+    """Compute per-protein median pairwise Spearman and foreground-probability SD across seeds."""
+    if len(decompositions_by_seed) < 2:
+        raise ValueError("summarize_protein_seed_stability requires at least two training seeds.")
+    raw_keys = list(decompositions_by_seed.keys())
+    if any(isinstance(k, (bool, np.bool_)) for k in raw_keys):
+        raise TypeError("Seed keys must not be booleans.")
+    try:
+        seeds = sorted(raw_keys)
+    except TypeError:
+        seeds = sorted(raw_keys, key=str)
+
+    first_df = decompositions_by_seed[seeds[0]][component]
+    ref_index = first_df.index
+    prots = list(first_df.columns)
+    if not prots:
+        empty = pd.DataFrame(columns=["median_spearman", "fg_prob_sd"])
+        empty.index.name = "protein"
+        return empty
+
+    aligned_comp: dict[Any, pd.DataFrame] = {seeds[0]: first_df}
+    for s in seeds[1:]:
+        df_s = decompositions_by_seed[s][component]
+        if set(df_s.columns) != set(prots):
+            raise ValueError(f"Seed {s!r} columns do not match seed {seeds[0]!r}.")
+        aligned_comp[s] = df_s if df_s.index.equals(ref_index) else df_s.reindex(ref_index)
+
+    has_fg = all("foreground_probability" in decompositions_by_seed[s] for s in seeds)
+    aligned_fg: dict[Any, pd.DataFrame] = {}
+    if has_fg:
+        for s in seeds:
+            fg_s = decompositions_by_seed[s]["foreground_probability"]
+            aligned_fg[s] = fg_s if fg_s.index.equals(ref_index) else fg_s.reindex(ref_index)
+
+    rows = []
+    for prot in prots:
+        vecs = [aligned_comp[s][prot].to_numpy(dtype=np.float64) for s in seeds]
+        pair_r: list[float] = []
+        for i in range(len(vecs)):
+            for j in range(i + 1, len(vecs)):
+                valid = np.isfinite(vecs[i]) & np.isfinite(vecs[j])
+                if valid.sum() >= 3 and np.std(vecs[i][valid]) > 1e-12 and np.std(vecs[j][valid]) > 1e-12:
+                    pair_r.append(float(spearmanr(vecs[i][valid], vecs[j][valid]).statistic))
+        med_rho = float(np.median(pair_r)) if pair_r else float("nan")
+        fg_sd = float("nan")
+        if has_fg and all(prot in aligned_fg[s].columns for s in seeds):
+            fg_stack = np.stack([aligned_fg[s][prot].to_numpy(dtype=np.float64) for s in seeds], axis=0)
+            valid_cols = np.isfinite(fg_stack).sum(axis=0) >= 2
+            if valid_cols.any():
+                fg_sd = float(np.nanmean(np.nanstd(fg_stack[:, valid_cols], axis=0, ddof=1)))
+        rows.append({"protein": prot, "median_spearman": med_rho, "fg_prob_sd": fg_sd})
+    return pd.DataFrame(rows).set_index("protein")

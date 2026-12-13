@@ -12,8 +12,8 @@ import xarray as xr
 from scvi import REGISTRY_KEYS
 
 from hdprovi import HDProVI, combine_hdprovi_seed_results
-from hdprovi._ambient import AmbientProfile
 from hdprovi.preprocessing import estimate_adt_ambient
+from hdprovi.preprocessing._ambient import AmbientProfile
 from tests._simulate_adt import ISOTYPES, simulate_citeseq
 from tests.test_hdprovi_v2 import _make_v2_model
 

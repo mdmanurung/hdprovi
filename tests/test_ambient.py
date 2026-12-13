@@ -7,7 +7,13 @@ import pytest
 import torch
 
 from hdprovi import HDProVI
-from hdprovi.preprocessing import estimate_adt_ambient
+from hdprovi._exceptions import AmbientProfileError, FeatureMismatchError
+from hdprovi.preprocessing import (
+    AmbientProfile,
+    LaneAmbientInput,
+    estimate_adt_ambient,
+    estimate_adt_ambient_per_sample,
+)
 from tests._simulate_adt import ISOTYPES, simulate_citeseq
 
 
@@ -115,12 +121,18 @@ def test_isotype_columns_have_no_native_term(sim):
     assert torch.all(out["native"][:, iso] == 0)
 
 
-def test_counterfactual_decoding_fails_closed_in_opt_in_modes(sim):
-    model, _ = _model(sim, protein_noise_model="ambient")
-    with pytest.raises(NotImplementedError, match="ADR-0011"):
-        model.module._deterministic_decoder_parameters(
-            torch.zeros(2, 4), torch.ones(2, 1), torch.zeros(2, 1, dtype=torch.long)
-        )
+def test_counterfactual_decoding_succeeds_ambient_clean_in_opt_in_modes(sim):
+    model, _ = _model(sim, protein_noise_model="ambient_isotype", isotype_names=ISOTYPES)
+    z = torch.zeros(2, model.module.n_latent)
+    lib = torch.ones(2, 1)
+    batch = torch.zeros(2, 1, dtype=torch.long)
+    out = model.module.decode_counterfactual(z, lib, batch)
+    assert out["protein_native"].shape == (2, model.module.n_input_proteins)
+    iso = model.module.isotype_index
+    assert torch.isnan(out["protein_native"][:, iso]).all()
+    target_cols = [i for i in range(model.module.n_input_proteins) if i not in set(iso.tolist())]
+    assert torch.isfinite(out["protein_native"][:, target_cols]).all()
+    assert (out["protein_native"][:, target_cols] >= 0).all()
 
 
 def test_zbase_background_ignores_sample_switch(sim):
@@ -326,3 +338,125 @@ def test_fractional_counts_are_refused_like_setup_anndata(sim):
             empties["feature_names"],
             adt_features=empties["adt_features"],
         )
+
+
+def test_per_sample_ambient_profile_scar_umi_window_and_eb_shrinkage(synthetic_multidonor_citeseq):
+    lanes_raw = synthetic_multidonor_citeseq["lanes"]
+    adt_features = synthetic_multidonor_citeseq["adt_features"]
+    truth_rates = synthetic_multidonor_citeseq["truth"]["true_ambient_rates"]
+
+    lane_inputs = {
+        sid: LaneAmbientInput(
+            raw_counts=spec["raw_X"],
+            raw_barcodes=spec["raw_barcodes"],
+            cell_barcodes=spec["cell_barcodes"],
+            feature_names=spec["feature_names"],
+            adt_features=adt_features,
+        )
+        for sid, spec in lanes_raw.items()
+    }
+
+    prof_scar = estimate_adt_ambient_per_sample(lane_inputs, adt_features=adt_features, index_key="sample", prob=0.5)
+    assert prof_scar.index_key == "sample"
+    assert prof_scar.rates.shape == (8, len(adt_features))
+    np.testing.assert_allclose(prof_scar.rates.sum(axis=1).to_numpy(), 1.0, atol=1e-6)
+    # Treated samples have elevated P_2/P_3 ambient share compared to control samples
+    ctrl_p2 = prof_scar.rates.loc[["S_0", "S_1", "S_2", "S_3"], "P_2"].mean()
+    trt_p2 = prof_scar.rates.loc[["S_4", "S_5", "S_6", "S_7"], "P_2"].mean()
+    assert trt_p2 > 2.0 * ctrl_p2
+
+    # Empirical Bayes shrinkage pulls lane rates strictly closer to the cohort pooled mean
+    prof_eb = estimate_adt_ambient_per_sample(
+        lane_inputs,
+        adt_features=adt_features,
+        index_key="sample",
+        prob=0.5,
+        shrinkage="empirical_bayes",
+        eb_prior_strength=5000.0,
+    )
+    pooled_est = prof_scar.rates.mean(axis=0).to_numpy()
+    dist_raw = np.abs(prof_scar.rates.to_numpy() - pooled_est).mean()
+    dist_eb = np.abs(prof_eb.rates.to_numpy() - pooled_est).mean()
+    assert dist_eb < dist_raw
+
+    # Optional UMI-window selector produces finite valid compositions
+    prof_umi = estimate_adt_ambient_per_sample(
+        lane_inputs,
+        adt_features=adt_features,
+        index_key="sample",
+        method="umi_window",
+        umi_bounds=(2, 200),
+    )
+    assert prof_umi.rates.shape == (8, len(adt_features))
+    np.testing.assert_allclose(prof_umi.rates.sum(axis=1).to_numpy(), 1.0, atol=1e-6)
+
+    # JSON round-trip preserves exact rates, digest, index_key, and droplet counts
+    restored = AmbientProfile.from_dict(prof_scar.to_dict())
+    assert restored.feature_digest == prof_scar.feature_digest
+    assert restored.index_key == "sample"
+    assert restored.index == prof_scar.index
+    np.testing.assert_allclose(restored.profile, prof_scar.profile, atol=1e-12)
+    assert restored.n_empty_droplets == prof_scar.n_empty_droplets
+
+    # Verify truth correlation on per-sample rates
+    truth_norm = truth_rates.div(truth_rates.sum(axis=1), axis=0)
+    corr = np.corrcoef(prof_scar.rates.to_numpy().ravel(), truth_norm.to_numpy().ravel())[0, 1]
+    assert corr > 0.95
+
+
+def test_ambient_profile_strict_no_silent_broadcast_and_hashed_lanes(synthetic_multidonor_citeseq):
+    lanes_raw = synthetic_multidonor_citeseq["lanes"]
+    adt_features = synthetic_multidonor_citeseq["adt_features"]
+    adata = synthetic_multidonor_citeseq["adata"].copy()
+
+    # Single pooled profile refuses silent broadcast to multiple samples
+    s0 = lanes_raw["S_0"]
+    pooled = estimate_adt_ambient(
+        s0["raw_X"],
+        s0["raw_barcodes"],
+        s0["cell_barcodes"],
+        s0["feature_names"],
+        adt_features=adt_features,
+        prob=0.5,
+    )
+    with pytest.raises(AmbientProfileError, match="silently broadcast"):
+        pooled.align_to_samples(["S_0", "S_1"])
+    broadcast = pooled.align_to_samples(["S_0", "S_1"], allow_pooled_broadcast=True)
+    assert broadcast.shape == (2, len(adt_features))
+    np.testing.assert_allclose(broadcast[0], broadcast[1])
+
+    # Feature mismatch raises FeatureMismatchError
+    with pytest.raises(FeatureMismatchError, match="do not match"):
+        pooled.align_to_features(adt_features[:-1] + ["WRONG"])
+
+    # Hashed-lane profile indexed by 'lane' maps multiple samples via sample_to_group and works in HDProVI
+    lane_map = {f"S_{i}": ("L_ctrl" if i < 4 else "L_trt") for i in range(8)}
+    adata.obs["lane"] = adata.obs["sample"].astype(str).map(lane_map).astype("category")
+    lane_prof = estimate_adt_ambient_per_sample(
+        {"L_ctrl": lanes_raw["S_0"], "L_trt": lanes_raw["S_4"]},
+        adt_features=adt_features,
+        index_key="lane",
+        prob=0.5,
+    )
+    aligned = lane_prof.align_to_samples([f"S_{i}" for i in range(8)], sample_to_group=lane_map)
+    assert aligned.shape == (8, len(adt_features))
+    np.testing.assert_allclose(aligned[0], aligned[3])
+    np.testing.assert_allclose(aligned[4], aligned[7])
+    assert not np.allclose(aligned[0], aligned[4])
+
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch")
+    model = HDProVI(
+        adata,
+        sample_key="sample",
+        protein_noise_model="ambient_isotype",
+        ambient_profile=lane_prof,
+        isotype_names=synthetic_multidonor_citeseq["isotype_names"],
+        n_latent=6,
+        n_latent_u=4,
+    )
+    assert model.module.ambient_indexing == "sample"
+    assert model.module.sample_ambient_rates.shape == (8, len(adt_features))
+    model.train(max_epochs=2, accelerator="cpu", batch_size=64)
+    comp = model.get_protein_noise_decomposition(n_samples=2)
+    assert np.isfinite(comp["native"].to_numpy()).all()
+    assert (comp["ambient"].to_numpy() > 0).all()

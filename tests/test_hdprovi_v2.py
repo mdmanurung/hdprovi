@@ -1057,7 +1057,7 @@ def test_counterfactual_invalid_requests_fail_before_inference(monkeypatch):
     gene = str(adata.var_names[0])
     protein = str(model.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names[0])
 
-    import hdprovi._counterfactual as counterfactual_module
+    import hdprovi.model._counterfactual as counterfactual_module
 
     def unexpected_inference(*args, **kwargs):
         raise AssertionError("model inference ran before request validation")
@@ -1529,9 +1529,9 @@ def test_public_counterfactual_streaming_export_is_quarantined(tmp_path, monkeyp
     def forbidden(*args, **kwargs):
         raise AssertionError("quarantine must run before counterfactual inference")
 
-    monkeypatch.setattr("hdprovi._model._get_counterfactual_latent", forbidden)
+    monkeypatch.setattr("hdprovi.model._hdprovi._get_counterfactual_latent", forbidden)
     monkeypatch.setattr(
-        "hdprovi._model._get_counterfactual_expression",
+        "hdprovi.model._hdprovi._get_counterfactual_expression",
         forbidden,
     )
     latent_path = tmp_path / "latent.zarr"
@@ -1548,10 +1548,10 @@ def test_public_counterfactual_streaming_export_is_quarantined(tmp_path, monkeyp
 
 def test_private_counterfactual_zarr_export_is_quarantined(tmp_path):
     """Private helpers refuse export before dependency or filesystem activity."""
-    from hdprovi._counterfactual import (
+    from hdprovi.model._counterfactual import (
         get_counterfactual_expression as private_counterfactual_expression,
     )
-    from hdprovi._counterfactual import (
+    from hdprovi.model._counterfactual import (
         get_counterfactual_latent as private_counterfactual_latent,
     )
 
@@ -1819,7 +1819,7 @@ def test_centered_de_fails_closed_and_da_always_warns(monkeypatch):
 
     sentinel = Sentinel()
     monkeypatch.setattr(
-        "hdprovi._model._differential_abundance",
+        "hdprovi.model._hdprovi._differential_abundance",
         lambda *args, **kwargs: sentinel,
     )
     with pytest.warns(UserWarning, match="descriptive, non-inferential"):
@@ -1852,7 +1852,7 @@ def _enrichment_like(group_assignment, donor_assignment):
 
 def test_combine_hdprovi_seed_results_rejects_changed_sample_assignment():
     """Same key names and contrast labels, but a swapped condition within one donor pair, must not combine."""
-    from hdprovi._counterfactual import _assignment_digest
+    from hdprovi.model._counterfactual import _assignment_digest
 
     samples = ["s0", "s1", "s2", "s3"]
     groups = ["treated", "control", "treated", "control"]

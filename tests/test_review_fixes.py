@@ -15,10 +15,10 @@ from scipy.stats import chi2
 from scvi import REGISTRY_KEYS
 from torch.distributions import Normal
 
-import hdprovi._counterfactual as cf
+import hdprovi.model._counterfactual as cf
 from hdprovi import HDProVI
-from hdprovi._counterfactual import _max_component_log_prob
-from hdprovi._stats import _wald_pvalue, get_outlier_cell_sample_pairs
+from hdprovi.model._cohort import _wald_pvalue, get_outlier_cell_sample_pairs
+from hdprovi.model._counterfactual import _max_component_log_prob
 from tests.test_hdprovi import MAX_EPOCHS_QUICK, N_LATENT, _make_adata
 from tests.test_hdprovi_v2 import _make_context_v2_model, _make_enrichment_v2_model
 from tests.test_minor_batch import _OutlierStub
@@ -261,8 +261,8 @@ BACKED_REQUEST = np.array([7, 2, 5, 0, 6, 1, 3, 4, 2])
 @pytest.mark.parametrize("batch_size", [4, 256])  # 4 crosses minibatch boundaries
 def test_backed_adata_returns_rows_in_request_order(tmp_path, batch_size):
     """scvi sorts backed minibatches; outputs must still follow the requested order."""
-    from hdprovi._counterfactual import _collect_observed_context, _encode_u_params
-    from hdprovi._stats import collect_u_posterior
+    from hdprovi.model._cohort import collect_u_posterior
+    from hdprovi.model._counterfactual import _collect_observed_context, _encode_u_params
     from tests.test_hdprovi_v2 import _make_v2_model
 
     model, adata = _make_v2_model()
@@ -559,7 +559,7 @@ def test_outlier_pairs_need_one_sample_with_two_cells():
 
 def test_knn_warns_for_groups_with_expected_count_below_one():
     """knn_k * n_g / N = 10 * 6 / 406 < 1 for the small group, so a warning names it."""
-    from hdprovi._stats import differential_abundance
+    from hdprovi.model._cohort import differential_abundance
     from tests.test_da_density_estimator import StubModel
 
     rng = np.random.default_rng(0)
@@ -631,7 +631,7 @@ def test_stochastic_residual_scale_has_a_floor(log_scale):
     """A very negative log-scale gives scale 1e-3 and a finite KL, not inf or a crash."""
     from torch.distributions import kl_divergence
 
-    from hdprovi._components import EncoderUZ
+    from hdprovi.module._components import EncoderUZ
 
     encoder = EncoderUZ(n_latent=3, n_sample=2, n_latent_u=2, use_map=False)
     raw = torch.cat([torch.zeros(4, 3), torch.full((4, 3), log_scale)], dim=-1)
@@ -1261,7 +1261,7 @@ def test_admissibility_rows_align_by_name_not_position():
 
 def test_knn_is_silent_when_every_expected_count_is_above_one():
     """knn_k * n_g / N = 70 * 6 / 406 = 1.03 for the small group: no warning."""
-    from hdprovi._stats import differential_abundance
+    from hdprovi.model._cohort import differential_abundance
     from tests.test_da_density_estimator import StubModel
 
     rng = np.random.default_rng(0)
@@ -1287,7 +1287,7 @@ def test_knn_is_silent_when_every_expected_count_is_above_one():
 
 
 def test_de_is_silent_when_no_sample_is_rejected(trained_de_model, monkeypatch):
-    import hdprovi._stats as stats
+    import hdprovi.model._cohort as stats
 
     original = stats.get_outlier_cell_sample_pairs
 

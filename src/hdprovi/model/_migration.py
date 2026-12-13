@@ -1,0 +1,330 @@
+"""Legacy checkpoint unpickle aliases and v2.0 sidecar serialization helpers."""
+
+from __future__ import annotations
+
+import importlib
+import json
+import shutil
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from hdprovi._constants import CHECKPOINT_VERSION
+from hdprovi._exceptions import CheckpointMigrationError, FeatureMismatchError
+from hdprovi.preprocessing._ambient import AmbientProfile
+from hdprovi.preprocessing._digest import feature_digest
+
+# Checkpoints written before the package rename record this class name.
+_LEGACY_MODEL_NAMES: tuple[str, ...] = ("MrTotalVI",)
+# Checkpoints written before the package rename pickle classes under this root package.
+_LEGACY_MODULE_NAMES: tuple[str, ...] = ("mrtotalvi",)
+
+META_FILENAME = "hdprovi_meta.json"
+AMBIENT_FILENAME = "ambient_profile.json"
+MASK_FILENAME = "sample_protein_mask.npz"
+
+_FLAT_V1_SUBMODULE_MAP: dict[str, str] = {
+    "_ambient": "hdprovi.preprocessing._ambient",
+    "_components": "hdprovi.module._components",
+    "_counterfactual": "hdprovi.model._counterfactual",
+    "_gloscope": "hdprovi.model._cohort",
+    "_model": "hdprovi.model._hdprovi",
+    "_module": "hdprovi.module._hdprovae",
+    "_seed": "hdprovi._ensemble",
+    "_stats": "hdprovi.model._cohort",
+}
+
+
+@contextmanager
+def _legacy_module_aliases():
+    """Temporarily map pre-rename (``mrtotalvi.*``) and v1.0 flat module paths during unpickling.
+
+    Every alias injected into ``sys.modules`` is removed cleanly on exit so no stale
+    namespace entries remain after :meth:`~hdprovi.HDProVI.load`.
+    """
+    added: list[str] = []
+
+    def _register(alias: str, target_module: Any) -> None:
+        if alias not in sys.modules:
+            sys.modules[alias] = target_module
+            added.append(alias)
+
+    # 1. Alias v1.0 flat module paths under both hdprovi.* and mrtotalvi.*
+    for flat_name, v2_path in _FLAT_V1_SUBMODULE_MAP.items():
+        mod = sys.modules.get(v2_path)
+        if mod is None:
+            mod = importlib.import_module(v2_path)
+        _register(f"hdprovi.{flat_name}", mod)
+        for legacy in _LEGACY_MODULE_NAMES:
+            _register(f"{legacy}.{flat_name}", mod)
+
+    # 2. Alias all currently loaded hdprovi.* modules under mrtotalvi.*
+    for legacy in _LEGACY_MODULE_NAMES:
+        for name, module in list(sys.modules.items()):
+            if name == "hdprovi" or name.startswith("hdprovi."):
+                alias = legacy + name[len("hdprovi") :]
+                _register(alias, module)
+
+    try:
+        yield
+    finally:
+        for alias in added:
+            sys.modules.pop(alias, None)
+
+
+def _prefixed_path(dir_path: str | Path, filename: str, prefix: str | None = None) -> Path:
+    base = Path(dir_path)
+    return base / f"{prefix or ''}{filename}"
+
+
+def write_v2_sidecars(
+    dir_path: str | Path,
+    *,
+    prefix: str | None = None,
+    protein_names: list[str],
+    gene_names: list[str],
+    sample_names: list[str],
+    protein_noise_model: str,
+    isotype_names: list[str] | None,
+    ambient_profile: AmbientProfile | None,
+    sample_protein_mask: np.ndarray,
+    query_surgery: dict[str, Any] | None = None,
+) -> None:
+    """Write v2.0 checkpoint metadata, ambient profile JSON, and sample-protein mask NPZ."""
+    meta_path = _prefixed_path(dir_path, META_FILENAME, prefix)
+    meta = {
+        "checkpoint_version": CHECKPOINT_VERSION,
+        "protein_names": list(protein_names),
+        "protein_feature_digest": feature_digest(protein_names),
+        "gene_names": list(gene_names),
+        "gene_feature_digest": feature_digest(gene_names),
+        "sample_names": list(sample_names),
+        "protein_noise_model": str(protein_noise_model),
+        "isotype_names": None if isotype_names is None else list(isotype_names),
+        "has_ambient_profile": ambient_profile is not None,
+        "ambient_index_key": None if ambient_profile is None else ambient_profile.index_key,
+        "query_surgery": query_surgery,
+    }
+    meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True), encoding="utf-8")
+
+    ambient_path = _prefixed_path(dir_path, AMBIENT_FILENAME, prefix)
+    if ambient_profile is not None:
+        ambient_path.write_text(
+            json.dumps(ambient_profile.to_dict(), indent=2, sort_keys=True),
+            encoding="utf-8",
+        )
+    elif ambient_path.exists():
+        ambient_path.unlink()
+
+    mask_path = _prefixed_path(dir_path, MASK_FILENAME, prefix)
+    mask_arr = np.asarray(sample_protein_mask, dtype=bool)
+    np.savez_compressed(
+        mask_path,
+        mask=mask_arr,
+        sample_names=np.asarray([str(s) for s in sample_names], dtype=str),
+        protein_names=np.asarray([str(p) for p in protein_names], dtype=str),
+    )
+
+
+def read_v2_sidecars(
+    dir_path: str | Path,
+    *,
+    prefix: str | None = None,
+) -> tuple[dict[str, Any] | None, AmbientProfile | None, np.ndarray | None]:
+    """Read v2.0 sidecar files if present; returns ``(None, None, None)`` for legacy v1.0 saves."""
+    meta_path = _prefixed_path(dir_path, META_FILENAME, prefix)
+    if not meta_path.exists():
+        return None, None, None
+
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    version = str(meta.get("checkpoint_version", ""))
+    if not version.startswith("2."):
+        raise CheckpointMigrationError(f"Unsupported HDProVI checkpoint_version={version!r} in {meta_path}.")
+
+    protein_names = [str(n) for n in meta.get("protein_names", [])]
+    expected_digest = meta.get("protein_feature_digest")
+    if expected_digest is not None and feature_digest(protein_names) != expected_digest:
+        raise FeatureMismatchError("Corrupted hdprovi_meta.json: protein_feature_digest disagrees with protein_names.")
+    gene_names = [str(n) for n in meta.get("gene_names", [])]
+    expected_gene_digest = meta.get("gene_feature_digest")
+    if expected_gene_digest is not None and feature_digest(gene_names) != expected_gene_digest:
+        raise FeatureMismatchError("Corrupted hdprovi_meta.json: gene_feature_digest disagrees with gene_names.")
+
+    ambient_profile: AmbientProfile | None = None
+    ambient_path = _prefixed_path(dir_path, AMBIENT_FILENAME, prefix)
+    if ambient_path.exists():
+        ambient_profile = AmbientProfile.from_dict(json.loads(ambient_path.read_text(encoding="utf-8")))
+
+    mask: np.ndarray | None = None
+    mask_path = _prefixed_path(dir_path, MASK_FILENAME, prefix)
+    if mask_path.exists():
+        with np.load(mask_path, allow_pickle=False) as npz:
+            mask = np.asarray(npz["mask"], dtype=bool)
+
+    return meta, ambient_profile, mask
+
+
+def convert_legacy_save(
+    legacy_dir: str | Path,
+    output_dir: str | Path,
+    *,
+    prefix: str | None = None,
+    ambient_profile: AmbientProfile | None = None,
+    sample_protein_mask: np.ndarray | None = None,
+    overwrite: bool = False,
+) -> Path:
+    """Migrate a ``v1.0`` or pre-rename ``MrTotalVI`` checkpoint folder into ``v2.0`` format.
+
+    Reads the legacy ``model.pt`` under :func:`_legacy_module_aliases`, validates that the
+    checkpoint contains compatible ``HDProVI``/``MrTotalVI`` state, normalizes class/module
+    metadata, and writes a clean ``v2.0`` folder with ``model.pt``, ``hdprovi_meta.json``,
+    ``sample_protein_mask.npz``, and optional ``ambient_profile.json``.
+
+    Raises :class:`~hdprovi.CheckpointMigrationError` if the source directory is missing,
+    corrupt, or belongs to an incompatible model class.
+    """
+    import torch
+
+    src_dir = Path(legacy_dir)
+    dst_dir = Path(output_dir)
+    src_pt = _prefixed_path(src_dir, "model.pt", prefix)
+    if not src_pt.exists():
+        raise CheckpointMigrationError(f"Legacy checkpoint file not found: {src_pt}.")
+    if dst_dir.exists() and any(dst_dir.iterdir()) and not overwrite:
+        raise CheckpointMigrationError(
+            f"Output directory {dst_dir} already exists and is non-empty; pass overwrite=True to replace."
+        )
+
+    try:
+        with _legacy_module_aliases():
+            payload = torch.load(src_pt, map_location="cpu", weights_only=False)
+    except Exception as exc:
+        raise CheckpointMigrationError(f"Failed to load legacy checkpoint {src_pt}: {exc}") from exc
+
+    if not isinstance(payload, dict) or "model_state_dict" not in payload or "attr_dict" not in payload:
+        raise CheckpointMigrationError(
+            f"Legacy checkpoint {src_pt} is missing required keys ('model_state_dict', 'attr_dict')."
+        )
+
+    attr_dict = payload["attr_dict"]
+    registry = attr_dict.get("registry_")
+    init_params = attr_dict.get("init_params_")
+    if not isinstance(registry, dict) or not isinstance(init_params, dict):
+        raise CheckpointMigrationError("Legacy checkpoint attr_dict is missing valid registry_ or init_params_.")
+
+    model_name = str(registry.get("model_name", ""))
+    allowed_names = {"HDProVI", *_LEGACY_MODEL_NAMES}
+    if model_name and model_name not in allowed_names:
+        raise CheckpointMigrationError(
+            f"Unsupported legacy checkpoint model_name={model_name!r}; expected one of {sorted(allowed_names)}."
+        )
+
+    field_regs = registry.get("field_registries", {})
+    if "proteins" not in field_regs or "sample" not in field_regs:
+        raise CheckpointMigrationError(
+            "Legacy checkpoint registry lacks required 'proteins' or 'sample' field registries."
+        )
+
+    protein_names = [str(n) for n in field_regs["proteins"]["state_registry"]["column_names"]]
+    sample_names = [str(s) for s in field_regs["sample"]["state_registry"]["categorical_mapping"]]
+    var_names = payload.get("var_names")
+    gene_names = [str(g) for g in var_names] if var_names is not None else []
+
+    non_kwargs = init_params.get("non_kwargs", {})
+    protein_noise_model = str(non_kwargs.get("protein_noise_model", "totalvi"))
+    isotype_names = non_kwargs.get("isotype_names")
+    if isotype_names is not None:
+        isotype_names = [str(x) for x in isotype_names]
+
+    resolved_ambient = ambient_profile
+    if resolved_ambient is None:
+        saved_amb = non_kwargs.get("ambient_profile")
+        if isinstance(saved_amb, AmbientProfile):
+            resolved_ambient = saved_amb
+        elif (
+            isinstance(saved_amb, dict) and saved_amb and all(isinstance(v, AmbientProfile) for v in saved_amb.values())
+        ):
+            # Convert per-batch dict to single multi-row AmbientProfile
+            keys = sorted(saved_amb.keys(), key=str)
+            parts = [saved_amb[k].align_to_features(protein_names) for k in keys]
+            droplet_counts = (
+                None
+                if any(p.droplet_counts is None for p in parts)
+                else np.stack([np.asarray(p.droplet_counts, dtype=np.float64) for p in parts])
+            )
+            n_empty_droplets = {str(k): int(p.n_cell_free) for k, p in zip(keys, parts, strict=True)}
+            resolved_ambient = AmbientProfile(
+                feature_names=protein_names,
+                profile=np.stack([p.profile for p in parts]),
+                log1p_mean=np.stack([p.log1p_mean for p in parts]),
+                log1p_sd=np.stack([p.log1p_sd for p in parts]),
+                dsb_log_mean=np.stack([p.dsb_log_mean for p in parts]),
+                dsb_log_sd=np.stack([p.dsb_log_sd for p in parts]),
+                n_cell_free=sum(p.n_cell_free for p in parts),
+                settings={"migrated_from": str(src_dir)},
+                droplet_counts=droplet_counts,
+                index=tuple(str(k) for k in keys),
+                index_key="batch",
+                n_empty_droplets=n_empty_droplets,
+            )
+
+    if sample_protein_mask is not None:
+        mask_arr = np.asarray(sample_protein_mask, dtype=bool)
+        if mask_arr.shape != (len(sample_names), len(protein_names)):
+            raise CheckpointMigrationError(
+                f"sample_protein_mask shape {mask_arr.shape} does not match ({len(sample_names)}, {len(protein_names)})."
+            )
+    else:
+        mask_arr = np.ones((len(sample_names), len(protein_names)), dtype=bool)
+
+    # Normalize registry model_name to canonical HDProVI and sync resolved ambient profile
+    migrated_payload = dict(payload)
+    migrated_attr = dict(attr_dict)
+    migrated_reg = dict(registry)
+    migrated_reg["model_name"] = "HDProVI"
+    migrated_attr["registry_"] = migrated_reg
+    if resolved_ambient is not None:
+        migrated_init = dict(init_params)
+        migrated_non_kwargs = dict(migrated_init.get("non_kwargs", {}))
+        migrated_non_kwargs["ambient_profile"] = resolved_ambient
+        migrated_init["non_kwargs"] = migrated_non_kwargs
+        migrated_attr["init_params_"] = migrated_init
+    migrated_payload["attr_dict"] = migrated_attr
+
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    dst_pt = _prefixed_path(dst_dir, "model.pt", prefix)
+    torch.save(migrated_payload, dst_pt)
+
+    for adata_name in ("adata.h5ad", "adata.h5mu"):
+        src_ad = _prefixed_path(src_dir, adata_name, prefix)
+        if src_ad.exists():
+            shutil.copy2(src_ad, _prefixed_path(dst_dir, adata_name, prefix))
+
+    write_v2_sidecars(
+        dst_dir,
+        prefix=prefix,
+        protein_names=protein_names,
+        gene_names=gene_names,
+        sample_names=sample_names,
+        protein_noise_model=protein_noise_model,
+        isotype_names=isotype_names,
+        ambient_profile=resolved_ambient,
+        sample_protein_mask=mask_arr,
+    )
+    return dst_dir
+
+
+__all__ = [
+    "AMBIENT_FILENAME",
+    "MASK_FILENAME",
+    "META_FILENAME",
+    "_LEGACY_MODEL_NAMES",
+    "_LEGACY_MODULE_NAMES",
+    "_legacy_module_aliases",
+    "convert_legacy_save",
+    "read_v2_sidecars",
+    "write_v2_sidecars",
+]

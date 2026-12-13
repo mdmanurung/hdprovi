@@ -2,20 +2,39 @@
 
 Changes that affect how you use the package.
 
-## Unreleased
+## 2.0.0 (Unreleased)
+
+Major multi-donor, multi-modal, and diagnostic upgrade built on the harmonized `hdprovi.{preprocessing,module,model,diagnostics}` architecture while preserving `v1.0` benchmarked defaults (`n_latent=30`, `n_latent_u=10`, `u_prior="mog"`, `protein_noise_model="ambient_isotype"`).
 
 ### Breaking
 
-- `protein_noise_model` defaults to `"ambient_isotype"`, and `"auto"` is removed. The model needs `ambient_profile` and `isotype_names` and raises `ValueError` without them. Pass `protein_noise_model="totalvi"` if you have neither. Saved models load as they were saved.
+- `protein_noise_model` defaults to `"ambient_isotype"`, and `"auto"` is removed. The model needs `ambient_profile` and `isotype_names` and raises `ValueError` / `AmbientProfileError` without them. Pass `protein_noise_model="totalvi"` if you have neither. Saved models load as they were saved.
+- Internal private modules moved into `hdprovi.preprocessing`, `hdprovi.module`, `hdprovi.model`, and `hdprovi.diagnostics`. Legacy `v1.0` and pre-rename checkpoints continue to load via `HDProVI.load()` and can be migrated explicitly to `v2.0` sidecars via `HDProVI.convert_legacy_save()`.
+- `mudata>=0.3` is now a core dependency (`requires-python >= 3.12`).
 
 ### Added
 
-- `get_sample_divergence` takes `min_cells`, which leaves out small samples, and `max_cells_per_sample`, which caps large ones.
-- `get_sample_embedding` reports the share of variance on each axis in `.attrs["variance_share"]`. It now drops samples with a NaN divergence, with a warning, where it used to raise.
+- **Dual lane/sample-indexed `AmbientProfile`:** `estimate_adt_ambient_per_sample()` and `LaneAmbientInput` support per-sample and hashed multi-donor lane estimation (`scAR` multinomial default, optional `umi_window`, and `empirical_bayes` shrinkage) with strict no-silent-broadcast enforcement and empirical empty-droplet total-count burden anchoring.
+- **Native `MuData` & partial-panel / RNA-only masking:** `HDProVI.setup_mudata()`, sample-level protein mask $M \in \{0,1\}^{S \times P}$ (`measured_proteins_by_sample` or auto-inference), NaN-safe masked protein likelihood, masked encoder/nuisance branches, and automatic per-sample `ambient_isotype` → `ambient` → `rna_only` noise-mode fallback (`sample_noise_modes_`).
+- **Exact Bayes posterior protein positivity & gating:** `get_protein_noise_decomposition()` returns `positive_probability` ($P(\text{fg} \mid y, z, c, h)$ in log-space) alongside `mask_unmeasured=True|False`, plus `gate_proteins()`.
+- **Executable diagnostics suite (`hdprovi.diagnostics`):** `model.run_diagnostics()` returns a `DiagnosticReport` (`flags`, `tables`, `metrics`, `to_dict()`, `to_markdown()`, lazy `plot()` / `plot_decontamination()`) covering protein collapse, ambient/isotype calibration, RNA-protein marker concordance, latent disentanglement, donor posterior predictive checks, and cross-seed stability (`latent_stability`, `summarize_protein_seed_stability`).
+- **scCustomize-style pre/post decontamination diagnostics:** `protein_cell_diff()` / `model.add_decontamination_diff()`, `protein_feature_diff()` / `model.get_decontamination_diff()`, `summarize_cell_diff_by_sample()`, and lazy `plot_decontamination_diff()` comparing raw vs. denoised native ADT counts and splitting removed signal into ambient vs. nonspecific shares.
+- **Ambient-clean counterfactual decoding, donor-bootstrapped DE, and pseudobulk export:** Unblocked `sample_counterfactual_expression()`, space-aware `get_local_sample_distances(space="latent"|"rna"|"protein_native")`, `attribute_sample_shifts()`, `get_sample_covariate_effects()`, donor-bootstrapped `differential_expression(group1=..., group2=...)` (retaining fail-closed guard on ungrouped calls), and `export_pseudobulk()` (`dict[str, AnnData]` or `as_mudata=True`) for PyDESeq2 / edgeR / dreamlet.
+- **Design-aware cohort statistics:** `check_design()`, donor-blocked/paired/stratified `differential_abundance_test()`, `sample_group_test()` (PERMANOVA, PERMDISP, pairwise BH, covariate adjustment), `get_sample_divergence(latent="z"|"u", min_cells=..., max_cells_per_sample=...)`, `get_sample_embedding(stability_n_boot=...)` with `variance_share` and Procrustes stability, `decompose_sample_divergence()` (composition vs. state shift), and `audit_sample_effects()` (half-sample null floor).
+- **Surgical query-to-reference mapping (`ArchesMixin`) & migration:** `prepare_query_anndata()`, `prepare_query_mudata()`, `load_query_data()` (preserving reference weights and `[:S_ref]` rows of both `qu` and `qz` sample tables bit-identically across CITE-seq, partial-panel, and RNA-only queries), `get_query_ood_diagnostics()`, `v2.0` sidecar checkpoints (`hdprovi_meta.json`, `ambient_profile.json`, `sample_protein_mask.npz`), and `convert_legacy_save()`.
+- **`run_autotune()` for `MuData` & ambient profiles:** Forwards `protein_noise_model`, `ambient_profile`, `isotype_names`, and `measured_proteins_by_sample` to Ray workers.
 
 ### Fixed
 
-- Compute axis shares from `variance_share`. Dividing the kept eigenvalues by their own sum overstates them (23% and 16% became 60% and 40% on one data set).
+- Compute MDS axis shares from `variance_share` over all positive eigenvalues rather than only kept axes.
+- Subsample large samples (`max_components_per_sample=2000`) in `differential_abundance()` to prevent quadratic kernel memory blowups.
+- Anchor per-sample ambient burden to empirical empty-droplet total counts so high-ambient lanes do not leak soup into native protein DE or pseudobulk estimates.
+
+### Known limits
+
+- Donor-bootstrapped `differential_expression()` controls pseudoreplication on synthetic multi-donor null permutations, while real-cohort shuffled-donor calibration remains ongoing; pair it with `export_pseudobulk()` + PyDESeq2/edgeR/dreamlet for formal hypothesis testing.
+- `z` separates donors more strongly than totalVI even under a null donor effect; use `u` for cell maps and pair `get_sample_divergence()` with `audit_sample_effects()` before interpreting sample separation.
+- Under `ambient_isotype`, proteins with very low counts or colinear nonspecific binding can still be left flat; always inspect `model.run_diagnostics()` and `model.get_decontamination_diff()`.
 
 ## 1.0.0 (2026-12-09)
 

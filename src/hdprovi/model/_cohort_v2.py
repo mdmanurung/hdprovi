@@ -1,0 +1,843 @@
+"""Replicate-honest cohort & longitudinal statistics: donor-aware permutations, PERMANOVA/PERMDISP, divergence decomposition, and null-floor audit."""
+
+from __future__ import annotations
+
+import itertools
+import math
+import warnings
+from typing import TYPE_CHECKING, Any, Literal
+
+import numpy as np
+import pandas as pd
+import xarray as xr
+from scipy.spatial import procrustes
+from scipy.stats import false_discovery_control, spearmanr
+
+from hdprovi._contracts import check_design, validate_sample_metadata
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+
+def _multiset_permutations(counts: list[int], levels: list[Any], dtype: Any) -> list[np.ndarray]:
+    """Enumerate all distinct multiset permutations in O(n_total * n) without duplicate work."""
+    n = sum(counts)
+    out: list[np.ndarray] = []
+
+    def _recurse(remaining_pos: tuple[int, ...], level_i: int, buf: np.ndarray) -> None:
+        if level_i == len(levels) - 1:
+            buf[list(remaining_pos)] = levels[level_i]
+            out.append(buf.copy())
+            return
+        c = counts[level_i]
+        lv = levels[level_i]
+        for chosen in itertools.combinations(remaining_pos, c):
+            buf[list(chosen)] = lv
+            chosen_set = set(chosen)
+            rest = tuple(p for p in remaining_pos if p not in chosen_set)
+            _recurse(rest, level_i + 1, buf)
+
+    _recurse(tuple(range(n)), 0, np.empty(n, dtype=dtype))
+    return out
+
+
+def generate_design_permutations(
+    labels: np.ndarray,
+    *,
+    donor_ids: np.ndarray | None = None,
+    strata: np.ndarray | None = None,
+    max_exact: int = 10000,
+    n_permutations: int = 9999,
+    rng: np.random.Generator | None = None,
+) -> tuple[list[np.ndarray], bool, str]:
+    """Generate design-respecting permuted label vectors for DA and PERMANOVA/PERMDISP.
+
+    Supports four study designs:
+    - ``"unblocked"`` (no ``donor_ids``, no ``strata``): free sample-label permutations.
+    - ``"stratified"`` (no ``donor_ids``, with ``strata``): sample permutations restricted within each stratum.
+    - ``"between_donor"`` (``donor_ids`` given, label constant within every donor): whole-donor
+      block permutations (optionally restricted within donor-constant ``strata``).
+    - ``"within_donor_paired"`` (``donor_ids`` given, each donor has all levels once): within-donor
+      paired permutations (exact sign-flips / swaps for 2 levels).
+
+    Raises ``ValueError`` for mixed designs where some donors vary and others do not.
+    """
+    lbl = np.asarray(labels)
+    n = lbl.size
+    if n < 2:
+        raise ValueError("At least 2 samples are required for permutation testing.")
+    unique_levels = sorted(set(lbl.tolist()), key=str)
+    n_levels = len(unique_levels)
+    if n_levels < 2:
+        raise ValueError("At least 2 distinct group levels are required.")
+
+    gen = np.random.default_rng(0) if rng is None else rng
+
+    if donor_ids is None:
+        if strata is None:
+            design = "unblocked"
+            counts = [int(np.sum(lbl == lv)) for lv in unique_levels]
+            denom = 1
+            for c in counts:
+                denom *= math.factorial(c)
+            n_total = math.factorial(n) // denom
+            if n_total <= max_exact:
+                return _multiset_permutations(counts, unique_levels, lbl.dtype), True, design
+            return [lbl[gen.permutation(n)] for _ in range(n_permutations)], False, design
+
+        # Stratified sample permutations (no donor blocking)
+        design = "stratified"
+        st = np.asarray(strata)
+        if st.shape != (n,):
+            raise ValueError("strata must have the same length as labels.")
+        strata_groups = [np.flatnonzero(st == sv) for sv in pd.unique(st)]
+        n_total = 1
+        stratum_info: list[tuple[np.ndarray, list[int], list[Any]]] = []
+        for idx in strata_groups:
+            s_lbl = lbl[idx]
+            s_levels = sorted(set(s_lbl.tolist()), key=str)
+            s_counts = [int(np.sum(s_lbl == lv)) for lv in s_levels]
+            denom = 1
+            for c in s_counts:
+                denom *= math.factorial(c)
+            n_total *= math.factorial(int(idx.size)) // denom
+            stratum_info.append((idx, s_counts, s_levels))
+        if n_total <= 1:
+            raise ValueError(
+                "labels are completely confounded with strata (only 1 distinct stratified permutation exists)."
+            )
+        if n_total <= max_exact:
+            per_stratum_perms = [_multiset_permutations(sc, sl, lbl.dtype) for _, sc, sl in stratum_info]
+            perms: list[np.ndarray] = []
+            for combo in itertools.product(*per_stratum_perms):
+                p = lbl.copy()
+                for (idx, _, _), sub_p in zip(stratum_info, combo, strict=True):
+                    p[idx] = sub_p
+                perms.append(p)
+            return perms, True, design
+        perms = []
+        for _ in range(n_permutations):
+            p = lbl.copy()
+            for idx in strata_groups:
+                p[idx] = p[idx[gen.permutation(idx.size)]]
+            perms.append(p)
+        return perms, False, design
+
+    # Donor-aware designs
+    donors = np.asarray(donor_ids)
+    if donors.shape != (n,):
+        raise ValueError("donor_ids must have the same length as labels.")
+
+    donor_order = list(pd.unique(donors))
+    donor_rows = {d: np.flatnonzero(donors == d) for d in donor_order}
+    per_donor_nlevels = [len(set(lbl[donor_rows[d]].tolist())) for d in donor_order]
+    per_donor_sizes = [int(donor_rows[d].size) for d in donor_order]
+
+    # Case 1: Between-donor (each donor has a single constant label)
+    if all(k == 1 for k in per_donor_nlevels):
+        design = "between_donor"
+        donor_labels = np.asarray([lbl[donor_rows[d][0]] for d in donor_order], dtype=lbl.dtype)
+        donor_strata: np.ndarray | None = None
+        if strata is not None:
+            st = np.asarray(strata)
+            if st.shape != (n,):
+                raise ValueError("strata must have the same length as labels.")
+            for d in donor_order:
+                if len(set(st[donor_rows[d]].tolist())) != 1:
+                    raise ValueError(
+                        f"strata must be constant within each donor for between-donor permutations (donor {d!r})."
+                    )
+            donor_strata = np.asarray([st[donor_rows[d][0]] for d in donor_order])
+
+        d_perms, exact, _ = generate_design_permutations(
+            donor_labels,
+            donor_ids=None,
+            strata=donor_strata,
+            max_exact=max_exact,
+            n_permutations=n_permutations,
+            rng=gen,
+        )
+        # Broadcast each permuted donor label back to all samples belonging to that donor
+        expanded: list[np.ndarray] = []
+        for dp in d_perms:
+            p = np.empty_like(lbl)
+            for d_i, d in enumerate(donor_order):
+                p[donor_rows[d]] = dp[d_i]
+            expanded.append(p)
+        return expanded, exact, design
+
+    # Case 2: Within-donor paired (every donor has all n_levels exactly once)
+    if all(k == n_levels for k in per_donor_nlevels) and all(sz == n_levels for sz in per_donor_sizes):
+        design = "within_donor_paired"
+        if strata is not None:
+            st = np.asarray(strata)
+            if st.shape != (n,):
+                raise ValueError("strata must have the same length as labels.")
+            for d in donor_order:
+                if len(set(st[donor_rows[d]].tolist())) != 1:
+                    raise ValueError(
+                        f"strata varies within donor {d!r}; within-donor paired permutations "
+                        "cannot preserve differing within-donor strata."
+                    )
+        n_donors = len(donor_order)
+        total_perms = math.factorial(n_levels) ** n_donors
+        if total_perms <= max_exact:
+            per_donor_choices = [list(itertools.permutations(lbl[donor_rows[d]].tolist())) for d in donor_order]
+            perms = []
+            for combo in itertools.product(*per_donor_choices):
+                p = np.empty_like(lbl)
+                for d_i, d in enumerate(donor_order):
+                    p[donor_rows[d]] = combo[d_i]
+                perms.append(p)
+            return perms, True, design
+
+        perms = []
+        for _ in range(n_permutations):
+            p = lbl.copy()
+            for d in donor_order:
+                rows = donor_rows[d]
+                p[rows] = p[rows[gen.permutation(rows.size)]]
+            perms.append(p)
+        return perms, False, design
+
+    raise ValueError(
+        "Mixed between-donor and within-donor covariate design cannot be cleanly permuted. "
+        "Inspect the design with check_design() and subset to a pure between-donor or paired cohort."
+    )
+
+
+def _permanova_f_and_r2(dist_sq: np.ndarray, labels: np.ndarray) -> tuple[float, float]:
+    """Compute Anderson (2001) PERMANOVA pseudo-F and R^2 from squared distance matrix."""
+    n = dist_sq.shape[0]
+    levels, inv = np.unique(labels, return_inverse=True)
+    k = int(levels.size)
+    if k < 2 or n <= k:
+        return float("nan"), float("nan")
+    ss_total = float(dist_sq.sum()) / (2.0 * n)
+    if ss_total <= 1e-15:
+        return 0.0, 0.0
+    ss_within = 0.0
+    for g in range(k):
+        idx = np.flatnonzero(inv == g)
+        if idx.size > 1:
+            sub = dist_sq[np.ix_(idx, idx)]
+            ss_within += float(sub.sum()) / (2.0 * idx.size)
+    ss_between = max(ss_total - ss_within, 0.0)
+    r2 = ss_between / ss_total
+    if ss_within <= 1e-15:
+        return float("inf"), r2
+    f_stat = (ss_between / (k - 1)) / (ss_within / (n - k))
+    return float(f_stat), float(r2)
+
+
+def _permdisp_f(pcoa_coords: np.ndarray, labels: np.ndarray) -> float:
+    """Anderson (2006) PERMDISP 1-way ANOVA F-statistic on distances to group centroids."""
+    n = pcoa_coords.shape[0]
+    levels, inv = np.unique(labels, return_inverse=True)
+    k = int(levels.size)
+    if k < 2 or n <= k:
+        return float("nan")
+    dists = np.empty(n, dtype=np.float64)
+    group_means = np.empty(k, dtype=np.float64)
+    group_sizes = np.empty(k, dtype=np.float64)
+    for g in range(k):
+        idx = np.flatnonzero(inv == g)
+        pts = pcoa_coords[idx]
+        centroid = pts.mean(axis=0, keepdims=True)
+        d_g = np.linalg.norm(pts - centroid, axis=1)
+        dists[idx] = d_g
+        group_means[g] = float(d_g.mean())
+        group_sizes[g] = float(idx.size)
+    grand_mean = float(dists.mean())
+    ss_between = float(np.sum(group_sizes * (group_means - grand_mean) ** 2))
+    ss_within = float(np.sum((dists - group_means[inv]) ** 2))
+    if ss_within <= 1e-15:
+        return 0.0 if ss_between <= 1e-15 else float("inf")
+    return float((ss_between / (k - 1)) / (ss_within / (n - k)))
+
+
+def _pcoa_positive_axes(dist_sq: np.ndarray) -> np.ndarray:
+    """Return all positive-eigenvalue principal coordinates sorted descending (PC1 first)."""
+    n = dist_sq.shape[0]
+    h = np.eye(n, dtype=np.float64) - np.ones((n, n), dtype=np.float64) / n
+    g = -0.5 * h @ dist_sq @ h
+    eigval, eigvec = np.linalg.eigh((g + g.T) / 2.0)
+    order = np.argsort(eigval)[::-1]
+    eigval = eigval[order]
+    eigvec = eigvec[:, order]
+    keep = eigval > 1e-12
+    if not keep.any():
+        return np.zeros((n, 1), dtype=np.float64)
+    return eigvec[:, keep] * np.sqrt(eigval[keep])
+
+
+def sample_group_test(
+    divergence: xr.DataArray | pd.DataFrame | np.ndarray,
+    obs: pd.DataFrame,
+    *,
+    sample_key: str,
+    group_key: str,
+    samples: Sequence[Any] | None = None,
+    donor_key: str | None = None,
+    strata_key: str | None = None,
+    batch_key: str | None = None,
+    min_samples_per_group: int = 8,
+    max_exact: int = 10000,
+    n_permutations: int = 9999,
+    pairwise: bool = True,
+    random_state: int | None = 0,
+) -> dict[str, Any]:
+    """Donor-aware PERMANOVA + PERMDISP + confounder checks on a sample divergence matrix.
+
+    Parameters
+    ----------
+    divergence
+        Symmetric ``(n_samples, n_samples)`` sample distance/divergence matrix
+        (``xarray.DataArray``, ``DataFrame``, or ``ndarray``).
+    obs
+        Cell- or sample-level metadata DataFrame containing ``sample_key`` and ``group_key``.
+    sample_key
+        Sample identifier column in ``obs``.
+    group_key
+        Sample-level grouping covariate to test.
+    samples
+        Explicit sample order when ``divergence`` is a plain ``ndarray``.
+    donor_key
+        Optional donor column for between-donor block or within-donor paired permutations.
+    strata_key
+        Optional stratification column restricting permutations within strata.
+    batch_key
+        Optional technical batch column checked for perfect confounding (aliasing).
+    min_samples_per_group
+        Minimum samples (or donors for between-donor designs) required per group (default 8).
+    max_exact
+        Enumerate all exact permutations when total permutations ``<= max_exact``.
+    n_permutations
+        Number of random permutations when exact enumeration exceeds ``max_exact``.
+    pairwise
+        When ``group_key`` has ``> 2`` levels, compute BH-adjusted pairwise PERMANOVA contrasts.
+    random_state
+        Random seed for Monte Carlo permutations.
+
+    Returns
+    -------
+    dict
+        Keys ``permanova``, ``permdisp``, ``pairwise`` (DataFrame), ``design`` (DataFrame),
+        and ``confounders`` (dict).
+    """
+    n_cells_vec: np.ndarray | None = None
+    if isinstance(divergence, xr.DataArray):
+        mat = np.asarray(divergence.values, dtype=np.float64)
+        sample_names = [str(s) for s in divergence.coords[divergence.dims[0]].values]
+        if "n_cells" in divergence.coords:
+            n_cells_vec = np.asarray(divergence.coords["n_cells"].values, dtype=np.float64)
+    elif isinstance(divergence, pd.DataFrame):
+        mat = divergence.to_numpy(dtype=np.float64)
+        sample_names = [str(s) for s in divergence.index]
+    else:
+        mat = np.asarray(divergence, dtype=np.float64)
+        if samples is None:
+            raise ValueError("samples must be provided when divergence is a plain ndarray.")
+        sample_names = [str(s) for s in samples]
+
+    if mat.ndim != 2 or mat.shape[0] != mat.shape[1] or mat.shape[0] != len(sample_names):
+        raise ValueError("divergence must be a square (n_samples, n_samples) matrix matching sample names.")
+    if not np.isfinite(mat).all():
+        raise ValueError("divergence contains NaN or inf values; drop unusable samples first.")
+
+    # Symmetrize & zero diagonal defensively
+    mat = 0.5 * (mat + mat.T)
+    np.fill_diagonal(mat, 0.0)
+    dist_sq = mat**2
+
+    if sample_key not in obs.columns:
+        raise KeyError(f"sample_key={sample_key!r} is absent from obs.")
+    if obs[sample_key].isna().any():
+        raise ValueError(f"sample_key={sample_key!r} contains missing values.")
+    obs_str = obs.copy()
+    obs_str[sample_key] = obs_str[sample_key].astype(str)
+    cov_cols = [c for c in [group_key, strata_key, batch_key] if c is not None]
+    _, info = validate_sample_metadata(
+        obs_str,
+        sample_key=sample_key,
+        covariate_keys=cov_cols,
+        donor_key=donor_key,
+        sample_subset=sample_names,
+    )
+    design_df = check_design(
+        obs_str,
+        sample_key=sample_key,
+        covariate_keys=[group_key],
+        donor_key=donor_key,
+        batch_key=batch_key,
+        sample_subset=sample_names,
+    )
+    design_row = design_df.iloc[0]
+    design_type = str(design_row["design"])
+    if design_type == "mixed":
+        raise ValueError("Mixed between/within-donor design is unsupported by sample_group_test().")
+
+    min_unit = (
+        int(design_row["min_donors_per_level"]) if donor_key is not None else int(design_row["min_samples_per_level"])
+    )
+    if min_unit < min_samples_per_group:
+        raise ValueError(
+            f"Underpowered design for {group_key!r}: min units per level={min_unit} < "
+            f"min_samples_per_group={min_samples_per_group}."
+        )
+
+    labels = info[group_key].astype(str).to_numpy()
+    donor_arr = info[donor_key].astype(str).to_numpy() if donor_key is not None else None
+    strata_arr = info[strata_key].astype(str).to_numpy() if strata_key is not None else None
+    rng = np.random.default_rng(random_state)
+
+    perms, exact, resolved_design = generate_design_permutations(
+        labels,
+        donor_ids=donor_arr,
+        strata=strata_arr,
+        max_exact=max_exact,
+        n_permutations=n_permutations,
+        rng=rng,
+    )
+
+    f_obs, r2_obs = _permanova_f_and_r2(dist_sq, labels)
+    if np.isnan(f_obs):
+        p_perm = float("nan")
+    else:
+        exceed_perm = sum(_permanova_f_and_r2(dist_sq, p)[0] >= f_obs - 1e-12 for p in perms)
+        p_perm = exceed_perm / len(perms) if exact else (1 + exceed_perm) / (1 + len(perms))
+
+    pcoa = _pcoa_positive_axes(dist_sq)
+    f_disp_obs = _permdisp_f(pcoa, labels)
+    if np.isnan(f_disp_obs):
+        p_disp = float("nan")
+    else:
+        # Anderson (2006) PERMDISP: permute centroid-centered residuals so location shifts do not inflate F_perm
+        pcoa_res = pcoa.copy()
+        for lv in np.unique(labels):
+            lv_idx = np.flatnonzero(labels == lv)
+            pcoa_res[lv_idx] = pcoa[lv_idx] - pcoa[lv_idx].mean(axis=0, keepdims=True)
+        exceed_disp = sum(_permdisp_f(pcoa_res, p) >= f_disp_obs - 1e-12 for p in perms)
+        p_disp = exceed_disp / len(perms) if exact else (1 + exceed_disp) / (1 + len(perms))
+
+    # Pairwise BH contrasts when > 2 levels
+    levels = sorted(set(labels.tolist()))
+    pair_rows: list[dict[str, Any]] = []
+    if pairwise and len(levels) > 2:
+        for lv_a, lv_b in itertools.combinations(levels, 2):
+            mask_ab = np.isin(labels, [lv_a, lv_b])
+            d_ab = dist_sq[np.ix_(mask_ab, mask_ab)]
+            lbl_ab = labels[mask_ab]
+            don_ab = donor_arr[mask_ab] if donor_arr is not None else None
+            str_ab = strata_arr[mask_ab] if strata_arr is not None else None
+            perms_ab, exact_ab, _ = generate_design_permutations(
+                lbl_ab,
+                donor_ids=don_ab,
+                strata=str_ab,
+                max_exact=max_exact,
+                n_permutations=n_permutations,
+                rng=rng,
+            )
+            f_ab, r2_ab = _permanova_f_and_r2(d_ab, lbl_ab)
+            exc_ab = sum(_permanova_f_and_r2(d_ab, p)[0] >= f_ab - 1e-12 for p in perms_ab)
+            p_ab = exc_ab / len(perms_ab) if exact_ab else (1 + exc_ab) / (1 + len(perms_ab))
+            pair_rows.append(
+                {
+                    "group_a": lv_a,
+                    "group_b": lv_b,
+                    "F": f_ab,
+                    "R2": r2_ab,
+                    "pvalue": p_ab,
+                    "n_permutations": len(perms_ab),
+                    "exact": exact_ab,
+                }
+            )
+        pair_df = pd.DataFrame(pair_rows)
+        pair_df["padj"] = false_discovery_control(pair_df["pvalue"].to_numpy(dtype=np.float64), method="bh")
+    else:
+        pair_df = pd.DataFrame(columns=["group_a", "group_b", "F", "R2", "pvalue", "padj", "n_permutations", "exact"])
+
+    # Confounder checks: batch aliasing + n_cells correlation with PC1
+    batch_aliased = bool(design_row["batch_aliased"])
+    n_cells_pc1_rho = float("nan")
+    n_cells_pc1_p = float("nan")
+    if n_cells_vec is not None and pcoa.shape[1] >= 1 and np.std(n_cells_vec) > 1e-12:
+        sr = spearmanr(n_cells_vec, pcoa[:, 0])
+        n_cells_pc1_rho = float(sr.statistic)
+        n_cells_pc1_p = float(sr.pvalue)
+    if batch_aliased:
+        warnings.warn(
+            f"group_key={group_key!r} is perfectly aliased with batch_key={batch_key!r}; "
+            "PERMANOVA cannot separate group effects from batch effects.",
+            UserWarning,
+            stacklevel=2,
+        )
+
+    return {
+        "permanova": {
+            "F": f_obs,
+            "R2": r2_obs,
+            "pvalue": float(p_perm),
+            "n_permutations": len(perms),
+            "exact": exact,
+            "design": resolved_design,
+            "n_samples": len(sample_names),
+            "n_levels": len(levels),
+        },
+        "permdisp": {
+            "F": f_disp_obs,
+            "pvalue": float(p_disp),
+            "dispersion_warning": bool(np.isfinite(p_disp) and p_disp < 0.05),
+        },
+        "pairwise": pair_df,
+        "design": design_df,
+        "confounders": {
+            "batch_aliased": batch_aliased,
+            "n_cells_pc1_spearman": n_cells_pc1_rho,
+            "n_cells_pc1_pvalue": n_cells_pc1_p,
+        },
+    }
+
+
+def procrustes_mds_stability(
+    embedding: np.ndarray,
+    sample_ids: np.ndarray,
+    *,
+    samples: list[Any],
+    base_coords: np.ndarray,
+    n_boot: int = 20,
+    n_components: int = 2,
+    dens: Literal["GMM", "KNN"] = "KNN",
+    dist_metric: Literal["KL", "JS"] = "KL",
+    k: int = 50,
+    random_state: int = 0,
+    **div_kwargs: Any,
+) -> dict[str, Any]:
+    """Cell-resampling Procrustes stability of the classical MDS sample embedding."""
+    from ._cohort import classical_mds, sample_divergence
+
+    if n_boot < 2:
+        raise ValueError("stability_n_boot must be >= 2.")
+    rng = np.random.default_rng(random_state)
+    emb = np.asarray(embedding, dtype=np.float64)
+    sids = np.asarray(sample_ids)
+    n_samples = len(samples)
+    rows_by_sample = {s: np.flatnonzero(sids == s) for s in samples}
+
+    n_dim = base_coords.shape[1]
+    disparities: list[float] = []
+    correlations: list[float] = []
+    aligned_boots: list[np.ndarray] = []
+
+    for b in range(n_boot):
+        if dens == "KNN":
+            # Subsample without replacement for k-NN so duplicate points never create zero-distance log(0) = -inf
+            sub_parts: list[np.ndarray] = []
+            for s in samples:
+                rows_s = rows_by_sample[s]
+                n_s = int(rows_s.size)
+                sub_n = min(n_s, max(int(round(0.8 * n_s)), min(k + 2, n_s)))
+                sub_parts.append(rng.choice(rows_s, size=sub_n, replace=False))
+            boot_idx = np.concatenate(sub_parts)
+        else:
+            boot_idx = np.concatenate(
+                [rng.choice(rows_by_sample[s], size=rows_by_sample[s].size, replace=True) for s in samples]
+            )
+        div_b, _ = sample_divergence(
+            emb[boot_idx],
+            sids[boot_idx],
+            samples=samples,
+            dens=dens,
+            dist_metric=dist_metric,
+            k=k,
+            random_state=random_state + 1000 + b,
+            **div_kwargs,
+        )
+        if not np.isfinite(div_b).all():
+            continue
+        coords_b, _, _ = classical_mds(div_b, n_components=n_dim)
+        if coords_b.shape[1] < n_dim:
+            pad = np.zeros((n_samples, n_dim - coords_b.shape[1]), dtype=np.float64)
+            coords_b = np.hstack([coords_b, pad])
+        mtx1, mtx2, disp = procrustes(base_coords, coords_b)
+        disparities.append(float(disp))
+        correlations.append(float(np.sqrt(max(1.0 - disp, 0.0))))
+        aligned_boots.append(mtx2)
+
+    if not aligned_boots:
+        return {
+            "procrustes_correlation_mean": float("nan"),
+            "procrustes_correlation_min": float("nan"),
+            "procrustes_disparity_mean": float("nan"),
+            "sample_displacement_sd": pd.Series(np.nan, index=samples),
+            "n_boot_succeeded": 0,
+        }
+
+    stack = np.stack(aligned_boots, axis=0)  # (B, S, D)
+    mean_cfg = stack.mean(axis=0, keepdims=True)
+    disp_per_sample = np.sqrt(np.mean(np.sum((stack - mean_cfg) ** 2, axis=-1), axis=0))
+    return {
+        "procrustes_correlation_mean": float(np.mean(correlations)),
+        "procrustes_correlation_min": float(np.min(correlations)),
+        "procrustes_disparity_mean": float(np.mean(disparities)),
+        "sample_displacement_sd": pd.Series(disp_per_sample, index=samples, name="displacement_sd"),
+        "n_boot_succeeded": len(aligned_boots),
+    }
+
+
+def _gaussian_kl(x: np.ndarray, y: np.ndarray, *, reg: float = 1e-4) -> float:
+    """Closed-form multivariate Gaussian KL(N(mu_x, Sigma_x) || N(mu_y, Sigma_y)) with ridge reg."""
+    d = x.shape[1]
+    mu_x = x.mean(axis=0)
+    mu_y = y.mean(axis=0)
+    cov_x = np.cov(x, rowvar=False) if x.shape[0] > 1 else np.zeros((d, d))
+    cov_y = np.cov(y, rowvar=False) if y.shape[0] > 1 else np.zeros((d, d))
+    cov_x = np.atleast_2d(cov_x) + reg * np.eye(d)
+    cov_y = np.atleast_2d(cov_y) + reg * np.eye(d)
+    inv_y = np.linalg.inv(cov_y)
+    diff = mu_y - mu_x
+    sign_x, logdet_x = np.linalg.slogdet(cov_x)
+    sign_y, logdet_y = np.linalg.slogdet(cov_y)
+    if sign_x <= 0 or sign_y <= 0:
+        return 0.0
+    val = 0.5 * (np.trace(inv_y @ cov_x) + float(diff @ inv_y @ diff) - d + (logdet_y - logdet_x))
+    return float(max(val, 0.0))
+
+
+def decompose_sample_divergence(
+    embedding: np.ndarray,
+    sample_ids: np.ndarray,
+    cell_types: np.ndarray,
+    *,
+    samples: Sequence[Any] | None = None,
+    method: Literal["gaussian", "knn"] = "gaussian",
+    k: int = 20,
+    min_cells_per_type: int = 5,
+    eps: float = 1e-6,
+) -> xr.Dataset:
+    """Chain-rule decomposition of symmetric sample KL into composition vs within-type state shift.
+
+    For each sample pair ``(s, t)``:
+
+    - ``composition``: symmetric KL between cell-type proportion vectors ``pi_s`` and ``pi_t``.
+    - ``cell_state``: proportion-weighted sum of within-cell-type conditional KL divergences
+      ``sum_c pi_s(c) KL(p_s(z|c) || p_t(z|c)) + sum_c pi_t(c) KL(p_t(z|c) || p_s(z|c))``.
+    - ``total``: ``composition + cell_state``.
+    - ``state_fraction``: ``cell_state / total`` (NaN on zero diagonal).
+    """
+    from ._cohort import _knn_kl
+
+    emb = np.asarray(embedding, dtype=np.float64)
+    raw_sids = np.asarray(sample_ids)
+    raw_cts = np.asarray(cell_types)
+    if pd.isna(raw_sids).any():
+        raise ValueError("sample_ids contains missing values.")
+    if pd.isna(raw_cts).any():
+        raise ValueError("cell_types contains missing values.")
+    sids = raw_sids.astype(str)
+    cts = raw_cts.astype(str)
+    if emb.ndim != 2 or sids.shape != (emb.shape[0],) or cts.shape != (emb.shape[0],):
+        raise ValueError("embedding, sample_ids, and cell_types must align along axis 0.")
+    if method not in {"gaussian", "knn"}:
+        raise ValueError(f"method must be 'gaussian' or 'knn'; got {method!r}.")
+
+    sample_list = [str(s) for s in samples] if samples is not None else sorted(set(sids.tolist()))
+    type_list = sorted(set(cts.tolist()))
+    n_s = len(sample_list)
+    n_c = len(type_list)
+
+    # Cell-type proportions per sample + per-(sample, type) point clouds
+    props = np.zeros((n_s, n_c), dtype=np.float64)
+    clouds: dict[tuple[int, int], np.ndarray] = {}
+    for i, s in enumerate(sample_list):
+        m_s = sids == s
+        total_s = int(m_s.sum())
+        if total_s == 0:
+            raise ValueError(f"Sample {s!r} has zero cells in decompose_sample_divergence().")
+        for c_i, ct in enumerate(type_list):
+            pts = emb[m_s & (cts == ct)]
+            clouds[(i, c_i)] = pts
+            props[i, c_i] = pts.shape[0] / total_s
+
+    # Smooth proportions slightly so zero entries stay finite in KL
+    props_smooth = (props + eps) / (props.sum(axis=1, keepdims=True) + eps * n_c)
+
+    d_comp = np.zeros((n_s, n_s), dtype=np.float64)
+    d_state = np.zeros((n_s, n_s), dtype=np.float64)
+    covered_mass = np.ones((n_s, n_s), dtype=np.float64)
+    any_skipped = False
+
+    for i in range(n_s):
+        for j in range(i):
+            kl_comp_ij = float(np.sum(props_smooth[i] * np.log(props_smooth[i] / props_smooth[j])))
+            kl_comp_ji = float(np.sum(props_smooth[j] * np.log(props_smooth[j] / props_smooth[i])))
+            d_comp[i, j] = d_comp[j, i] = max(kl_comp_ij + kl_comp_ji, 0.0)
+
+            state_ij = 0.0
+            state_ji = 0.0
+            mass_i = 0.0
+            mass_j = 0.0
+            n_eval = 0
+            min_n = k + 1 if method == "knn" else min_cells_per_type
+            for c_i in range(n_c):
+                x_i = clouds[(i, c_i)]
+                x_j = clouds[(j, c_i)]
+                if x_i.shape[0] < min_n or x_j.shape[0] < min_n:
+                    if x_i.shape[0] > 0 or x_j.shape[0] > 0:
+                        any_skipped = True
+                    continue
+                if method == "gaussian":
+                    kl_ij = _gaussian_kl(x_i, x_j)
+                    kl_ji = _gaussian_kl(x_j, x_i)
+                else:
+                    kl_ij = max(_knn_kl(x_i, x_j, k), 0.0)
+                    kl_ji = max(_knn_kl(x_j, x_i, k), 0.0)
+                state_ij += props[i, c_i] * kl_ij
+                state_ji += props[j, c_i] * kl_ji
+                mass_i += props[i, c_i]
+                mass_j += props[j, c_i]
+                n_eval += 1
+            cov_m = 0.5 * (mass_i + mass_j)
+            covered_mass[i, j] = covered_mass[j, i] = cov_m
+            if n_eval == 0:
+                d_state[i, j] = d_state[j, i] = np.nan
+            else:
+                norm_ij = state_ij / mass_i if mass_i > 0.0 else 0.0
+                norm_ji = state_ji / mass_j if mass_j > 0.0 else 0.0
+                d_state[i, j] = d_state[j, i] = max(norm_ij + norm_ji, 0.0)
+
+    if any_skipped:
+        warnings.warn(
+            f"Some cell types had fewer than {k + 1 if method == 'knn' else min_cells_per_type} cells in at least one "
+            "sample and were skipped during cell_state estimation; inspect 'covered_mass'.",
+            UserWarning,
+            stacklevel=2,
+        )
+
+    d_total = d_comp + d_state
+    with np.errstate(divide="ignore", invalid="ignore"):
+        state_frac = np.where(np.isfinite(d_total) & (d_total > 1e-12), d_state / d_total, np.nan)
+
+    return xr.Dataset(
+        {
+            "composition": (("sample_x", "sample_y"), d_comp),
+            "cell_state": (("sample_x", "sample_y"), d_state),
+            "total": (("sample_x", "sample_y"), d_total),
+            "state_fraction": (("sample_x", "sample_y"), state_frac),
+            "covered_mass": (("sample_x", "sample_y"), covered_mass),
+            "proportions": (("sample_x", "cell_type"), props),
+        },
+        coords={"sample_x": sample_list, "sample_y": sample_list, "cell_type": type_list},
+        attrs={"method": method, "n_cell_types": n_c},
+    )
+
+
+def audit_sample_effects(
+    embedding: np.ndarray,
+    sample_ids: np.ndarray,
+    *,
+    samples: Sequence[Any] | None = None,
+    k: int = 20,
+    n_splits: int = 5,
+    dens: Literal["KNN", "GMM"] = "KNN",
+    dist_metric: Literal["KL", "JS"] = "KL",
+    random_state: int = 0,
+) -> dict[str, Any]:
+    """Half-sample split null-floor audit comparing within-sample noise vs between-sample divergence.
+
+    Splits each sample randomly into two equal halves ``(s_A, s_B)`` across ``n_splits``
+    replicates and compares within-sample half-split noise ``|D(s_A, s_B)|`` against
+    size-matched between-sample half-split divergence ``D(s_A, t_A)`` so numerator and
+    denominator share identical sample size ``N/2`` and finite-sample variance.
+    """
+    from ._cohort import sample_divergence
+
+    emb = np.asarray(embedding, dtype=np.float64)
+    raw_sids = np.asarray(sample_ids)
+    if pd.isna(raw_sids).any():
+        raise ValueError("sample_ids contains missing values.")
+    sids = raw_sids.astype(str)
+    sample_list = [str(s) for s in samples] if samples is not None else sorted(set(sids.tolist()))
+    rng = np.random.default_rng(random_state)
+
+    k_eff = min(k, max(int(min(np.sum(sids == s) for s in sample_list) // 2) - 1, 2))
+    per_sample_floors: dict[str, list[float]] = {s: [] for s in sample_list}
+    per_sample_between: dict[str, list[float]] = {s: [] for s in sample_list}
+    all_between_vals: list[float] = []
+
+    for sp in range(n_splits):
+        half_a_embs: list[np.ndarray] = []
+        half_a_ids: list[str] = []
+        active_samples: list[str] = []
+        for s in sample_list:
+            rows = np.flatnonzero(sids == s)
+            if rows.size < 2 * (k_eff + 1):
+                continue
+            perm = rng.permutation(rows)
+            half = rows.size // 2
+            a_emb = emb[perm[:half]]
+            b_emb = emb[perm[half : 2 * half]]
+            sub_emb = np.vstack([a_emb, b_emb])
+            sub_ids = np.array(["A"] * half + ["B"] * half, dtype=object)
+            d_ab, _ = sample_divergence(
+                sub_emb,
+                sub_ids,
+                samples=["A", "B"],
+                dens=dens,
+                dist_metric=dist_metric,
+                k=k_eff,
+                random_state=random_state + 100 * sp,
+            )
+            if np.isfinite(d_ab[0, 1]):
+                per_sample_floors[s].append(abs(float(d_ab[0, 1])))
+            half_a_embs.append(a_emb)
+            half_a_ids.extend([s] * half)
+            active_samples.append(s)
+
+        if len(active_samples) >= 2:
+            div_half, _ = sample_divergence(
+                np.vstack(half_a_embs),
+                np.asarray(half_a_ids, dtype=object),
+                samples=active_samples,
+                dens=dens,
+                dist_metric=dist_metric,
+                k=k_eff,
+                random_state=random_state + 100 * sp + 1,
+            )
+            for i, s in enumerate(active_samples):
+                for j in range(len(active_samples)):
+                    if i != j and np.isfinite(div_half[i, j]):
+                        val = abs(float(div_half[i, j]))
+                        per_sample_between[s].append(val)
+                        if j > i:
+                            all_between_vals.append(val)
+
+    rows_summary = []
+    all_floors: list[float] = []
+    for s in sample_list:
+        fl = float(np.median(per_sample_floors[s])) if per_sample_floors[s] else float("nan")
+        if np.isfinite(fl):
+            all_floors.append(fl)
+        med_between = float(np.median(per_sample_between[s])) if per_sample_between[s] else float("nan")
+        snr_s = med_between / max(fl, 1e-6) if (np.isfinite(fl) and np.isfinite(med_between)) else float("nan")
+        rows_summary.append(
+            {
+                "sample": s,
+                "n_cells": int(np.sum(sids == s)),
+                "within_sample_floor": fl,
+                "median_between_sample": med_between,
+                "signal_to_noise": snr_s,
+            }
+        )
+
+    floor_med = float(np.median(all_floors)) if all_floors else float("nan")
+    between_med = float(np.median(all_between_vals)) if all_between_vals else float("nan")
+    snr = between_med / max(floor_med, 1e-6) if (np.isfinite(floor_med) and np.isfinite(between_med)) else float("nan")
+
+    return {
+        "within_sample_floor_median": floor_med,
+        "between_sample_median": between_med,
+        "signal_to_noise_ratio": snr,
+        "per_sample": pd.DataFrame(rows_summary).set_index("sample"),
+        "k_used": k_eff,
+    }

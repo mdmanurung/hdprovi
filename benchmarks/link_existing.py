@@ -21,13 +21,13 @@ import subprocess
 import sys
 
 import anndata as ad
+import hdprovi._ambient
 import numpy as np
 import pandas as pd
 import torch
 from fit import AMBIENT, BENCH, FROZEN, PKG, WORK, candidate_kwargs, config_sha, sha256
 
 import hdprovi
-import hdprovi._ambient
 
 OLD = BENCH / "default_choice_20261207"
 ARM_MAP = {  # old arm -> arm of frozen.yaml; the atlas arm is left out (decisions.tsv B4)

@@ -14,13 +14,13 @@ import sys
 from pathlib import Path
 
 import anndata as ad
+import hdprovi._ambient
 import numpy as np
 import pandas as pd
 import plotnine as p9
 import scvi
 
 import hdprovi
-import hdprovi._ambient
 
 # Parameters -------------------------------------------------------------------
 HERE = Path(__file__).resolve().parent

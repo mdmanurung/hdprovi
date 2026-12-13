@@ -543,6 +543,7 @@ class EncoderXU_TotalVI(nn.Module):
         n_hidden: int = 128,
         n_layers: int = 1,
         activation: Callable[[torch.Tensor], torch.Tensor] = _gelu,
+        use_protein_mask_channels: bool = False,
     ):
         super().__init__()
         if u_encoder_mode not in {"sample_conditioned", "sample_blind"}:
@@ -553,9 +554,11 @@ class EncoderXU_TotalVI(nn.Module):
         self.n_continuous_cov = int(n_continuous_cov)
         self.n_cats_per_cov = list(n_cats_per_cov or [])
         self.encode_covariates = bool(encode_covariates)
+        self.use_protein_mask_channels = bool(use_protein_mask_channels)
+        n_prot_channels = 2 * n_input_proteins if self.use_protein_mask_channels else n_input_proteins
         n_input = (
             n_input_genes
-            + n_input_proteins
+            + n_prot_channels
             + _covariate_n_input(
                 self.n_batch,
                 self.n_continuous_cov,
@@ -583,6 +586,7 @@ class EncoderXU_TotalVI(nn.Module):
         batch_index: torch.Tensor | None = None,
         cont_covs: torch.Tensor | None = None,
         cat_covs: torch.Tensor | None = None,
+        protein_mask: torch.Tensor | None = None,
     ) -> Normal:
         """Compute the configured sample-conditioned or sample-blind ``u`` distribution.
 
@@ -594,6 +598,10 @@ class EncoderXU_TotalVI(nn.Module):
             Raw protein count matrix, shape ``(batch, n_input_proteins)``.
         sample_covariate
             Integer donor index, shape ``(batch,)`` or ``(batch, 1)``.
+        protein_mask
+            Optional boolean/binary measurement mask of shape ``(batch, n_input_proteins)``.
+            When provided, unmeasured protein channels are masked to zero and RNA-only
+            cells (all zeros in ``protein_mask``) gate out the entire protein branch.
 
         Returns
         -------
@@ -601,7 +609,21 @@ class EncoderXU_TotalVI(nn.Module):
             Distribution over ``u`` with parameters of shape
             ``(batch, n_latent)``.
         """
-        x = torch.log1p(torch.cat([x_rna, x_protein], dim=-1))
+        if protein_mask is not None:
+            m_bool = protein_mask.bool()
+            m_float = m_bool.to(dtype=x_protein.dtype)
+            has_prot = (m_bool.any(dim=-1, keepdim=True)).to(dtype=x_protein.dtype)
+            x_prot_safe = torch.where(m_bool, x_protein.clamp_min(0.0), torch.zeros_like(x_protein))
+            x_prot_log = has_prot * m_float * torch.log1p(x_prot_safe)
+            if self.use_protein_mask_channels:
+                x = torch.cat([torch.log1p(x_rna), x_prot_log, has_prot * m_float], dim=-1)
+            else:
+                x = torch.cat([torch.log1p(x_rna), x_prot_log], dim=-1)
+        elif self.use_protein_mask_channels:
+            m_ones = torch.ones_like(x_protein)
+            x = torch.cat([torch.log1p(x_rna), torch.log1p(x_protein), m_ones], dim=-1)
+        else:
+            x = torch.log1p(torch.cat([x_rna, x_protein], dim=-1))
         x = _append_covariates(
             x,
             batch_index=batch_index,
@@ -1154,14 +1176,31 @@ class AmbientNuisanceEncoder(nn.Module):
                 nn.Linear(n_hidden, 2 * self.n_nuisance),
             )
 
-    def forward(self, y: torch.Tensor, isotype_index: torch.Tensor | None = None):
-        log_total = torch.log1p(y.sum(dim=-1, keepdim=True))
-        c_out = self.c_net(torch.cat([torch.log1p(y), log_total], dim=-1))
+    def forward(
+        self,
+        y: torch.Tensor,
+        isotype_index: torch.Tensor | None = None,
+        protein_mask: torch.Tensor | None = None,
+    ):
+        if protein_mask is not None:
+            m_bool = protein_mask.bool()
+            y_safe = torch.where(m_bool, y.clamp_min(0.0), torch.zeros_like(y))
+        else:
+            m_bool = None
+            y_safe = y
+        log_total = torch.log1p(y_safe.sum(dim=-1, keepdim=True))
+        c_out = self.c_net(torch.cat([torch.log1p(y_safe), log_total], dim=-1))
         qc = Normal(c_out[..., :1], F.softplus(c_out[..., 1:]) + 1e-4)
         qh = None
         if self.n_isotypes > 0:
-            y_iso = y[..., isotype_index]
+            y_iso = y_safe[..., isotype_index]
             h_out = self.h_net(torch.cat([torch.log1p(y_iso), log_total], dim=-1))
             k = self.n_nuisance
-            qh = Normal(h_out[..., :k], F.softplus(h_out[..., k:]) + 1e-4)
+            h_loc = h_out[..., :k]
+            h_scale = F.softplus(h_out[..., k:]) + 1e-4
+            if m_bool is not None and isotype_index is not None:
+                has_iso = m_bool[..., isotype_index].any(dim=-1, keepdim=True)
+                h_loc = torch.where(has_iso, h_loc, torch.zeros_like(h_loc))
+                h_scale = torch.where(has_iso, h_scale, torch.ones_like(h_scale))
+            qh = Normal(h_loc, h_scale)
         return qc, qh

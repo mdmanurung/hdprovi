@@ -7,15 +7,15 @@ import scipy.sparse as sp
 import torch
 from torch.distributions import Categorical, Independent, MixtureSameFamily, Normal
 
-import hdprovi._ambient as ambient
-from hdprovi._stats import _rowwise_max_excluding_diagonal, get_outlier_cell_sample_pairs
+import hdprovi.preprocessing._ambient as ambient
+from hdprovi.model._cohort import _rowwise_max_excluding_diagonal, get_outlier_cell_sample_pairs
 from tests._simulate_adt import simulate_citeseq
 from tests.test_minor_batch import _OutlierStub
 from tests.test_review_fixes import _outlier_data
 
 
 def test_leave_one_out_max_matches_full_matrix_in_chunks():
-    from hdprovi._stats import _leave_one_out_max
+    from hdprovi.model._cohort import _leave_one_out_max
 
     gen = torch.Generator().manual_seed(0)
     comps = Independent(Normal(torch.randn(23, 3, generator=gen), torch.ones(23, 3)), 1)

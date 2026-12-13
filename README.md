@@ -134,9 +134,22 @@ After training:
 ```python
 u = model.get_latent_representation()  # cell state (default); donor information can remain in u
 z = model.get_latent_representation(give_z=True)  # cell state with the sample residual
+
+# Unified v2.0 diagnostics & scCustomize-style pre/post decontamination summaries
+report = model.run_diagnostics(adata, cell_type_key="cell_type", marker_pairs={"CD3": "CD3E"})
+diff = model.get_decontamination_diff(adata, groupby="sample")
+model.add_decontamination_diff(adata, inplace=True)  # writes hdprovi_* columns into adata.obs
 ```
 
-The ambient protein models are experimental. The [user guide][] shows the check for proteins the fit switches off. The [API reference][] lists every method.
+### Key v2.0 capabilities
+
+- **Multi-lane / multi-donor ambient profiles:** `estimate_adt_ambient_per_sample()` supports per-sample and hashed-lane empty droplets (`scAR` default, `umi_window`, and `empirical_bayes` shrinkage) without silently broadcasting across lanes.
+- **Native `MuData` & mixed-panel / RNA-only cohorts:** `HDProVI.setup_mudata()` and `measured_proteins_by_sample` mask unmeasured proteins cleanly and support automatic per-sample `ambient_isotype` → `ambient` → `rna_only` fallback.
+- **Exact Bayes positivity & diagnostics:** `get_protein_noise_decomposition()["positive_probability"]`, `gate_proteins()`, `run_diagnostics()`, and pre/post decontamination diff tables & plots (`plot_decontamination_diff`).
+- **Counterfactuals, donor-aware DE & cohort statistics:** `sample_counterfactual_expression()`, `attribute_sample_shifts()`, donor-bootstrapped `differential_expression(group1=..., group2=...)`, `export_pseudobulk()`, `check_design()`, `sample_group_test()`, `decompose_sample_divergence()`, and `audit_sample_effects()`.
+- **Surgical query mapping & migration:** `prepare_query_anndata()`, `prepare_query_mudata()`, `load_query_data()` (CITE-seq, partial-panel, and RNA-only queries), `get_query_ood_diagnostics()`, and `convert_legacy_save()`.
+
+The ambient protein models are experimental. The [user guide][] shows how to inspect protein collapse and decontamination diffs. The [API reference][] lists every public class and function.
 
 ## Citation
 

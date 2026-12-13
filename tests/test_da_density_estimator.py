@@ -11,7 +11,7 @@ import pytest
 import torch
 from torch.distributions import Categorical, Independent, MixtureSameFamily, Normal
 
-from hdprovi._stats import differential_abundance
+from hdprovi.model._cohort import differential_abundance
 from tests.test_hdprovi import _make_adata, _setup_and_train
 
 POSTERIOR_SCALE = 0.05  # per-cell posterior scale, far below neighbour spacing (~0.3)

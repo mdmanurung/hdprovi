@@ -19,7 +19,7 @@ from scvi import REGISTRY_KEYS
 from scvi.module._constants import MODULE_KEYS
 from torch.distributions import Normal
 
-from ._stats import _loader_order
+from ._cohort import _loader_order
 
 # On-disk format id, kept for compatibility with results written before the rename.
 SCHEMA_VERSION = "mrtotalvi-counterfactual-v1"

@@ -10,7 +10,7 @@ import xarray as xr
 
 import hdprovi
 from hdprovi import HDProVI, combine_hdprovi_seed_results
-from hdprovi._stats import _construct_design_matrix, collect_u_posterior
+from hdprovi.model._cohort import _construct_design_matrix, collect_u_posterior
 from tests.test_hdprovi import _make_adata, _setup_and_train
 from tests.test_hdprovi_v2 import _make_v2_model
 

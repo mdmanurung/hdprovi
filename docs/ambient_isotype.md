@@ -106,13 +106,13 @@ $$
 $$
 
 - `observed` is their sum, the fitted expected count. It is not the measured count.
-- `foreground_probability` is $1 - \pi_{cp}$, the decoder's weight on the foreground. It is not the probability of foreground given the measured count.
-- Isotype columns are dropped from the decomposition and are `NaN` in `get_protein_foreground_probability`.
-
-A readout that keeps the measured counts where the model is confident the signal is real is $\hat y_{cp} = (1 - \pi_{cp})\, y_{cp}$. The quickstart shows how to compute it.
+- `foreground_probability` is $1 - \pi_{cp}$, the decoder's prior weight on the foreground.
+- `positive_probability` is the exact Bayes posterior responsibility $P(\text{fg} \mid y_{cp}, z_c, c_c, h_c)$ computed in log-space from the two NB mixture components. Use `model.gate_proteins(threshold=0.5)` for discrete positivity calls, and `model.get_decontamination_diff()` / `model.run_diagnostics()` to inspect pre- vs. post-denoising count changes.
+- Isotype columns are dropped from the decomposition (pass `drop_isotypes=False` internally if auditing isotypes) and are `NaN` in `get_protein_foreground_probability`. Unmeasured proteins on partial-panel or RNA-only donors are `NaN` by default (`mask_unmeasured=True`); pass `mask_unmeasured=False` to read imputed native protein counts.
 
 ## Limits
 
 - Where the fit cannot tell $S$ from $N$, native and nonspecific are not separately identified.
 - The model was tested on panels of 14 to 137 antibodies with 2 to 4 isotype controls. A held-out isotype control was cleaned in only 0 to 22% of cells in four 10x sets.
-- The model can leave more flat proteins than `totalvi`. Check proteins with low counts.
+- The model can leave more flat proteins than `totalvi`. Always inspect `model.run_diagnostics()` and `model.get_decontamination_diff()` on proteins with low counts.
+- When a donor in a multi-cohort panel lacks measured isotype controls, HDProVI automatically clamps `nonspecific = 0` for that donor (falling back to `"ambient"` mode) and logs the resolved per-sample mode in `model.sample_noise_modes_`.

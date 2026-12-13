@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 import scvi
 
-import hdprovi._stats as stats
+import hdprovi.model._cohort as stats
 from hdprovi import HDProVI
 
 
@@ -116,9 +116,12 @@ def test_model_method_runs_end_to_end():
     HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein_expression", sample_key="sample")
     model = HDProVI(adata, sample_key="sample", n_latent=3, n_latent_u=2)
     model.train(max_epochs=1, accelerator="cpu", batch_size=40)
-    result = model.differential_abundance_test(
-        "cond", "labels", density_estimator="knn", knn_k=5, min_samples_per_group=2
-    )
+    # Default density_estimator="knn" works without boilerplate while "posterior" remains rejected
+    result = model.differential_abundance_test("cond", "labels", knn_k=5, min_samples_per_group=2)
     assert set(result.index) == set(adata.obs["labels"].astype(str))
     assert result["exact"].all() and (result["n_permutations"] == comb(4, 2)).all()
     assert result["pvalue"].between(0, 1).all()
+    with pytest.raises(ValueError, match="'posterior' is not calibrated"):
+        model.differential_abundance_test(
+            "cond", "labels", density_estimator="posterior", knn_k=5, min_samples_per_group=2
+        )
