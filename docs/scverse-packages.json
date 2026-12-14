@@ -1,178 +1,178 @@
 [
-  {
-    "category": "core-datastructure",
-    "description": "anndata is a Python package for handling annotated data matrices in memory and on disk,\npositioned between pandas and xarray. anndata offers a broad range of computationally\nefficient features including, among others, sparse data support, lazy operations, and GPU support.\n",
-    "documentation_home": "https://anndata.scverse.org/",
-    "inventory": "https://anndata.scverse.org/en/stable/",
-    "name": "AnnData",
-    "project_home": "https://github.com/scverse/anndata"
-  },
-  {
-    "category": "core-datastructure",
-    "description": "MuData is a format for annotated multimodal datasets where each modality is represented\nby an AnnData object. MuData's reference implementation is in Python, and the cross-language\nfunctionality is achieved via HDF5-based .h5mu files with libraries in R and Julia.\n",
-    "documentation_home": "https://mudata.scverse.org/",
-    "inventory": "https://mudata.scverse.org/stable/",
-    "name": "MuData",
-    "project_home": "https://github.com/scverse/mudata"
-  },
-  {
-    "category": "core-datastructure",
-    "description": "SpatialData is a data framework that comprises a FAIR storage format and a collection of\npython libraries for performant access, alignment, and processing of uni- and multi-modal\nspatial omics datasets.\n",
-    "documentation_home": "https://spatialdata.scverse.org/",
-    "inventory": "https://spatialdata.scverse.org/en/stable/",
-    "name": "SpatialData",
-    "project_home": "https://github.com/scverse/spatialdata"
-  },
-  {
-    "category": "core-framework",
-    "description": "Scanpy is a scalable toolkit for analyzing single-cell gene expression data built jointly\nwith anndata. It includes preprocessing, visualization, clustering, trajectory inference\nand differential expression testing. The Python-based implementation efficiently deals\nwith datasets of more than one million cells.\n",
-    "documentation_home": "https://scanpy.scverse.org/",
-    "inventory": "https://scanpy.scverse.org/en/stable/",
-    "name": "Scanpy",
-    "project_home": "https://github.com/scverse/scanpy"
-  },
-  {
-    "category": "core-framework",
-    "description": "muon is a Python framework for multimodal omics analysis. It provides functionality\nfor working with multimodal data, including preprocessing, integration, and visualization.\n",
-    "documentation_home": "https://muon.scverse.org/",
-    "inventory": "https://muon.scverse.org/stable/",
-    "name": "Muon",
-    "project_home": "https://github.com/scverse/muon"
-  },
-  {
-    "category": "core-framework",
-    "description": "Squidpy is a tool for the analysis and visualization of spatial molecular data. It builds\non top of scanpy and anndata, from which it inherits modularity and scalability. It provides\nanalysis tools that leverages the spatial coordinates of the data, as well as tissue images\nif available.\n",
-    "documentation_home": "https://squidpy.scverse.org/",
-    "inventory": "https://squidpy.scverse.org/en/stable/",
-    "name": "Squidpy",
-    "project_home": "https://github.com/scverse/squidpy"
-  },
-  {
-    "category": "core-framework",
-    "description": "scvi-tools is a library for developing and deploying machine learning models based on\nPyTorch and AnnData. With an emphasis on probabilistic models, scvi-tools streamlines\nthe development process via training, data management, and user interface abstractions.\nscvi-tools also contains easy-to-use implementations of more than 14 state-of-the-art\nprobabilistic models in the field.\n",
-    "documentation_home": "https://docs.scvi-tools.org/",
-    "inventory": "https://docs.scvi-tools.org/en/stable/",
-    "name": "scvi-tools",
-    "project_home": "https://github.com/scverse/scvi-tools"
-  },
-  {
-    "category": "core-framework",
-    "description": "Scirpy is a scalable toolkit to analyse T-cell receptor or B-cell receptor repertoires\nfrom single-cell RNA sequencing data. It seamlessly integrates with scanpy and provides\nvarious modules for data import, analysis and visualization.\n",
-    "documentation_home": "https://scirpy.scverse.org/",
-    "inventory": "https://scirpy.scverse.org/en/latest/",
-    "name": "Scirpy",
-    "project_home": "https://github.com/scverse/scirpy"
-  },
-  {
-    "category": "core-framework",
-    "description": "SnapATAC2 is a scalable and modular pipeline for analyzing single-cell ATAC-seq data,\nenabling efficient preprocessing, dimensionality reduction, clustering, and integration\nwith single-cell RNA-seq.\n",
-    "documentation_home": "https://snapatac2.scverse.org/",
-    "inventory": "https://snapatac2.scverse.org/",
-    "name": "SnapATAC2",
-    "project_home": "https://github.com/scverse/SnapATAC2"
-  },
-  {
-    "category": "core-framework",
-    "description": "rapids-singlecell is a GPU-accelerated single-cell analysis library that serves as a\ndrop-in replacement for scanpy, squidpy, and decoupler.\n",
-    "documentation_home": "https://rapids-singlecell.scverse.org/",
-    "inventory": "https://rapids-singlecell.scverse.org/en/latest/",
-    "name": "rapids-singlecell",
-    "project_home": "https://github.com/scverse/rapids-singlecell"
-  },
-  {
-    "category": "core-framework",
-    "description": "Pertpy is a framework for analyzing large-scale single-cell perturbation experiments.\nIt harmonizes datasets, automates metadata annotation, calculates perturbation distances,\nand analyzes cellular responses to genetic modifications, drugs, and environmental changes.\n",
-    "documentation_home": "https://pertpy.scverse.org/",
-    "inventory": "https://pertpy.scverse.org/en/stable/",
-    "name": "Pertpy",
-    "project_home": "https://github.com/scverse/pertpy"
-  },
-  {
-    "category": "core-framework",
-    "description": "decoupler is a framework containing different enrichment statistical methods to extract\nbiologically driven scores from omics data within a unified framework.\n",
-    "documentation_home": "https://decoupler.scverse.org/",
-    "inventory": "https://decoupler.scverse.org/en/stable/",
-    "name": "decoupler",
-    "project_home": "https://github.com/scverse/decoupler"
-  },
-  {
-    "category": "core-infrastructure",
-    "description": "Cookiecutter template for scverse packages offering automated template sync\n",
-    "documentation_home": "https://cookiecutter-scverse-instance.readthedocs.io/page/template_usage.html",
-    "inventory": "https://cookiecutter-scverse-instance.readthedocs.io/en/latest/",
-    "name": "cookiecutter-scverse",
-    "project_home": "https://github.com/scverse/cookiecutter-scverse"
-  },
-  {
-    "category": "core-infrastructure",
-    "description": "Registry for scverse ecosystem packages (https://scverse.org/packages/#ecosystem)\n",
-    "documentation_home": "https://github.com/scverse/ecosystem-packages",
-    "inventory": null,
-    "name": "ecosystem-packages",
-    "project_home": "https://github.com/scverse/ecosystem-packages"
-  },
-  {
-    "category": "core-infrastructure",
-    "description": "Governance docs for scverse\n",
-    "documentation_home": "https://scverse.org/about",
-    "inventory": null,
-    "name": "governance",
-    "project_home": "https://github.com/scverse/governance"
-  },
-  {
-    "category": "core-infrastructure",
-    "description": "A repo for integration testing core packages against upstream core packages\n",
-    "documentation_home": "https://github.com/scverse/integration-testing",
-    "inventory": null,
-    "name": "integration-testing",
-    "project_home": "https://github.com/scverse/integration-testing"
-  },
-  {
-    "category": "core-infrastructure",
-    "description": "Automated checks for security and consistency on scverse.org GitHub repositories\n",
-    "documentation_home": "https://scverse.org/repo-health/",
-    "inventory": null,
-    "name": "repo-health",
-    "project_home": "https://github.com/scverse/repo-health"
-  },
-  {
-    "category": "core-infrastructure",
-    "description": "scverse documentation theme & utilities\n",
-    "documentation_home": "https://doc.scverse.org/",
-    "inventory": "https://doc.scverse.org/en/stable/",
-    "name": "scverse-doc",
-    "project_home": "https://github.com/scverse/scverse-doc"
-  },
-  {
-    "category": "core-infrastructure",
-    "description": "Miscellaneous utility code used by scverse packages\n",
-    "documentation_home": "https://misc.scverse.org/",
-    "inventory": "https://misc.scverse.org/stable/",
-    "name": "scverse-misc",
-    "project_home": "https://github.com/scverse/scverse-misc"
-  },
-  {
-    "category": "core-infrastructure",
-    "description": "Tutorials and tutorials registry for scverse.org/learn.\n",
-    "documentation_home": "https://tutorials.scverse.org/",
-    "inventory": "https://tutorials.scverse.org/en/latest/",
-    "name": "scverse-tutorials",
-    "project_home": "https://github.com/scverse/scverse-tutorials"
-  },
-  {
-    "category": "core-infrastructure",
-    "description": "scverse.org website\n",
-    "documentation_home": "https://scverse.org",
-    "inventory": null,
-    "name": "scverse.github.io",
-    "project_home": "https://github.com/scverse/scverse.github.io"
-  },
-  {
-    "category": "core-infrastructure",
-    "description": "Statistics for scverse\n",
-    "documentation_home": "https://scverse.org/stats/",
-    "inventory": null,
-    "name": "stats",
-    "project_home": "https://github.com/scverse/stats"
-  }
+    {
+        "category": "core-datastructure",
+        "description": "anndata is a Python package for handling annotated data matrices in memory and on disk,\npositioned between pandas and xarray. anndata offers a broad range of computationally\nefficient features including, among others, sparse data support, lazy operations, and GPU support.\n",
+        "documentation_home": "https://anndata.scverse.org/",
+        "inventory": "https://anndata.scverse.org/en/stable/",
+        "name": "AnnData",
+        "project_home": "https://github.com/scverse/anndata"
+    },
+    {
+        "category": "core-datastructure",
+        "description": "MuData is a format for annotated multimodal datasets where each modality is represented\nby an AnnData object. MuData's reference implementation is in Python, and the cross-language\nfunctionality is achieved via HDF5-based .h5mu files with libraries in R and Julia.\n",
+        "documentation_home": "https://mudata.scverse.org/",
+        "inventory": "https://mudata.scverse.org/stable/",
+        "name": "MuData",
+        "project_home": "https://github.com/scverse/mudata"
+    },
+    {
+        "category": "core-datastructure",
+        "description": "SpatialData is a data framework that comprises a FAIR storage format and a collection of\npython libraries for performant access, alignment, and processing of uni- and multi-modal\nspatial omics datasets.\n",
+        "documentation_home": "https://spatialdata.scverse.org/",
+        "inventory": "https://spatialdata.scverse.org/en/stable/",
+        "name": "SpatialData",
+        "project_home": "https://github.com/scverse/spatialdata"
+    },
+    {
+        "category": "core-framework",
+        "description": "Scanpy is a scalable toolkit for analyzing single-cell gene expression data built jointly\nwith anndata. It includes preprocessing, visualization, clustering, trajectory inference\nand differential expression testing. The Python-based implementation efficiently deals\nwith datasets of more than one million cells.\n",
+        "documentation_home": "https://scanpy.scverse.org/",
+        "inventory": "https://scanpy.scverse.org/en/stable/",
+        "name": "Scanpy",
+        "project_home": "https://github.com/scverse/scanpy"
+    },
+    {
+        "category": "core-framework",
+        "description": "muon is a Python framework for multimodal omics analysis. It provides functionality\nfor working with multimodal data, including preprocessing, integration, and visualization.\n",
+        "documentation_home": "https://muon.scverse.org/",
+        "inventory": "https://muon.scverse.org/stable/",
+        "name": "Muon",
+        "project_home": "https://github.com/scverse/muon"
+    },
+    {
+        "category": "core-framework",
+        "description": "Squidpy is a tool for the analysis and visualization of spatial molecular data. It builds\non top of scanpy and anndata, from which it inherits modularity and scalability. It provides\nanalysis tools that leverages the spatial coordinates of the data, as well as tissue images\nif available.\n",
+        "documentation_home": "https://squidpy.scverse.org/",
+        "inventory": "https://squidpy.scverse.org/en/stable/",
+        "name": "Squidpy",
+        "project_home": "https://github.com/scverse/squidpy"
+    },
+    {
+        "category": "core-framework",
+        "description": "scvi-tools is a library for developing and deploying machine learning models based on\nPyTorch and AnnData. With an emphasis on probabilistic models, scvi-tools streamlines\nthe development process via training, data management, and user interface abstractions.\nscvi-tools also contains easy-to-use implementations of more than 14 state-of-the-art\nprobabilistic models in the field.\n",
+        "documentation_home": "https://docs.scvi-tools.org/",
+        "inventory": "https://docs.scvi-tools.org/en/stable/",
+        "name": "scvi-tools",
+        "project_home": "https://github.com/scverse/scvi-tools"
+    },
+    {
+        "category": "core-framework",
+        "description": "Scirpy is a scalable toolkit to analyse T-cell receptor or B-cell receptor repertoires\nfrom single-cell RNA sequencing data. It seamlessly integrates with scanpy and provides\nvarious modules for data import, analysis and visualization.\n",
+        "documentation_home": "https://scirpy.scverse.org/",
+        "inventory": "https://scirpy.scverse.org/en/latest/",
+        "name": "Scirpy",
+        "project_home": "https://github.com/scverse/scirpy"
+    },
+    {
+        "category": "core-framework",
+        "description": "SnapATAC2 is a scalable and modular pipeline for analyzing single-cell ATAC-seq data,\nenabling efficient preprocessing, dimensionality reduction, clustering, and integration\nwith single-cell RNA-seq.\n",
+        "documentation_home": "https://snapatac2.scverse.org/",
+        "inventory": "https://snapatac2.scverse.org/",
+        "name": "SnapATAC2",
+        "project_home": "https://github.com/scverse/SnapATAC2"
+    },
+    {
+        "category": "core-framework",
+        "description": "rapids-singlecell is a GPU-accelerated single-cell analysis library that serves as a\ndrop-in replacement for scanpy, squidpy, and decoupler.\n",
+        "documentation_home": "https://rapids-singlecell.scverse.org/",
+        "inventory": "https://rapids-singlecell.scverse.org/en/latest/",
+        "name": "rapids-singlecell",
+        "project_home": "https://github.com/scverse/rapids-singlecell"
+    },
+    {
+        "category": "core-framework",
+        "description": "Pertpy is a framework for analyzing large-scale single-cell perturbation experiments.\nIt harmonizes datasets, automates metadata annotation, calculates perturbation distances,\nand analyzes cellular responses to genetic modifications, drugs, and environmental changes.\n",
+        "documentation_home": "https://pertpy.scverse.org/",
+        "inventory": "https://pertpy.scverse.org/en/stable/",
+        "name": "Pertpy",
+        "project_home": "https://github.com/scverse/pertpy"
+    },
+    {
+        "category": "core-framework",
+        "description": "decoupler is a framework containing different enrichment statistical methods to extract\nbiologically driven scores from omics data within a unified framework.\n",
+        "documentation_home": "https://decoupler.scverse.org/",
+        "inventory": "https://decoupler.scverse.org/en/stable/",
+        "name": "decoupler",
+        "project_home": "https://github.com/scverse/decoupler"
+    },
+    {
+        "category": "core-infrastructure",
+        "description": "Cookiecutter template for scverse packages offering automated template sync\n",
+        "documentation_home": "https://cookiecutter-scverse-instance.readthedocs.io/page/template_usage.html",
+        "inventory": "https://cookiecutter-scverse-instance.readthedocs.io/en/latest/",
+        "name": "cookiecutter-scverse",
+        "project_home": "https://github.com/scverse/cookiecutter-scverse"
+    },
+    {
+        "category": "core-infrastructure",
+        "description": "Registry for scverse ecosystem packages (https://scverse.org/packages/#ecosystem)\n",
+        "documentation_home": "https://github.com/scverse/ecosystem-packages",
+        "inventory": null,
+        "name": "ecosystem-packages",
+        "project_home": "https://github.com/scverse/ecosystem-packages"
+    },
+    {
+        "category": "core-infrastructure",
+        "description": "Governance docs for scverse\n",
+        "documentation_home": "https://scverse.org/about",
+        "inventory": null,
+        "name": "governance",
+        "project_home": "https://github.com/scverse/governance"
+    },
+    {
+        "category": "core-infrastructure",
+        "description": "A repo for integration testing core packages against upstream core packages\n",
+        "documentation_home": "https://github.com/scverse/integration-testing",
+        "inventory": null,
+        "name": "integration-testing",
+        "project_home": "https://github.com/scverse/integration-testing"
+    },
+    {
+        "category": "core-infrastructure",
+        "description": "Automated checks for security and consistency on scverse.org GitHub repositories\n",
+        "documentation_home": "https://scverse.org/repo-health/",
+        "inventory": null,
+        "name": "repo-health",
+        "project_home": "https://github.com/scverse/repo-health"
+    },
+    {
+        "category": "core-infrastructure",
+        "description": "scverse documentation theme & utilities\n",
+        "documentation_home": "https://doc.scverse.org/",
+        "inventory": "https://doc.scverse.org/en/stable/",
+        "name": "scverse-doc",
+        "project_home": "https://github.com/scverse/scverse-doc"
+    },
+    {
+        "category": "core-infrastructure",
+        "description": "Miscellaneous utility code used by scverse packages\n",
+        "documentation_home": "https://misc.scverse.org/",
+        "inventory": "https://misc.scverse.org/stable/",
+        "name": "scverse-misc",
+        "project_home": "https://github.com/scverse/scverse-misc"
+    },
+    {
+        "category": "core-infrastructure",
+        "description": "Tutorials and tutorials registry for scverse.org/learn.\n",
+        "documentation_home": "https://tutorials.scverse.org/",
+        "inventory": "https://tutorials.scverse.org/en/latest/",
+        "name": "scverse-tutorials",
+        "project_home": "https://github.com/scverse/scverse-tutorials"
+    },
+    {
+        "category": "core-infrastructure",
+        "description": "scverse.org website\n",
+        "documentation_home": "https://scverse.org",
+        "inventory": null,
+        "name": "scverse.github.io",
+        "project_home": "https://github.com/scverse/scverse.github.io"
+    },
+    {
+        "category": "core-infrastructure",
+        "description": "Statistics for scverse\n",
+        "documentation_home": "https://scverse.org/stats/",
+        "inventory": null,
+        "name": "stats",
+        "project_home": "https://github.com/scverse/stats"
+    }
 ]
