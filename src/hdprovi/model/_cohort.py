@@ -442,6 +442,15 @@ def differential_abundance(
     obs = model._get_obs_df(adata) if hasattr(model, "_get_obs_df") else adata.obs
     if sample_cov_keys:
         _validate_sample_level_covariates(obs, sample_key, list(sample_cov_keys))
+        # Covariate keys become output dimensions; a clash would relabel another one.
+        taken = {"cell_name"} if sample_key == "sample" else {"cell_name", "sample"}
+        if compute_log_enrichment:
+            taken |= {f"{key}_enrichment" for key in sample_cov_keys}
+        clashes = [key for key in sample_cov_keys if key in taken]
+        if clashes:
+            raise ValueError(
+                f"sample_cov_keys {clashes} have the same name as an output dimension. Rename these columns in obs."
+            )
 
     if validated_sample_order is not None:
         sample_values = list(validated_sample_order)
@@ -661,10 +670,11 @@ def differential_abundance(
                 if len(rest) == 0:
                     continue
                 per_enrich[value] = val_log_probs - aggregate(rest)
-        values = list(per_value)
+        # The sample key as a covariate shares the "sample" labels, so it keeps their order.
+        values = [s for s in sample_values if s in per_value] if key == sample_key else list(per_value)
         cov_log_probs[key] = (values, np.vstack([per_value[v] for v in values]).T)
         if per_enrich:
-            enrich_values = list(per_enrich)
+            enrich_values = [v for v in values if v in per_enrich]
             cov_log_enrichs[key] = (
                 enrich_values,
                 np.vstack([per_enrich[v] for v in enrich_values]).T,

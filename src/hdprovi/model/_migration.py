@@ -25,6 +25,7 @@ _LEGACY_MODULE_NAMES: tuple[str, ...] = ("mrtotalvi",)
 META_FILENAME = "hdprovi_meta.json"
 AMBIENT_FILENAME = "ambient_profile.json"
 MASK_FILENAME = "sample_protein_mask.npz"
+REF_U_FILENAME = "ref_u_posterior.npy"
 
 _FLAT_V1_SUBMODULE_MAP: dict[str, str] = {
     "_ambient": "hdprovi.preprocessing._ambient",
@@ -90,7 +91,7 @@ def write_v2_sidecars(
     protein_noise_model: str,
     isotype_names: list[str] | None,
     ambient_profile: AmbientProfile | None,
-    sample_protein_mask: np.ndarray,
+    sample_protein_mask: np.ndarray | None,
     query_surgery: dict[str, Any] | None = None,
 ) -> None:
     """Write v2.0 checkpoint metadata, ambient profile JSON, and sample-protein mask NPZ."""
@@ -120,6 +121,9 @@ def write_v2_sidecars(
         ambient_path.unlink()
 
     mask_path = _prefixed_path(dir_path, MASK_FILENAME, prefix)
+    if sample_protein_mask is None:
+        mask_path.unlink(missing_ok=True)
+        return
     mask_arr = np.asarray(sample_protein_mask, dtype=bool)
     np.savez_compressed(
         mask_path,
@@ -230,7 +234,10 @@ def convert_legacy_save(
 
     protein_names = [str(n) for n in field_regs["proteins"]["state_registry"]["column_names"]]
     sample_names = [str(s) for s in field_regs["sample"]["state_registry"]["categorical_mapping"]]
-    var_names = payload.get("var_names")
+    # the registry names the genes; a MuData checkpoint's var_names is keyed by modality
+    var_names = field_regs.get("X", {}).get("state_registry", {}).get("column_names")
+    if var_names is None:
+        var_names = payload.get("var_names")
     gene_names = [str(g) for g in var_names] if var_names is not None else []
 
     non_kwargs = init_params.get("non_kwargs", {})
@@ -271,12 +278,17 @@ def convert_legacy_save(
                 n_empty_droplets=n_empty_droplets,
             )
 
+    src_meta, _, src_mask = read_v2_sidecars(src_dir, prefix=prefix)
+    if sample_protein_mask is None:
+        sample_protein_mask = src_mask
     if sample_protein_mask is not None:
         mask_arr = np.asarray(sample_protein_mask, dtype=bool)
         if mask_arr.shape != (len(sample_names), len(protein_names)):
             raise CheckpointMigrationError(
                 f"sample_protein_mask shape {mask_arr.shape} does not match ({len(sample_names)}, {len(protein_names)})."
             )
+    elif registry.get("setup_args", {}).get("modalities"):
+        mask_arr = None  # a 1.0.0 MuData folder: load() reads the mask from the data, as for the source folder
     else:
         mask_arr = np.ones((len(sample_names), len(protein_names)), dtype=bool)
 
@@ -285,8 +297,12 @@ def convert_legacy_save(
     migrated_attr = dict(attr_dict)
     migrated_reg = dict(registry)
     migrated_reg["model_name"] = "HDProVI"
+    # MuData folders re-saved by 2.0.0 stored scvi's transfer argument, which makes load() raise
+    migrated_reg["setup_args"] = {k: v for k, v in registry.get("setup_args", {}).items() if k != "source_registry"}
     migrated_attr["registry_"] = migrated_reg
-    if resolved_ambient is not None:
+    # A per-batch dict stays in the checkpoint: __init__ indexes it by batch, a stacked profile it maps by sample.
+    saved_per_batch = ambient_profile is None and isinstance(non_kwargs.get("ambient_profile"), dict)
+    if resolved_ambient is not None and not saved_per_batch:
         migrated_init = dict(init_params)
         migrated_non_kwargs = dict(migrated_init.get("non_kwargs", {}))
         migrated_non_kwargs["ambient_profile"] = resolved_ambient
@@ -296,12 +312,20 @@ def convert_legacy_save(
 
     dst_dir.mkdir(parents=True, exist_ok=True)
     dst_pt = _prefixed_path(dst_dir, "model.pt", prefix)
+    # the reference u belongs to the source model: carry it over, or remove another model's from dst_dir
+    src_ref_u = _prefixed_path(src_dir, REF_U_FILENAME, prefix)
+    dst_ref_u = _prefixed_path(dst_dir, REF_U_FILENAME, prefix)
+    if not src_ref_u.exists():
+        dst_ref_u.unlink(missing_ok=True)
+    elif src_ref_u.resolve() != dst_ref_u.resolve():
+        shutil.copy2(src_ref_u, dst_ref_u)
     torch.save(migrated_payload, dst_pt)
 
-    for adata_name in ("adata.h5ad", "adata.h5mu"):
+    for adata_name in ("adata.h5ad", "mdata.h5mu"):
         src_ad = _prefixed_path(src_dir, adata_name, prefix)
-        if src_ad.exists():
-            shutil.copy2(src_ad, _prefixed_path(dst_dir, adata_name, prefix))
+        dst_ad = _prefixed_path(dst_dir, adata_name, prefix)
+        if src_ad.exists() and src_ad.resolve() != dst_ad.resolve():
+            shutil.copy2(src_ad, dst_ad)
 
     write_v2_sidecars(
         dst_dir,
@@ -313,6 +337,7 @@ def convert_legacy_save(
         isotype_names=isotype_names,
         ambient_profile=resolved_ambient,
         sample_protein_mask=mask_arr,
+        query_surgery=(src_meta or {}).get("query_surgery"),
     )
     return dst_dir
 
@@ -320,6 +345,7 @@ def convert_legacy_save(
 __all__ = [
     "AMBIENT_FILENAME",
     "MASK_FILENAME",
+    "REF_U_FILENAME",
     "META_FILENAME",
     "_LEGACY_MODEL_NAMES",
     "_LEGACY_MODULE_NAMES",

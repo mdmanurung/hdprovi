@@ -8,8 +8,9 @@ import numpy as np
 import pytest
 import torch
 from anndata import AnnData
+from lightning.pytorch.callbacks import Callback
 
-from hdprovi import AmbientProfileError, HDProVI, estimate_adt_ambient_per_sample
+from hdprovi import AmbientProfile, AmbientProfileError, HDProVI, estimate_adt_ambient_per_sample
 
 
 def _fit_reference_model(
@@ -372,3 +373,679 @@ def test_audit_regressions_arches_save_reload_vamp_pz_scale_and_mudata(synthetic
     q_md_m = HDProVI.load_query_data(prep_md, ref_md_m)
     q_md_m.train(max_epochs=1, accelerator="cpu", batch_size=32)
     assert np.isfinite(q_md_m.get_latent_representation(q_md_m.adata, give_z=False)).all()
+
+
+def test_ood_compares_with_the_reference_after_path_mapping_and_reload(synthetic_multidonor_citeseq, tmp_path):
+    """A saved-folder reference and a reloaded query model give the scores of the in-memory reference."""
+    ref_model, _, query_adata, _ = _fit_reference_model(synthetic_multidonor_citeseq)
+    rna_only_q = AnnData(X=query_adata.X.copy(), obs=query_adata.obs.copy(), var=query_adata.var.copy())
+    rna_only_q.layers["counts"] = query_adata.layers["counts"].copy()
+    prepared = HDProVI.prepare_query_anndata(rna_only_q, ref_model)
+    ref_dir = tmp_path / "ref"
+    ref_model.save(ref_dir, overwrite=True)
+
+    def mapped(reference):
+        query_model = HDProVI.load_query_data(prepared, reference)
+        query_model.train(max_epochs=1, accelerator="cpu", batch_size=32)
+        return query_model
+
+    from_instance = mapped(ref_model).get_query_ood_diagnostics(prepared)
+    q_model = mapped(ref_dir)
+    from_path = q_model.get_query_ood_diagnostics(prepared)
+    np.testing.assert_allclose(from_path["ref_threshold"], from_instance["ref_threshold"], rtol=1e-5)
+
+    q_dir = tmp_path / "query"
+    q_model.save(q_dir, overwrite=True)
+    reloaded = HDProVI.load(q_dir, adata=prepared).get_query_ood_diagnostics(prepared)
+    np.testing.assert_allclose(reloaded["ref_threshold"], from_path["ref_threshold"], rtol=1e-5)
+
+    (ref_dir / "ref_u_posterior.npy").unlink()  # a folder saved before the reference u was stored
+    with pytest.raises(ValueError, match="reference"):
+        mapped(ref_dir).get_query_ood_diagnostics(prepared)
+
+
+def test_stored_reference_u_is_never_stale_or_rebuilt_from_a_subset(synthetic_multidonor_citeseq, tmp_path):
+    """Training refreshes it, an instance uses it, a subset cannot recreate it, conversion drops a stale file."""
+    ref_model, ref_adata, _, _ = _fit_reference_model(synthetic_multidonor_citeseq)
+    subset = ref_adata[::4].copy()
+    ref_dir = tmp_path / "ref"
+    ref_model.save(ref_dir, overwrite=True)
+    stored = np.load(ref_dir / "ref_u_posterior.npy")
+
+    # training after a load changes u, so the saved array must change with it
+    trained = HDProVI.load(ref_dir, adata=ref_adata.copy())
+    trained.train(max_epochs=1, accelerator="cpu", batch_size=64)
+    trained.save(tmp_path / "retrained", overwrite=True)
+    np.testing.assert_allclose(
+        np.load(tmp_path / "retrained" / "ref_u_posterior.npy"),
+        trained.get_latent_representation(trained.adata, give_z=False),
+        rtol=1e-5,
+    )
+
+    # an instance loaded on a subset still carries the stored u
+    on_subset = HDProVI.load(ref_dir, adata=subset.copy())
+    on_subset.save(tmp_path / "from_subset", overwrite=True)
+    np.testing.assert_array_equal(np.load(tmp_path / "from_subset" / "ref_u_posterior.npy"), stored)
+
+    # a folder without the file: training data rebuilds it, a subset does not
+    (ref_dir / "ref_u_posterior.npy").unlink()
+    HDProVI.load(ref_dir, adata=subset.copy()).save(tmp_path / "old_subset", overwrite=True)
+    assert not (tmp_path / "old_subset" / "ref_u_posterior.npy").exists()
+    HDProVI.load(ref_dir, adata=ref_adata.copy()).save(tmp_path / "old_full", overwrite=True)
+    np.testing.assert_allclose(np.load(tmp_path / "old_full" / "ref_u_posterior.npy"), stored, rtol=1e-5)
+
+    # conversion into a used folder leaves no other model's array behind
+    out = tmp_path / "converted"
+    out.mkdir()
+    np.save(out / "ref_u_posterior.npy", np.zeros((3, 6), dtype=np.float32))
+    HDProVI.convert_legacy_save(ref_dir, out, overwrite=True)
+    assert not (out / "ref_u_posterior.npy").exists()
+
+
+def test_batch_indexed_reference_keeps_each_samples_ambient_rates_from_a_saved_folder(
+    synthetic_multidonor_citeseq, tmp_path
+):
+    """A saved-folder reference with one profile per batch gives the rates of the in-memory reference."""
+    adata = synthetic_multidonor_citeseq["adata"].copy()
+    ref_adata = adata[adata.obs["sample"].isin([f"S_{i}" for i in range(6)])].copy()
+    query = adata[adata.obs["sample"].isin(["S_6", "S_7"])].copy()
+    for part in (ref_adata, query):
+        part.obs["sample"] = part.obs["sample"].cat.remove_unused_categories()
+    ref_adata.obs["batch"] = ref_adata.obs["batch"].cat.remove_unused_categories()
+    proteins = list(ref_adata.obsm["protein"].columns)
+    profiles = {}
+    for i, batch in enumerate(ref_adata.obs["batch"].cat.categories):
+        p = np.random.default_rng(i).dirichlet(np.ones(len(proteins)))
+        profiles[str(batch)] = AmbientProfile(proteins, p, p, p, p, p, 100)
+    assert len(profiles) > 1
+
+    HDProVI.setup_anndata(
+        ref_adata, layer="counts", protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch"
+    )
+    ref_model = HDProVI(
+        ref_adata,
+        sample_key="sample",
+        protein_noise_model="ambient_isotype",
+        ambient_profile=profiles,
+        isotype_names=synthetic_multidonor_citeseq["isotype_names"],
+        n_latent=6,
+        n_latent_u=6,
+    )
+    ref_model.train(max_epochs=1, accelerator="cpu", batch_size=64)
+    ref_dir = tmp_path / "ref"
+    ref_model.save(ref_dir, overwrite=True)
+
+    rna_only = AnnData(X=query.layers["counts"].copy(), obs=query.obs.copy(), var=query.var.copy())
+    rna_only.layers["counts"] = rna_only.X.copy()
+    prepared = HDProVI.prepare_query_anndata(rna_only, ref_model)
+    from_instance = HDProVI.load_query_data(prepared, ref_model).module.sample_ambient_rates[:6]
+    from_path = HDProVI.load_query_data(prepared, ref_dir).module.sample_ambient_rates[:6]
+    torch.testing.assert_close(from_path, from_instance)
+    # an instance loaded on one sample's cells still knows the other samples' batches
+    one_sample = ref_adata[ref_adata.obs["sample"] == "S_0"].copy()
+    on_subset = HDProVI.load(ref_dir, adata=one_sample)
+    torch.testing.assert_close(
+        HDProVI.load_query_data(prepared, on_subset).module.sample_ambient_rates[:6], from_instance
+    )
+
+    # a folder without the sample-to-batch record cannot be mapped by path
+    payload = torch.load(ref_dir / "model.pt", map_location="cpu", weights_only=False)
+    del payload["attr_dict"]["sample_modal_batch_"]
+    torch.save(payload, ref_dir / "model.pt")
+    with pytest.raises(AmbientProfileError, match="loaded model"):
+        HDProVI.load_query_data(prepared, ref_dir)
+
+
+def test_saved_reference_edge_cases(synthetic_multidonor_citeseq, tmp_path):
+    """One batch per sample, one batch in all, an encoder override, a checkpoint mid-training, a query as reference."""
+    adata = synthetic_multidonor_citeseq["adata"].copy()
+    ref = adata[adata.obs["sample"].isin([f"S_{i}" for i in range(6)])].copy()
+    query = adata[adata.obs["sample"].isin(["S_6", "S_7"])].copy()
+    for part in (ref, query):
+        part.obs["sample"] = part.obs["sample"].cat.remove_unused_categories()
+    proteins = list(ref.obsm["protein"].columns)
+    rna_only = AnnData(X=query.layers["counts"].copy(), obs=query.obs.copy(), var=query.var.copy())
+    rna_only.layers["counts"] = rna_only.X.copy()
+
+    def fit(batch_of_sample):
+        part = ref.copy()
+        part.obs["batch"] = part.obs["sample"].astype(str).map(batch_of_sample).astype("category")
+        profiles = {}
+        for i, batch in enumerate(part.obs["batch"].cat.categories):
+            p = np.random.default_rng(i).dirichlet(np.ones(len(proteins)))
+            profiles[batch] = AmbientProfile(proteins, p, p, p, p, p, 100)
+        HDProVI.setup_anndata(
+            part, layer="counts", protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch"
+        )
+        model = HDProVI(
+            part,
+            sample_key="sample",
+            protein_noise_model="ambient_isotype",
+            ambient_profile=profiles,
+            isotype_names=synthetic_multidonor_citeseq["isotype_names"],
+            n_latent=6,
+            n_latent_u=6,
+        )
+        model.train(max_epochs=1, accelerator="cpu", batch_size=64)
+        return model
+
+    def rates(reference, prepared):
+        return HDProVI.load_query_data(prepared, reference).module.sample_ambient_rates[:6]
+
+    # as many batches as samples, in reverse order: rows must not be read as one per sample
+    crossed = fit({f"S_{i}": f"B_{5 - i}" for i in range(6)})
+    prepared = HDProVI.prepare_query_anndata(rna_only, crossed)
+    crossed.save(tmp_path / "crossed", overwrite=True)
+    torch.testing.assert_close(rates(tmp_path / "crossed", prepared), rates(crossed, prepared))
+
+    # one batch: there is nothing to choose, so a folder without the sample record still maps
+    single = fit({f"S_{i}": "B_0" for i in range(6)})
+    prepared = HDProVI.prepare_query_anndata(rna_only, single)
+    single.save(tmp_path / "single", overwrite=True)
+    payload = torch.load(tmp_path / "single" / "model.pt", map_location="cpu", weights_only=False)
+    del payload["attr_dict"]["sample_modal_batch_"]
+    torch.save(payload, tmp_path / "single" / "model.pt")
+    torch.testing.assert_close(rates(tmp_path / "single", prepared), rates(single, prepared))
+
+    # a different u encoder makes the stored u wrong
+    crossed_dir = tmp_path / "crossed"
+    other = HDProVI.load(
+        crossed_dir, adata=crossed.adata, u_encoder_mode_override="sample_blind", allow_semantic_override=True
+    )
+    assert getattr(other, "_ref_u_posterior_loc", None) is None
+
+    # a folder written while training continues holds no old u
+    resumed = HDProVI.load(crossed_dir, adata=crossed.adata.copy())
+    seen = []
+
+    class SaveMidway(Callback):
+        def on_train_epoch_end(self, trainer, pl_module):
+            resumed.save(tmp_path / f"mid{len(seen)}", overwrite=True)
+            seen.append(tmp_path / f"mid{len(seen)}" / "ref_u_posterior.npy")
+
+    resumed.train(max_epochs=1, accelerator="cpu", batch_size=64, callbacks=[SaveMidway()])
+    assert seen and not seen[0].exists()
+
+    # a query model without stored reference u cannot pass its own cells on as the reference
+    prepared = HDProVI.prepare_query_anndata(rna_only, crossed)
+    first = HDProVI.load_query_data(prepared, crossed)
+    first.train(max_epochs=1, accelerator="cpu", batch_size=32)
+    first.save(tmp_path / "first", overwrite=True)
+    (tmp_path / "first" / "ref_u_posterior.npy").unlink()
+    old_query = HDProVI.load(tmp_path / "first", adata=prepared)
+    more = rna_only.copy()
+    more.obs["sample"] = more.obs["sample"].astype(str).map({"S_6": "T_6", "S_7": "T_7"}).astype("category")
+    second = HDProVI.load_query_data(HDProVI.prepare_query_anndata(more, old_query), old_query)
+    assert second._ref_u_posterior_loc is None
+
+
+def test_query_mapping_across_ambient_indexings_and_interrupted_training(synthetic_multidonor_citeseq, tmp_path):
+    """Pooled and lane-indexed profiles, a failed fit, training reference rows, and save() leaving the RNG alone."""
+    adata = synthetic_multidonor_citeseq["adata"].copy()
+    ref = adata[adata.obs["sample"].isin([f"S_{i}" for i in range(6)])].copy()
+    query = adata[adata.obs["sample"].isin(["S_6", "S_7"])].copy()
+    for part in (ref, query):
+        part.obs["sample"] = part.obs["sample"].cat.remove_unused_categories()
+    ref.obs["batch"] = ref.obs["sample"].astype(str).map(lambda s: "B_0" if s < "S_3" else "B_1").astype("category")
+    ref.obs["lane"] = ref.obs["sample"].astype(str).map(lambda s: f"L_{int(s[-1]) % 3}").astype("category")
+    proteins = list(ref.obsm["protein"].columns)
+    rna_only = AnnData(X=query.layers["counts"].copy(), obs=query.obs.copy(), var=query.var.copy())
+    rna_only.layers["counts"] = rna_only.X.copy()
+    p = np.random.default_rng(0).dirichlet(np.ones(len(proteins)))
+    pooled = AmbientProfile(proteins, p, p, p, p, p, 100)
+    lanes = np.stack([np.random.default_rng(i).dirichlet(np.ones(len(proteins))) for i in range(3)])
+    by_lane = AmbientProfile(
+        proteins,
+        lanes,
+        lanes,
+        lanes,
+        lanes,
+        lanes,
+        300,
+        droplet_counts=lanes * np.array([[1e3], [1e4], [1e5]]),
+        index=("L_0", "L_1", "L_2"),
+        index_key="lane",
+        n_empty_droplets={"L_0": 100, "L_1": 100, "L_2": 100},
+    )
+
+    def fit(profile):
+        part = ref.copy()
+        HDProVI.setup_anndata(
+            part, layer="counts", protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch"
+        )
+        model = HDProVI(
+            part,
+            sample_key="sample",
+            protein_noise_model="ambient_isotype",
+            ambient_profile=profile,
+            isotype_names=synthetic_multidonor_citeseq["isotype_names"],
+            n_latent=6,
+            n_latent_u=6,
+        )
+        model.train(max_epochs=1, accelerator="cpu", batch_size=64)
+        return model
+
+    for name, profile in (("pooled", pooled), ("lane", by_lane)):
+        model = fit(profile)
+        model.save(tmp_path / name, overwrite=True)
+        prepared = HDProVI.prepare_query_anndata(rna_only, model)
+        from_instance = HDProVI.load_query_data(prepared, model).module
+        from_path = HDProVI.load_query_data(prepared, tmp_path / name).module
+        torch.testing.assert_close(from_path.sample_ambient_rates[:6], from_instance.sample_ambient_rates[:6])
+        torch.testing.assert_close(from_path.sample_ambient_log_scale[:6], from_instance.sample_ambient_log_scale[:6])
+
+    # save() must not move the global random stream
+    torch.manual_seed(1)
+    without = torch.rand(3)
+    torch.manual_seed(1)
+    model.save(tmp_path / "rng", overwrite=True)
+    torch.testing.assert_close(torch.rand(3), without)
+
+    # a fit that fails on a subset leaves that subset unable to stand in for the reference
+    (tmp_path / "pooled" / "ref_u_posterior.npy").unlink()
+    on_subset = HDProVI.load(tmp_path / "pooled", adata=fit(pooled).adata[::4].copy())
+    assert on_subset._ref_u_posterior_loc is None
+    with pytest.raises(TypeError):
+        on_subset.train(max_epochs=1, accelerator="cpu", not_an_argument=1)
+    assert on_subset._ref_u_posterior_loc is None
+
+    # training the reference rows makes a query model's stored reference u stale
+    model = fit(pooled)
+    prepared = HDProVI.prepare_query_anndata(rna_only, model)
+    query_model = HDProVI.load_query_data(prepared, model, freeze_reference_samples=False)
+    query_model.train(max_epochs=1, accelerator="cpu", batch_size=32)
+    assert query_model._ref_u_posterior_loc is None
+
+
+# ---------------------------------------------------------------------------
+# One reference record: a model, its saved folder and a reload give the same thing
+# ---------------------------------------------------------------------------
+
+_REF_SAMPLES = [f"S_{i}" for i in range(6)]
+
+
+def _split(fixture: dict) -> tuple[AnnData, AnnData]:
+    """Reference cells (S_0..S_5, batches B_0 = S_0..S_2 and B_1 = S_3..S_5) and an RNA-only query (S_6, S_7)."""
+    adata = fixture["adata"]
+    ref = adata[adata.obs["sample"].isin(_REF_SAMPLES)].copy()
+    query = adata[adata.obs["sample"].isin(["S_6", "S_7"])].copy()
+    for part in (ref, query):
+        part.obs["sample"] = part.obs["sample"].cat.remove_unused_categories()
+    ref.obs["batch"] = ref.obs["sample"].astype(str).map(lambda s: "B_0" if s < "S_3" else "B_1").astype("category")
+    ref.obs["lane"] = ref.obs["sample"].astype(str).map(lambda s: f"L_{int(s[-1]) // 2}").astype("category")
+    rna_only = AnnData(X=query.layers["counts"].copy(), obs=query.obs.copy(), var=query.var.copy())
+    rna_only.layers["counts"] = rna_only.X.copy()
+    return ref, rna_only
+
+
+def _profile(proteins, seed: int, **kwargs) -> AmbientProfile:
+    p = np.random.default_rng(seed).dirichlet(np.ones(len(proteins)))
+    return AmbientProfile(proteins, p, p, p, p, p, 100, droplet_counts=p * 2e4, **kwargs)
+
+
+def _fit(fixture: dict, adata: AnnData, profile, **kwargs) -> HDProVI:
+    adata = adata.copy()
+    HDProVI.setup_anndata(
+        adata, layer="counts", protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch"
+    )
+    if profile is not None:
+        kwargs.update(
+            protein_noise_model="ambient_isotype",
+            ambient_profile=profile,
+            isotype_names=fixture["isotype_names"],
+        )
+    model = HDProVI(adata, sample_key="sample", n_latent=6, n_latent_u=6, **kwargs)
+    model.train(max_epochs=1, accelerator="cpu", batch_size=64)
+    return model
+
+
+def _per_batch(adata: AnnData) -> dict:
+    proteins = list(adata.obsm["protein"].columns)
+    return {"B_0": _profile(proteins, 0), "B_1": _profile(proteins, 1)}
+
+
+def _lane_indexed(adata: AnnData) -> AmbientProfile:
+    proteins = list(adata.obsm["protein"].columns)
+    p = np.stack([np.random.default_rng(i).dirichlet(np.ones(len(proteins))) for i in range(3)])
+    return AmbientProfile(
+        proteins,
+        p,
+        p,
+        p,
+        p,
+        p,
+        300,
+        droplet_counts=p * np.array([[1e3], [1e4], [1e5]]),
+        index=("L_0", "L_1", "L_2"),
+        index_key="lane",
+        n_empty_droplets={"L_0": 100, "L_1": 100, "L_2": 100},
+    )
+
+
+def _strip_to_old_format(folder) -> None:
+    """Make a saved folder look like one written by an early 2.0.0 build: no record of the data beyond the checkpoint."""
+    payload = torch.load(folder / "model.pt", map_location="cpu", weights_only=False)
+    for name in ("sample_modal_batch_", "ambient_log_scale_by_sample_", "training_cells_sha256_", "ref_u_unknown_"):
+        payload["attr_dict"].pop(name, None)
+    torch.save(payload, folder / "model.pt")
+    (folder / "ref_u_posterior.npy").unlink(missing_ok=True)
+
+
+def _ref_u(model: HDProVI):
+    return getattr(model, "_ref_u_posterior_loc", None)
+
+
+def test_save_never_runs_inference_on_the_training_data(synthetic_multidonor_citeseq, tmp_path):
+    """save() writes a complete folder after the AnnData changed in place, and leaves random state alone."""
+    ref, _ = _split(synthetic_multidonor_citeseq)
+    model = _fit(synthetic_multidonor_citeseq, ref, None)
+    original = model.adata.copy()
+    u = model.get_latent_representation(give_z=False)
+    del model.adata.layers["counts"]
+
+    np.random.seed(0)
+    torch.manual_seed(0)
+    expected = np.random.rand(3), torch.rand(3)
+    np.random.seed(0)
+    torch.manual_seed(0)
+    model.save(tmp_path / "m")
+    np.testing.assert_array_equal(np.random.rand(3), expected[0])
+    torch.testing.assert_close(torch.rand(3), expected[1])
+
+    np.testing.assert_allclose(np.load(tmp_path / "m" / "ref_u_posterior.npy"), u, rtol=1e-5)
+    HDProVI.load(tmp_path / "m", adata=original)
+
+    # genes cut in place no longer fit the weights: nothing is written
+    model.adata._inplace_subset_var(model.adata.var_names[:-1])
+    with pytest.raises(ValueError, match="nothing was saved"):
+        model.save(tmp_path / "cut")
+    assert not (tmp_path / "cut").exists()
+
+
+@pytest.mark.parametrize("bad", [{"batch_size": -5}, {"not_an_argument": 1}, {"plan_kwargs": {"bogus": 1}}])
+def test_failed_train_leaves_the_model_unchanged(synthetic_multidonor_citeseq, tmp_path, bad):
+    ref, query = _split(synthetic_multidonor_citeseq)
+    model = _fit(synthetic_multidonor_citeseq, ref, None)
+    model.save(tmp_path / "ref")
+    loaded = HDProVI.load(tmp_path / "ref", adata=model.adata.copy())
+    prepared = HDProVI.prepare_query_anndata(query, model)
+    unfrozen = HDProVI.load_query_data(prepared, model, freeze_encoder=False)
+
+    for name, target in (("loaded", loaded), ("query", unfrozen)):
+        before = np.array(_ref_u(target))
+        weights = {key: value.clone() for key, value in target.module.state_dict().items()}
+        with pytest.raises((TypeError, ValueError)):
+            target.train(max_epochs=1, accelerator="cpu", **bad)
+        for key, value in target.module.state_dict().items():
+            torch.testing.assert_close(value, weights[key], msg=key)
+        np.testing.assert_array_equal(_ref_u(target), before)
+        target.save(tmp_path / name)
+        np.testing.assert_array_equal(np.load(tmp_path / name / "ref_u_posterior.npy"), before)
+
+
+def test_failed_train_does_not_fix_the_vamp_split(synthetic_multidonor_citeseq):
+    ref, _ = _split(synthetic_multidonor_citeseq)
+    HDProVI.setup_anndata(
+        ref, layer="counts", protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch"
+    )
+    model = HDProVI(
+        ref, sample_key="sample", n_latent=6, n_latent_u=6, u_prior="vamp", u_prior_mixture_k=4,
+        init_prior_from_data=True,
+    )  # fmt: skip
+    pseudo = model.module.u_vamp_pseudo.detach().clone()
+    with pytest.raises(TypeError):
+        model.train(max_epochs=1, accelerator="cpu", not_an_argument=1)
+    assert model.vamp_training_indices_sha256_ is None
+    torch.testing.assert_close(model.module.u_vamp_pseudo.detach(), pseudo)
+    model.train(max_epochs=1, accelerator="cpu", batch_size=64, train_size=0.8)
+
+
+def test_query_keeps_reference_u_when_the_u_encoder_did_not_change(synthetic_multidonor_citeseq):
+    ref, query = _split(synthetic_multidonor_citeseq)
+    model = _fit(synthetic_multidonor_citeseq, ref, None, u_encoder_mode="sample_blind")
+    prepared = HDProVI.prepare_query_anndata(query, model)
+    q_model = HDProVI.load_query_data(prepared, model, freeze_reference_samples=False)
+    q_model.train(max_epochs=1, accelerator="cpu", batch_size=32)
+    np.testing.assert_array_equal(_ref_u(q_model), _ref_u(model))
+    q_model.get_query_ood_diagnostics(prepared)
+
+
+def test_other_cells_with_the_same_count_are_not_the_reference(synthetic_multidonor_citeseq, tmp_path):
+    ref, _ = _split(synthetic_multidonor_citeseq)
+    model = _fit(synthetic_multidonor_citeseq, ref, None)
+    model.save(tmp_path / "ref")
+    (tmp_path / "ref" / "ref_u_posterior.npy").unlink()
+
+    reordered = model.adata[::-1].copy()  # the same cells in another order are the reference
+    assert _ref_u(HDProVI.load(tmp_path / "ref", adata=reordered)) is not None
+
+    others = model.adata.copy()
+    others.obs_names = [f"other_{i}" for i in range(others.n_obs)]
+    on_others = HDProVI.load(tmp_path / "ref", adata=others)
+    with pytest.raises(ValueError, match="reference"):
+        on_others.get_query_ood_diagnostics()
+    on_others.save(tmp_path / "again")
+    assert not (tmp_path / "again" / "ref_u_posterior.npy").exists()
+
+    # a folder that does not record its cells: only its own saved AnnData can stand in for them
+    model.save(tmp_path / "own", save_anndata=True)
+    _strip_to_old_format(tmp_path / "own")
+    assert _ref_u(HDProVI.load(tmp_path / "own")) is not None
+    assert _ref_u(HDProVI.load(tmp_path / "own", adata=others.copy())) is None
+
+
+@pytest.mark.parametrize("profile_of", [_per_batch, _lane_indexed], ids=["per_batch", "lane"])
+def test_model_loaded_on_a_subset_gives_the_same_reference(synthetic_multidonor_citeseq, tmp_path, profile_of):
+    ref, query = _split(synthetic_multidonor_citeseq)
+    model = _fit(synthetic_multidonor_citeseq, ref, profile_of(ref))
+    model.save(tmp_path / "ref")
+    prepared = HDProVI.prepare_query_anndata(query, model)
+    subset = model.adata[model.adata.obs["sample"] != "S_0"].copy()
+    on_subset = HDProVI.load(tmp_path / "ref", adata=subset)
+
+    want = HDProVI.load_query_data(prepared, model).module
+    got = HDProVI.load_query_data(prepared, on_subset).module
+    for name in ("sample_ambient_rates", "sample_ambient_log_scale"):
+        torch.testing.assert_close(getattr(got, name)[:6], getattr(want, name)[:6])
+        torch.testing.assert_close(getattr(on_subset.module, name)[:6], getattr(model.module, name)[:6])
+
+
+def test_old_per_batch_folder_loaded_on_a_subset_raises_then_recovers(synthetic_multidonor_citeseq, tmp_path):
+    ref, query = _split(synthetic_multidonor_citeseq)
+    model = _fit(synthetic_multidonor_citeseq, ref, _per_batch(ref))
+    model.save(tmp_path / "old")
+    _strip_to_old_format(tmp_path / "old")
+    prepared = HDProVI.prepare_query_anndata(query, model)
+    want = HDProVI.load_query_data(prepared, model).module.sample_ambient_rates[:6]
+
+    every_sample = model.adata[::2].copy()  # half the cells, every sample: the batch of each is still known
+    on_half = HDProVI.load(tmp_path / "old", adata=every_sample)
+    torch.testing.assert_close(HDProVI.load_query_data(prepared, on_half).module.sample_ambient_rates[:6], want)
+
+    on_subset = HDProVI.load(tmp_path / "old", adata=model.adata[model.adata.obs["sample"] != "S_3"].copy())
+    with pytest.raises(AmbientProfileError, match="S_3"):
+        HDProVI.load_query_data(prepared, on_subset)
+    on_subset.save(tmp_path / "resaved")
+    with pytest.raises(AmbientProfileError, match="S_3"):
+        HDProVI.load_query_data(prepared, tmp_path / "resaved")
+    recovered = HDProVI.load(tmp_path / "resaved", adata=model.adata.copy())
+    torch.testing.assert_close(HDProVI.load_query_data(prepared, recovered).module.sample_ambient_rates[:6], want)
+
+
+def test_new_sample_rows_do_not_depend_on_how_the_reference_was_obtained(synthetic_multidonor_citeseq, tmp_path):
+    from scvi import settings
+
+    ref, query = _split(synthetic_multidonor_citeseq)
+    model = _fit(synthetic_multidonor_citeseq, ref, _per_batch(ref))
+    model.save(tmp_path / "ref")
+    loaded = HDProVI.load(tmp_path / "ref", adata=model.adata.copy())
+    prepared = HDProVI.prepare_query_anndata(query, model)
+
+    states = []
+    for reference in (model, loaded, tmp_path / "ref"):
+        settings.seed = 0
+        states.append(HDProVI.load_query_data(prepared, reference).module.state_dict())
+    for other in states[1:]:
+        for name, value in states[0].items():
+            torch.testing.assert_close(other[name], value, msg=name)
+
+
+@pytest.mark.parametrize("indexing", ["pooled", "per_batch"])
+def test_query_copy_of_a_reference_sample_decodes_like_it(synthetic_multidonor_citeseq, indexing):
+    """A batch-indexed reference uses no per-sample ambient scale, so the query gets none either."""
+    ref, _ = _split(synthetic_multidonor_citeseq)
+    proteins = list(ref.obsm["protein"].columns)
+    profile = _profile(proteins, 0) if indexing == "pooled" else _per_batch(ref)
+    model = _fit(synthetic_multidonor_citeseq, ref, profile)
+    of_s0 = profile if indexing == "pooled" else profile["B_0"]
+
+    def copy_of_s0(name):
+        copy = ref[ref.obs["sample"] == "S_0"].copy()
+        copy.obs["sample"] = name
+        droplets = AmbientProfile(
+            proteins,
+            np.atleast_2d(of_s0.profile),
+            np.atleast_2d(of_s0.log1p_mean),
+            np.atleast_2d(of_s0.log1p_sd),
+            np.atleast_2d(of_s0.dsb_log_mean),
+            np.atleast_2d(of_s0.dsb_log_sd),
+            100,
+            droplet_counts=np.atleast_2d(of_s0.droplet_counts),
+            index=(name,),
+            index_key="sample",
+            n_empty_droplets={name: 100},
+        )
+        return HDProVI.prepare_query_anndata(copy, model), droplets
+
+    def ambient(of_model, adata, cells):
+        torch.manual_seed(0)
+        return of_model.get_protein_noise_decomposition(adata, indices=cells)["ambient"].to_numpy()
+
+    want = ambient(model, model.adata, np.flatnonzero(model.adata.obs["sample"] == "S_0"))
+    prepared, droplets = copy_of_s0("Q_0")
+    q_model = HDProVI.load_query_data(prepared, model, ambient_profile=droplets)
+    q_model.train(max_epochs=1, accelerator="cpu", batch_size=32)
+    np.testing.assert_allclose(ambient(q_model, q_model.adata, np.arange(q_model.adata.n_obs)), want, rtol=1e-4)
+
+    # and a second round of mapping, with the query model as the reference
+    prepared, droplets = copy_of_s0("R_0")
+    second = HDProVI.load_query_data(prepared, q_model, ambient_profile=droplets)
+    torch.testing.assert_close(second.module.sample_ambient_log_scale, torch.zeros(8))
+
+
+def test_converting_a_query_folder_keeps_it_a_query_model(synthetic_multidonor_citeseq, tmp_path):
+    ref, query = _split(synthetic_multidonor_citeseq)
+    model = _fit(synthetic_multidonor_citeseq, ref, None)
+    prepared = HDProVI.prepare_query_anndata(query, model)
+    q_model = HDProVI.load_query_data(prepared, model)
+    q_model.train(max_epochs=1, accelerator="cpu", batch_size=32)
+    q_model.save(tmp_path / "query")
+    HDProVI.convert_legacy_save(tmp_path / "query", tmp_path / "converted")
+    converted = HDProVI.load(tmp_path / "converted", adata=prepared)
+    assert converted._is_query_model and converted._n_ref_samples == 6
+
+
+# ---------------------------------------------------------------------------
+# Review follow-ups
+# ---------------------------------------------------------------------------
+
+
+def test_cells_of_an_unrecorded_folder_stay_unverified_after_a_resave(synthetic_multidonor_citeseq, tmp_path):
+    ref, _ = _split(synthetic_multidonor_citeseq)
+    _fit(synthetic_multidonor_citeseq, ref, None).save(tmp_path / "old")
+    _strip_to_old_format(tmp_path / "old")
+    other = ref[ref.obs["sample"] != "S_3"].copy()
+    other.obs["sample"] = other.obs["sample"].astype(str).astype("category")
+    other.obs_names = [f"other_{i}" for i in range(other.n_obs)]
+    HDProVI.load(tmp_path / "old", adata=other).save(tmp_path / "resaved", save_anndata=True)
+    reloaded = HDProVI.load(tmp_path / "resaved")
+    assert _ref_u(reloaded) is None
+    with_reference = HDProVI.load(tmp_path / "resaved", adata=ref)
+    assert _ref_u(with_reference) is None
+    with_reference.train(max_epochs=1, accelerator="cpu", batch_size=64)  # only training replaces the mark
+    assert _ref_u(with_reference) is not None
+
+
+@pytest.mark.parametrize("mapped", [False, True])
+def test_query_mapping_refuses_an_untrained_reference(synthetic_multidonor_citeseq, tmp_path, mapped):
+    ref, query = _split(synthetic_multidonor_citeseq)
+    if mapped:  # a query model that was mapped and never trained
+        model = _fit(synthetic_multidonor_citeseq, ref, None)
+        first = HDProVI.load_query_data(HDProVI.prepare_query_anndata(query, model), model)
+        query.obs["sample"] = ("R_" + query.obs["sample"].astype(str)).astype("category")
+        model = first
+    else:
+        HDProVI.setup_anndata(
+            ref, layer="counts", protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch"
+        )
+        model = HDProVI(ref, sample_key="sample", n_latent=6, n_latent_u=6)
+    prepared = HDProVI.prepare_query_anndata(query, model)
+    with pytest.raises(RuntimeError, match="untrained"):
+        HDProVI.load_query_data(prepared, model)
+    model.save(tmp_path / "untrained")
+    with pytest.raises(RuntimeError, match="untrained"):
+        HDProVI.load_query_data(prepared, tmp_path / "untrained")
+
+
+def test_query_model_keeps_the_reference_adversarial_setting(synthetic_multidonor_citeseq, tmp_path):
+    ref, query = _split(synthetic_multidonor_citeseq)
+    protein = ref.obsm["protein"].copy()
+    protein.loc[ref.obs["batch"] == "B_0", protein.columns[0]] = 0
+    ref.obsm["protein"] = protein
+    with pytest.warns(UserWarning, match="all 0 counts"):
+        model = _fit(synthetic_multidonor_citeseq, ref, None)
+    assert model._use_adversarial_classifier
+    model.save(tmp_path / "ref")
+    prepared = HDProVI.prepare_query_anndata(query, model)
+    for reference in (model, tmp_path / "ref"):
+        assert HDProVI.load_query_data(prepared, reference)._use_adversarial_classifier
+
+    # and through a query model used as the reference
+    q_model = HDProVI.load_query_data(prepared, model)
+    q_model.train(max_epochs=1, accelerator="cpu", batch_size=32)
+    query.obs["sample"] = ("R_" + query.obs["sample"].astype(str)).astype("category")
+    second = HDProVI.load_query_data(HDProVI.prepare_query_anndata(query, q_model), q_model)
+    assert second._use_adversarial_classifier
+
+
+def test_ambient_settings_with_numpy_scalars_save_and_map(synthetic_multidonor_citeseq, tmp_path):
+    ref, query = _split(synthetic_multidonor_citeseq)
+    settings = {"min_raw_counts": np.int64(2), "umi_bounds": (np.int64(1), np.int64(9)), "w": np.ones(2)}
+    profile = _profile(list(ref.obsm["protein"].columns), 0, settings=settings)
+    model = _fit(synthetic_multidonor_citeseq, ref, profile)
+    model.save(tmp_path / "m")
+    HDProVI.load_query_data(HDProVI.prepare_query_anndata(query, model), model)
+
+
+def test_gene_rename_saves_but_reorder_and_removal_do_not(synthetic_multidonor_citeseq, tmp_path):
+    ref, query = _split(synthetic_multidonor_citeseq)
+    model = _fit(synthetic_multidonor_citeseq, ref, None)
+    u = model.get_latent_representation(give_z=False)
+    prepared = HDProVI.prepare_query_anndata(query, model)
+    original = list(model.adata.var_names)
+
+    model.adata.var_names = [f"symbol_{g}" for g in original]
+    model.save(tmp_path / "renamed", save_anndata=True)
+    np.testing.assert_allclose(HDProVI.load(tmp_path / "renamed").get_latent_representation(give_z=False), u)
+    HDProVI.load_query_data(prepared, model)
+
+    model.adata.var_names = original[::-1]
+    with pytest.raises(ValueError, match="nothing was saved"):
+        model.save(tmp_path / "reordered")
+    assert not (tmp_path / "reordered").exists()
+
+
+def test_diverged_fit_returns_with_a_warning(synthetic_multidonor_citeseq):
+    ref, _ = _split(synthetic_multidonor_citeseq)
+    model = _fit(synthetic_multidonor_citeseq, ref, None)
+    with pytest.warns(UserWarning, match="diverged"):
+        model.train(max_epochs=2, lr=1e30, accelerator="cpu", batch_size=64)
+    assert _ref_u(model) is None
+
+
+def test_missing_reference_u_message_names_training_checkpoints(synthetic_multidonor_citeseq):
+    ref, _ = _split(synthetic_multidonor_citeseq)
+    model = _fit(synthetic_multidonor_citeseq, ref, None)
+    model._ref_u_posterior_loc = None
+    with pytest.raises(ValueError, match="checkpoint written during training"):
+        model.get_query_ood_diagnostics(ref)

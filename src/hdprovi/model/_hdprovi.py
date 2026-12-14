@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import logging
 import warnings
@@ -90,6 +91,7 @@ from ._counterfactual import local_sample_enrichment as _local_sample_enrichment
 from ._devicedata import DataSplitter
 from ._migration import (
     _LEGACY_MODEL_NAMES,
+    REF_U_FILENAME,
     _legacy_module_aliases,
     read_v2_sidecars,
     write_v2_sidecars,
@@ -149,6 +151,11 @@ def _eval_mode(module):
         yield
     finally:
         module.train(was_training)
+
+
+def _cells_digest(adata) -> str:
+    """Digest of the cells of ``adata``, whatever their order."""
+    return hashlib.sha256("\x1f".join(sorted(map(str, adata.obs_names))).encode("utf-8")).hexdigest()
 
 
 class HDProVI(TOTALVI):
@@ -611,7 +618,6 @@ class HDProVI(TOTALVI):
             sample_key=sample_key,
             sample_protein_mask=resolved_sample_mask,
         )
-
         registered_sample_key = self.adata_manager.registry.get("setup_args", {}).get("sample_key")
         if registered_sample_key is not None and registered_sample_key != sample_key:
             raise ValueError(
@@ -634,8 +640,21 @@ class HDProVI(TOTALVI):
         self.vamp_training_indices_sha256_ = None
         # Training cells per donor in ``sample_order``; set by train(), None when unknown.
         self.n_train_cells_per_sample_ = None
+        # Reference cells' u, and the digest of the cells it belongs to. Set by train() and load().
+        self._ref_u_posterior_loc = None
+        self.training_cells_sha256_ = None
         self.vamp_initialization_seed_ = u_prior_init_seed if init_prior_from_data else None
         self.sample_order = self.adata_manager.get_state_registry(REGISTRY_KEYS.SAMPLE_KEY).categorical_mapping
+        # What query mapping needs from the training data, saved with the checkpoint: the batch of each sample
+        # and the log ambient burden scale the model uses for it (None: one profile row per batch, no scale).
+        self.sample_modal_batch_ = self._modal_batch_by_sample()
+        scale = None
+        if getattr(self.module, "ambient_indexing", "batch") == "sample":
+            scale = self.module.sample_ambient_log_scale.tolist()
+            if self._ambient_profile.index_key not in ("sample", sample_key):
+                # looked up through obs, so unknown (NaN) for a sample without cells here
+                scale = [v if b >= 0 else float("nan") for v, b in zip(scale, self.sample_modal_batch_, strict=True)]
+        self.ambient_log_scale_by_sample_ = self._ambient_log_scale_at_init = scale
         self.label_order = self.adata_manager.get_state_registry(REGISTRY_KEYS.LABELS_KEY).categorical_mapping
         # One row per registered sample, in ``sample_order`` (the embedding row order),
         # as in MrVI. ``drop_duplicates`` alone follows the order of first appearance.
@@ -659,6 +678,32 @@ class HDProVI(TOTALVI):
             }
         )
         self._refresh_model_summary()
+
+    def _modal_batch_by_sample(self) -> list[int]:
+        """The batch holding most cells of each sample in ``self.adata`` (-1: no cells)."""
+        samples = np.asarray(self.adata_manager.get_from_registry(REGISTRY_KEYS.SAMPLE_KEY), dtype=int).ravel()
+        batches = np.asarray(self.adata_manager.get_from_registry(REGISTRY_KEYS.BATCH_KEY), dtype=int).ravel()
+        return [
+            int(np.bincount(batches[samples == s]).argmax()) if np.any(samples == s) else -1
+            for s in range(self.summary_stats.n_sample)
+        ]
+
+    def _encode_reference_u(self) -> np.ndarray:
+        """``u`` of the training cells, without moving the caller's random state."""
+        numpy_state = np.random.get_state()
+        with torch.random.fork_rng(devices=[self.device] if self.device.type == "cuda" else []):
+            u = self.get_latent_representation(self.adata, give_mean=True, give_z=False)
+        np.random.set_state(numpy_state)
+        return np.asarray(u, dtype=np.float32)
+
+    def _u_encoder_state(self) -> dict[str, torch.Tensor]:
+        """Copy of the weights that give a reference cell its ``u`` (query-sample rows left out)."""
+        n_ref = self._n_ref_samples if getattr(self, "_is_query_model", False) else None
+        state = {}
+        for name, value in self.module.qu.state_dict().items():
+            per_sample = "sample_embed" in name or "_embedding" in name
+            state[name] = (value[:n_ref] if per_sample else value).detach().cpu().clone()
+        return state
 
     def _refresh_model_summary(self) -> None:
         """Render the resolved scientific semantics, including checkpoint metadata."""
@@ -876,10 +921,15 @@ class HDProVI(TOTALVI):
         self._check_if_trained(warn=False)
         target = self._validate_anndata(adata)
         u_query = self.get_latent_representation(target, give_mean=True, give_z=False, batch_size=batch_size)
-        ref_u = getattr(self, "_ref_u_posterior_loc", None)
+        ref_u = self._ref_u_posterior_loc
         if ref_u is None:
-            # Fallback to self-manifold kNN distances when loaded from a disk checkpoint without ref cells
-            ref_u = u_query
+            raise ValueError(
+                "The reference cells' u is unknown, so query cells cannot be compared with the reference. It is "
+                "kept by train(), and by load() when the data are the training cells. A folder saved by 1.0.0 or an "
+                "early 2.0.0 build does not record those cells: load its own saved AnnData (save_anndata=True) or "
+                "train the reference again. A checkpoint written during training holds no u either: load it with "
+                "the training data."
+            )
         k_eff = min(k, max(ref_u.shape[0] - 1, 1))
         nn = NearestNeighbors(n_neighbors=k_eff + 1, metric="euclidean").fit(ref_u)
         ref_dists = nn.kneighbors(ref_u, return_distance=True)[0][:, 1:].mean(axis=1)
@@ -1021,7 +1071,6 @@ class HDProVI(TOTALVI):
             continuous_covariate_keys=continuous_covariate_keys,
             panel_key=panel_key,
             modalities=modalities,
-            **kwargs,
         )
         mod_attr = cls._create_modalities_attr_dict(modalities, setup_method_args)
 
@@ -1127,19 +1176,24 @@ class HDProVI(TOTALVI):
         **anndata_write_kwargs,
     ) -> None:
         """Save the model checkpoint plus v2.0 metadata, ambient profile, and protein mask sidecars."""
-        super().save(
-            dir_path,
-            prefix=prefix,
-            overwrite=overwrite,
-            save_anndata=save_anndata,
-            **anndata_write_kwargs,
-        )
         protein_names = [
             str(n) for n in self.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names
         ]
         gene_names = [str(n) for n in _get_var_names_from_manager(self.adata_manager)]
-        sample_names = [str(s) for s in self.sample_order]
-        mask_arr = self.module.sample_protein_mask.detach().cpu().numpy().astype(bool)
+        # scvi writes the gene names of the AnnData as it is now, so it must still hold the registered genes.
+        rna = self.adata
+        if hasattr(rna, "mod"):
+            rna = rna.mod[self.adata_manager.registry["setup_args"]["modalities"]["rna_layer"]]
+        if rna is not None:
+            # New names for the same genes are fine; fewer genes or another order would not fit the weights.
+            names, registered = [str(n) for n in rna.var_names], set(gene_names)
+            if len(names) != len(gene_names) or any(
+                n != g and n in registered for n, g in zip(names, gene_names, strict=True)
+            ):
+                raise ValueError(
+                    "Genes of the training data were removed or reordered in place since setup, so the folder "
+                    "could not be loaded again; nothing was saved."
+                )
         query_surgery_meta: dict[str, Any] | None = None
         if getattr(self, "_is_query_model", False):
             cfg = dict(getattr(self, "_query_surgery_config", {}) or {})
@@ -1154,18 +1208,30 @@ class HDProVI(TOTALVI):
                     None if ref_counts is None else [int(c) for c in np.asarray(ref_counts).reshape(-1)]
                 ),
             }
-        write_v2_sidecars(
+        sidecars = {
+            "protein_names": protein_names,
+            "gene_names": gene_names,
+            "sample_names": [str(s) for s in self.sample_order],
+            "protein_noise_model": getattr(self.module, "protein_noise_model", "totalvi"),
+            "isotype_names": getattr(self, "isotype_names", None),
+            "ambient_profile": getattr(self, "_ambient_profile", None),
+            "sample_protein_mask": self.module.sample_protein_mask.detach().cpu().numpy().astype(bool),
+            "query_surgery": query_surgery_meta,
+        }
+        super().save(
             dir_path,
             prefix=prefix,
-            protein_names=protein_names,
-            gene_names=gene_names,
-            sample_names=sample_names,
-            protein_noise_model=getattr(self.module, "protein_noise_model", "totalvi"),
-            isotype_names=getattr(self, "isotype_names", None),
-            ambient_profile=getattr(self, "_ambient_profile", None),
-            sample_protein_mask=mask_arr,
-            query_surgery=query_surgery_meta,
+            overwrite=overwrite,
+            save_anndata=save_anndata,
+            **anndata_write_kwargs,
         )
+        # Reference cells' u, for get_query_ood_diagnostics after a reload or a saved-folder mapping.
+        ref_u_path = Path(dir_path) / f"{prefix or ''}{REF_U_FILENAME}"
+        if self._ref_u_posterior_loc is None:
+            ref_u_path.unlink(missing_ok=True)
+        else:
+            np.save(ref_u_path, self._ref_u_posterior_loc, allow_pickle=False)
+        write_v2_sidecars(dir_path, prefix=prefix, **sidecars)
 
     @classmethod
     def load(
@@ -1380,6 +1446,36 @@ class HDProVI(TOTALVI):
                 if isinstance(group, dict) and "residual_prior_mode" in group:
                     group["residual_prior_mode"] = "raw_mean"
         model._refresh_model_summary()
+
+        # A value taken from the training data is saved. One that was unknown is filled from the data attached now.
+        model.sample_modal_batch_ = [
+            saved if saved >= 0 else now
+            for saved, now in zip(model.sample_modal_batch_, model._modal_batch_by_sample(), strict=True)
+        ]
+        if model.module.ambient_indexing == "sample":
+            scale = np.asarray(model.ambient_log_scale_by_sample_, dtype=np.float64)
+            scale = np.where(np.isfinite(scale), scale, np.asarray(model._ambient_log_scale_at_init))
+            model.ambient_log_scale_by_sample_ = scale.tolist()
+            buffer = model.module.sample_ambient_log_scale
+            buffer.copy_(torch.as_tensor(np.nan_to_num(scale), dtype=buffer.dtype))
+            model.module.sample_ambient_rates.copy_(model.module.ambient_profile)
+
+        # A folder that does not record its training cells can only vouch for the AnnData saved inside it.
+        digest = _cells_digest(model.adata)
+        trained_on = model.training_cells_sha256_
+        same_cells = query is None if trained_on is None else digest == trained_on
+        if same_cells:
+            model.training_cells_sha256_ = digest
+        elif trained_on is None:
+            # Saved with the model, so that no later load takes these cells for the training cells.
+            model.training_cells_sha256_ = "unverified"
+        # A u stored by another encoder mode does not belong to this model.
+        if u_encoder_mode_override is None or u_encoder_mode_override == loaded_u_encoder_mode:
+            ref_u_path = Path(dir_path) / f"{prefix or ''}{REF_U_FILENAME}"
+            if ref_u_path.exists():
+                model._ref_u_posterior_loc = np.load(ref_u_path, allow_pickle=False)
+            elif same_cells and model.is_trained_ and not getattr(model, "_is_query_model", False):
+                model._ref_u_posterior_loc = model._encode_reference_u()
         return model
 
     # ------------------------------------------------------------------
@@ -1450,26 +1546,6 @@ class HDProVI(TOTALVI):
                     stacklevel=2,
                 )
 
-        resolved_external_indexing = external_indexing
-        if self._init_prior_from_data:
-            split_kwargs = dict(datasplitter_kwargs or {})
-            splitter = self._data_splitter_cls(
-                self.adata_manager,
-                train_size=train_size,
-                validation_size=validation_size,
-                shuffle_set_split=shuffle_set_split,
-                batch_size=batch_size or settings.batch_size,
-                external_indexing=external_indexing,
-                **split_kwargs,
-            )
-            splitter.setup()
-            resolved_external_indexing = [
-                np.asarray(splitter.train_idx, dtype=np.int64),
-                np.asarray(splitter.val_idx, dtype=np.int64),
-                np.asarray(splitter.test_idx, dtype=np.int64),
-            ]
-            self._initialize_vamp_from_training_indices(splitter.train_idx)
-
         self._warn_inherited_training_schedule(
             max_epochs=max_epochs,
             train_size=train_size,
@@ -1514,10 +1590,6 @@ class HDProVI(TOTALVI):
             # Equal values: the module already applies the weight, so do not apply it twice.
             plan_kwargs = {k: v for k, v in plan_kwargs.items() if k != "pro_recons_weight"}
 
-        # scvi-tools leaves the module in eval mode after a fit and after load, and
-        # Lightning >= 2.6 no longer switches it back at fit start. A second train() call
-        # would then run without dropout and skip the u-invariance penalty.
-        self.module.train()
         # Distribution argument checks only raise, never change a value, and on a GPU each
         # one waits for the device. Skip them while fitting and restore the setting after.
         validate_args = torch.distributions.Distribution._validate_args
@@ -1527,7 +1599,43 @@ class HDProVI(TOTALVI):
         # or a strategy given by the caller keeps scvi's own choice.
         if not any(key in kwargs for key in ("logger", "log_save_dir", "strategy")):
             kwargs["logger"] = _BufferedSimpleLogger()
+        # What a fit that raises, or one that leaves the u encoder as it was, gives back. The stored u is set
+        # aside first, so a checkpoint written during the fit never holds the old one.
+        is_query = getattr(self, "_is_query_model", False)
+        u_encoder = self._u_encoder_state()
+        previous_u, previous_cells = self._ref_u_posterior_loc, self.training_cells_sha256_
+        previous_vamp = self.vamp_training_indices_sha256_
+        previous_pseudo = self.module.u_vamp_pseudo.detach().clone() if self._init_prior_from_data else None
+        was_training = self.module.training
+        self._ref_u_posterior_loc = None
+        self.training_cells_sha256_ = None if is_query else _cells_digest(self.adata)
+
+        def u_encoder_unchanged() -> bool:
+            return all(torch.equal(value, u_encoder[name]) for name, value in self._u_encoder_state().items())
+
         try:
+            # scvi-tools leaves the module in eval mode after a fit and after load, and
+            # Lightning >= 2.6 no longer switches it back at fit start. A second train() call
+            # would then run without dropout and skip the u-invariance penalty.
+            self.module.train()
+            resolved_external_indexing = external_indexing
+            if self._init_prior_from_data:
+                splitter = self._data_splitter_cls(
+                    self.adata_manager,
+                    train_size=train_size,
+                    validation_size=validation_size,
+                    shuffle_set_split=shuffle_set_split,
+                    batch_size=batch_size or settings.batch_size,
+                    external_indexing=external_indexing,
+                    **dict(datasplitter_kwargs or {}),
+                )
+                splitter.setup()
+                resolved_external_indexing = [
+                    np.asarray(splitter.train_idx, dtype=np.int64),
+                    np.asarray(splitter.val_idx, dtype=np.int64),
+                    np.asarray(splitter.test_idx, dtype=np.int64),
+                ]
+                self._initialize_vamp_from_training_indices(splitter.train_idx)
             result = super().train(
                 max_epochs=max_epochs,
                 lr=lr,
@@ -1548,10 +1656,32 @@ class HDProVI(TOTALVI):
                 external_indexing=resolved_external_indexing,
                 **kwargs,
             )
+        except BaseException:
+            if previous_vamp is None and self._init_prior_from_data:
+                self.vamp_training_indices_sha256_ = None
+                with torch.no_grad():
+                    self.module.u_vamp_pseudo.copy_(previous_pseudo)
+                self._refresh_model_summary()
+            if u_encoder_unchanged():
+                self._ref_u_posterior_loc, self.training_cells_sha256_ = previous_u, previous_cells
+                self.module.train(was_training)
+            raise
         finally:
             torch.distributions.Distribution.set_default_validate_args(validate_args)
         self.module.restore_frozen_reference_rows()
         self._record_train_cells_per_sample()
+        if not is_query and self.is_trained_:
+            if all(bool(torch.isfinite(p).all()) for p in self.module.parameters()):
+                self._ref_u_posterior_loc = self._encode_reference_u()
+            else:
+                warnings.warn(
+                    "The fit diverged: some weights are not finite, so the reference u was not computed. "
+                    "Lower lr and train a new model.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+        elif u_encoder_unchanged():  # a query model holds no reference cells to encode again
+            self._ref_u_posterior_loc = previous_u
         return result
 
     def _record_train_cells_per_sample(self) -> None:
@@ -3769,7 +3899,18 @@ class HDProVI(TOTALVI):
             _check_if_view(adata, copy_if_view=copy_if_view)
             adata.obs["_indices"] = np.arange(adata.n_obs).astype(int)
             self._check_feature_names(adata)
+        elif hasattr(self.adata, "mod"):
+            self._check_modality_rows(self.adata)  # reordered in place after setup
         return super()._validate_anndata(adata, copy_if_view=copy_if_view)
+
+    def _check_modality_rows(self, mdata) -> None:
+        """Raise if a registered modality holds other cells, or another row order, than the MuData."""
+        for mod_name in (self.adata_manager.registry["setup_args"].get("modalities") or {}).values():
+            if mod_name in mdata.mod and not mdata.mod[mod_name].obs_names.equals(mdata.obs_names):
+                raise ValueError(
+                    f"MuData modality {mod_name!r} obs_names do not match mdata.obs_names in exact order; "
+                    "align and reindex modalities to mdata.obs_names."
+                )
 
     def _check_feature_names(self, adata) -> None:
         """Raise if RNA or protein names differ from the registered names and order.
@@ -3781,6 +3922,7 @@ class HDProVI(TOTALVI):
         registered_rna = self.adata_manager.get_state_registry(REGISTRY_KEYS.X_KEY).get("column_names")
         if hasattr(adata, "mod"):
             modalities = setup_args.get("modalities") or {}
+            self._check_modality_rows(adata)
             rna_mod = modalities.get("rna_layer")
             prot_mod = modalities.get("protein_layer")
             if rna_mod in adata.mod and registered_rna is not None:
