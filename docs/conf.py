@@ -2,8 +2,10 @@
 # `scverse_doc` sets the theme and shared defaults, see https://scverse-doc.readthedocs.io
 # For the full list of options, see https://www.sphinx-doc.org/page/usage/configuration.html
 
+import shutil
 from datetime import datetime
 from importlib.metadata import metadata
+from pathlib import Path
 
 from scverse_doc.registry import intersphinx
 
@@ -63,3 +65,16 @@ xref_overrides = {
     "xarray.core.dataset.Dataset": "xarray.Dataset",
     "mudata._core.mudata.MuData": "mudata.MuData",
 }
+
+
+def setup(app):
+    """Give `scverse_doc` a committed copy of the scverse package list, so it downloads nothing.
+
+    It fetches the list on every build, and the build failed when scverse.org served an empty file.
+    It reuses a copy under the doctree folder that is less than a day old. Refresh
+    `scverse-packages.json` (core entries of https://scverse.org/ecosystem-packages/packages.json)
+    when a scverse package moves its docs.
+    """
+    cache = Path(app.doctreedir) / "__scverse__"
+    cache.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(Path(__file__).parent / "scverse-packages.json", cache / "scverse-packages.json")
