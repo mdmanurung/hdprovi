@@ -807,6 +807,15 @@ def _ridge_projection(design: np.ndarray, ridge_alpha: float) -> np.ndarray:
         return np.linalg.pinv(gram) @ design.T
 
 
+def _estimable_terms(design: np.ndarray) -> np.ndarray:
+    """Flag each non-intercept term whose column is not spanned by the other columns of ``design``."""
+    rank = np.linalg.matrix_rank(design)
+    return np.array(
+        [np.linalg.matrix_rank(np.delete(design, k, axis=1)) < rank for k in range(1, design.shape[1])],
+        dtype=bool,
+    )
+
+
 @torch.inference_mode()
 def get_sample_covariate_effects(
     model: HDProVI,
@@ -832,6 +841,10 @@ def get_sample_covariate_effects(
     ``eps_theta(mu_u(n), s)`` per cell and, when ``include_features=True``, onto
     ``groupby``-averaged ``log2`` counterfactual RNA and ambient-clean native protein
     expression (masking unmeasured proteins unless ``impute_unmeasured=True``).
+
+    A protein that some samples did not measure is fitted on the measured samples only.
+    Its ``protein_native_log2_beta`` is ``NaN`` for every term these samples cannot
+    identify, for example a covariate level (or the reference level) that none of them has.
     """
     model._check_if_trained(warn=False)
     if ridge_alpha < 0 or not np.isfinite(ridge_alpha):
@@ -945,6 +958,9 @@ def get_sample_covariate_effects(
                     if int(ok.sum()) >= design.shape[1]:
                         sub_proj = _ridge_projection(design[ok], ridge_alpha)[1:]
                         pb[:, p_i] = sub_proj @ np.log2(pm[ok, p_i] + protein_pseudocount)
+                        if not ok.all():
+                            # Ridge returns 0 or a shrunk value for these terms, not an estimate.
+                            pb[~_estimable_terms(design[ok]), p_i] = np.nan
             prot_beta_list.append(pb)
         prot_betas = np.stack(prot_beta_list, axis=0).astype(np.float32)
         data_vars["rna_log2_beta"] = (("group", "covariate", "gene"), rna_betas)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -298,6 +299,112 @@ def _recompute_sample_log_scales(
     return log_scales
 
 
+def _rates_by_batch(
+    batch_rates: np.ndarray, sample_batch: Sequence[int] | None, samples: Sequence[str], has_protein: np.ndarray
+) -> np.ndarray:
+    """One ambient row per reference sample: the row of the batch holding most of its cells."""
+    batch = np.full(len(samples), -1) if sample_batch is None else np.asarray(sample_batch, dtype=int)
+    unknown = [s for s, b, ok in zip(samples, batch, has_protein, strict=True) if ok and b < 0]
+    if unknown:
+        raise AmbientProfileError(
+            f"The batch of reference sample(s) {unknown} is unknown, so their ambient profile cannot be chosen. "
+            "Load the reference with training data that holds them and pass the loaded model to load_query_data()."
+        )
+    return np.asarray(batch_rates, dtype=np.float32)[np.maximum(batch, 0)]
+
+
+def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
+    """Everything query mapping needs from a reference, read from its saved form.
+
+    A loaded model is saved to a temporary folder first, so a model and its folder cannot differ.
+    """
+    from scvi.model.base._save_load import _load_saved_files
+
+    from hdprovi.model._hdprovi import HDProVI
+    from hdprovi.model._migration import REF_U_FILENAME, _legacy_module_aliases, read_v2_sidecars
+
+    if isinstance(reference_model, HDProVI):
+        with tempfile.TemporaryDirectory() as folder:
+            reference_model.save(folder, overwrite=True)
+            return _reference_record(folder)
+
+    meta, ambient, mask = read_v2_sidecars(reference_model)
+    meta = meta or {}  # 1.0.0 folders have no sidecars
+    with _legacy_module_aliases():
+        attrs, _, state, _ = _load_saved_files(str(reference_model), False, map_location="cpu")
+    if not attrs.get("is_trained_", True):
+        raise RuntimeError("Query mapping onto an untrained model is not possible; train the reference first.")
+    registry = attrs["registry_"]
+    init_params = attrs["init_params_"]
+    non_kwargs = init_params["non_kwargs"]
+    fields = registry["field_registries"]
+    sample_key = non_kwargs.get("sample_key") or registry["setup_args"].get("sample_key", "sample")
+    samples = [str(s) for s in fields[REGISTRY_KEYS.SAMPLE_KEY]["state_registry"]["categorical_mapping"]]
+    proteins = [str(p) for p in fields[REGISTRY_KEYS.PROTEIN_EXP_KEY]["state_registry"]["column_names"]]
+    noise_model = meta.get("protein_noise_model", non_kwargs.get("protein_noise_model", "totalvi"))
+    # A query model records its reference's setting; for a reference, TOTALVI derives it from the registry.
+    use_adversarial = attrs.get("use_adversarial_classifier_")
+    if use_adversarial is None:
+        override = (init_params.get("kwargs") or {}).get("model_kwargs", {}).get("override_missing_proteins")
+        override = non_kwargs.get("override_missing_proteins", override)
+        use_adversarial = "protein_batch_mask" in fields[REGISTRY_KEYS.PROTEIN_EXP_KEY]["state_registry"]
+        use_adversarial = use_adversarial and not override
+    mask = np.ones((len(samples), len(proteins)), dtype=bool) if mask is None else mask
+
+    # One ambient row and log burden scale per reference sample, as the reference model uses them.
+    rates = np.full((len(samples), len(proteins)), 1.0 / max(len(proteins), 1), dtype=np.float32)
+    log_scale = np.zeros(len(samples), dtype=np.float32)
+    if noise_model != "totalvi":
+        saved = np.atleast_2d(state["ambient_profile"].numpy().astype(np.float32))
+        given = non_kwargs.get("ambient_profile")
+        given = ambient if given is None else given
+        if isinstance(given, dict) or given.index_key is None:  # one pooled row or one per batch, without a scale
+            if saved.shape[0] == 1:
+                rates = np.tile(saved, (len(samples), 1))
+            else:
+                rates = _rates_by_batch(saved, attrs.get("sample_modal_batch_"), samples, mask.any(axis=1))
+        else:
+            rates = saved
+            scale = attrs.get("ambient_log_scale_by_sample_")
+            if scale is None and given.index_key in ("sample", sample_key):
+                scale = _recompute_sample_log_scales(given.align_to_features(proteins), samples, mask.any(axis=1))
+                scale = log_scale if scale is None else scale
+            if scale is None or not np.all(np.isfinite(scale)):
+                raise AmbientProfileError(
+                    f"The ambient scale of some samples of this {given.index_key!r}-indexed reference is unknown. "
+                    "Load the reference with training data that holds every sample and pass the loaded model to "
+                    "load_query_data()."
+                )
+            log_scale = np.asarray(scale, dtype=np.float32)
+
+    counts = attrs.get("n_train_cells_per_sample_")
+    ref_u_path = Path(reference_model) / REF_U_FILENAME
+    return {
+        "registry": registry,
+        "init_params": init_params,
+        "state": state,
+        "sample_key": sample_key,
+        "sample_order": samples,
+        "batch_order": [str(b) for b in fields[REGISTRY_KEYS.BATCH_KEY]["state_registry"]["categorical_mapping"]],
+        "protein_names": proteins,
+        "gene_names": [str(g) for g in fields[REGISTRY_KEYS.X_KEY]["state_registry"]["column_names"]],
+        "isotype_names": meta.get("isotype_names", non_kwargs.get("isotype_names")),
+        "noise_model": noise_model,
+        "protein_mask": mask.astype(bool),
+        "ambient_rates": rates,
+        "ambient_log_scale": log_scale,
+        "use_mask_channels": bool((non_kwargs.get("qu_kwargs") or {}).get("use_protein_mask_channels", False)),
+        "u_posterior": np.load(ref_u_path, allow_pickle=False) if ref_u_path.exists() else None,
+        "vamp_sha": attrs.get("vamp_training_indices_sha256_"),
+        "use_adversarial": bool(use_adversarial),
+        "n_train_cells": (
+            np.asarray(counts, dtype=np.int64).copy()
+            if counts is not None and len(counts) == len(samples)
+            else np.ones(len(samples), dtype=np.int64)
+        ),
+    }
+
+
 def load_query_data(
     cls: type[HDProVI],
     adata: AnnData | Any,
@@ -320,144 +427,15 @@ def load_query_data(
     and ``EncoderUZ.embedding`` so reference rows ``[:S_ref]`` and frozen reference weights
     remain bit-identical before and after query training.
     """
-    from hdprovi.model._hdprovi import _LOADING_CHECKPOINT, HDProVI
+    from hdprovi.model._hdprovi import _LOADING_CHECKPOINT
 
-    # 1. Load or snapshot reference model without mutating caller's reference instance
-    if isinstance(reference_model, HDProVI):
-        ref_model = reference_model
-        ref_state = {k: v.detach().cpu().clone() for k, v in ref_model.module.state_dict().items()}
-        ref_registry = copy.deepcopy(ref_model.adata_manager.registry)
-        ref_init_params = copy.deepcopy(ref_model.init_params_)
-        ref_ambient = copy.deepcopy(getattr(ref_model, "_ambient_profile", None))
-        ref_isotypes = copy.deepcopy(getattr(ref_model, "isotype_names", None))
-        ref_sample_order = [str(s) for s in ref_model.sample_order]
-        ref_batch_order = [
-            str(b) for b in ref_model.adata_manager.get_state_registry(REGISTRY_KEYS.BATCH_KEY).categorical_mapping
-        ]
-        ref_prot_names = [
-            str(p) for p in ref_model.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names
-        ]
-        ref_gene_names = [str(g) for g in ref_model.adata_manager.get_state_registry(REGISTRY_KEYS.X_KEY).column_names]
-        ref_sp_mask = ref_model.module.sample_protein_mask.detach().cpu().numpy().astype(bool)
-        ref_noise_model = getattr(ref_model.module, "protein_noise_model", "totalvi")
-        ref_sample_key = ref_model.sample_key
-        ref_use_mask_channels = bool(getattr(ref_model.module.qu, "use_protein_mask_channels", False))
-        ref_u_posterior_loc = ref_model.get_latent_representation(ref_model.adata, give_mean=True, give_z=False)
-        ref_vamp_sha = getattr(ref_model, "vamp_training_indices_sha256_", None)
-        ref_use_adv = bool(getattr(ref_model, "_use_adversarial_classifier", False))
-        raw_ref_counts = getattr(ref_model, "n_train_cells_per_sample_", None)
-        if raw_ref_counts is not None and len(raw_ref_counts) == len(ref_sample_order):
-            ref_n_train_cells = np.asarray(raw_ref_counts, dtype=np.int64).copy()
-        else:
-            ref_n_train_cells = np.ones(len(ref_sample_order), dtype=np.int64)
-
-        if ref_noise_model != "totalvi":
-            if getattr(ref_model.module, "ambient_indexing", "batch") == "sample":
-                ref_amb_rates = ref_model.module.sample_ambient_rates.detach().cpu().numpy().astype(np.float32)
-                ref_amb_log_scale = ref_model.module.sample_ambient_log_scale.detach().cpu().numpy().astype(np.float32)
-            else:
-                amb_comp = ref_model.module.ambient_composition().detach().cpu().numpy().astype(np.float32)
-                if amb_comp.ndim == 1:
-                    ref_amb_rates = np.tile(amb_comp, (len(ref_sample_order), 1))
-                else:
-                    # Map each reference sample to its registered batch ambient composition
-                    ref_s_codes = np.asarray(
-                        ref_model.adata_manager.get_from_registry(REGISTRY_KEYS.SAMPLE_KEY), dtype=int
-                    ).reshape(-1)
-                    ref_b_codes = np.asarray(
-                        ref_model.adata_manager.get_from_registry(REGISTRY_KEYS.BATCH_KEY), dtype=int
-                    ).reshape(-1)
-                    ref_amb_rates = np.zeros((len(ref_sample_order), len(ref_prot_names)), dtype=np.float32)
-                    for s_i in range(len(ref_sample_order)):
-                        s_rows = ref_s_codes == s_i
-                        if s_rows.any():
-                            b_vals, b_cnts = np.unique(ref_b_codes[s_rows], return_counts=True)
-                            b_i = int(b_vals[int(np.argmax(b_cnts))])
-                        else:
-                            b_i = 0
-                        ref_amb_rates[s_i] = amb_comp[min(b_i, amb_comp.shape[0] - 1)]
-                # In batch-indexed mode, generative() uses exp(log_c) without sample_ambient_log_scale
-                ref_amb_log_scale = np.zeros(len(ref_sample_order), dtype=np.float32)
-        else:
-            ref_amb_rates = np.full(
-                (len(ref_sample_order), len(ref_prot_names)), 1.0 / max(len(ref_prot_names), 1), dtype=np.float32
-            )
-            ref_amb_log_scale = np.zeros(len(ref_sample_order), dtype=np.float32)
-    else:
-        from scvi.model.base._save_load import _load_saved_files
-
-        from hdprovi.model._migration import _legacy_module_aliases, read_v2_sidecars
-
-        v2_meta, ref_ambient, v2_mask = read_v2_sidecars(reference_model)
-        with _legacy_module_aliases():
-            attr_dict, var_names, ref_state, _ = _load_saved_files(str(reference_model), False, map_location="cpu")
-        ref_registry = copy.deepcopy(attr_dict["registry_"])
-        ref_init_params = copy.deepcopy(attr_dict["init_params_"])
-        ref_sample_key = ref_init_params["non_kwargs"].get("sample_key") or ref_registry["setup_args"].get(
-            "sample_key", "sample"
-        )
-        ref_sample_order = [
-            str(s)
-            for s in ref_registry["field_registries"][REGISTRY_KEYS.SAMPLE_KEY]["state_registry"]["categorical_mapping"]
-        ]
-        ref_batch_order = [
-            str(b)
-            for b in ref_registry["field_registries"][REGISTRY_KEYS.BATCH_KEY]["state_registry"]["categorical_mapping"]
-        ]
-        ref_prot_names = [
-            str(p)
-            for p in ref_registry["field_registries"][REGISTRY_KEYS.PROTEIN_EXP_KEY]["state_registry"]["column_names"]
-        ]
-        ref_gene_names = [str(g) for g in v2_meta["gene_names"]] if v2_meta is not None else [str(g) for g in var_names]
-        ref_isotypes = (
-            v2_meta.get("isotype_names") if v2_meta is not None else ref_init_params["non_kwargs"].get("isotype_names")
-        )
-        ref_noise_model = (
-            v2_meta.get("protein_noise_model", "totalvi")
-            if v2_meta is not None
-            else ref_init_params["non_kwargs"].get("protein_noise_model", "totalvi")
-        )
-        ref_sp_mask = (
-            v2_mask.astype(bool)
-            if v2_mask is not None
-            else np.ones((len(ref_sample_order), len(ref_prot_names)), dtype=bool)
-        )
-        ref_amb_rates = np.full(
-            (len(ref_sample_order), len(ref_prot_names)), 1.0 / max(len(ref_prot_names), 1), dtype=np.float32
-        )
-        ref_amb_log_scale = np.zeros(len(ref_sample_order), dtype=np.float32)
-        if ref_noise_model != "totalvi":
-            saved_amb_buf = ref_state.get("ambient_profile")
-            if saved_amb_buf is not None:
-                saved_arr = saved_amb_buf.detach().cpu().numpy().astype(np.float32)
-                if saved_arr.ndim == 2 and saved_arr.shape == (len(ref_sample_order), len(ref_prot_names)):
-                    ref_amb_rates = saved_arr
-                elif saved_arr.ndim == 1 and saved_arr.shape[0] == len(ref_prot_names):
-                    ref_amb_rates = np.tile(saved_arr, (len(ref_sample_order), 1))
-                elif saved_arr.ndim == 2 and saved_arr.shape[1] == len(ref_prot_names):
-                    ref_amb_rates = np.tile(saved_arr.mean(axis=0), (len(ref_sample_order), 1))
-            if ref_ambient is not None and ref_ambient.index_key is not None:
-                aligned_ref = ref_ambient.align_to_features(ref_prot_names)
-                if aligned_ref.index_key in ("sample", ref_sample_key) and aligned_ref.index is not None:
-                    idx_map = {_coerce_row_key(k): i for i, k in enumerate(aligned_ref.index)}
-                    ref_has_prot = ref_sp_mask.any(axis=1)
-                    for s_i, (sid, ok) in enumerate(zip(ref_sample_order, ref_has_prot, strict=True)):
-                        sid_k = _coerce_row_key(sid)
-                        if ok and sid_k in idx_map:
-                            ref_amb_rates[s_i] = np.asarray(aligned_ref.profile[idx_map[sid_k]], dtype=np.float32)
-                    recomputed = _recompute_sample_log_scales(aligned_ref, ref_sample_order, ref_has_prot)
-                    if recomputed is not None:
-                        ref_amb_log_scale = recomputed
-        ref_qu_kw = ref_init_params.get("non_kwargs", {}).get("qu_kwargs") or {}
-        ref_use_mask_channels = bool(ref_qu_kw.get("use_protein_mask_channels", not bool(ref_sp_mask.all())))
-        ref_u_posterior_loc = None
-        ref_vamp_sha = attr_dict.get("vamp_training_indices_sha256_")
-        ref_use_adv = bool(attr_dict.get("_use_adversarial_classifier", False))
-        raw_ref_counts = attr_dict.get("n_train_cells_per_sample_")
-        if raw_ref_counts is not None and len(raw_ref_counts) == len(ref_sample_order):
-            ref_n_train_cells = np.asarray(raw_ref_counts, dtype=np.int64).copy()
-        else:
-            ref_n_train_cells = np.ones(len(ref_sample_order), dtype=np.int64)
+    # 1. Read the reference; the caller's model is never touched
+    ref = _reference_record(reference_model)
+    ref_registry, ref_init_params, ref_state = ref["registry"], ref["init_params"], ref["state"]
+    ref_sample_key, ref_sample_order, ref_batch_order = ref["sample_key"], ref["sample_order"], ref["batch_order"]
+    ref_prot_names, ref_gene_names = ref["protein_names"], ref["gene_names"]
+    ref_noise_model, ref_sp_mask = ref["noise_model"], ref["protein_mask"]
+    ref_amb_rates, ref_amb_log_scale = ref["ambient_rates"], ref["ambient_log_scale"]
 
     # 2. Validate query RNA & protein feature alignment BEFORE mutating anything
     is_mudata = hasattr(adata, "mod")
@@ -575,6 +553,8 @@ def load_query_data(
                 f"reference protein_noise_model={ref_noise_model!r}. (RNA-only queries do not.)"
             )
         aligned_q_amb = ambient_profile.align_to_features(ref_prot_names)
+        # A pooled or per-batch reference has no per-sample scale; adding one would inflate query ambient.
+        ref_uses_scale = bool(np.any(ref_amb_log_scale))
         if aligned_q_amb.index_key is not None:
             if aligned_q_amb.index_key in ("sample", ref_sample_key):
                 q_keys = [_coerce_row_key(s) for s in citeseq_new_samples]
@@ -604,7 +584,7 @@ def load_query_data(
                 np.ones(len(citeseq_new_samples), dtype=bool),
                 sample_to_group=sample_to_group,
             )
-            if q_log_scales is not None:
+            if ref_uses_scale and q_log_scales is not None:
                 for row_i, sid in enumerate(citeseq_new_samples):
                     combined_amb_log_scale[combined_samples.index(sid)] = q_log_scales[row_i]
         else:
@@ -617,7 +597,7 @@ def load_query_data(
             sid = citeseq_new_samples[0]
             s_pos = combined_samples.index(sid)
             combined_amb_rates[s_pos] = p_vec
-            if aligned_q_amb.droplet_counts is not None and aligned_q_amb.n_cell_free > 0:
+            if ref_uses_scale and aligned_q_amb.droplet_counts is not None and aligned_q_amb.n_cell_free > 0:
                 mean_emp = float(np.asarray(aligned_q_amb.droplet_counts, dtype=np.float64).sum()) / max(
                     int(aligned_q_amb.n_cell_free), 1
                 )
@@ -714,10 +694,10 @@ def load_query_data(
         model_kwargs.pop(drop_k, None)
 
     qu_kw = dict(non_kwargs.get("qu_kwargs") or {})
-    qu_kw["use_protein_mask_channels"] = ref_use_mask_channels
+    qu_kw["use_protein_mask_channels"] = ref["use_mask_channels"]
     non_kwargs["qu_kwargs"] = qu_kw
     non_kwargs["protein_noise_model"] = ref_noise_model
-    non_kwargs["isotype_names"] = ref_isotypes
+    non_kwargs["isotype_names"] = ref["isotype_names"]
     non_kwargs["ambient_profile"] = combined_ambient_profile
     non_kwargs["measured_proteins_by_sample"] = {
         sid: [ref_prot_names[j] for j in np.flatnonzero(combined_mask[i])] for i, sid in enumerate(combined_samples)
@@ -802,12 +782,15 @@ def load_query_data(
     query_model._is_query_model = True
     query_model._n_ref_samples = n_ref_samples
     query_model._query_surgery_config = surgery_cfg
-    query_model._ref_train_cells_per_sample = ref_n_train_cells
+    query_model._ref_train_cells_per_sample = ref["n_train_cells"]
     query_model._ref_sample_names = ref_sample_order
     query_model._query_sample_names = new_query_samples
-    query_model._ref_u_posterior_loc = ref_u_posterior_loc
-    query_model.vamp_training_indices_sha256_ = ref_vamp_sha
-    query_model._use_adversarial_classifier = ref_use_adv
+    query_model._ref_u_posterior_loc = ref["u_posterior"]
+    if query_model.ambient_log_scale_by_sample_ is not None:
+        query_model.ambient_log_scale_by_sample_ = query_model.module.sample_ambient_log_scale.tolist()
+    query_model.vamp_training_indices_sha256_ = ref["vamp_sha"]
+    query_model._use_adversarial_classifier = ref["use_adversarial"]
+    query_model.use_adversarial_classifier_ = ref["use_adversarial"]
     query_model.is_trained_ = False
 
     if accelerator != "auto" or device != "auto":

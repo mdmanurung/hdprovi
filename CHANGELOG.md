@@ -26,13 +26,33 @@ Major multi-donor, multi-modal, and diagnostic upgrade built on the harmonized `
 
 ### Fixed
 
+- `get_query_ood_diagnostics()` compared query cells with themselves after mapping from a saved folder or reloading a query model. `train()` now keeps the reference cells' `u`, `save()` stores it (`ref_u_posterior.npy`, one row per cell), and the call raises when it is unknown. `load()` computes a missing one only when the data are the training cells, matched by their names.
+- `save()` no longer runs the model, so it works after the training data changed in place and leaves the random state alone. Genes renamed in place are accepted. If genes were removed or reordered in place, it raises before writing anything.
+- A `train()` call that raises keeps the reference `u` and the VampPrior training split. A query model keeps its reference `u` after `train()` unless the `u` encoder changed.
+- A CITE-seq query on a reference with a pooled or per-batch ambient profile got a per-sample ambient scale that the reference never used, which inflated query ambient counts many-fold.
+- A reference loaded on a subset of its cells gave a lane-indexed profile an ambient scale of 0 for absent samples. Query mapping raises when a sample's batch or scale is unknown.
+- A `MuData` model could not be loaded after it had been loaded and saved once. `convert_legacy_save()` repairs such a folder. It also wrote modality names as gene names for `MuData` folders, left out their saved data and failed on an in-place conversion with saved data.
+- A `MuData` whose protein modality had another row order than the RNA modality was read by position at inference. It now raises.
+- `convert_legacy_save()` turned a query-model folder into a reference-model folder.
+- Query mapping gives the same query model from a loaded reference and from its folder, for the same seed. It no longer runs the reference on its cells, so numbers differ from early 2.0.0 builds.
+- `convert_legacy_save()` broke 1.0.0 models fitted with one ambient profile per batch: they failed to load or gave donors another batch's profile.
+- `differential_abundance()` keeps `coords['sample']` in `sample_order` when `sample_key` is also in `sample_cov_keys`, so `log_probs` columns are no longer mislabelled. Covariate keys named like an output dimension (`cell_name`, `sample`, `<key>_enrichment`) now raise `ValueError`.
+- `get_sample_covariate_effects(include_features=True)` returned a number, such as 0.0, in `protein_native_log2_beta` for a covariate level that no donor measuring the protein has. It now returns NaN for every term those donors cannot identify, matching `attribute_sample_shifts` and `differential_expression`.
+- After a folder without a record of its training cells was loaded with other data and saved again, a later `load()` took those cells for the reference. The saved model now stays unverified until `train()`.
+- `load_query_data()` raises for an untrained reference instead of mapping onto its initial weights.
+- A query model lost the adversarial batch classifier of its reference, so `train()` ran without it.
+- `convert_legacy_save()` marked every protein of a partial panel as measured. It now keeps the mask of the source folder.
+- An `AmbientProfile` with numpy scalars or arrays in `settings` failed in `save()`, and therefore in query mapping from a loaded model.
+- `train()` warns, and keeps no reference `u`, when a fit ends with non-finite weights.
+- Mapping queries from a saved folder gave every sample of a one-profile-per-batch reference the average ambient profile. It now uses each sample's own batch, which `save()` records. For a folder saved before this, load it with its training data and pass the loaded model.
 - Compute MDS axis shares from `variance_share` over all positive eigenvalues rather than only kept axes.
 - Subsample large samples (`max_components_per_sample=2000`) in `differential_abundance()` to prevent quadratic kernel memory blowups.
 - Anchor per-sample ambient burden to empirical empty-droplet total counts so high-ambient lanes do not leak soup into native protein DE or pseudobulk estimates.
 
 ### Known limits
 
-- Donor-bootstrapped `differential_expression()` controls pseudoreplication on synthetic multi-donor null permutations, while real-cohort shuffled-donor calibration remains ongoing; pair it with `export_pseudobulk()` + PyDESeq2/edgeR/dreamlet for formal hypothesis testing.
+- Donor-bootstrapped `differential_expression()` is not calibrated on real cohorts. In one shuffled split of 9 vs 9 donors (one PBMC set, one T-cell type), it called 3 of 4,000 genes and 0 of 76 proteins at `delta=0.5`, `fdr_target=0.05`. One split does not establish the error rate. Pair it with `export_pseudobulk()` + PyDESeq2/edgeR/dreamlet for formal hypothesis testing.
+- `get_query_ood_diagnostics()` flags more cells in RNA-only queries. In one reference fit on one PBMC set, hiding protein raised the flagged share from 7% to 22% in one held-out donor and from 10% to 50% in another. Read the share against the query's modality.
 - `z` separates donors more strongly than totalVI even under a null donor effect; use `u` for cell maps and pair `get_sample_divergence()` with `audit_sample_effects()` before interpreting sample separation.
 - Under `ambient_isotype`, proteins with very low counts or colinear nonspecific binding can still be left flat; always inspect `model.run_diagnostics()` and `model.get_decontamination_diff()`.
 

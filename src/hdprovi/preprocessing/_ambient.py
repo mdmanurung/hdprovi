@@ -63,6 +63,17 @@ def _coerce_row_key(value: Any) -> str:
     return str(value)
 
 
+def _to_builtin(value: Any) -> Any:
+    """Turn numpy scalars and arrays inside dicts, lists and tuples into Python types, for JSON."""
+    if isinstance(value, Mapping):
+        return {_to_builtin(k): _to_builtin(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_builtin(v) for v in value]
+    if isinstance(value, (np.generic, np.ndarray)):
+        return value.tolist()
+    return value
+
+
 @dataclass(frozen=True)
 class AmbientProfile:
     """Immutable pooled or sample/lane-indexed ambient ADT calibration with provenance.
@@ -264,7 +275,7 @@ class AmbientProfile:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize this profile to a JSON-compatible dictionary."""
-        return {
+        profile_dict = {
             "version": "2.0",
             "feature_names": list(self.feature_names),
             "feature_digest": self.feature_digest,
@@ -280,6 +291,7 @@ class AmbientProfile:
             "index_key": self.index_key,
             "n_empty_droplets": None if self.n_empty_droplets is None else dict(self.n_empty_droplets),
         }
+        return _to_builtin(profile_dict)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> AmbientProfile:

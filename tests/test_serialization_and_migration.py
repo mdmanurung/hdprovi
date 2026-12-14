@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 
 import numpy as np
+import pandas as pd
 import pytest
 import torch
+from anndata import AnnData
 
-from hdprovi import HDProVI
+from hdprovi import AmbientProfile, HDProVI
 from hdprovi._constants import CHECKPOINT_VERSION
 from hdprovi._exceptions import FeatureMismatchError
 from hdprovi.model._migration import AMBIENT_FILENAME, MASK_FILENAME, META_FILENAME
@@ -170,7 +172,7 @@ def test_audit_regressions_v2_sidecar_no_pickle_gene_digest_and_legacy_batch_dic
     b_amb = {
         str(b): AmbientProfile(
             feature_names=prots,
-            profile=np.full(len(prots), 1.0 / len(prots)),
+            profile=np.random.default_rng(i).dirichlet(np.ones(len(prots))),
             log1p_mean=np.zeros(len(prots)),
             log1p_sd=np.ones(len(prots)),
             dsb_log_mean=np.zeros(len(prots)),
@@ -178,7 +180,7 @@ def test_audit_regressions_v2_sidecar_no_pickle_gene_digest_and_legacy_batch_dic
             n_cell_free=75,
             droplet_counts=np.full(len(prots), 15.0),
         )
-        for b in adata.obs["batch"].cat.categories
+        for i, b in enumerate(adata.obs["batch"].cat.categories)
     }
     HDProVI.setup_anndata(
         adata,
@@ -232,3 +234,82 @@ def test_audit_regressions_v2_sidecar_no_pickle_gene_digest_and_legacy_batch_dic
     assert mig_amb.droplet_counts is not None
     assert mig_amb.n_empty_droplets is not None
     assert all(v == 75 for v in mig_amb.n_empty_droplets.values())
+
+    # 4. The converted folder loads and decodes the same ambient counts as the source model
+    reloaded = HDProVI.load(migrated_dir)
+    torch.testing.assert_close(reloaded.module.ambient_profile, m.module.ambient_profile)
+    assert reloaded.module.ambient_indexing == "batch"
+
+
+def _mudata_model(fixture, noise_model, **model_kwargs):
+    import mudata as md
+
+    adata = fixture["adata"]
+    rna = AnnData(X=adata.layers["counts"].copy(), obs=adata.obs.copy(), var=adata.var.copy())
+    proteins = adata.obsm["protein"]
+    prot = AnnData(X=proteins.to_numpy().copy(), obs=adata.obs[[]].copy(), var=pd.DataFrame(index=proteins.columns))
+    mdata = md.MuData({"rna": rna, "prot": prot})
+    mdata.obs["sample"] = adata.obs["sample"]
+    mdata.obs["batch"] = adata.obs["batch"]
+    HDProVI.setup_mudata(
+        mdata, sample_key="sample", batch_key="batch", modalities={"rna_layer": "rna", "protein_layer": "prot"}
+    )
+    kwargs = {"protein_noise_model": noise_model}
+    if noise_model != "totalvi":
+        ambient = np.random.default_rng(0).dirichlet(np.ones(proteins.shape[1]))
+        kwargs["ambient_profile"] = AmbientProfile(list(proteins.columns), *([ambient] * 5), 100)
+        kwargs["isotype_names"] = fixture["isotype_names"]
+    model = HDProVI(mdata, sample_key="sample", n_latent=6, n_latent_u=6, **kwargs, **model_kwargs)
+    model.train(max_epochs=1, accelerator="cpu", batch_size=64)
+    return model, mdata
+
+
+@pytest.mark.parametrize("noise_model", ["totalvi", "ambient_isotype"])
+def test_mudata_model_saves_and_loads_more_than_once(synthetic_multidonor_citeseq, noise_model, tmp_path):
+    model, mdata = _mudata_model(synthetic_multidonor_citeseq, noise_model)
+    model.save(tmp_path / "one")
+    HDProVI.load(tmp_path / "one", adata=mdata.copy()).save(tmp_path / "two", save_anndata=True)
+    HDProVI.load(tmp_path / "two").save(tmp_path / "three")
+    HDProVI.load(tmp_path / "three", adata=mdata.copy())
+
+    # a folder already broken this way (scvi's transfer argument stored as a setup argument) is repaired
+    payload = torch.load(tmp_path / "three" / "model.pt", map_location="cpu", weights_only=False)
+    registry = payload["attr_dict"]["registry_"]
+    registry["setup_args"]["source_registry"] = {}
+    torch.save(payload, tmp_path / "three" / "model.pt")
+    with pytest.raises(TypeError, match="source_registry"):
+        HDProVI.load(tmp_path / "three", adata=mdata.copy())
+    HDProVI.convert_legacy_save(tmp_path / "three", tmp_path / "repaired")
+    HDProVI.load(tmp_path / "repaired", adata=mdata.copy())
+    HDProVI.convert_legacy_save(tmp_path / "two", tmp_path / "two", overwrite=True)  # in place, with mdata.h5mu
+    HDProVI.convert_legacy_save(tmp_path / "two", tmp_path / "with_data")
+    HDProVI.load(tmp_path / "with_data")
+
+
+def test_mudata_protein_rows_in_another_order_raise_at_inference(synthetic_multidonor_citeseq):
+    model, mdata = _mudata_model(synthetic_multidonor_citeseq, "totalvi")
+    shuffled = mdata.copy()
+    shuffled.mod["prot"] = shuffled.mod["prot"][::-1].copy()
+    with pytest.raises(ValueError, match="obs_names do not match"):
+        model.get_latent_representation(shuffled)
+    model.adata.mod["prot"] = model.adata.mod["prot"][::-1].copy()  # changed in place after setup
+    with pytest.raises(ValueError, match="obs_names do not match"):
+        model.get_latent_representation()
+
+
+@pytest.mark.parametrize("sidecars", [True, False])
+def test_converting_a_partial_panel_keeps_unmeasured_proteins(synthetic_multidonor_citeseq, tmp_path, sidecars):
+    adata = synthetic_multidonor_citeseq["adata"]
+    proteins = list(adata.obsm["protein"].columns)
+    partial = adata.obs["sample"].astype(str).iloc[0]
+    measured = {s: proteins[2:] if s == partial else proteins for s in adata.obs["sample"].astype(str).unique()}
+    model, mdata = _mudata_model(synthetic_multidonor_citeseq, "totalvi", measured_proteins_by_sample=measured)
+    mask = model.module.sample_protein_mask.numpy().copy()
+    assert (~mask).sum() == 2
+    model.save(tmp_path / "src")
+    if not sidecars:  # a 1.0.0 folder
+        for name in (META_FILENAME, MASK_FILENAME):
+            (tmp_path / "src" / name).unlink()
+    HDProVI.convert_legacy_save(tmp_path / "src", tmp_path / "out")
+    converted = HDProVI.load(tmp_path / "out", adata=mdata.copy())
+    np.testing.assert_array_equal(converted.module.sample_protein_mask.numpy(), mask)

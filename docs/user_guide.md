@@ -148,4 +148,12 @@ q_model.train(max_epochs=30)
 ood = q_model.get_query_ood_diagnostics(prepared)
 ```
 
+`is_ood` marks a cell farther from the reference in `u` than 95% of reference cells are from each other. RNA-only queries get more flags than the same cells with protein: on one PBMC set, hiding protein raised the flagged share from 7% to 22% and from 10% to 50% in two held-out donors. Do not compare the share between modalities.
+
+`save()` writes the reference cells’ `u` to `ref_u_posterior.npy` (one row per cell) in the model folder, so a saved reference or query model gives the same flags after loading. `load_query_data()` gives the same query model from a loaded reference and from its folder, for the same seed.
+
+A folder saved by 1.0.0 does not record its training cells. `prepare_query_anndata()` and `prepare_query_mudata()` do not read such a folder, so load it with its data and pass the model, or run `HDProVI.convert_legacy_save()` first. `get_query_ood_diagnostics()` raises unless the folder holds its own AnnData (`save_anndata=True`) and you load it without `adata`, or you train the reference again. For a 1.0.0 reference with one ambient profile per batch or lane, load it with its training data and pass the loaded model to `load_query_data()`.
+
+A checkpoint written during training (for example by scvi’s `SaveCheckpoint`) holds no `ref_u_posterior.npy`. Load it with the training data and pass the model.
+
 Legacy `v1.0` and pre-rename checkpoints can be upgraded to `v2.0` sidecar format via `HDProVI.convert_legacy_save(old_dir, new_dir)`.
