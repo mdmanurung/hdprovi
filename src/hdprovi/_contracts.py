@@ -316,7 +316,12 @@ def validate_sample_metadata(
     sample_subset: Sequence[Any] | None = None,
     authoritative_order: Sequence[Any] | None = None,
 ) -> tuple[list[Any], pd.DataFrame]:
-    """Validate sample mappings and return samples in the declared subset order."""
+    """Validate sample mappings and return samples in the declared subset order.
+
+    Null and constancy checks run on the cells of the selected samples only, so a sample
+    left out by ``sample_subset`` (for example an unstained control without covariates)
+    does not block the analysis.
+    """
     requested_columns = [sample_key, *covariate_keys]
     if donor_key is not None:
         requested_columns.append(donor_key)
@@ -325,10 +330,11 @@ def validate_sample_metadata(
     if missing:
         raise KeyError(f"Missing required sample metadata columns: {missing}.")
 
-    for key in requested_columns:
-        missing_mask = obs[key].isna()
-        if bool(missing_mask.any()):
-            raise ValueError(f"Sample metadata column {key!r} contains null values at {int(missing_mask.sum())} cells.")
+    missing_mask = obs[sample_key].isna()
+    if bool(missing_mask.any()):
+        raise ValueError(
+            f"Sample metadata column {sample_key!r} contains null values at {int(missing_mask.sum())} cells."
+        )
 
     observed = list(pd.unique(obs[sample_key]))
     authority = list(authoritative_order) if authoritative_order is not None else observed
@@ -355,6 +361,13 @@ def validate_sample_metadata(
         unknown = [value for value in selected if value not in set(authority)]
         if unknown:
             raise ValueError(f"sample_subset contains unknown sample names: {unknown}.")
+
+    if sample_subset is not None:
+        obs = obs[obs[sample_key].isin(selected)]
+    for key in requested_columns[1:]:
+        missing_mask = obs[key].isna()
+        if bool(missing_mask.any()):
+            raise ValueError(f"Sample metadata column {key!r} contains null values at {int(missing_mask.sum())} cells.")
 
     mapping_keys = list(dict.fromkeys([*covariate_keys, *([donor_key] if donor_key else [])]))
     for key in mapping_keys:
@@ -404,12 +417,15 @@ def check_design(
         One or more sample-level covariate columns to audit.
     donor_key
         Optional column identifying biological donors when donors contribute multiple
-        samples (for example, longitudinal timepoints).
+        samples (for example, longitudinal timepoints). Passing ``sample_key`` treats
+        every sample as its own donor.
     batch_key
         Optional technical batch or capture-lane column checked for perfect confounding
-        (aliasing) with each covariate.
+        (aliasing) with each covariate. Passing ``sample_key`` (one lane per sample) is
+        allowed.
     sample_subset
-        Optional subset of samples to restrict the audit to.
+        Optional subset of samples to restrict the audit to. Samples outside it are not
+        checked for null or non-constant covariates.
 
     Returns
     -------
@@ -432,6 +448,13 @@ def check_design(
     cov_list = [covariate_keys] if isinstance(covariate_keys, str) else list(covariate_keys)
     if not cov_list:
         raise ValueError("covariate_keys must contain at least one column name.")
+    # set_index(sample_key) removes the sample column, so a donor or batch key that names it
+    # reads a copy instead.
+    if sample_key in (donor_key, batch_key):
+        alias = f"{sample_key}__as_key"
+        obs = obs.assign(**{alias: obs[sample_key]})
+        donor_key = alias if donor_key == sample_key else donor_key
+        batch_key = alias if batch_key == sample_key else batch_key
 
     validate_keys = list(dict.fromkeys([*cov_list, *([batch_key] if batch_key is not None else [])]))
     _, info = validate_sample_metadata(
