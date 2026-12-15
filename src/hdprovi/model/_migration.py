@@ -76,6 +76,35 @@ def _legacy_module_aliases():
             sys.modules.pop(alias, None)
 
 
+def _unknown_init_options(init_params: Any) -> list[str]:
+    """Saved constructor options that no HDProVI, TOTALVI, HDProVAE or TOTALVAE constructor accepts any more."""
+    import inspect
+
+    from scvi.model import TOTALVI
+    from scvi.module import TOTALVAE
+
+    from hdprovi.model._hdprovi import HDProVI
+    from hdprovi.module._hdprovae import HDProVAE
+
+    if not isinstance(init_params, dict):
+        return []
+    owners = (HDProVI, TOTALVI, HDProVAE, TOTALVAE)
+    accepted = {name for cls in owners for name in inspect.signature(cls.__init__).parameters}
+    saved = list(init_params.get("non_kwargs") or {})
+    for group in (init_params.get("kwargs") or {}).values():
+        if isinstance(group, dict):
+            saved.extend(group)
+    return sorted(set(saved) - accepted)
+
+
+def _removed_options_message(removed: list[str]) -> str:
+    return (
+        f"This checkpoint was saved with options this version no longer has: {removed}. It comes from a "
+        "pre-release build (for example 1.0.0rc1); 1.0.0 removed these options, so the model cannot be "
+        "loaded or converted. Train it again with this version."
+    )
+
+
 def _prefixed_path(dir_path: str | Path, filename: str, prefix: str | None = None) -> Path:
     base = Path(dir_path)
     return base / f"{prefix or ''}{filename}"
@@ -171,6 +200,32 @@ def read_v2_sidecars(
     return meta, ambient_profile, mask
 
 
+def _check_profile_matches_buffer(
+    profile: AmbientProfile, buffer: Any, protein_names: list[str], sample_names: list[str], sample_key: str
+) -> None:
+    """Raise unless ``profile`` gives the ambient rows the checkpoint's weights were trained with."""
+    saved = np.atleast_2d(np.asarray(buffer.detach().cpu().numpy() if hasattr(buffer, "detach") else buffer))
+    try:
+        aligned = profile.align_to_features(protein_names)
+        if aligned.index_key in ("sample", sample_key) and aligned.index is not None:
+            rows = aligned.align_to_samples(sample_names)
+        else:
+            rows = np.atleast_2d(aligned.profile)
+    except (ValueError, KeyError) as exc:
+        raise CheckpointMigrationError(
+            f"The supplied ambient_profile does not fit this checkpoint ({exc}); the model was trained with the "
+            "ambient profile saved in its weights. Convert without ambient_profile= to keep it."
+        ) from exc
+    rows = rows / np.clip(rows.sum(axis=1, keepdims=True), 1e-12, None)
+    if rows.shape != saved.shape or not np.allclose(rows, saved, rtol=1e-5, atol=1e-6):
+        raise CheckpointMigrationError(
+            f"The supplied ambient_profile (rows {rows.shape}) differs from the one the model was trained with "
+            f"(saved in its weights, rows {saved.shape}). Replacing it would make the weights and the profile "
+            "disagree, so the folder could not load or would decode with the old profile. Convert without "
+            "ambient_profile= to keep the trained one; ambient_profile= only fills a checkpoint that lacks one."
+        )
+
+
 def convert_legacy_save(
     legacy_dir: str | Path,
     output_dir: str | Path,
@@ -187,8 +242,13 @@ def convert_legacy_save(
     metadata, and writes a clean ``v2.0`` folder with ``model.pt``, ``hdprovi_meta.json``,
     ``sample_protein_mask.npz``, and optional ``ambient_profile.json``.
 
+    ``ambient_profile`` only fills a checkpoint whose weights hold no ambient profile. A
+    profile that differs from the one saved in the weights raises, because the weights were
+    trained with it and the folder would decode with the old one or fail to load.
+
     Raises :class:`~hdprovi.CheckpointMigrationError` if the source directory is missing,
-    corrupt, or belongs to an incompatible model class.
+    corrupt, belongs to an incompatible model class, or stores constructor options that
+    1.0.0 removed (pre-release builds such as 1.0.0rc1), which no version can load.
     """
     import torch
 
@@ -231,6 +291,9 @@ def convert_legacy_save(
         raise CheckpointMigrationError(
             "Legacy checkpoint registry lacks required 'proteins' or 'sample' field registries."
         )
+    removed = _unknown_init_options(init_params)
+    if removed:
+        raise CheckpointMigrationError(_removed_options_message(removed))
 
     protein_names = [str(n) for n in field_regs["proteins"]["state_registry"]["column_names"]]
     sample_names = [str(s) for s in field_regs["sample"]["state_registry"]["categorical_mapping"]]
@@ -245,6 +308,11 @@ def convert_legacy_save(
     isotype_names = non_kwargs.get("isotype_names")
     if isotype_names is not None:
         isotype_names = [str(x) for x in isotype_names]
+
+    saved_buffer = payload["model_state_dict"].get("ambient_profile")
+    if ambient_profile is not None and saved_buffer is not None:
+        sample_key = str(registry.get("setup_args", {}).get("sample_key") or "sample")
+        _check_profile_matches_buffer(ambient_profile, saved_buffer, protein_names, sample_names, sample_key)
 
     resolved_ambient = ambient_profile
     if resolved_ambient is None:
