@@ -190,7 +190,8 @@ def _reference_coded_columns(
             warnings.warn(
                 f"Query obs[{labels_key!r}] holds labels the reference does not have ({unseen[:5]}; {n_missing} "
                 f"missing). The reference does not use labels in training (u_prior_supervision='none'), so the "
-                f"query model codes them as {ref_labels[0]!r}; the query's own obs column is unchanged.",
+                f"query model codes them as {ref_labels[0]!r}. A prepared query keeps its own labels in "
+                f"obs[{labels_key + '_query'!r}].",
                 UserWarning,
                 stacklevel=stacklevel,
             )
@@ -273,6 +274,16 @@ def _check_overlap(
             UserWarning,
             stacklevel=3,
         )
+
+
+def _write_coded_column(obs: pd.DataFrame, col: str, values: pd.Categorical) -> None:
+    """Write a coded column; a batch, panel or label value it replaced is kept in ``obs[col + "_query"]``."""
+    if col in obs.columns:
+        before = [None if pd.isna(v) else _coerce_row_key(v) for v in obs[col].to_numpy()]
+        after = [_coerce_row_key(v) for v in np.asarray(values, dtype=object)]
+        if before != after and f"{col}_query" not in obs.columns:
+            obs[f"{col}_query"] = obs[col].to_numpy()
+    obs[col] = values
 
 
 def _keep_previous_measured(measured: list[str], uns: Mapping[str, Any]) -> list[str]:
@@ -362,8 +373,11 @@ def prepare_query_anndata(
     coded = _reference_coded_columns(
         prepared.obs, spec["registry"], u_prior_supervision=spec["u_prior_supervision"], stacklevel=3
     )
-    for (_, col), values in coded.items():
-        prepared.obs[col] = values
+    for (arg_name, col), values in coded.items():
+        if arg_name in ("batch_key", "panel_key", "labels_key"):
+            _write_coded_column(prepared.obs, col, values)
+        else:
+            prepared.obs[col] = values
     prepared.obsm[prot_key] = pd.DataFrame(aligned_prot, index=prepared.obs_names, columns=ref_prots)
     if names_key is not None:
         prepared.uns[names_key] = list(ref_prots)
@@ -467,10 +481,15 @@ def prepare_query_mudata(
     )
     for (arg_name, col), values in coded.items():
         target_mod = modalities.get(arg_name)
-        if target_mod in prepared.mod:
-            prepared.mod[target_mod].obs[col] = values
+        keep = arg_name in ("batch_key", "panel_key", "labels_key")
+        targets = [prepared.mod[target_mod].obs] if target_mod in prepared.mod else []
         if target_mod not in prepared.mod or col in prepared.obs.columns:
-            prepared.obs[col] = values
+            targets.append(prepared.obs)
+        for obs in targets:
+            if keep:
+                _write_coded_column(obs, col, values)
+            else:
+                obs[col] = values
     prepared.uns["_hdprovi_query_measured_proteins"] = measured_prots
     return prepared
 

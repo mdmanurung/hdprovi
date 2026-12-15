@@ -140,6 +140,9 @@ def test_query_covariates_and_labels_take_the_reference_codes(ref_int):
     label_codes = np.asarray(q_model.adata_manager.get_from_registry(REGISTRY_KEYS.LABELS_KEY)).ravel()
     assert sorted(set(cov_codes.tolist())) == [2, 3]
     assert (label_codes == 1).all()
+    with pytest.warns(UserWarning, match="labels the reference does not have"):
+        relabelled = HDProVI.prepare_query_anndata(_int_query(ct=("T", "T")), ref_int)
+    assert (relabelled.obs["ct_query"] == "T").all()
     with pytest.raises(ValueError, match="levels the reference does not have"):
         HDProVI.load_query_data(_int_query(cov=("v3", "v9")), ref_int)
 
@@ -423,3 +426,13 @@ def test_frozen_batchnorm_statistics_do_not_move_in_query_training():
         _fit(q_model)
     for m, (mean, var) in zip(batchnorms, before, strict=True):
         assert torch.equal(m.running_mean, mean) and torch.equal(m.running_var, var)
+
+
+def test_prepare_keeps_a_known_batch_column_as_is(ref_str):
+    """A query whose batches all match the reference gets no extra column and no warning."""
+    query = _data(["Q0"], ["b1"], tag="q", seed=1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        prepared = HDProVI.prepare_query_anndata(query, ref_str)
+    assert "batch_query" not in prepared.obs.columns
+    assert (prepared.obs["batch"].astype(str) == "b1").all()
