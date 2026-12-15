@@ -513,7 +513,14 @@ def procrustes_mds_stability(
     random_state: int = 0,
     **div_kwargs: Any,
 ) -> dict[str, Any]:
-    """Cell-resampling Procrustes stability of the classical MDS sample embedding."""
+    """Cell-resampling Procrustes stability of the classical MDS sample embedding.
+
+    ``sample_displacement_sd`` is the per-sample root-mean-square spread of the aligned
+    bootstrap configurations. :func:`scipy.spatial.procrustes` centres both configurations
+    and scales each to unit Frobenius norm, so this spread is in that unit-norm scale, not in
+    the units of ``base_coords``: compare it between samples of one call only. Multiply by
+    the Frobenius norm of the centred ``base_coords`` for an approximate MDS-unit value.
+    """
     from ._cohort import classical_mds, sample_divergence
 
     if n_boot < 2:

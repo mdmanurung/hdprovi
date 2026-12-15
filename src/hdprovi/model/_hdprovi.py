@@ -4330,7 +4330,10 @@ class HDProVI(TOTALVI):
         :class:`~xarray.DataArray` of shape ``(sample_x, sample_y)``, symmetric with a
         zero diagonal, in ``sample_order``. Samples with no cell in the selection, or fewer than
         ``min_cells``, are left out. The coordinate ``n_cells`` holds the number of cells each
-        sample contributed, and ``attrs["dropped"]`` lists the samples left out by ``min_cells``.
+        sample contributed, ``attrs["dropped"]`` lists the samples left out by ``min_cells``,
+        and ``attrs["cell_indices"]`` and ``attrs["cell_names"]`` hold the positions in ``adata``
+        and the names of the cells used, after ``min_cells`` and ``max_cells_per_sample``;
+        :meth:`get_sample_embedding` resamples these cells for its stability bootstrap.
         """
         self._check_if_trained(warn=False)
         if latent not in ("z", "u"):
@@ -4351,6 +4354,7 @@ class HDProVI(TOTALVI):
         obs_all = self._get_obs_df(adata)
         obs = obs_all if indices is None else obs_all.iloc[indices]
         sample_ids = obs[self.sample_key].to_numpy()
+        positions = np.arange(adata.n_obs) if indices is None else indices
         counts = pd.Series(sample_ids).value_counts()
         dropped = []
         if min_cells is not None:
@@ -4362,7 +4366,7 @@ class HDProVI(TOTALVI):
                     stacklevel=2,
                 )
                 keep = ~np.isin(sample_ids, dropped)
-                z, sample_ids = z[keep], sample_ids[keep]
+                z, sample_ids, positions = z[keep], sample_ids[keep], positions[keep]
         if max_cells_per_sample is not None:
             seed = random_state if random_state is not None else settings.seed
             rng = np.random.default_rng(seed)
@@ -4372,7 +4376,7 @@ class HDProVI(TOTALVI):
                 if len(rows) > max_cells_per_sample:
                     keep[rows] = False
                     keep[rng.choice(rows, size=max_cells_per_sample, replace=False)] = True
-            z, sample_ids = z[keep], sample_ids[keep]
+            z, sample_ids, positions = z[keep], sample_ids[keep], positions[keep]
         present = set(sample_ids.tolist())
         samples = [s for s in self.sample_order if s in present]
         n_cells = pd.Series(sample_ids).value_counts()
@@ -4407,6 +4411,8 @@ class HDProVI(TOTALVI):
                 "gmm_model": gmm_model,
                 "max_cells_per_sample": max_cells_per_sample,
                 "dropped": dropped,
+                "cell_indices": np.asarray(positions, dtype=np.int64),
+                "cell_names": np.asarray(adata.obs_names[positions], dtype=str),
             },
         )
 
@@ -4426,6 +4432,12 @@ class HDProVI(TOTALVI):
             Output of :meth:`get_sample_divergence`. ``None`` computes it with ``kwargs``.
         n_components
             Number of MDS axes.
+        stability_n_boot
+            Number of cell-resampling bootstraps for
+            :func:`~hdprovi.model.procrustes_mds_stability`. Each one resamples the cells
+            the divergence was computed on (``attrs["cell_indices"]``, after ``indices``,
+            ``min_cells`` and ``max_cells_per_sample``). A divergence without that record
+            raises a ``ValueError``. ``None`` (default) skips the bootstrap.
         **kwargs
             Passed to :meth:`get_sample_divergence` when ``divergence`` is ``None``.
 
@@ -4437,7 +4449,11 @@ class HDProVI(TOTALVI):
         ``eigenvalues_all``, ``variance_share`` (each kept axis over the sum of the positive
         eigenvalues, so it is the share of the whole configuration, not of the kept axes),
         ``negative_share`` (negative eigenvalues over the positive sum; the divergence is not a
-        metric, so it can be above zero) and ``dropped``.
+        metric, so it can be above zero) and ``dropped``. With ``stability_n_boot``, also
+        ``attrs["procrustes_stability"]`` and a ``displacement_sd`` column. ``displacement_sd``
+        is in the unit-Frobenius-norm scale of :func:`scipy.spatial.procrustes`, not in the
+        units of the ``MDS`` columns; compare it between samples of one embedding only.
+        A ``ValueError`` is raised when no sample is left.
         """
         if divergence is None:
             divergence = self.get_sample_divergence(**kwargs)
@@ -4454,6 +4470,11 @@ class HDProVI(TOTALVI):
                 stacklevel=2,
             )
             divergence = divergence.isel(sample_x=~unusable, sample_y=~unusable)
+        if divergence.sizes["sample_x"] == 0:
+            raise ValueError(
+                f"No sample is left for the embedding; left out: {dropped}. Lower min_cells, "
+                "or lower k for dens='KNN', so that samples keep enough cells."
+            )
         coords, eigval, eigval_all = classical_mds(divergence.values, n_components)
         positive = eigval_all[eigval_all > 0].sum()
         frame = pd.DataFrame(
@@ -4470,18 +4491,32 @@ class HDProVI(TOTALVI):
             frame["n_cells"] = divergence["n_cells"].values
         if stability_n_boot is not None:
             adata_stab = self._validate_anndata(kwargs.get("adata"))
+            cell_idx = divergence.attrs.get("cell_indices")
+            cell_names = divergence.attrs.get("cell_names")
+            if cell_idx is None or cell_names is None:
+                raise ValueError(
+                    "stability_n_boot needs the cells behind the divergence, recorded in its attrs "
+                    "'cell_indices' and 'cell_names' by get_sample_divergence(). Recompute the divergence, "
+                    "or call get_sample_embedding(stability_n_boot=..., **get_sample_divergence_arguments)."
+                )
+            cell_idx = np.asarray(cell_idx, dtype=np.int64)
+            if cell_idx.size and (
+                cell_idx.max() >= adata_stab.n_obs
+                or not np.array_equal(np.asarray(adata_stab.obs_names[cell_idx], dtype=str), np.asarray(cell_names))
+            ):
+                raise ValueError(
+                    "The divergence was computed on another AnnData than the model's. Call "
+                    "get_sample_embedding(adata=..., stability_n_boot=..., **get_sample_divergence_arguments)."
+                )
             latent_kind = divergence.attrs.get("latent", kwargs.get("latent", "z"))
             emb = self.get_latent_representation(
                 adata_stab,
-                indices=kwargs.get("indices"),
+                indices=cell_idx,
                 give_mean=True,
                 give_z=(latent_kind == "z"),
                 batch_size=kwargs.get("batch_size"),
             )
-            obs_all = self._get_obs_df(adata_stab)
-            idx_opt = kwargs.get("indices")
-            obs_sub = obs_all if idx_opt is None else obs_all.iloc[idx_opt]
-            sids = obs_sub[self.sample_key].to_numpy()
+            sids = self._get_obs_df(adata_stab)[self.sample_key].to_numpy()[cell_idx]
             stab_div_kwargs = {
                 "r": int(divergence.attrs.get("r", kwargs.get("r", 10000))),
                 "num_components": divergence.attrs.get(
