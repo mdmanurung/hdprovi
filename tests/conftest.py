@@ -53,6 +53,33 @@ def totalvi_noise_model_default():
     HDProVI.__init__.__defaults__ = original
 
 
+@pytest.fixture(scope="session", autouse=True)
+def load_on_cpu_by_default():
+    """Tests fit on CPU, so a loaded model defaults to CPU too.
+
+    ``HDProVI.load`` and ``HDProVI.load_query_data`` follow scvi's ``accelerator="auto"``; with a GPU
+    visible a loaded model lands on CUDA and device-strict comparisons with the CPU fit fail.
+    An explicit ``accelerator`` is kept.
+    """
+    from hdprovi import HDProVI
+
+    originals = {name: HDProVI.__dict__[name] for name in ("load", "load_query_data")}
+
+    def on_cpu(original):
+        def wrapper(cls, *args, **kwargs):
+            kwargs.setdefault("accelerator", "cpu")
+            return original.__func__(cls, *args, **kwargs)
+
+        wrapper.__doc__ = original.__func__.__doc__
+        return classmethod(wrapper)
+
+    for name, original in originals.items():
+        setattr(HDProVI, name, on_cpu(original))
+    yield
+    for name, original in originals.items():
+        setattr(HDProVI, name, original)
+
+
 @pytest.fixture(autouse=True)
 def package_default_noise_model(request):
     from hdprovi import HDProVI
