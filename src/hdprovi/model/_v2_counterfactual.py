@@ -1071,8 +1071,12 @@ def _dirichlet_bootstrap_de_table(
     pseudocount: float,
     rng: np.random.Generator,
     excluded_mask: np.ndarray | None = None,
+    sort: bool = True,
 ) -> pd.DataFrame:
-    """Donor-level Dirichlet Bayesian bootstrap DE with tie-safe per-modality expected FDP."""
+    """Donor-level Dirichlet Bayesian bootstrap DE with tie-safe per-modality expected FDP.
+
+    Rows follow ``feature_names`` when ``sort=False``; see :func:`_sort_de_table`.
+    """
     n1, n_feat = g1_mat.shape
     n2 = g2_mat.shape[0]
     if n1 < 2 or n2 < 2:
@@ -1189,13 +1193,18 @@ def _dirichlet_bootstrap_de_table(
 
     df["expected_fdr"] = expected_fdr
     df["is_de_fdr"] = is_de_fdr
+    return _sort_de_table(df) if sort else df
+
+
+def _sort_de_table(df: pd.DataFrame) -> pd.DataFrame:
+    """Order a DE table: kept features first, then by ``prob_de`` and ``|lfc_mean|``, descending."""
+    df = df.copy()
     df["_abs_lfc"] = df["lfc_mean"].abs()
-    df = df.sort_values(
+    return df.sort_values(
         by=["excluded_switched_off", "prob_de", "_abs_lfc"],
         ascending=[True, False, False],
         na_position="last",
     ).drop(columns=["_abs_lfc"])
-    return df
 
 
 def _benjamini_hochberg(pvalues: np.ndarray) -> np.ndarray:
@@ -1236,13 +1245,18 @@ def _permutation_calibration(
     rng: np.random.Generator,
     excluded_mask: np.ndarray | None,
 ) -> tuple[pd.DataFrame, int, bool]:
-    """Donor-label permutation p-values of ``prob_de``, BH-adjusted within the modality."""
-    names = list(observed.index)
+    """Donor-label permutation p-values of ``prob_de``, BH-adjusted within the modality.
+
+    ``observed`` is the unsorted table of the observed split. A split whose ``prob_de`` is NaN
+    for a feature (too few measured donors in a group) does not count for that feature.
+    """
+    names = [str(i) for i in range(mat.shape[1])]
     n = mat.shape[0]
     splits, exact = _donor_label_permutations(n1, n - n1, n_permutations, rng)
     obs_prob = observed["prob_de"].to_numpy(dtype=np.float64)
     obs_abs = observed["lfc_mean"].abs().to_numpy(dtype=np.float64)
     n_extreme = np.zeros(len(names), dtype=np.float64)
+    n_valid = np.zeros(len(names), dtype=np.float64)
     for g1 in splits if not exact else splits[1:]:
         in1 = np.zeros(n, dtype=bool)
         in1[g1] = True
@@ -1256,15 +1270,16 @@ def _permutation_calibration(
             pseudocount=pseudocount,
             rng=rng,
             excluded_mask=excluded_mask,
-        ).reindex(observed.index)
+            sort=False,
+        )
         perm_prob = perm["prob_de"].to_numpy(dtype=np.float64)
         perm_abs = perm["lfc_mean"].abs().to_numpy(dtype=np.float64)
         # prob_de saturates at 1 for clear shifts, so |lfc_mean| breaks its ties; full ties count as extreme.
         n_extreme += (perm_prob > obs_prob) | ((perm_prob == obs_prob) & (perm_abs >= obs_abs))
+        n_valid += np.isfinite(perm_prob)
     n_total = len(splits)
-    with np.errstate(invalid="ignore"):
-        pvalues = (n_extreme + 1.0) / (n_total if exact else n_total + 1.0)
-    pvalues = np.where(np.isfinite(obs_prob), pvalues, np.nan)
+    # The observed split counts once in numerator and denominator, for exact and random splits alike.
+    pvalues = np.where(np.isfinite(obs_prob), (n_extreme + 1.0) / (n_valid + 1.0), np.nan)
     fdr = _benjamini_hochberg(pvalues)
     frame = pd.DataFrame(
         {"permutation_pvalue": pvalues, "permutation_fdr": fdr, "is_de_permutation": fdr <= fdr_target},
@@ -1417,6 +1432,7 @@ def donor_bootstrapped_differential_expression(
     prot_excl_mask = np.asarray([p in excluded_set for p in prot_names], dtype=bool)
 
     rng = np.random.default_rng(int(random_state))
+    sort_now = n_permutations == 0
     rna_df = _dirichlet_bootstrap_de_table(
         rna_mat[:n1],
         rna_mat[n1:],
@@ -1426,6 +1442,7 @@ def donor_bootstrapped_differential_expression(
         fdr_target=fdr_target,
         pseudocount=pseudocount,
         rng=rng,
+        sort=sort_now,
     )
     prot_df = _dirichlet_bootstrap_de_table(
         prot_mat[:n1],
@@ -1437,6 +1454,7 @@ def donor_bootstrapped_differential_expression(
         pseudocount=protein_pseudocount,
         rng=rng,
         excluded_mask=prot_excl_mask,
+        sort=sort_now,
     )
     permutation_attrs: dict[str, Any] = {}
     if n_permutations > 0:
@@ -1459,7 +1477,9 @@ def donor_bootstrapped_differential_expression(
                 rng=perm_rng,
                 excluded_mask=excl,
             )
-            tables.append(frame.join(calib))
+            for column in calib.columns:
+                frame[column] = calib[column].to_numpy()
+            tables.append(_sort_de_table(frame))
         rna_df, prot_df = tables
         min_p = 1.0 / n_done if exact else 1.0 / (n_done + 1.0)
         if min_p > fdr_target:

@@ -186,22 +186,28 @@ def test_permutation_calibration_is_opt_in_and_leaves_default_columns_unchanged(
 
 
 def test_permutation_pvalues_separate_a_planted_feature_from_exchangeable_donors():
-    rng = np.random.default_rng(0)
-    n_donors, n_null = 10, 60
-    mat = rng.gamma(shape=4.0, scale=1.0, size=(n_donors, n_null + 1))
-    mat[:5, -1] *= 8.0  # planted: group 1 is 8x higher
-    names = [f"f{i}" for i in range(n_null + 1)]
     from hdprovi.model._v2_counterfactual import _dirichlet_bootstrap_de_table, _permutation_calibration
 
+    rng = np.random.default_rng(0)
+    n_donors, n_null = 10, 60
+    mat = rng.gamma(shape=4.0, scale=1.0, size=(n_donors, n_null + 2))
+    mat[:5, n_null] *= 8.0  # planted: group 1 is 8x higher
+    # Measured in 2 donors per group only: most relabellings leave a group with < 2 donors.
+    mat[[2, 3, 4, 7, 8, 9], n_null + 1] = np.nan
+    names = ["dup"] * n_null + ["planted", "sparse"]  # repeated names must not break alignment
+
     kw = {"n_bootstrap": 100, "delta": 0.5, "fdr_target": 0.05, "pseudocount": 1e-2}
-    observed = _dirichlet_bootstrap_de_table(mat[:5], mat[5:], names, rng=np.random.default_rng(1), **kw)
+    observed = _dirichlet_bootstrap_de_table(mat[:5], mat[5:], names, rng=np.random.default_rng(1), sort=False, **kw)
     calib, n_done, exact = _permutation_calibration(
         mat, 5, observed, n_permutations=300, rng=np.random.default_rng(2), excluded_mask=None, **kw
     )
+    p = calib["permutation_pvalue"].to_numpy()
     assert exact and n_done == 252
     # The planted feature reaches the smallest p-value two splits allow (itself and its mirror).
-    assert calib.loc["f60", "permutation_pvalue"] <= 2 / 252
-    assert int(calib["is_de_permutation"].iloc[:n_null].sum()) <= 3
+    assert p[n_null] <= 2 / 252
+    assert int(calib["is_de_permutation"].to_numpy()[:n_null].sum()) <= 3
+    # 4 measured donors allow C(4, 2) = 6 informative splits, so p cannot fall below 1/6.
+    assert p[n_null + 1] >= 1 / 6 - 1e-12
 
 
 # public_data #14 -----------------------------------------------------------------------------
