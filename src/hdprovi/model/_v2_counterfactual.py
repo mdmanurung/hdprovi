@@ -1198,6 +1198,81 @@ def _dirichlet_bootstrap_de_table(
     return df
 
 
+def _benjamini_hochberg(pvalues: np.ndarray) -> np.ndarray:
+    """BH-adjusted p-values over the finite entries of ``pvalues``; NaN stays NaN."""
+    out = np.full(pvalues.shape, np.nan, dtype=np.float64)
+    finite = np.flatnonzero(np.isfinite(pvalues))
+    if finite.size:
+        order = finite[np.argsort(pvalues[finite], kind="mergesort")]
+        ranked = pvalues[order] * finite.size / np.arange(1, finite.size + 1)
+        out[order] = np.minimum(np.minimum.accumulate(ranked[::-1])[::-1], 1.0)
+    return out
+
+
+def _donor_label_permutations(n1: int, n2: int, n_permutations: int, rng: np.random.Generator) -> tuple[list, bool]:
+    """Group-1 donor positions for each relabelling, and whether they enumerate every split.
+
+    With at most ``n_permutations`` distinct splits all are returned (the observed one first);
+    otherwise ``n_permutations`` random splits are drawn.
+    """
+    n = n1 + n2
+    if math.comb(n, n1) <= n_permutations:
+        observed = tuple(range(n1))
+        splits = [observed] + [c for c in itertools.combinations(range(n), n1) if c != observed]
+        return [np.asarray(c, dtype=np.int64) for c in splits], True
+    return [np.sort(rng.permutation(n)[:n1]) for _ in range(n_permutations)], False
+
+
+def _permutation_calibration(
+    mat: np.ndarray,
+    n1: int,
+    observed: pd.DataFrame,
+    *,
+    n_permutations: int,
+    n_bootstrap: int,
+    delta: float,
+    fdr_target: float,
+    pseudocount: float,
+    rng: np.random.Generator,
+    excluded_mask: np.ndarray | None,
+) -> tuple[pd.DataFrame, int, bool]:
+    """Donor-label permutation p-values of ``prob_de``, BH-adjusted within the modality."""
+    names = list(observed.index)
+    n = mat.shape[0]
+    splits, exact = _donor_label_permutations(n1, n - n1, n_permutations, rng)
+    obs_prob = observed["prob_de"].to_numpy(dtype=np.float64)
+    obs_abs = observed["lfc_mean"].abs().to_numpy(dtype=np.float64)
+    n_extreme = np.zeros(len(names), dtype=np.float64)
+    for g1 in splits if not exact else splits[1:]:
+        in1 = np.zeros(n, dtype=bool)
+        in1[g1] = True
+        perm = _dirichlet_bootstrap_de_table(
+            mat[in1],
+            mat[~in1],
+            names,
+            n_bootstrap=n_bootstrap,
+            delta=delta,
+            fdr_target=fdr_target,
+            pseudocount=pseudocount,
+            rng=rng,
+            excluded_mask=excluded_mask,
+        ).reindex(observed.index)
+        perm_prob = perm["prob_de"].to_numpy(dtype=np.float64)
+        perm_abs = perm["lfc_mean"].abs().to_numpy(dtype=np.float64)
+        # prob_de saturates at 1 for clear shifts, so |lfc_mean| breaks its ties; full ties count as extreme.
+        n_extreme += (perm_prob > obs_prob) | ((perm_prob == obs_prob) & (perm_abs >= obs_abs))
+    n_total = len(splits)
+    with np.errstate(invalid="ignore"):
+        pvalues = (n_extreme + 1.0) / (n_total if exact else n_total + 1.0)
+    pvalues = np.where(np.isfinite(obs_prob), pvalues, np.nan)
+    fdr = _benjamini_hochberg(pvalues)
+    frame = pd.DataFrame(
+        {"permutation_pvalue": pvalues, "permutation_fdr": fdr, "is_de_permutation": fdr <= fdr_target},
+        index=observed.index,
+    )
+    return frame, n_total, exact
+
+
 def donor_bootstrapped_differential_expression(
     model: HDProVI,
     adata: AnnData | Any | None = None,
@@ -1221,17 +1296,45 @@ def donor_bootstrapped_differential_expression(
     random_state: int = 0,
     impute_unmeasured: bool = False,
     allow_untrained_samples: bool = False,
+    n_permutations: int = 0,
 ) -> dict[str, pd.DataFrame]:
-    """Streaming donor-bootstrapped counterfactual DE for RNA and ambient-clean native protein.
+    """Exploratory donor-bootstrapped counterfactual DE for RNA and ambient-clean native protein.
 
-    Resamples biological donors (never individual cells) via Dirichlet(1, ..., 1) Bayesian
-    bootstrap across ``group1`` vs ``group2``, controls expected FDP separately for RNA and
-    protein, excludes switched-off proteins when ``exclude_switched_off=True``, and drops
-    unmeasured donors per protein on partial-panel/RNA-only cohorts (unless ``impute_unmeasured=True``).
+    Resamples biological donors (never individual cells) via a Dirichlet(1, ..., 1) Bayesian
+    bootstrap of ``group1`` vs ``group2`` donor means, separately per feature. ``prob_de`` is
+    the bootstrap share of ``|lfc| > delta``. ``expected_fdr`` is the running mean of
+    ``1 - prob_de`` over features ranked by ``prob_de``, per modality, and ``is_de_fdr`` marks
+    ``expected_fdr <= fdr_target``. These are bootstrap ranking quantities, not error control:
+    each feature has its own prior-free bootstrap, so ``1 - prob_de`` is not a posterior
+    probability and nothing corrects for the number of features. Measured on a 20-donor
+    CITE-seq cohort (4,000 genes, package defaults), these calls named at least one gene in
+    64 of 100 random 10-vs-10 donor splits with no real difference. For inference, pass
+    ``n_permutations`` (below) or test donor pseudobulks from ``export_pseudobulk``.
+
+    ``n_permutations > 0`` adds a donor-label permutation calibration of ``prob_de``:
+    ``permutation_pvalue`` is the share of donor relabellings (group sizes kept) whose
+    ``prob_de`` reaches the observed one (ties in ``prob_de``, common at 1, are broken by
+    ``|lfc_mean|``), ``permutation_fdr`` is its Benjamini-Hochberg
+    adjustment within the modality, and ``is_de_permutation`` marks
+    ``permutation_fdr <= fdr_target``. With at most ``n_permutations`` distinct splits all of
+    them are enumerated; the smallest attainable p-value is then ``1 / C(n1 + n2, n1)``, so
+    small cohorts cannot reach a low FDR (a warning says when). The default ``0`` leaves
+    the output unchanged. Each permutation reruns the bootstrap, so the cost grows linearly.
+
+    Switched-off proteins are excluded when ``exclude_switched_off=True``: either the names in
+    ``switched_off_proteins`` or, by default, those flagged by
+    :func:`~hdprovi.diagnostics.check_protein_collapse` (a warning names them). Unmeasured
+    donors are dropped per protein on partial-panel/RNA-only cohorts (unless ``impute_unmeasured=True``).
+
+    Native protein LFCs can carry ambient signal the model attributed to native protein,
+    for example after long training when ambient differs between groups. Compare protein
+    calls with :func:`~hdprovi.diagnostics.check_ambient_isotype_calibration` before trusting them.
     """
     model._check_if_trained(warn=False)
     if n_bootstrap < 10:
         raise ValueError("n_bootstrap must be >= 10.")
+    if isinstance(n_permutations, bool) or not isinstance(n_permutations, (int, np.integer)) or n_permutations < 0:
+        raise ValueError(f"n_permutations must be a non-negative integer; got {n_permutations!r}.")
     if delta < 0:
         raise ValueError("delta must be >= 0.")
     if not (0.0 < fdr_target < 1.0):
@@ -1243,6 +1346,8 @@ def donor_bootstrapped_differential_expression(
     target = model._validate_anndata(adata)
     obs_df = model._get_obs_df(target)
     cell_idx = _resolve_cell_indices(target, indices)
+    if cell_subset is not None and cell_subset_key is None:
+        raise ValueError("cell_subset needs cell_subset_key, the obs column that holds those labels.")
     if cell_subset_key is not None:
         if cell_subset is None:
             raise ValueError("cell_subset must be specified when cell_subset_key is provided.")
@@ -1284,6 +1389,15 @@ def donor_bootstrapped_differential_expression(
     _, prot_names = _bio_protein_indices(model)
 
     excluded_set: set[str] = set()
+    if switched_off_proteins is not None:
+        if isinstance(switched_off_proteins, (str, bytes)):
+            raise TypeError("switched_off_proteins must be a list of protein names, not a bare string.")
+        all_prot_names = [
+            str(n) for n in model.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names
+        ]
+        unknown = sorted({str(p) for p in switched_off_proteins} - set(all_prot_names))
+        if unknown:
+            raise ValueError(f"switched_off_proteins names unknown protein(s) {unknown}; proteins: {all_prot_names}.")
     if exclude_switched_off:
         if switched_off_proteins is not None:
             excluded_set = {str(p) for p in switched_off_proteins}
@@ -1292,6 +1406,14 @@ def donor_bootstrapped_differential_expression(
 
             rep = check_protein_collapse(model, target, n_samples=5, batch_size=batch_size)
             excluded_set = set(rep.switched_off_proteins)
+            if excluded_set:
+                warnings.warn(
+                    f"differential_expression excludes {sorted(excluded_set)}, flagged PROTEIN_SWITCHED_OFF by "
+                    "check_protein_collapse; markers of populations under 5% of cells can be flagged although "
+                    "they are not collapsed. Pass switched_off_proteins=[...] or exclude_switched_off=False to keep them.",
+                    UserWarning,
+                    stacklevel=3,
+                )
     prot_excl_mask = np.asarray([p in excluded_set for p in prot_names], dtype=bool)
 
     rng = np.random.default_rng(int(random_state))
@@ -1316,6 +1438,44 @@ def donor_bootstrapped_differential_expression(
         rng=rng,
         excluded_mask=prot_excl_mask,
     )
+    permutation_attrs: dict[str, Any] = {}
+    if n_permutations > 0:
+        # Its own stream, so the default columns match a call without permutations.
+        perm_rng = np.random.default_rng([int(random_state), 1])
+        tables = []
+        for frame, mat, pc, excl in (
+            (rna_df, rna_mat, pseudocount, None),
+            (prot_df, prot_mat, protein_pseudocount, prot_excl_mask),
+        ):
+            calib, n_done, exact = _permutation_calibration(
+                mat,
+                n1,
+                frame,
+                n_permutations=int(n_permutations),
+                n_bootstrap=n_bootstrap,
+                delta=delta,
+                fdr_target=fdr_target,
+                pseudocount=pc,
+                rng=perm_rng,
+                excluded_mask=excl,
+            )
+            tables.append(frame.join(calib))
+        rna_df, prot_df = tables
+        min_p = 1.0 / n_done if exact else 1.0 / (n_done + 1.0)
+        if min_p > fdr_target:
+            warnings.warn(
+                f"The smallest attainable permutation p-value is {min_p:.3g} "
+                f"({n_done} {'distinct donor splits' if exact else 'permutations'}), above fdr_target={fdr_target}; "
+                "no feature can be called. Add donors or permutations.",
+                UserWarning,
+                stacklevel=3,
+            )
+        permutation_attrs = {
+            "n_permutations": int(n_done),
+            "permutation_scheme": (
+                "every distinct donor split" if exact else "random donor relabellings, group sizes kept"
+            ),
+        }
     for frame in (rna_df, prot_df):
         frame.attrs.update(
             {
@@ -1325,7 +1485,13 @@ def donor_bootstrapped_differential_expression(
                 "delta": float(delta),
                 "fdr_target": float(fdr_target),
                 "calibration_scope": "donor_dirichlet_bootstrap_on_counterfactual_means",
+                "expected_fdr_meaning": (
+                    "running mean of 1 - prob_de over features ranked by prob_de; a per-feature bootstrap "
+                    "quantity with no multiplicity calibration, not error control"
+                ),
+                "random_state": int(random_state),
                 "impute_unmeasured": bool(impute_unmeasured),
+                **permutation_attrs,
             }
         )
     return {"rna": rna_df, "protein": prot_df}

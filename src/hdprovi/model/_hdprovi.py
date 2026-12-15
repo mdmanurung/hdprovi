@@ -3141,13 +3141,22 @@ class HDProVI(TOTALVI):
         use_vmap: bool = False,
         impute_unmeasured: bool = False,
         allow_untrained_samples: bool = False,
+        n_permutations: int = 0,
     ) -> dict[str, pd.DataFrame]:
-        """Donor-bootstrapped counterfactual differential expression for RNA and native protein.
+        """Exploratory donor-bootstrapped counterfactual DE for RNA and native protein.
 
         Requires explicit donor groups ``group1`` and ``group2`` (>= 2 donors per group).
         Calling without donor groups refuses ungrouped cell-level DE; for frequentist
         count-based DE, use :meth:`export_pseudobulk` with donor-pseudobulk PyDESeq2,
         edgeR, or dreamlet.
+
+        ``expected_fdr`` and ``is_de_fdr`` rank features by a per-feature donor bootstrap and
+        do not control the false discovery rate: on 20 donors with no real difference the
+        default calls named at least one gene in 64 of 100 random 10-vs-10 splits.
+        ``n_permutations > 0`` adds donor-label permutation p-values with a
+        Benjamini-Hochberg FDR (``permutation_pvalue``, ``permutation_fdr``,
+        ``is_de_permutation``). See
+        :func:`~hdprovi.model._v2_counterfactual.donor_bootstrapped_differential_expression`.
         """
         if use_vmap:
             raise NotImplementedError("use_vmap=True is not implemented for HDProVI statistics.")
@@ -3180,6 +3189,7 @@ class HDProVI(TOTALVI):
             random_state=random_state,
             impute_unmeasured=impute_unmeasured,
             allow_untrained_samples=allow_untrained_samples,
+            n_permutations=n_permutations,
         )
 
     def _legacy_differential_expression_for_reproducibility(
