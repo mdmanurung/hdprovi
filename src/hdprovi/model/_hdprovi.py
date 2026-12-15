@@ -3521,10 +3521,14 @@ class HDProVI(TOTALVI):
         Returns
         -------
         :class:`numpy.ndarray`
-            Background rate of each cell and protein, shape ``(n_cells, n_proteins)``.
+            Background rate of each cell and protein, shape ``(n_cells, n_proteins)``, in
+            request order (also on backed AnnData).
         """
+        if isinstance(n_samples, bool) or not isinstance(n_samples, (int, np.integer)) or n_samples < 1:
+            raise ValueError(f"n_samples must be a positive integer; got {n_samples!r}.")
         adata = self._validate_anndata(adata)
-        loader = self._make_data_loader(adata=adata, indices=indices, batch_size=batch_size)
+        loader_indices, inverse = _loader_order(adata, indices)
+        loader = self._make_data_loader(adata=adata, indices=loader_indices, batch_size=batch_size)
         means = []
         with _eval_mode(self.module):
             for tensors in loader:
@@ -3533,7 +3537,8 @@ class HDProVI(TOTALVI):
                     _, generative_outputs = self.module.forward(tensors, compute_loss=False)
                     total = total + generative_outputs["py_"]["rate_back"]
                 means.append((total / n_samples).cpu().numpy())
-        return np.concatenate(means)
+        means = np.concatenate(means)
+        return means if inverse is None else means[inverse]
 
     @torch.inference_mode()
     def _get_denoised_samples(
@@ -3559,7 +3564,8 @@ class HDProVI(TOTALVI):
             return upstream[:, :, :n_samples]
 
         adata = self._validate_anndata(adata)
-        loader = self._make_data_loader(adata=adata, indices=indices, batch_size=batch_size)
+        loader_indices, inverse = _loader_order(adata, indices)
+        loader = self._make_data_loader(adata=adata, indices=loader_indices, batch_size=batch_size)
         chunks = []
         for tensors in loader:
             _, generative_outputs = self.module.forward(
@@ -3580,7 +3586,8 @@ class HDProVI(TOTALVI):
             n_genes = px_["scale"].shape[-1]
             data[..., n_genes:] *= foreground
             chunks.append(np.transpose(data.numpy(), (1, 2, 0)))
-        return np.concatenate(chunks, axis=0)[:, :, :n_samples]
+        samples = np.concatenate(chunks, axis=0)[:, :, :n_samples]
+        return samples if inverse is None else samples[inverse]
 
     def posterior_predictive_sample(self, adata=None, indices=None, **kwargs):
         """TOTALVI ``posterior_predictive_sample`` with rows in the requested order on backed data."""
@@ -3618,6 +3625,8 @@ class HDProVI(TOTALVI):
         )
         from scvi.utils import track
 
+        if correlation_type not in ("spearman", "pearson"):
+            raise ValueError(f"correlation_type must be 'spearman' or 'pearson'; got {correlation_type!r}.")
         adata = self._validate_anndata(adata)
         adata_manager = self.get_anndata_manager(adata, required=True)
         if not isinstance(transform_batch, Iterable):

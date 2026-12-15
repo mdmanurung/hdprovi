@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import itertools
+import math
+import warnings
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -11,6 +14,7 @@ import xarray as xr
 from scvi import REGISTRY_KEYS
 
 from hdprovi._contracts import validate_sample_metadata
+from hdprovi.model._cohort import _loader_order
 from hdprovi.model._counterfactual import _refuse_untrained_targets
 
 if TYPE_CHECKING:
@@ -36,6 +40,35 @@ def _resolve_cell_indices(adata: Any, indices: Any | None) -> np.ndarray:
     if idx.size > 0 and (int(idx.min()) < 0 or int(idx.max()) >= n_obs):
         raise ValueError(f"indices out of bounds for n_obs={n_obs}.")
     return idx
+
+
+def _loader_rows(target: Any, cell_idx: np.ndarray) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
+    """Cells to hand the data loader, and how its rows map back to ``cell_idx``.
+
+    scvi-tools sorts each minibatch of a backed AnnData and h5py refuses repeated rows, so on
+    backed data every requested cell is loaded once, in ascending order. Returns
+    ``(loader_idx, inverse, weights)``: ``loaded[inverse]`` is in request order and
+    ``weights`` counts the requests of each loaded row. In memory the loader keeps request
+    order, and ``inverse`` and ``weights`` are ``None``.
+    """
+    loader_idx, inverse = _loader_order(target, cell_idx)
+    if inverse is None:
+        return cell_idx, None, None
+    return loader_idx, inverse, np.bincount(inverse, minlength=loader_idx.size)
+
+
+def _in_loaded_rows(values: np.ndarray, inverse: np.ndarray | None, n_loaded: int) -> np.ndarray:
+    """Lay out per-request ``values`` (equal for repeats of one cell) by loaded row."""
+    if inverse is None:
+        return values
+    out = np.empty((n_loaded, *values.shape[1:]), dtype=values.dtype)
+    out[inverse] = values
+    return out
+
+
+def _check_library_size(library_size: float) -> None:
+    if not np.isfinite(library_size) or library_size <= 0:
+        raise ValueError(f"library_size must be a finite positive number; got {library_size!r}.")
 
 
 def _resolve_target_indices(model: HDProVI, target_samples: Sequence[Any] | None) -> tuple[np.ndarray, list[str]]:
@@ -149,6 +182,7 @@ def _decode_z_cf_chunked(
     mask_isotypes: bool = True,
 ) -> dict[str, torch.Tensor]:
     """Chunked counterfactual decode handling cont_covs, cat_covs, and protein_background_source='z_base'."""
+    _check_library_size(library_size)
     device = z_cf.device
     is_3d = z_cf.ndim == 4  # (D, B, T, z_dim) vs (B, T, z_dim)
     if is_3d:
@@ -241,12 +275,16 @@ def sample_counterfactual_expression(
 
     Enforces a ``max_gb`` memory guard (default 2.0 GiB) before allocation and masks
     unmeasured ``(target_sample, protein)`` entries to ``NaN`` unless ``impute_unmeasured=True``.
+
+    The draws for one ``random_state`` are reproducible for a fixed request: the same cells,
+    in the same order, with the same ``batch_size``. One noise stream is consumed per
+    minibatch, so another ``batch_size`` or cell selection gives other (equally valid) draws.
+    ``random_state`` is stored in the attrs.
     """
     model._check_if_trained(warn=False)
     if n_samples < 1:
         raise ValueError("n_samples must be >= 1.")
-    if library_size <= 0:
-        raise ValueError("library_size must be positive.")
+    _check_library_size(library_size)
     batch_idx = _validate_batch_idx(model, batch_idx)
 
     target = model._validate_anndata(adata)
@@ -269,9 +307,11 @@ def sample_counterfactual_expression(
             f"(limit max_gb={max_gb:.2f} GiB). Reduce indices, target_samples, or n_samples."
         )
 
-    rna_out = np.empty((n_samples, n_cells, n_targets, n_genes), dtype=np.float32)
-    prot_out = np.empty((n_samples, n_cells, n_targets, n_prots), dtype=np.float32)
-    fg_out = np.empty((n_samples, n_cells, n_targets, n_prots), dtype=np.float32)
+    loader_idx, inverse, _ = _loader_rows(target, cell_idx)
+    n_loaded = int(loader_idx.size)
+    rna_out = np.empty((n_samples, n_loaded, n_targets, n_genes), dtype=np.float32)
+    prot_out = np.empty((n_samples, n_loaded, n_targets, n_prots), dtype=np.float32)
+    fg_out = np.empty((n_samples, n_loaded, n_targets, n_prots), dtype=np.float32)
 
     sp_mask = _sample_protein_mask_np(model)
     target_mask_2d = sp_mask[target_idx] if (sp_mask is not None and not impute_unmeasured) else None
@@ -280,7 +320,7 @@ def sample_counterfactual_expression(
     targets_t = torch.as_tensor(target_idx, dtype=torch.long, device=device)
     was_training = model.module.training
     model.module.eval()
-    loader = model._make_data_loader(adata=target, indices=cell_idx, batch_size=batch_size, shuffle=False)
+    loader = model._make_data_loader(adata=target, indices=loader_idx, batch_size=batch_size, shuffle=False)
     gen = torch.Generator(device="cpu").manual_seed(int(random_state))
     cursor = 0
     try:
@@ -320,6 +360,8 @@ def sample_counterfactual_expression(
     finally:
         if was_training:
             model.module.train()
+    if inverse is not None:
+        rna_out, prot_out, fg_out = rna_out[:, inverse], prot_out[:, inverse], fg_out[:, inverse]
 
     cell_names = [str(target.obs_names[i]) for i in cell_idx]
     return xr.Dataset(
@@ -436,20 +478,24 @@ def local_sample_distances_in_feature_space(
         else None
     )
 
-    per_cell = np.empty((n_cells, n_samples, n_samples), dtype=np.float32) if keep_cell else None
+    loader_idx, inverse, weights = _loader_rows(target, cell_idx)
+    n_loaded = int(loader_idx.size)
+    if admissible is not None:
+        admissible = _in_loaded_rows(admissible, inverse, n_loaded)
+    per_cell = np.empty((n_loaded, n_samples, n_samples), dtype=np.float32) if keep_cell else None
     group_sums: dict[str, dict[str, np.ndarray]] = {}
     group_counts: dict[str, dict[str, np.ndarray]] = {}
     group_vals_by_key: dict[str, np.ndarray] = {}
     for key in group_keys:
         vals = obs_df[key].iloc[cell_idx].astype(str).to_numpy()
-        group_vals_by_key[key] = vals
+        group_vals_by_key[key] = _in_loaded_rows(vals, inverse, n_loaded)
         levels = sorted(set(vals.tolist()))
         group_sums[key] = {lv: np.zeros((n_samples, n_samples), dtype=np.float64) for lv in levels}
         group_counts[key] = {lv: np.zeros((n_samples, n_samples), dtype=np.int64) for lv in levels}
 
     was_training = model.module.training
     model.module.eval()
-    loader = model._make_data_loader(adata=target, indices=cell_idx, batch_size=batch_size, shuffle=False)
+    loader = model._make_data_loader(adata=target, indices=loader_idx, batch_size=batch_size, shuffle=False)
     cursor = 0
     try:
         for tensors in loader:
@@ -496,12 +542,19 @@ def local_sample_distances_in_feature_space(
                     m = g_slice == lv
                     sub = d_batch[m]
                     finite = np.isfinite(sub)
-                    group_sums[key][str(lv)] += np.where(finite, sub, 0.0).sum(axis=0, dtype=np.float64)
-                    group_counts[key][str(lv)] += finite.sum(axis=0, dtype=np.int64)
+                    if weights is None:
+                        group_sums[key][str(lv)] += np.where(finite, sub, 0.0).sum(axis=0, dtype=np.float64)
+                        group_counts[key][str(lv)] += finite.sum(axis=0, dtype=np.int64)
+                    else:
+                        w = weights[cursor : cursor + bsz][m][:, None, None]
+                        group_sums[key][str(lv)] += (np.where(finite, sub, 0.0) * w).sum(axis=0, dtype=np.float64)
+                        group_counts[key][str(lv)] += (finite * w).sum(axis=0, dtype=np.int64)
             cursor += bsz
     finally:
         if was_training:
             model.module.train()
+    if per_cell is not None and inverse is not None:
+        per_cell = per_cell[inverse]
 
     if not group_keys:
         assert per_cell is not None
@@ -571,9 +624,12 @@ def _stream_counterfactual_sample_means(
         sp_mask[np.ix_(target_idx, bio_prot_idx)] if (sp_mask is not None and not impute_unmeasured) else None
     )
 
+    loader_idx, inverse, weights = _loader_rows(adata, cell_idx)
+    g_arr = _in_loaded_rows(g_arr, inverse, int(loader_idx.size))
+
     was_training = model.module.training
     model.module.eval()
-    loader = model._make_data_loader(adata=adata, indices=cell_idx, batch_size=batch_size, shuffle=False)
+    loader = model._make_data_loader(adata=adata, indices=loader_idx, batch_size=batch_size, shuffle=False)
     cursor = 0
     try:
         for tensors in loader:
@@ -599,9 +655,15 @@ def _stream_counterfactual_sample_means(
             g_slice = g_arr[cursor : cursor + bsz]
             for lv in np.unique(g_slice):
                 m = g_slice == lv
-                rna_sums[str(lv)] += rna_b[m].sum(axis=0, dtype=np.float64)
-                prot_sums[str(lv)] += prot_b[m].sum(axis=0, dtype=np.float64)
-                counts[str(lv)] += int(m.sum())
+                if weights is None:
+                    rna_sums[str(lv)] += rna_b[m].sum(axis=0, dtype=np.float64)
+                    prot_sums[str(lv)] += prot_b[m].sum(axis=0, dtype=np.float64)
+                    counts[str(lv)] += int(m.sum())
+                else:
+                    w = weights[cursor : cursor + bsz][m]
+                    rna_sums[str(lv)] += np.tensordot(w, rna_b[m], axes=(0, 0))
+                    prot_sums[str(lv)] += np.tensordot(w, prot_b[m], axes=(0, 0))
+                    counts[str(lv)] += int(w.sum())
             cursor += bsz
     finally:
         if was_training:
@@ -784,6 +846,9 @@ def _build_covariate_design_matrix(
         series = info[key]
         if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
             vals = series.to_numpy(dtype=np.float64)
+            if not np.isfinite(vals).all():
+                bad = [str(s) for s in info.index[~np.isfinite(vals)]]
+                raise ValueError(f"Covariate {key!r} is not finite for sample(s) {bad}; fix or drop them.")
             cols.append(vals)
             names.append(str(key))
         else:
@@ -846,6 +911,8 @@ def get_sample_covariate_effects(
     A protein that some samples did not measure is fitted on the measured samples only.
     Its ``protein_native_log2_beta`` is ``NaN`` for every term these samples cannot
     identify, for example a covariate level (or the reference level) that none of them has.
+    A term the selected samples cannot identify at all (a covariate collinear with others,
+    or fewer samples than terms) is ``NaN`` in every output, and a warning names it.
     """
     model._check_if_trained(warn=False)
     if ridge_alpha < 0 or not np.isfinite(ridge_alpha):
@@ -872,6 +939,16 @@ def get_sample_covariate_effects(
     proj = _ridge_projection(design, ridge_alpha)  # (K, S)
     non_intercept_proj = proj[1:]  # (K-1, S)
     cov_term_names = term_names[1:]
+    # Ridge returns 0 or a shrunk value for a term the design cannot identify, not an estimate.
+    unidentified = ~_estimable_terms(design)
+    if unidentified.any():
+        warnings.warn(
+            f"The {len(selected_samples)} selected samples cannot identify the term(s) "
+            f"{[cov_term_names[k] for k in np.flatnonzero(unidentified)]} (collinear, or fewer samples than "
+            "terms); their effects are NaN.",
+            UserWarning,
+            stacklevel=3,
+        )
 
     cell_idx = _resolve_cell_indices(target, indices)
     if cell_idx.size == 0:
@@ -879,9 +956,10 @@ def get_sample_covariate_effects(
     targets_t = torch.as_tensor(target_idx, dtype=torch.long, device=model.device)
     n_latent = int(model.module.n_latent)
 
+    loader_idx, inverse, _ = _loader_rows(target, cell_idx)
     was_training = model.module.training
     model.module.eval()
-    loader = model._make_data_loader(adata=target, indices=cell_idx, batch_size=batch_size, shuffle=False)
+    loader = model._make_data_loader(adata=target, indices=loader_idx, batch_size=batch_size, shuffle=False)
     beta_chunks: list[np.ndarray] = []
     try:
         for tensors in loader:
@@ -906,6 +984,9 @@ def get_sample_covariate_effects(
             model.module.train()
 
     beta_cells = np.concatenate(beta_chunks, axis=0)  # (N, K-1, D)
+    if inverse is not None:
+        beta_cells = beta_cells[inverse]
+    beta_cells[:, unidentified] = np.nan
     effect_size = np.linalg.norm(beta_cells, axis=-1)  # (N, K-1)
     cell_names = [str(target.obs_names[i]) for i in cell_idx]
 
@@ -945,6 +1026,7 @@ def get_sample_covariate_effects(
         rna_betas = np.stack(
             [non_intercept_proj @ np.log2(rna_means[lv] + pseudocount) for lv in levels], axis=0
         ).astype(np.float32)
+        rna_betas[:, unidentified] = np.nan
 
         prot_beta_list: list[np.ndarray] = []
         n_cov_terms = non_intercept_proj.shape[0]
@@ -952,6 +1034,7 @@ def get_sample_covariate_effects(
             pm = prot_means[lv]  # (S, P)
             if np.isfinite(pm).all():
                 pb = non_intercept_proj @ np.log2(pm + protein_pseudocount)
+                pb[unidentified] = np.nan
             else:
                 pb = np.full((n_cov_terms, pm.shape[1]), np.nan, dtype=np.float64)
                 for p_i in range(pm.shape[1]):
