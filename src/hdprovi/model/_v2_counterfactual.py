@@ -341,6 +341,7 @@ def sample_counterfactual_expression(
             "batch_idx": int(batch_idx),
             "ambient_clean": True,
             "impute_unmeasured": bool(impute_unmeasured),
+            "random_state": int(random_state),
         },
     )
 

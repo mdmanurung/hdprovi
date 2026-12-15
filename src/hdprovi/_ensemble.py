@@ -41,6 +41,11 @@ _ESTIMAND_ATTRS = (
     "marginal_reference",
     "reference_cells",
     "max_reference_cells_per_sample",
+    "protein_noise_model",
+    "library_size",
+    "batch_idx",
+    "ambient_clean",
+    "impute_unmeasured",
 )
 
 # Settings added to result attrs after results were already being saved. A result that
