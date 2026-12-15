@@ -813,13 +813,16 @@ class HDProVI(TOTALVI):
         sample_key = self.sample_key
         order_map = {s: i for i, s in enumerate(self.sample_order)}
         str_order_map = {str(s): i for i, s in enumerate(self.sample_order)}
-        order_series = obs_df[sample_key].map(order_map)
-        if order_series.isna().any():
-            order_series = obs_df[sample_key].astype(str).map(str_order_map)
+
+        def order_of(values: pd.Series) -> pd.Series:
+            # A categorical column maps to a categorical, which sorts by category position.
+            values = values.astype(object)
+            return values.map(order_map).astype(float).fillna(values.astype(str).map(str_order_map))
+
         self.sample_info = (
             obs_df[[sample_key]]
             .drop_duplicates()
-            .assign(_order=lambda d: d[sample_key].map(order_map).fillna(d[sample_key].astype(str).map(str_order_map)))
+            .assign(_order=lambda d: order_of(d[sample_key]))
             .sort_values("_order")
             .drop(columns="_order")
             .reset_index(drop=True)
@@ -2504,7 +2507,9 @@ class HDProVI(TOTALVI):
         sample
             Value of the sample key to keep. ``None`` uses the cells of every sample.
         indices
-            Cells to use, as positions in ``adata``. ``None`` uses all cells.
+            Cells to use, as positions in ``adata``. ``None`` uses all cells. With
+            ``sample``, only the positions of that sample's cells are kept, in the given
+            order; a repeated position adds one component per occurrence.
         batch_size
             Minibatch size for the encoder pass.
 
@@ -2517,6 +2522,8 @@ class HDProVI(TOTALVI):
         ------
         ValueError
             If the selection holds no cells.
+        IndexError
+            If ``indices`` holds a position outside ``adata``.
         """
         return _get_aggregated_posterior(
             self,
@@ -4171,10 +4178,11 @@ class HDProVI(TOTALVI):
             raise ValueError(f"Unsupported norm '{norm}'. Choose 'l2' or 'l1'.")
         p = 2.0 if norm == "l2" else 1.0
         group_keys = [groupby] if isinstance(groupby, str) else list(groupby or [])
+        obs_df = self._get_obs_df(adata)
         for key in group_keys:
-            if key not in adata.obs:
+            if key not in obs_df:
                 raise KeyError(f"groupby column {key!r} is not in adata.obs.")
-            if adata.obs[key].isna().any():
+            if obs_df[key].isna().any():
                 raise ValueError(f"groupby column {key!r} has missing labels; fill or drop them first.")
         if not keep_cell and not group_keys:
             raise ValueError("keep_cell=False needs groupby; there would be no output.")
@@ -4217,7 +4225,7 @@ class HDProVI(TOTALVI):
                 dists[start : start + len(positions)] = batch_d
             start += len(positions)
             for key in group_keys:
-                labels = adata.obs[key].to_numpy()[positions]
+                labels = obs_df[key].to_numpy()[positions]
                 for label in np.unique(labels):
                     in_group = labels == label
                     w_g = w[in_group][:, None, None]
@@ -4557,7 +4565,17 @@ class HDProVI(TOTALVI):
         random_state: int | None = 0,
         **divergence_kwargs,
     ) -> dict[str, Any]:
-        """Donor-aware PERMANOVA + PERMDISP + confounder audit on sample divergences."""
+        """Donor-aware PERMANOVA + PERMDISP + confounder audit on sample divergences.
+
+        ``**divergence_kwargs`` go to :meth:`get_sample_divergence` when ``divergence`` is
+        ``None``; with a ``divergence`` they raise a ``ValueError``, so a misspelled design
+        argument is never dropped silently.
+        """
+        if divergence is not None and divergence_kwargs:
+            raise ValueError(
+                f"Unknown or unused arguments with divergence=: {sorted(divergence_kwargs)}. "
+                "Check the spelling of design arguments, or drop divergence= to compute it with them."
+            )
         target = self._validate_anndata(adata)
         if divergence is None:
             divergence = self.get_sample_divergence(adata=target, **divergence_kwargs)

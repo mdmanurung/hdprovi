@@ -95,11 +95,11 @@ def _loader_order(adata, indices):
     loaded once in ascending order, and the returned index array maps those rows back to
     the request order; otherwise it is ``None``.
     """
-    if indices is None or not getattr(adata, "isbacked", False):
+    if indices is None:
         return indices, None
-    indices = np.asarray(indices)
-    if indices.dtype == np.bool_:
-        indices = np.flatnonzero(indices)  # a mask selects rows; np.unique would give [F, T]
+    indices = _as_indices(adata, indices)
+    if not getattr(adata, "isbacked", False):
+        return indices, None
     unique_indices, inverse = np.unique(indices, return_inverse=True)
     return unique_indices, inverse
 
@@ -153,8 +153,11 @@ def get_aggregated_posterior(
     adata = model._validate_anndata(adata)
     obs = model._get_obs_df(adata) if hasattr(model, "_get_obs_df") else adata.obs
     indices = _as_indices(adata, indices)
+    out_of_range = (indices < 0) | (indices >= adata.n_obs)
+    if out_of_range.any():
+        raise IndexError(f"indices holds positions outside 0..{adata.n_obs - 1}: {indices[out_of_range][:5].tolist()}.")
     if sample is not None:
-        indices = np.intersect1d(indices, np.where(obs[sample_key] == sample)[0])
+        indices = indices[np.isin(indices, np.flatnonzero(obs[sample_key] == sample))]
     if len(indices) == 0:
         raise ValueError("Cannot build an aggregated posterior from zero cells.")
     if max_components_per_sample is not None:
