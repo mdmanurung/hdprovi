@@ -1,0 +1,358 @@
+"""Regression tests for the 2026-12-15 review fixes in DE, counterfactual decoding and diagnostics."""
+
+from __future__ import annotations
+
+import warnings
+
+import anndata as ad
+import numpy as np
+import pandas as pd
+import pytest
+import xarray as xr
+
+from hdprovi import (
+    HDProVI,
+    combine_hdprovi_seed_results,
+    estimate_adt_ambient_per_sample,
+    summarize_protein_seed_stability,
+)
+from hdprovi.diagnostics import (
+    DiagnosticFlag,
+    DiagnosticReport,
+    check_protein_collapse,
+    check_rna_protein_concordance,
+    check_seed_stability,
+    latent_stability,
+)
+from tests.conftest import _build_multidonor_citeseq
+
+PARTIAL_SAMPLE = "S_1"
+UNMEASURED = "P_9"
+
+
+@pytest.fixture(scope="module")
+def fit():
+    """ambient_isotype, centered_v2 model on the 8-donor cohort; S_1 did not measure P_9."""
+    import scvi
+
+    scvi.settings.seed = 0
+    fx = _build_multidonor_citeseq(seed=42)
+    adata = fx["adata"].copy()
+    adata.obs["age_months"] = adata.obs["age"] * 12.0
+    lanes = fx["lanes"]
+    ambient = estimate_adt_ambient_per_sample(
+        {sid: lanes[sid] for sid in sorted(lanes)},
+        adt_features=fx["adt_features"],
+        index_key="sample",
+        method="umi_window",
+    )
+    HDProVI.setup_anndata(
+        adata, layer="counts", protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch"
+    )
+    measured = {sid: list(fx["adt_features"]) for sid in sorted(lanes)}
+    measured[PARTIAL_SAMPLE] = [p for p in fx["adt_features"] if p != UNMEASURED]
+    model = HDProVI(
+        adata,
+        sample_key="sample",
+        protein_noise_model="ambient_isotype",
+        ambient_profile=ambient,
+        isotype_names=fx["isotype_names"],
+        hierarchy_mode="centered_v2",
+        u_encoder_mode="sample_blind",
+        measured_proteins_by_sample=measured,
+        n_latent=4,
+        n_latent_u=4,
+        n_latent_sample=2,
+    )
+    model.train(max_epochs=2, accelerator="cpu", batch_size=128)
+    return {"model": model, "adata": adata, "isotypes": fx["isotype_names"]}
+
+
+def _de(model, adata, **kwargs):
+    base = {
+        "group1": "treated",
+        "group2": "control",
+        "group_key": "condition",
+        "n_bootstrap": 50,
+        "exclude_switched_off": False,
+    }
+    return model.differential_expression(adata, **{**base, **kwargs})
+
+
+# public_data #1, #13 -------------------------------------------------------------------------
+
+
+def _v2_like(library_size):
+    data = np.random.default_rng(0).normal(size=(3, 2))
+    return xr.Dataset(
+        {"rna_rate": (("draw", "cell_name"), data)},
+        coords={"draw": np.arange(3), "cell_name": ["a", "b"]},
+        attrs={"protein_noise_model": "totalvi", "library_size": library_size, "batch_idx": 0},
+    )
+
+
+def test_seed_combiner_refuses_results_drawn_with_other_library_size():
+    with pytest.raises(ValueError, match="library_size"):
+        combine_hdprovi_seed_results({0: _v2_like(1e4), 1: _v2_like(1e2)})
+
+
+def test_sample_counterfactual_expression_records_random_state(fit):
+    out = fit["model"].sample_counterfactual_expression(
+        fit["adata"], indices=np.arange(5), target_samples=["S_0"], n_samples=2, random_state=7
+    )
+    assert out.attrs["random_state"] == 7
+
+
+# public_data #2, S6, S10 ---------------------------------------------------------------------
+
+
+def _decomposition(model, adata, native, fg):
+    """A noise decomposition with given native and foreground frames and no ambient."""
+    zeros = native * 0.0
+    return {
+        "native": native,
+        "ambient": zeros,
+        "nonspecific": zeros,
+        "observed": native.copy(),
+        "foreground_probability": fg,
+        "positive_probability": fg,
+    }
+
+
+def test_collapse_flag_reports_the_p95_rule_when_only_it_fired(fit):
+    model, adata = fit["model"], fit["adata"]
+    raw = adata.obsm["protein"][["P_0"]].astype(float)
+    # Native share 1.0, but only 2% of cells are foreground: the p95 rule alone fires.
+    fg = pd.DataFrame({"P_0": np.where(np.arange(adata.n_obs) % 50 == 0, 0.99, 0.01)}, index=adata.obs_names)
+    rep = check_protein_collapse(model, adata, decomp=_decomposition(model, adata, raw, fg))
+    flag = next(f for f in rep.flags if f.target == "P_0")
+    assert flag.code == "PROTEIN_SWITCHED_OFF"
+    assert flag.threshold == rep.thresholds.switched_off_fg_p95
+    assert flag.value == pytest.approx(rep.tables["protein_collapse"].loc["P_0", "p95_fg_prob"])
+    assert "5%" in flag.message
+
+
+def test_concordance_flag_reports_the_drop_threshold(fit):
+    model, adata = fit["model"], fit["adata"]
+    raw = adata.obsm["protein"][["P_4"]].astype(float)
+    native = raw.copy()
+    # Shuffle a third of the cells: concordance drops by more than 0.15 but stays above 0.15.
+    rng = np.random.default_rng(0)
+    pick = rng.choice(adata.n_obs, size=adata.n_obs // 3, replace=False)
+    native.iloc[pick, 0] = rng.permutation(native.iloc[pick, 0].to_numpy())
+    rep = check_rna_protein_concordance(
+        model, adata, marker_pairs={"P_4": "G_10"}, decomp=_decomposition(model, adata, native, native * 0 + 0.5)
+    )
+    row = rep.tables["rna_protein_concordance"].loc["P_4"]
+    thr = rep.thresholds
+    assert row["rho_native"] > thr.min_concordance_rho
+    assert row["rho_native"] < row["rho_raw"] - thr.concordance_drop_tol
+    flag = next(f for f in rep.flags if f.code == "MARKER_CONCORDANCE_DROP")
+    assert flag.threshold == pytest.approx(row["rho_raw"] - thr.concordance_drop_tol)
+    assert flag.value < flag.threshold
+
+
+def test_default_de_warns_with_the_proteins_it_excludes(fit, monkeypatch):
+    import hdprovi.diagnostics
+
+    flagged = DiagnosticReport(
+        flags=[DiagnosticFlag(code="PROTEIN_SWITCHED_OFF", severity="FAIL", scope="protein", target="P_3", message="")]
+    )
+    monkeypatch.setattr(hdprovi.diagnostics, "check_protein_collapse", lambda *a, **k: flagged)
+    with pytest.warns(UserWarning, match=r"excludes \['P_3'\]"):
+        de = _de(fit["model"], fit["adata"], exclude_switched_off=True)
+    assert bool(de["protein"].loc["P_3", "excluded_switched_off"])
+
+
+# public_data #3 ------------------------------------------------------------------------------
+
+
+def test_permutation_calibration_is_opt_in_and_leaves_default_columns_unchanged(fit):
+    model, adata = fit["model"], fit["adata"]
+    plain = _de(model, adata)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        calibrated = _de(model, adata, n_permutations=100)
+    for modality in ("rna", "protein"):
+        pd.testing.assert_frame_equal(calibrated[modality][plain[modality].columns], plain[modality])
+        frame = calibrated[modality]
+        p = frame["permutation_pvalue"].dropna()
+        assert ((p > 0) & (p <= 1)).all()
+        # 4 vs 4 donors: all C(8, 4) = 70 splits fit in 100 permutations, so they are enumerated.
+        assert frame.attrs["n_permutations"] == 70
+        assert frame.attrs["permutation_scheme"] == "every distinct donor split"
+        assert "not error control" in frame.attrs["expected_fdr_meaning"]
+    assert "permutation_pvalue" not in plain["rna"].columns
+
+
+def test_permutation_pvalues_separate_a_planted_feature_from_exchangeable_donors():
+    rng = np.random.default_rng(0)
+    n_donors, n_null = 10, 60
+    mat = rng.gamma(shape=4.0, scale=1.0, size=(n_donors, n_null + 1))
+    mat[:5, -1] *= 8.0  # planted: group 1 is 8x higher
+    names = [f"f{i}" for i in range(n_null + 1)]
+    from hdprovi.model._v2_counterfactual import _dirichlet_bootstrap_de_table, _permutation_calibration
+
+    kw = {"n_bootstrap": 100, "delta": 0.5, "fdr_target": 0.05, "pseudocount": 1e-2}
+    observed = _dirichlet_bootstrap_de_table(mat[:5], mat[5:], names, rng=np.random.default_rng(1), **kw)
+    calib, n_done, exact = _permutation_calibration(
+        mat, 5, observed, n_permutations=300, rng=np.random.default_rng(2), excluded_mask=None, **kw
+    )
+    assert exact and n_done == 252
+    # The planted feature reaches the smallest p-value two splits allow (itself and its mirror).
+    assert calib.loc["f60", "permutation_pvalue"] <= 2 / 252
+    assert int(calib["is_de_permutation"].iloc[:n_null].sum()) <= 3
+
+
+# public_data #14 -----------------------------------------------------------------------------
+
+
+def test_diagnostic_plot_height_grows_with_protein_count():
+    pytest.importorskip("matplotlib")
+    import matplotlib.pyplot as plt
+
+    from hdprovi.diagnostics import plot_diagnostic_report
+
+    names = [f"P_{i}" for i in range(83)]
+    table = pd.DataFrame({"native_fraction": np.linspace(0, 1, 83), "status": "OK"}, index=names)
+    fig = plot_diagnostic_report(DiagnosticReport(tables={"protein_collapse": table}))
+    assert fig.get_size_inches()[1] >= 0.2 * 83
+    plt.close(fig)
+
+
+# public_data S1, S3, S4 ----------------------------------------------------------------------
+
+
+def test_counterfactual_marks_proteins_a_target_did_not_measure(fit):
+    out = fit["model"].get_counterfactual_expression(
+        fit["adata"], indices=np.arange(6), target_samples=["S_0", PARTIAL_SAMPLE]
+    )
+    avail = out["protein_available"].sel(protein=UNMEASURED)
+    assert bool(avail.sel(target_sample="S_0").all())
+    assert not bool(avail.sel(target_sample=PARTIAL_SAMPLE).any())
+    native = out["protein_foreground_contribution"].sel(protein=UNMEASURED, target_sample=PARTIAL_SAMPLE)
+    assert bool(native.isnull().all())
+
+
+def test_counterfactual_isotype_gate_and_formula_follow_ambient_isotype(fit):
+    out = fit["model"].get_counterfactual_expression(fit["adata"], indices=np.arange(6), target_samples=["S_0"])
+    fg = out["protein_foreground_probability"]
+    assert bool(fg.sel(protein=fit["isotypes"]).isnull().all())
+    assert bool(fg.sel(protein="P_0").notnull().all())
+    assert "ambient A and nonspecific N excluded" in out.attrs["protein_mean_formula"]
+
+
+# public_data S2: backed AnnData with unsorted and repeated indices ---------------------------
+
+
+def test_backed_requests_come_back_in_request_order(fit, tmp_path):
+    model, adata = fit["model"], fit["adata"]
+    path = tmp_path / "cohort.h5ad"
+    adata.write_h5ad(path)
+    backed = ad.read_h5ad(path, backed="r")
+    request = np.array([400, 3, 250, 3, 77, 401, 120, 9])
+
+    kw = {"target_samples": ["S_0", "S_5"], "n_samples": 2, "batch_size": 512, "random_state": 3}
+    got = model.sample_counterfactual_expression(backed, indices=request, **kw)
+    # Backed rows load once, ascending, so the noise follows the sorted unique request.
+    ref = model.sample_counterfactual_expression(adata, indices=np.unique(request), **kw)
+    assert list(got.cell_name.values) == list(adata.obs_names[request])
+    np.testing.assert_allclose(
+        got["protein_native"].values, ref["protein_native"].sel(cell_name=got.cell_name.values).values, rtol=1e-5
+    )
+
+    dist_kw = {"groupby": "cell_type", "batch_size": 3}
+    d_backed = model.get_local_sample_distances(backed, indices=request, space="protein_native", **dist_kw)
+    d_memory = model.get_local_sample_distances(adata, indices=request, space="protein_native", **dist_kw)
+    for name in d_memory.data_vars:
+        np.testing.assert_allclose(d_backed[name].values, d_memory[name].values, rtol=1e-4, atol=1e-5)
+
+    eff_kw = {"sample_cov_keys": ["age"], "include_features": True, "groupby": "cell_type"}
+    e_backed = model.get_sample_covariate_effects(backed, indices=request, **eff_kw)
+    e_memory = model.get_sample_covariate_effects(adata, indices=request, **eff_kw)
+    for name in ("beta", "rna_log2_beta"):
+        np.testing.assert_allclose(e_backed[name].values, e_memory[name].values, rtol=1e-4, atol=1e-6)
+
+    import torch
+
+    torch.manual_seed(0)
+    bg_backed = model.get_protein_background_mean(backed, indices=request, n_samples=2)
+    torch.manual_seed(0)
+    bg_memory = model.get_protein_background_mean(adata, indices=np.unique(request), n_samples=2)
+    np.testing.assert_allclose(bg_backed, bg_memory[np.searchsorted(np.unique(request), request)], rtol=1e-5)
+
+
+# Argument validation: public_data S8, S9; stress Part 1 #18-#21 ------------------------------
+
+
+def test_getters_name_bad_arguments(fit):
+    model, adata = fit["model"], fit["adata"]
+    with pytest.raises(ValueError, match="n_samples"):
+        model.get_protein_background_mean(adata, indices=np.arange(3), n_samples=0)
+    with pytest.raises(ValueError, match="correlation_type"):
+        model.get_feature_correlation_matrix(adata, indices=np.arange(3), correlation_type="Pearson")
+
+
+@pytest.mark.parametrize("library_size", [float("nan"), -1.0, 0.0, float("inf")])
+def test_library_size_must_be_finite_and_positive(fit, library_size):
+    model, adata = fit["model"], fit["adata"]
+    with pytest.raises(ValueError, match="library_size"):
+        model.sample_counterfactual_expression(adata, indices=np.arange(3), library_size=library_size)
+    with pytest.raises(ValueError, match="library_size"):
+        _de(model, adata, library_size=library_size)
+
+
+def test_de_refuses_ignored_or_misspelled_selections(fit):
+    model, adata = fit["model"], fit["adata"]
+    with pytest.raises(ValueError, match="cell_subset_key"):
+        _de(model, adata, cell_subset="T_cell")
+    with pytest.raises(TypeError, match="bare string"):
+        _de(model, adata, exclude_switched_off=True, switched_off_proteins="P_8")
+    with pytest.raises(ValueError, match="NOPE"):
+        _de(model, adata, exclude_switched_off=True, switched_off_proteins=["NOPE"])
+
+
+def test_covariate_effects_refuse_unidentified_terms(fit):
+    model, adata = fit["model"], fit["adata"]
+    with pytest.warns(UserWarning, match="age_months"):
+        eff = model.get_sample_covariate_effects(
+            adata, sample_cov_keys=["age", "age_months"], indices=np.arange(20), include_features=True
+        )
+    assert bool(eff["beta"].isnull().all())
+    assert bool(eff["rna_log2_beta"].isnull().all())
+
+    bad = adata.copy()
+    bad.obs["age"] = bad.obs["age"].where(bad.obs["sample"] != "S_2", np.inf)
+    with pytest.raises(ValueError, match="not finite"):
+        model.get_sample_covariate_effects(bad, sample_cov_keys=["age"], indices=np.arange(20))
+
+
+# Stress Part 1 #11, #12 ----------------------------------------------------------------------
+
+
+def test_latent_stability_does_not_score_saturated_or_constant_embeddings():
+    rng = np.random.default_rng(0)
+    with pytest.warns(UserWarning, match="n_cells - 1"):
+        res = latent_stability({0: rng.normal(size=(10, 3)), 1: rng.normal(size=(10, 3))}, k=15)
+    assert np.isnan(res["knn_overlap_mean"])
+    with pytest.warns(UserWarning, match="constant"):
+        res = latent_stability({0: np.zeros((60, 3)), 1: np.zeros((60, 3))}, k=5)
+    assert np.isnan(res["knn_overlap_mean"]) and np.isnan(res["distance_spearman_mean"])
+
+
+def test_seed_stability_refuses_seeds_on_other_cells():
+    rng = np.random.default_rng(0)
+    cells = [f"c{i}" for i in range(40)]
+
+    def decomposition(index):
+        frame = pd.DataFrame({"P_0": rng.uniform(size=len(index))}, index=index)
+        return {"native": frame, "foreground_probability": frame}
+
+    shifted = {0: decomposition(cells[:30]), 1: decomposition(cells[10:])}
+    with pytest.raises(ValueError, match="other cells"):
+        summarize_protein_seed_stability(shifted)
+    with pytest.raises(ValueError, match="other cells"):
+        check_seed_stability(shifted)
+    # The same cells in another order are still aligned by name.
+    reordered = {0: decomposition(cells), 1: decomposition(cells[::-1])}
+    assert summarize_protein_seed_stability(reordered).shape[0] == 1
