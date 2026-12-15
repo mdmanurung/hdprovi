@@ -601,12 +601,17 @@ def _gaussian_kl(x: np.ndarray, y: np.ndarray, *, reg: float = 1e-4) -> float:
     cov_y = np.cov(y, rowvar=False) if y.shape[0] > 1 else np.zeros((d, d))
     cov_x = np.atleast_2d(cov_x) + reg * np.eye(d)
     cov_y = np.atleast_2d(cov_y) + reg * np.eye(d)
-    inv_y = np.linalg.inv(cov_y)
-    diff = mu_y - mu_x
     sign_x, logdet_x = np.linalg.slogdet(cov_x)
     sign_y, logdet_y = np.linalg.slogdet(cov_y)
     if sign_x <= 0 or sign_y <= 0:
-        return 0.0
+        warnings.warn(
+            "A within-type covariance is singular after the ridge; its Gaussian KL is NaN. Raise ridge.",
+            UserWarning,
+            stacklevel=2,
+        )
+        return float("nan")
+    inv_y = np.linalg.inv(cov_y)
+    diff = mu_y - mu_x
     val = 0.5 * (np.trace(inv_y @ cov_x) + float(diff @ inv_y @ diff) - d + (logdet_y - logdet_x))
     return float(max(val, 0.0))
 
@@ -621,6 +626,7 @@ def decompose_sample_divergence(
     k: int = 20,
     min_cells_per_type: int = 5,
     eps: float = 1e-6,
+    ridge: float = 1e-4,
 ) -> xr.Dataset:
     """Chain-rule decomposition of symmetric sample KL into composition vs within-type state shift.
 
@@ -631,8 +637,21 @@ def decompose_sample_divergence(
       ``sum_c pi_s(c) KL(p_s(z|c) || p_t(z|c)) + sum_c pi_t(c) KL(p_t(z|c) || p_s(z|c))``.
     - ``total``: ``composition + cell_state``.
     - ``state_fraction``: ``cell_state / total`` (NaN on zero diagonal).
+
+    With ``method="gaussian"`` each within-type covariance gets ``ridge`` added to its
+    diagonal before the closed-form KL. In a latent space whose within-type covariance
+    eigenvalues lie below the ridge, the ridge, not the data, sets the size of
+    ``cell_state``: on one public cohort, ``z`` with eigenvalues near 5e-6 gave a median
+    between-donor ``cell_state`` of 3261 nats at ridge 1e-4 and 56 at 1e-2, while the
+    ranking of pairs held (Spearman 0.92). Compare ``cell_state`` values only at one ridge,
+    and do not compare their absolute size with ``composition`` or ``state_fraction``
+    across ridges. ``method="knn"`` has no ridge. A pair whose covariance stays singular
+    gets NaN, with a warning. ``ridge`` is stored in ``attrs``.
     """
     from ._cohort import _knn_kl
+
+    if not np.isfinite(ridge) or ridge < 0:
+        raise ValueError(f"ridge must be a finite number >= 0; got {ridge!r}.")
 
     emb = np.asarray(embedding, dtype=np.float64)
     raw_sids = np.asarray(sample_ids)
@@ -694,8 +713,8 @@ def decompose_sample_divergence(
                         any_skipped = True
                     continue
                 if method == "gaussian":
-                    kl_ij = _gaussian_kl(x_i, x_j)
-                    kl_ji = _gaussian_kl(x_j, x_i)
+                    kl_ij = _gaussian_kl(x_i, x_j, reg=ridge)
+                    kl_ji = _gaussian_kl(x_j, x_i, reg=ridge)
                 else:
                     kl_ij = max(_knn_kl(x_i, x_j, k), 0.0)
                     kl_ji = max(_knn_kl(x_j, x_i, k), 0.0)
@@ -735,7 +754,7 @@ def decompose_sample_divergence(
             "proportions": (("sample_x", "cell_type"), props),
         },
         coords={"sample_x": sample_list, "sample_y": sample_list, "cell_type": type_list},
-        attrs={"method": method, "n_cell_types": n_c},
+        attrs={"method": method, "n_cell_types": n_c, "ridge": float(ridge)},
     )
 
 

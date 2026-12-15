@@ -4588,8 +4588,19 @@ class HDProVI(TOTALVI):
         k: int = 20,
         min_cells_per_type: int = 5,
         batch_size: int | None = None,
+        ridge: float = 1e-4,
     ) -> xr.Dataset:
-        """Chain-rule decomposition of sample KL into cell-type composition vs within-type state shift."""
+        """Chain-rule decomposition of sample KL into cell-type composition vs within-type state shift.
+
+        See :func:`hdprovi.decompose_sample_divergence` for the outputs. With the default
+        ``method="gaussian"``, ``ridge`` is added to each within-type covariance. When the
+        latent's within-type variances lie below it, as they often do in ``z``, the ridge sets
+        the absolute size of ``cell_state`` (roughly tenfold smaller per tenfold larger
+        ridge on one public cohort), while the ranking of sample pairs is stable. Compare
+        ``cell_state`` and ``state_fraction`` only at one ridge, and do not read the size of
+        ``cell_state`` against ``composition`` as a ratio of effects. ``method="knn"`` does
+        not use the ridge.
+        """
         self._check_if_trained(warn=False)
         if latent not in ("z", "u"):
             raise ValueError(f"latent must be 'z' or 'u'; got {latent!r}.")
@@ -4616,6 +4627,7 @@ class HDProVI(TOTALVI):
             method=method,
             k=k,
             min_cells_per_type=min_cells_per_type,
+            ridge=ridge,
         )
 
     def audit_sample_effects(
