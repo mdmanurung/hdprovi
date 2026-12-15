@@ -319,6 +319,18 @@ def combine_hdprovi_seed_results(
     return combined
 
 
+def _check_same_cells(index: pd.Index, ref_index: pd.Index, seed: Any, ref_seed: Any) -> None:
+    """Raise unless ``index`` holds the cells of ``ref_index``, in any order."""
+    if index.equals(ref_index):
+        return
+    if len(index) != len(ref_index) or not index.isin(ref_index).all() or not ref_index.isin(index).all():
+        raise ValueError(
+            f"Seed {seed!r} covers other cells than seed {ref_seed!r} "
+            f"({int((~index.isin(ref_index)).sum())} not in {ref_seed!r}, "
+            f"{int((~ref_index.isin(index)).sum())} missing); decompose the same cells for every seed."
+        )
+
+
 def summarize_protein_seed_stability(
     decompositions_by_seed: Mapping[Any, Mapping[str, pd.DataFrame]],
     *,
@@ -348,6 +360,7 @@ def summarize_protein_seed_stability(
         df_s = decompositions_by_seed[s][component]
         if set(df_s.columns) != set(prots):
             raise ValueError(f"Seed {s!r} columns do not match seed {seeds[0]!r}.")
+        _check_same_cells(df_s.index, ref_index, s, seeds[0])
         aligned_comp[s] = df_s if df_s.index.equals(ref_index) else df_s.reindex(ref_index)
 
     has_fg = all("foreground_probability" in decompositions_by_seed[s] for s in seeds)
@@ -355,6 +368,7 @@ def summarize_protein_seed_stability(
     if has_fg:
         for s in seeds:
             fg_s = decompositions_by_seed[s]["foreground_probability"]
+            _check_same_cells(fg_s.index, ref_index, s, seeds[0])
             aligned_fg[s] = fg_s if fg_s.index.equals(ref_index) else fg_s.reindex(ref_index)
 
     rows = []
