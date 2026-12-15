@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -162,6 +163,7 @@ def export_pseudobulk(
     else:
         sample_order = list(dict.fromkeys(sample_vals.tolist()))
 
+    computed_cols = ["n_cells", "mean_log_ambient_burden", "mean_nonspecific_h", "ambient_fraction"]
     constant_cols: list[str] = []
     for col in obs_df.columns:
         if col in {s_key, groupby} or str(col).startswith("_"):
@@ -169,6 +171,15 @@ def export_pseudobulk(
         nunique = obs_df.groupby(s_key, observed=True, dropna=False)[col].nunique(dropna=False)
         if bool((nunique == 1).all()):
             constant_cols.append(str(col))
+    clashing = [col for col in constant_cols if col in computed_cols]
+    if clashing:
+        warnings.warn(
+            f"obs columns {clashing} share names with computed pseudobulk columns and are not carried "
+            "over; rename them to keep them.",
+            UserWarning,
+            stacklevel=2,
+        )
+        constant_cols = [col for col in constant_cols if col not in computed_cols]
     sample_meta = (
         obs_df[[s_key, *constant_cols]]
         .assign(**{s_key: obs_df[s_key].astype(str)})
@@ -267,9 +278,7 @@ def export_pseudobulk(
             p_nat_mean_df = pd.DataFrame(np.vstack(prot_nat_mean_rows), index=pb_obs.index, columns=bio_prot_names)
             p_gated_df = pd.DataFrame(np.vstack(prot_gated_rows), index=pb_obs.index, columns=bio_prot_names)
         else:
-            pb_obs = pd.DataFrame(
-                columns=[s_key, groupby, "n_cells", "mean_log_ambient_burden", "mean_nonspecific_h", "ambient_fraction"]
-            )
+            pb_obs = pd.DataFrame(columns=[s_key, groupby, *computed_cols, *constant_cols])
             rna_mat = np.zeros((0, len(gene_names)), dtype=np.int64)
             p_raw_df = pd.DataFrame(columns=bio_prot_names)
             p_nat_df = pd.DataFrame(columns=bio_prot_names)
