@@ -805,11 +805,12 @@ def differential_abundance_test(
         knn_k=knn_k,
         _return_aggregator=True,
     )
-    if obs[groupby].isna().any():
+    in_subset = obs[sample_key].isin(samples).to_numpy()
+    if obs[groupby][in_subset].isna().any():
         raise ValueError(f"groupby={groupby!r} contains missing values.")
     groups = obs[groupby].astype(str).to_numpy()
-    group_names = np.unique(groups)
-    members = [groups == g for g in group_names]
+    group_names = np.unique(groups[in_subset])
+    members = [(groups == g) & in_subset for g in group_names]
     samples_arr = np.asarray(samples)
     rng = np.random.default_rng(random_state if random_state is not None else settings.seed)
 

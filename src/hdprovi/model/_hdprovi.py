@@ -2674,7 +2674,8 @@ class HDProVI(TOTALVI):
         knn_k
             As in :meth:`differential_abundance`.
         sample_subset
-            Restrict to these samples.
+            Restrict to these samples: they are the only reference samples, and only
+            their cells enter the statistic and ``n_cells``.
         batch_size
             Dataloader batch size.
         min_samples_per_group
