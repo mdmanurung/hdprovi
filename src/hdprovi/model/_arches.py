@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import tempfile
+import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -22,6 +23,18 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from hdprovi.model._hdprovi import HDProVI
+
+
+def _check_unprefixed_folder(folder: str | Path) -> None:
+    """Raise a clear error for a folder saved with ``prefix=``, which query mapping by path cannot read."""
+    path = Path(folder)
+    if path.is_dir() and not (path / "model.pt").exists():
+        prefixed = sorted(p.name for p in path.glob("*model.pt"))
+        if prefixed:
+            raise FeatureMismatchError(
+                f"Reference folder {str(path)!r} holds {prefixed} but no 'model.pt': it was saved with prefix=. "
+                "Load it with HDProVI.load(folder, prefix=...) and pass the loaded model instead of the path."
+            )
 
 
 def _extract_reference_spec(reference_model: str | Path | HDProVI) -> dict[str, Any]:
@@ -45,8 +58,11 @@ def _extract_reference_spec(reference_model: str | Path | HDProVI) -> dict[str, 
             "protein_layer": setup_args.get("protein_layer"),
             "modalities": setup_args.get("modalities"),
             "is_mudata": hasattr(reference_model.adata, "mod"),
+            "registry": mgr.registry,
+            "u_prior_supervision": getattr(reference_model, "u_prior_supervision", "none"),
         }
 
+    _check_unprefixed_folder(reference_model)
     meta, _, _ = read_v2_sidecars(reference_model)
     if meta is not None:
         from scvi.model.base._save_load import _load_saved_files
@@ -56,6 +72,7 @@ def _extract_reference_spec(reference_model: str | Path | HDProVI) -> dict[str, 
         with _legacy_module_aliases():
             attr_dict, _, _, _ = _load_saved_files(str(reference_model), False, map_location="cpu")
         setup_args = dict(attr_dict["registry_"]["setup_args"])
+        non_kwargs = (attr_dict.get("init_params_") or {}).get("non_kwargs") or {}
         return {
             "genes": [str(g) for g in meta["gene_names"]],
             "proteins": [str(p) for p in meta["protein_names"]],
@@ -67,11 +84,135 @@ def _extract_reference_spec(reference_model: str | Path | HDProVI) -> dict[str, 
             "protein_layer": setup_args.get("protein_layer"),
             "modalities": setup_args.get("modalities"),
             "is_mudata": "modalities" in setup_args and setup_args["modalities"] is not None,
+            "registry": attr_dict["registry_"],
+            "u_prior_supervision": non_kwargs.get("u_prior_supervision") or "none",
         }
     raise FeatureMismatchError(
         f"Reference checkpoint {reference_model!r} lacks v2.0 metadata (hdprovi_meta.json); "
         "migrate it first with HDProVI.convert_legacy_save() or pass a loaded HDProVI instance."
     )
+
+
+def _category_lookup(categories: Sequence[Any]) -> dict[str, Any]:
+    """Map the string forms of each category (``2``, ``2.0`` and ``"2"`` agree) to the category itself."""
+    lookup = {_coerce_row_key(c): c for c in categories}
+    lookup.update({str(c): c for c in categories})
+    return lookup
+
+
+def _match_categories(values: pd.Series, categories: Sequence[Any]) -> tuple[np.ndarray, list[Any], int]:
+    """Reference category of each value, as an object array (``None`` where unmatched).
+
+    Returns the matched values, the distinct unmatched values, and the count of missing values.
+    """
+    lookup = _category_lookup(categories)
+    missing = values.isna().to_numpy()
+    out = np.empty(len(values), dtype=object)
+    unseen: list[Any] = []
+    codes = {}
+    for v in pd.unique(values[~missing]):
+        hit = lookup.get(str(v), lookup.get(_coerce_row_key(v)))
+        codes[v] = hit
+        if hit is None:
+            unseen.append(v)
+    for i, (v, is_na) in enumerate(zip(values.to_numpy(), missing, strict=True)):
+        out[i] = None if is_na else codes[v]
+    return out, unseen, int(missing.sum())
+
+
+def _reference_coded_columns(
+    obs: pd.DataFrame,
+    registry: Mapping[str, Any],
+    *,
+    u_prior_supervision: str = "none",
+    stacklevel: int = 3,
+) -> dict[tuple[str, str], pd.Categorical]:
+    """Query obs columns coded with the reference categories, keyed by ``(setup argument, column)``.
+
+    Sample ids become strings. A missing or unknown batch or panel takes the first reference one, with a
+    warning. Categorical covariates must use reference levels. Labels must use reference labels when the
+    reference supervises its prior with them; otherwise an unknown label takes the first reference label.
+    """
+    setup_args = registry.get("setup_args", {})
+    fields = registry.get("field_registries", {})
+    coded: dict[tuple[str, str], pd.Categorical] = {}
+    n_obs = obs.shape[0]
+
+    sample_key = setup_args.get("sample_key")
+    if sample_key is not None and sample_key in obs.columns and not obs[sample_key].isna().any():
+        sample_vals = obs[sample_key].astype(str)
+        coded[("sample_key", sample_key)] = pd.Categorical(sample_vals, categories=list(pd.unique(sample_vals)))
+
+    fallbacks = [("batch_key", REGISTRY_KEYS.BATCH_KEY, "batch"), ("panel_key", "panel", "panel")]
+    for arg_name, field_name, what in fallbacks:
+        col = setup_args.get(arg_name)
+        if col is None or field_name not in fields:
+            continue
+        ref_order = [str(c) for c in fields[field_name]["state_registry"]["categorical_mapping"]]
+        if col in obs.columns:
+            matched, unseen, n_missing = _match_categories(obs[col], ref_order)
+        else:
+            matched, unseen, n_missing = np.full(n_obs, None, dtype=object), [], n_obs
+        unmatched = np.array([m is None for m in matched], dtype=bool)
+        if unmatched.any():
+            where = (
+                f"lacks the reference {what} column {col!r}"
+                if col not in obs.columns
+                else (
+                    f"has {int(unmatched.sum())} cells in obs[{col!r}] with a {what} the reference does not have "
+                    f"({unseen[:5]}{' ...' if len(unseen) > 5 else ''}; {n_missing} missing)"
+                )
+            )
+            warnings.warn(
+                f"The query {where}. These cells are decoded as reference {what} {ref_order[0]!r}. Set obs[{col!r}] "
+                f"to the reference {what} closest to the query to choose another one.",
+                UserWarning,
+                stacklevel=stacklevel,
+            )
+            matched[unmatched] = ref_order[0]
+        coded[(arg_name, col)] = pd.Categorical(matched, categories=ref_order)
+
+    labels_key = setup_args.get("labels_key")
+    if labels_key is not None and REGISTRY_KEYS.LABELS_KEY in fields:
+        ref_labels = list(fields[REGISTRY_KEYS.LABELS_KEY]["state_registry"]["categorical_mapping"])
+        if labels_key in obs.columns:
+            matched, unseen, n_missing = _match_categories(obs[labels_key], ref_labels)
+        else:
+            matched, unseen, n_missing = np.full(n_obs, None, dtype=object), ["<no column>"], n_obs
+        unmatched = np.array([m is None for m in matched], dtype=bool)
+        if unmatched.any():
+            if u_prior_supervision == "labels":
+                raise ValueError(
+                    f"Query obs[{labels_key!r}] holds labels the reference does not have ({unseen[:5]}; "
+                    f"{n_missing} missing), and the reference prior is supervised by labels. Use the reference "
+                    f"labels {ref_labels}."
+                )
+            warnings.warn(
+                f"Query obs[{labels_key!r}] holds labels the reference does not have ({unseen[:5]}; {n_missing} "
+                f"missing). The reference does not use labels in training (u_prior_supervision='none'), so the "
+                f"query model codes them as {ref_labels[0]!r}; the query's own obs column is unchanged.",
+                UserWarning,
+                stacklevel=stacklevel,
+            )
+            matched[unmatched] = ref_labels[0]
+        coded[("labels_key", labels_key)] = pd.Categorical(matched, categories=ref_labels)
+
+    cov_keys = setup_args.get("categorical_covariate_keys") or []
+    if cov_keys and REGISTRY_KEYS.CAT_COVS_KEY in fields:
+        mappings = fields[REGISTRY_KEYS.CAT_COVS_KEY]["state_registry"]["mappings"]
+        for col in cov_keys:
+            if col not in obs.columns:
+                raise KeyError(f"Query metadata lacks the reference categorical covariate {col!r}.")
+            ref_levels = list(mappings[col])
+            matched, unseen, n_missing = _match_categories(obs[col], ref_levels)
+            if unseen or n_missing:
+                raise ValueError(
+                    f"Query obs[{col!r}] holds levels the reference does not have ({unseen[:5]}; {n_missing} "
+                    f"missing). The frozen reference has no embedding for them; use the reference levels "
+                    f"{ref_levels}."
+                )
+            coded[("categorical_covariate_keys", col)] = pd.Categorical(matched, categories=ref_levels)
+    return coded
 
 
 def _align_matrix_columns(
@@ -102,6 +243,47 @@ def _align_matrix_columns(
     return out, present
 
 
+def _check_overlap(
+    present_genes: Sequence[str],
+    ref_genes: Sequence[str],
+    *,
+    n_query_proteins: int,
+    measured_proteins: Sequence[str],
+) -> None:
+    """Raise when no reference gene is in the query; warn on low gene overlap or no matching protein."""
+    from scvi.model.base._archesmixin import MIN_VAR_NAME_RATIO
+
+    if not present_genes:
+        raise FeatureMismatchError(
+            "None of the reference genes is in the query, so the query RNA would be all zeros. Check that the "
+            "query and the reference name genes the same way (for example both symbols or both Ensembl IDs)."
+        )
+    ratio = len(present_genes) / max(len(ref_genes), 1)
+    if ratio < MIN_VAR_NAME_RATIO:
+        warnings.warn(
+            f"The query holds {len(present_genes)} of {len(ref_genes)} reference genes ({ratio:.0%}); the missing "
+            "ones are set to zero counts, which may map the query poorly.",
+            UserWarning,
+            stacklevel=3,
+        )
+    if n_query_proteins > 0 and not measured_proteins:
+        warnings.warn(
+            f"The query has {n_query_proteins} proteins but none matches a reference protein name, so it is "
+            "mapped as an RNA-only query. Rename the query proteins to the reference names to use them.",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
+def _keep_previous_measured(measured: list[str], uns: Mapping[str, Any]) -> list[str]:
+    """A query prepared before keeps its own measured list: zero-padded proteins stay unmeasured."""
+    previous = uns.get("_hdprovi_query_measured_proteins")
+    if previous is None:
+        return measured
+    keep = {str(p) for p in previous}
+    return [p for p in measured if p in keep]
+
+
 def prepare_query_anndata(
     adata: AnnData,
     reference_model: str | Path | HDProVI,
@@ -111,21 +293,30 @@ def prepare_query_anndata(
     """Align a query ``AnnData`` (CITE-seq or RNA-only) to a trained reference ``HDProVI``.
 
     - RNA genes are reordered to exact reference order; extra genes are dropped and missing
-      genes are zero-padded.
-    - If ``protein_expression_obsm_key`` is present as a DataFrame (or matches reference
-      width), proteins are aligned to exact reference order and unmeasured proteins are
-      zero-padded. If absent (RNA-only query), an all-zero protein DataFrame is created.
+      genes are zero-padded. No shared gene raises :class:`~hdprovi.FeatureMismatchError`;
+      fewer than 80% of the reference genes warns, as in scvi-tools.
+    - If ``protein_expression_obsm_key`` is present as a DataFrame, or as an array named by
+      the reference's ``protein_names_uns_key`` entry in ``adata.uns``, proteins are aligned
+      by name to exact reference order and unmeasured proteins are zero-padded. An unnamed
+      array of reference width is taken to be in reference order. If absent (RNA-only
+      query), an all-zero protein DataFrame is created.
     - Measured reference protein names are recorded in
-      ``adata.uns["_hdprovi_query_measured_proteins"]``.
+      ``adata.uns["_hdprovi_query_measured_proteins"]``. A query prepared before keeps its
+      list, so zero-padded proteins stay unmeasured. :meth:`~hdprovi.HDProVI.load_query_data`
+      applies the list only to query samples with any nonzero protein count.
+    - Sample ids are written as strings, and batch, panel, label and categorical covariate
+      columns are coded with the reference categories. A missing or unknown batch or panel is
+      set to the first reference one, with a warning; an unknown covariate level raises.
     """
     spec = _extract_reference_spec(reference_model)
     ref_genes: list[str] = spec["genes"]
     ref_prots: list[str] = spec["proteins"]
     rna_layer = spec["layer"]
     prot_key = spec["protein_key"] or "protein"
+    names_key = spec["setup_args"].get("protein_names_uns_key")
 
     src_rna = adata.layers[rna_layer] if (rna_layer is not None and rna_layer in adata.layers) else adata.X
-    aligned_rna, _ = _align_matrix_columns(src_rna, list(adata.var_names), ref_genes)
+    aligned_rna, present_genes = _align_matrix_columns(src_rna, list(adata.var_names), ref_genes)
 
     obs_copy = adata.obs.copy()
     new_var = pd.DataFrame(index=pd.Index(ref_genes, name=adata.var.index.name))
@@ -136,10 +327,20 @@ def prepare_query_anndata(
         if not str(k).startswith("_scvi"):
             prepared.uns[k] = copy.deepcopy(v)
 
+    n_query_prots = 0
     if prot_key in adata.obsm:
         raw_prot = adata.obsm[prot_key]
+        n_query_prots = int(raw_prot.shape[1])
+        uns_names = adata.uns.get(names_key) if names_key is not None else None
         if isinstance(raw_prot, pd.DataFrame):
             aligned_prot, measured_prots = _align_matrix_columns(raw_prot, list(raw_prot.columns), ref_prots)
+        elif uns_names is not None:
+            if len(uns_names) != raw_prot.shape[1]:
+                raise FeatureMismatchError(
+                    f"adata.uns[{names_key!r}] names {len(uns_names)} proteins but adata.obsm[{prot_key!r}] has "
+                    f"{raw_prot.shape[1]} columns."
+                )
+            aligned_prot, measured_prots = _align_matrix_columns(raw_prot, list(uns_names), ref_prots)
         elif raw_prot.shape[1] == len(ref_prots):
             aligned_prot = (
                 np.asarray(raw_prot.toarray(), dtype=np.float32)
@@ -155,8 +356,17 @@ def prepare_query_anndata(
     else:
         aligned_prot = np.zeros((adata.n_obs, len(ref_prots)), dtype=np.float32)
         measured_prots = []
+    _check_overlap(present_genes, ref_genes, n_query_proteins=n_query_prots, measured_proteins=measured_prots)
+    measured_prots = _keep_previous_measured(measured_prots, adata.uns)
 
+    coded = _reference_coded_columns(
+        prepared.obs, spec["registry"], u_prior_supervision=spec["u_prior_supervision"], stacklevel=3
+    )
+    for (_, col), values in coded.items():
+        prepared.obs[col] = values
     prepared.obsm[prot_key] = pd.DataFrame(aligned_prot, index=prepared.obs_names, columns=ref_prots)
+    if names_key is not None:
+        prepared.uns[names_key] = list(ref_prots)
     prepared.uns["_hdprovi_query_measured_proteins"] = measured_prots
     if inplace:
         adata._init_as_actual(prepared)
@@ -171,15 +381,24 @@ def prepare_query_mudata(
     rna_mod: str | None = None,
     prot_mod: str | None = None,
 ) -> Any:
-    """Align a query ``MuData`` (full/partial CITE-seq or RNA-only) to a reference ``HDProVI``."""
+    """Align a query ``MuData`` (full/partial CITE-seq or RNA-only) to a reference ``HDProVI``.
+
+    ``rna_mod`` and ``prot_mod`` name the query's modalities when they differ from the
+    reference's; the returned ``MuData`` uses the reference's modality names. Genes and
+    proteins are aligned, and sample, batch, panel, label and covariate columns are coded,
+    as in :func:`prepare_query_anndata`; each coded column is written where the reference
+    reads it (top-level ``obs`` or a modality's ``obs``).
+    """
     import mudata as md
 
     spec = _extract_reference_spec(reference_model)
     ref_genes: list[str] = spec["genes"]
     ref_prots: list[str] = spec["proteins"]
     modalities = spec.get("modalities") or {}
-    r_mod = rna_mod or modalities.get("rna_layer") or "rna"
-    p_mod = prot_mod or modalities.get("protein_layer") or "prot"
+    ref_r_mod = modalities.get("rna_layer") or "rna"
+    ref_p_mod = modalities.get("protein_layer") or "prot"
+    r_mod = rna_mod or ref_r_mod
+    p_mod = prot_mod or ref_p_mod
     rna_layer = spec["layer"]
     prot_layer = spec["protein_layer"]
 
@@ -189,7 +408,7 @@ def prepare_query_mudata(
     src_rna = (
         src_rna_ad.layers[rna_layer] if (rna_layer is not None and rna_layer in src_rna_ad.layers) else src_rna_ad.X
     )
-    aligned_rna, _ = _align_matrix_columns(src_rna, list(src_rna_ad.var_names), ref_genes)
+    aligned_rna, present_genes = _align_matrix_columns(src_rna, list(src_rna_ad.var_names), ref_genes)
     new_rna = AnnData(
         X=aligned_rna.copy(),
         obs=src_rna_ad.obs.copy(),
@@ -208,11 +427,15 @@ def prepare_query_mudata(
             else src_prot_ad.X
         )
         aligned_prot, measured_prots = _align_matrix_columns(src_prot, list(src_prot_ad.var_names), ref_prots)
+        n_query_prots = int(src_prot_ad.n_vars)
         prot_obs = src_prot_ad.obs.copy()
     else:
         aligned_prot = np.zeros((new_rna.n_obs, len(ref_prots)), dtype=np.float32)
         measured_prots = []
+        n_query_prots = 0
         prot_obs = src_rna_ad.obs.copy()
+    _check_overlap(present_genes, ref_genes, n_query_proteins=n_query_prots, measured_proteins=measured_prots)
+    measured_prots = _keep_previous_measured(measured_prots, mdata.uns)
 
     new_prot = AnnData(
         X=aligned_prot.copy(),
@@ -222,7 +445,7 @@ def prepare_query_mudata(
     if prot_layer is not None:
         new_prot.layers[prot_layer] = aligned_prot.copy()
 
-    prepared = md.MuData({r_mod: new_rna, p_mod: new_prot})
+    prepared = md.MuData({ref_r_mod: new_rna, ref_p_mod: new_prot})
     # Preserve top-level MuData obs columns and non-_scvi uns entries
     if hasattr(mdata, "obs") and len(mdata.obs.columns) > 0:
         for col in mdata.obs.columns:
@@ -232,6 +455,22 @@ def prepare_query_mudata(
         for k, v in mdata.uns.items():
             if not str(k).startswith("_scvi"):
                 prepared.uns[k] = copy.deepcopy(v)
+
+    # Code the query columns with the reference categories and put them where the reference reads them.
+    query_obs = mdata.obs.reindex(prepared.obs_names).copy()
+    for src in (src_rna_ad.obs, prot_obs):
+        for col in src.columns:
+            if col not in query_obs.columns:
+                query_obs[col] = src[col].reindex(prepared.obs_names)
+    coded = _reference_coded_columns(
+        query_obs, spec["registry"], u_prior_supervision=spec["u_prior_supervision"], stacklevel=3
+    )
+    for (arg_name, col), values in coded.items():
+        target_mod = modalities.get(arg_name)
+        if target_mod in prepared.mod:
+            prepared.mod[target_mod].obs[col] = values
+        if target_mod not in prepared.mod or col in prepared.obs.columns:
+            prepared.obs[col] = values
     prepared.uns["_hdprovi_query_measured_proteins"] = measured_prots
     return prepared
 
@@ -300,7 +539,11 @@ def _recompute_sample_log_scales(
 
 
 def _rates_by_batch(
-    batch_rates: np.ndarray, sample_batch: Sequence[int] | None, samples: Sequence[str], has_protein: np.ndarray
+    batch_rates: np.ndarray,
+    sample_batch: Sequence[int] | None,
+    samples: Sequence[str],
+    has_protein: np.ndarray,
+    modal_share: Sequence[float] | None = None,
 ) -> np.ndarray:
     """One ambient row per reference sample: the row of the batch holding most of its cells."""
     batch = np.full(len(samples), -1) if sample_batch is None else np.asarray(sample_batch, dtype=int)
@@ -310,7 +553,68 @@ def _rates_by_batch(
             f"The batch of reference sample(s) {unknown} is unknown, so their ambient profile cannot be chosen. "
             "Load the reference with training data that holds them and pass the loaded model to load_query_data()."
         )
+    if modal_share is not None and len(modal_share) == len(samples):
+        split = [
+            f"{s} ({share:.0%})"
+            for s, share, ok in zip(samples, np.asarray(modal_share, dtype=float), has_protein, strict=True)
+            if ok and np.isfinite(share) and share < 1.0
+        ]
+        if split:
+            warnings.warn(
+                f"Reference sample(s) {split[:5]}{' ...' if len(split) > 5 else ''} have cells in more than one "
+                "batch (share of cells in the main batch shown). The query model gives each reference sample the "
+                "ambient profile of its main batch, so their other cells decode with another ambient profile than "
+                "in the reference model.",
+                UserWarning,
+                stacklevel=4,
+            )
     return np.asarray(batch_rates, dtype=np.float32)[np.maximum(batch, 0)]
+
+
+def _pad_profile_to_reference(
+    profile: AmbientProfile, ref_prot_names: Sequence[str], measured: np.ndarray
+) -> AmbientProfile:
+    """Put a query profile on the reference protein axis; proteins it lacks get a zero ambient rate.
+
+    Every protein a query sample measures must be in the profile. The padded proteins are unmeasured
+    in every query sample, so their rate never enters the likelihood.
+    """
+    own = set(profile.feature_names)
+    lacking = [p for p in ref_prot_names if p not in own]
+    if not lacking:
+        return profile.align_to_features(ref_prot_names)
+    extra = sorted(own - set(ref_prot_names))
+    needed = [p for p, m in zip(ref_prot_names, measured, strict=True) if m and p not in own]
+    if extra or needed:
+        raise FeatureMismatchError(
+            "The query ambient_profile must cover every protein the query measures and no protein outside the "
+            f"reference: missing measured {needed}, not in the reference {extra}."
+        )
+
+    def pad(values: np.ndarray | None, fill: float) -> np.ndarray | None:
+        if values is None:
+            return None
+        values = np.asarray(values, dtype=np.float64)
+        out = np.full((*values.shape[:-1], len(ref_prot_names)), fill, dtype=np.float64)
+        for j, name in enumerate(ref_prot_names):
+            if name in own:
+                out[..., j] = values[..., profile.feature_names.index(name)]
+        return out
+
+    return AmbientProfile(
+        feature_names=list(ref_prot_names),
+        profile=pad(profile.profile, 0.0),
+        log1p_mean=pad(profile.log1p_mean, 0.0),
+        log1p_sd=pad(profile.log1p_sd, 1.0),
+        dsb_log_mean=pad(profile.dsb_log_mean, 0.0),
+        dsb_log_sd=pad(profile.dsb_log_sd, 1.0),
+        n_cell_free=profile.n_cell_free,
+        settings={**profile.settings, "padded_to_reference": lacking},
+        droplet_counts=pad(profile.droplet_counts, 0.0),
+        index=profile.index,
+        index_key=profile.index_key,
+        n_empty_droplets=None if profile.n_empty_droplets is None else dict(profile.n_empty_droplets),
+    )
 
 
 def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
@@ -328,6 +632,7 @@ def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
             reference_model.save(folder, overwrite=True)
             return _reference_record(folder)
 
+    _check_unprefixed_folder(reference_model)
     meta, ambient, mask = read_v2_sidecars(reference_model)
     meta = meta or {}  # 1.0.0 folders have no sidecars
     with _legacy_module_aliases():
@@ -362,7 +667,13 @@ def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
             if saved.shape[0] == 1:
                 rates = np.tile(saved, (len(samples), 1))
             else:
-                rates = _rates_by_batch(saved, attrs.get("sample_modal_batch_"), samples, mask.any(axis=1))
+                rates = _rates_by_batch(
+                    saved,
+                    attrs.get("sample_modal_batch_"),
+                    samples,
+                    mask.any(axis=1),
+                    attrs.get("sample_modal_batch_share_"),
+                )
         else:
             rates = saved
             scale = attrs.get("ambient_log_scale_by_sample_")
@@ -397,6 +708,7 @@ def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
         "u_posterior": np.load(ref_u_path, allow_pickle=False) if ref_u_path.exists() else None,
         "vamp_sha": attrs.get("vamp_training_indices_sha256_"),
         "use_adversarial": bool(use_adversarial),
+        "u_prior_supervision": non_kwargs.get("u_prior_supervision") or "none",
         "n_train_cells": (
             np.asarray(counts, dtype=np.int64).copy()
             if counts is not None and len(counts) == len(samples)
@@ -425,14 +737,27 @@ def load_query_data(
     Supports full-panel CITE-seq, partial-panel CITE-seq, and RNA-only query datasets.
     Expands and registers row-freezing hooks on **both** ``EncoderXU_TotalVI.sample_embed``
     and ``EncoderUZ.embedding`` so reference rows ``[:S_ref]`` and frozen reference weights
-    remain bit-identical before and after query training.
+    remain bit-identical before and after query training. BatchNorm running statistics of
+    frozen parts stay fixed too.
+
+    Query batch, panel, label and categorical covariate values are coded with the reference
+    categories (``2``, ``2.0`` and ``"2"`` match). A missing or unknown batch or panel is
+    decoded as the first reference one, with a warning; an unknown covariate level raises.
+    Call :func:`prepare_query_anndata` or :func:`prepare_query_mudata` first, so the
+    prepared object carries these columns for later calls such as
+    :meth:`~hdprovi.HDProVI.get_query_ood_diagnostics`.
+
+    Without ``measured_proteins_by_sample``, a query sample with no nonzero protein count is
+    RNA-only. The prepared measured-protein list applies to the other samples; without one,
+    each sample's proteins with any nonzero count are measured. A partial-panel query's
+    ``ambient_profile`` may cover only the measured proteins; the others get a zero rate.
     """
     from hdprovi.model._hdprovi import _LOADING_CHECKPOINT
 
     # 1. Read the reference; the caller's model is never touched
     ref = _reference_record(reference_model)
     ref_registry, ref_init_params, ref_state = ref["registry"], ref["init_params"], ref["state"]
-    ref_sample_key, ref_sample_order, ref_batch_order = ref["sample_key"], ref["sample_order"], ref["batch_order"]
+    ref_sample_key, ref_sample_order = ref["sample_key"], ref["sample_order"]
     ref_prot_names, ref_gene_names = ref["protein_names"], ref["gene_names"]
     ref_noise_model, ref_sp_mask = ref["noise_model"], ref["protein_mask"]
     ref_amb_rates, ref_amb_log_scale = ref["ambient_rates"], ref["ambient_log_scale"]
@@ -470,6 +795,13 @@ def load_query_data(
             raise FeatureMismatchError(
                 "Query protein columns do not match reference; call prepare_query_anndata() first."
             )
+        names_key = setup_args.get("protein_names_uns_key")
+        if not isinstance(p_mat, pd.DataFrame) and names_key is not None and names_key in adata.uns:
+            if [str(p) for p in adata.uns[names_key]] != ref_prot_names:
+                raise FeatureMismatchError(
+                    f"Query adata.uns[{names_key!r}] does not name the reference proteins in reference order; "
+                    "call prepare_query_anndata() first."
+                )
         query_obs = adata.obs.copy()
 
     if ref_sample_key not in query_obs.columns:
@@ -497,26 +829,9 @@ def load_query_data(
     combined_mask[:n_ref_samples] = ref_sp_mask
 
     prot_to_idx = {p: i for i, p in enumerate(ref_prot_names)}
-    if measured_proteins_by_sample is not None:
-        by_s = {_coerce_row_key(k): [str(p) for p in v] for k, v in measured_proteins_by_sample.items()}
-        for idx_q, sid in enumerate(new_query_samples, start=n_ref_samples):
-            sid_k = _coerce_row_key(sid)
-            if sid_k not in by_s:
-                raise MaskConfigurationError(f"measured_proteins_by_sample is missing query sample {sid!r}.")
-            unknown_p = sorted(set(by_s[sid_k]) - set(prot_to_idx))
-            if unknown_p:
-                raise MaskConfigurationError(
-                    f"Unknown protein(s) in measured_proteins_by_sample[{sid!r}]: {unknown_p}."
-                )
-            for p in by_s[sid_k]:
-                combined_mask[idx_q, prot_to_idx[p]] = True
-    elif "_hdprovi_query_measured_proteins" in adata.uns:
-        measured_list = [str(p) for p in adata.uns["_hdprovi_query_measured_proteins"]]
-        for idx_q in range(n_ref_samples, n_total_samples):
-            for p in measured_list:
-                if p in prot_to_idx:
-                    combined_mask[idx_q, prot_to_idx[p]] = True
-    else:
+    s_str_arr = query_sample_vals.to_numpy()
+    detected = np.zeros((len(new_query_samples), n_prots), dtype=bool)
+    if measured_proteins_by_sample is None:
         if is_mudata:
             p_layer = setup_args.get("protein_layer")
             raw_p = adata.mod[p_mod].layers[p_layer] if p_layer is not None else adata.mod[p_mod].X
@@ -531,11 +846,31 @@ def load_query_data(
                 else np.asarray(raw_p, dtype=np.float64)
             )
         )
-        s_str_arr = query_sample_vals.to_numpy()
-        for idx_q, sid in enumerate(new_query_samples, start=n_ref_samples):
+        for q_i, sid in enumerate(new_query_samples):
             rows = s_str_arr == sid
             if rows.any():
-                combined_mask[idx_q] = p_arr[rows].sum(axis=0) > 0
+                detected[q_i] = p_arr[rows].sum(axis=0) > 0
+    if measured_proteins_by_sample is not None:
+        by_s = {_coerce_row_key(k): [str(p) for p in v] for k, v in measured_proteins_by_sample.items()}
+        for idx_q, sid in enumerate(new_query_samples, start=n_ref_samples):
+            sid_k = _coerce_row_key(sid)
+            if sid_k not in by_s:
+                raise MaskConfigurationError(f"measured_proteins_by_sample is missing query sample {sid!r}.")
+            unknown_p = sorted(set(by_s[sid_k]) - set(prot_to_idx))
+            if unknown_p:
+                raise MaskConfigurationError(
+                    f"Unknown protein(s) in measured_proteins_by_sample[{sid!r}]: {unknown_p}."
+                )
+            for p in by_s[sid_k]:
+                combined_mask[idx_q, prot_to_idx[p]] = True
+    elif "_hdprovi_query_measured_proteins" in adata.uns:
+        # One list for the whole query: a sample with no protein count at all is RNA-only, as in the reference.
+        listed = np.isin(ref_prot_names, [str(p) for p in adata.uns["_hdprovi_query_measured_proteins"]])
+        for q_i in range(len(new_query_samples)):
+            if detected[q_i].any():
+                combined_mask[n_ref_samples + q_i] = listed
+    else:
+        combined_mask[n_ref_samples:] = detected
 
     # 5. Build combined ambient buffers & combined sample-indexed AmbientProfile BEFORE registration
     combined_amb_rates = np.full((n_total_samples, n_prots), 1.0 / max(n_prots, 1), dtype=np.float32)
@@ -552,11 +887,16 @@ def load_query_data(
                 f"Query CITE-seq samples {citeseq_new_samples} require `ambient_profile` under "
                 f"reference protein_noise_model={ref_noise_model!r}. (RNA-only queries do not.)"
             )
-        aligned_q_amb = ambient_profile.align_to_features(ref_prot_names)
+        measured_any = combined_mask[n_ref_samples:].any(axis=0)
+        aligned_q_amb = _pad_profile_to_reference(ambient_profile, ref_prot_names, measured_any)
         # A pooled or per-batch reference has no per-sample scale; adding one would inflate query ambient.
         ref_uses_scale = bool(np.any(ref_amb_log_scale))
         if aligned_q_amb.index_key is not None:
-            if aligned_q_amb.index_key in ("sample", ref_sample_key):
+            # "sample" names the model's sample key unless the query has its own "sample" column.
+            sample_indexed = aligned_q_amb.index_key == ref_sample_key or (
+                aligned_q_amb.index_key == "sample" and "sample" not in query_obs.columns
+            )
+            if sample_indexed:
                 q_keys = [_coerce_row_key(s) for s in citeseq_new_samples]
                 q_rates = aligned_q_amb.align_to_samples(q_keys).astype(np.float32)
                 sample_to_group = None
@@ -607,27 +947,19 @@ def load_query_data(
     work_adata = adata.copy()
     batch_key = setup_args.get("batch_key")
     sample_cat = pd.Categorical(query_sample_vals, categories=combined_samples)
+    # Batch, panel, labels and categorical covariates take the reference codes, never the query's own.
+    coded = _reference_coded_columns(
+        query_obs, ref_registry, u_prior_supervision=ref["u_prior_supervision"], stacklevel=4
+    )
+    coded[("sample_key", ref_sample_key)] = sample_cat
 
     if is_mudata:
-        _, s_mod = _resolve_mudata_obs_target(work_adata, modalities, "sample_key", ref_sample_key, r_mod)
-        if s_mod is None:
-            work_adata.obs[ref_sample_key] = sample_cat
-        else:
-            work_adata.mod[s_mod].obs[ref_sample_key] = sample_cat
-
-        if batch_key is not None:
-            _, b_mod = _resolve_mudata_obs_target(work_adata, modalities, "batch_key", batch_key, r_mod)
-            if batch_key in query_obs.columns:
-                query_batch_vals = query_obs[batch_key].astype(str)
-                known_batches = set(ref_batch_order)
-                mapped_batches = [b if b in known_batches else ref_batch_order[0] for b in query_batch_vals]
+        for (arg_name, col), values in coded.items():
+            _, t_mod = _resolve_mudata_obs_target(work_adata, modalities, arg_name, col, r_mod)
+            if t_mod is None:
+                work_adata.obs[col] = values
             else:
-                mapped_batches = [ref_batch_order[0]] * work_adata.n_obs
-            batch_cat = pd.Categorical(mapped_batches, categories=ref_batch_order)
-            if b_mod is None:
-                work_adata.obs[batch_key] = batch_cat
-            else:
-                work_adata.mod[b_mod].obs[batch_key] = batch_cat
+                work_adata.mod[t_mod].obs[col] = values
 
         cls.setup_mudata(
             work_adata,
@@ -643,15 +975,8 @@ def load_query_data(
             modalities=setup_args.get("modalities"),
         )
     else:
-        work_adata.obs[ref_sample_key] = sample_cat
-        if batch_key is not None:
-            if batch_key in query_obs.columns:
-                query_batch_vals = query_obs[batch_key].astype(str)
-                known_batches = set(ref_batch_order)
-                mapped_batches = [b if b in known_batches else ref_batch_order[0] for b in query_batch_vals]
-            else:
-                mapped_batches = [ref_batch_order[0]] * work_adata.n_obs
-            work_adata.obs[batch_key] = pd.Categorical(mapped_batches, categories=ref_batch_order)
+        for (_, col), values in coded.items():
+            work_adata.obs[col] = values
         cls.setup_anndata(
             work_adata,
             layer=setup_args.get("layer"),
@@ -659,6 +984,7 @@ def load_query_data(
             protein_names_uns_key=setup_args.get("protein_names_uns_key"),
             sample_key=ref_sample_key,
             batch_key=batch_key,
+            panel_key=setup_args.get("panel_key"),
             labels_key=setup_args.get("labels_key"),
             size_factor_key=setup_args.get("size_factor_key"),
             categorical_covariate_keys=setup_args.get("categorical_covariate_keys"),
@@ -682,7 +1008,7 @@ def load_query_data(
             settings={"source": "query_combined_sample_indexed"},
             droplet_counts=synth_droplet_counts,
             index=tuple(combined_samples),
-            index_key="sample",
+            index_key=ref_sample_key,
             n_empty_droplets=n_empty_map,
         )
 
