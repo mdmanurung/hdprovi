@@ -49,12 +49,18 @@ def trained_multidonor_model():
         n_latent_u=6,
         n_latent_sample=4,
     )
-    model.train(
-        max_epochs=100,
-        accelerator="cpu",
-        batch_size=64,
-        n_epochs_kl_warmup=20,
-    )
+    # The fit depends on the CPU thread count (float reduction order), so pin it.
+    n_threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        model.train(
+            max_epochs=100,
+            accelerator="cpu",
+            batch_size=64,
+            n_epochs_kl_warmup=20,
+        )
+    finally:
+        torch.set_num_threads(n_threads)
     return {"model": model, "adata": adata, "truth": fx["truth"], "isotype_names": fx["isotype_names"]}
 
 
