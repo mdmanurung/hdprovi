@@ -59,22 +59,27 @@ def load_on_cpu_by_default():
 
     ``HDProVI.load`` and ``HDProVI.load_query_data`` follow scvi's ``accelerator="auto"``; with a GPU
     visible a loaded model lands on CUDA and device-strict comparisons with the CPU fit fail.
-    An explicit ``accelerator`` is kept.
+    An explicit ``accelerator`` or ``device``, by keyword or position, is kept.
     """
     from hdprovi import HDProVI
 
-    originals = {name: HDProVI.__dict__[name] for name in ("load", "load_query_data")}
+    # Position of ``accelerator`` in (dir_path, adata, accelerator, ...); keyword-only in load_query_data.
+    positions = {"load": 2, "load_query_data": None}
+    originals = {name: HDProVI.__dict__[name] for name in positions}
 
-    def on_cpu(original):
+    def on_cpu(name, original):
         def wrapper(cls, *args, **kwargs):
-            kwargs.setdefault("accelerator", "cpu")
+            position = positions[name]
+            given = "accelerator" in kwargs or "device" in kwargs or (position is not None and len(args) > position)
+            if not given:
+                kwargs["accelerator"] = "cpu"
             return original.__func__(cls, *args, **kwargs)
 
         wrapper.__doc__ = original.__func__.__doc__
         return classmethod(wrapper)
 
     for name, original in originals.items():
-        setattr(HDProVI, name, on_cpu(original))
+        setattr(HDProVI, name, on_cpu(name, original))
     yield
     for name, original in originals.items():
         setattr(HDProVI, name, original)
