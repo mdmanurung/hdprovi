@@ -100,8 +100,15 @@ def check_protein_collapse(
 
     - ``PROTEIN_SWITCHED_OFF`` (``FAIL``) when raw expression is non-trivial
       (``mean_raw >= min_raw_mean_for_collapse``) but ``p95_fg_prob < switched_off_fg_p95``
-      or ``native_fraction < switched_off_native_fraction``.
+      or ``native_fraction < switched_off_native_fraction``. The flag's ``value`` and
+      ``threshold`` belong to the rule that fired (the native-fraction rule when both did).
     - ``PROTEIN_LOW_SIGNAL`` (``WARN``) when ``native_fraction < low_signal_native_fraction``.
+
+    The p95 rule is computed over all measured cells. For a marker carried by fewer than
+    5% of cells the 95th percentile falls on a negative cell, so the rule can fire although
+    the model separates the positive population well (for example CD303 on pDC). Check such
+    proteins before excluding them; :meth:`~hdprovi.HDProVI.differential_expression` warns
+    with the names it excludes.
     """
     thr = DiagnosticThresholds() if thresholds is None else thresholds
     target = model._validate_anndata(adata)
@@ -171,21 +178,31 @@ def check_protein_collapse(
         rho = _safe_spearman(raw_v, nat_v)
 
         status = "OK"
-        if mean_raw >= thr.min_raw_mean_for_collapse and (
-            p95_fg < thr.switched_off_fg_p95 or native_fraction < thr.switched_off_native_fraction
-        ):
+        low_native = native_fraction < thr.switched_off_native_fraction
+        low_p95 = p95_fg < thr.switched_off_fg_p95
+        if mean_raw >= thr.min_raw_mean_for_collapse and (low_p95 or low_native):
             status = "FAIL"
+            if low_native:
+                value, threshold = native_fraction, thr.switched_off_native_fraction
+                reason = f"native_fraction={native_fraction:.3f} < {thr.switched_off_native_fraction:.3g}"
+            else:
+                value, threshold = p95_fg, thr.switched_off_fg_p95
+                reason = (
+                    f"p95 foreground probability {p95_fg:.3f} < {thr.switched_off_fg_p95:.3g}; expected for a "
+                    "marker of a population under 5% of measured cells, so check it before excluding it"
+                )
             flags.append(
                 DiagnosticFlag(
                     code="PROTEIN_SWITCHED_OFF",
                     severity="FAIL",
                     scope="protein",
                     target=str(prot),
-                    value=float(native_fraction),
-                    threshold=float(thr.switched_off_native_fraction),
+                    value=float(value),
+                    threshold=float(threshold),
                     message=(
-                        f"Protein {prot!r} collapsed to background (mean_raw={mean_raw:.2f}, "
-                        f"native_fraction={native_fraction:.3f}, p95_fg_prob={p95_fg:.3f})."
+                        f"Protein {prot!r} looks collapsed to background: {reason} "
+                        f"(mean_raw={mean_raw:.2f}, native_fraction={native_fraction:.3f}, "
+                        f"p95_fg_prob={p95_fg:.3f})."
                     ),
                 )
             )
@@ -418,10 +435,18 @@ def check_rna_protein_concordance(
         rho_native = _safe_spearman(np.log1p(np.clip(nat[valid], 0.0, None)), rna_log1p[valid])
         delta = rho_native - rho_raw
 
-        if np.isfinite(rho_native) and (
-            (np.isfinite(rho_raw) and rho_native < rho_raw - thr.concordance_drop_tol)
-            or rho_native < thr.min_concordance_rho
-        ):
+        dropped = bool(np.isfinite(rho_raw) and rho_native < rho_raw - thr.concordance_drop_tol)
+        low = bool(rho_native < thr.min_concordance_rho)
+        if np.isfinite(rho_native) and (dropped or low):
+            # Report the stricter rule that fired, so value < threshold always holds.
+            fired = []
+            if dropped:
+                fired.append(
+                    (rho_raw - thr.concordance_drop_tol, f"dropped by more than {thr.concordance_drop_tol:.3g}")
+                )
+            if low:
+                fired.append((thr.min_concordance_rho, f"below min_concordance_rho={thr.min_concordance_rho:.3g}"))
+            threshold, reason = max(fired)
             flags.append(
                 DiagnosticFlag(
                     code="MARKER_CONCORDANCE_DROP",
@@ -429,9 +454,9 @@ def check_rna_protein_concordance(
                     scope="protein",
                     target=f"{prot}:{gene}",
                     value=rho_native,
-                    threshold=thr.min_concordance_rho,
+                    threshold=float(threshold),
                     message=(
-                        f"RNA-protein concordance low or degraded for {prot}/{gene} "
+                        f"RNA-protein concordance for {prot}/{gene} {reason} "
                         f"(rho_raw={rho_raw:.3f}, rho_native={rho_native:.3f})."
                     ),
                 )

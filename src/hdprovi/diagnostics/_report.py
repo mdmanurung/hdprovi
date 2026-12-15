@@ -20,7 +20,12 @@ Scope = Literal["global", "protein", "sample", "latent"]
 
 @dataclass(frozen=True)
 class DiagnosticThresholds:
-    """Configurable thresholds for the HDProVI v2.0 executable diagnostics suite."""
+    """Configurable thresholds for the HDProVI v2.0 executable diagnostics suite.
+
+    ``donor_leakage_acc_u_warn`` has a chance-adjusted floor: the leakage flag uses
+    ``max(donor_leakage_acc_u_warn, chance + 0.5 * (1 - chance))`` with ``chance = 1 / n_samples``,
+    so a value below that floor has no effect. The flag's ``threshold`` reports the value used.
+    """
 
     # Protein collapse & signal
     min_raw_mean_for_collapse: float = 0.5
