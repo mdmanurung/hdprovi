@@ -556,7 +556,7 @@ def test_sample_metadata_contract_refuses_ambiguous_inputs(mutation, error):
     elif mutation == "null_sample":
         obs.loc[3, "sample"] = None
     elif mutation == "null_covariate":
-        obs.loc[3, "condition"] = None
+        obs.loc[1, "condition"] = None  # in the analysed sample; excluded samples are not checked
     elif mutation == "conflicting_covariate":
         obs.loc[1, "condition"] = "b"
     elif mutation == "conflicting_donor":
