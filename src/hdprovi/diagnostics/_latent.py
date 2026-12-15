@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -17,6 +18,7 @@ from sklearn.metrics import balanced_accuracy_score, silhouette_score
 from sklearn.model_selection import StratifiedKFold
 from sklearn.neighbors import NearestNeighbors
 
+from hdprovi._ensemble import _check_same_cells
 from hdprovi.model._cohort_v2 import audit_sample_effects
 
 from ._protein import _dense_array, _lookup_col, _raw_protein_frame, _safe_spearman, _sample_labels_for_obs
@@ -429,6 +431,9 @@ def latent_stability(
     dict
         Keys ``knn_overlap_mean``, ``knn_overlap_min``, ``distance_spearman_mean``,
         ``distance_spearman_min``, and ``pairwise`` (DataFrame of all seed pairs).
+        The kNN overlap is ``NaN`` (with a warning) when ``k`` reaches ``n_cells - 1``, and
+        both metrics are ``NaN`` for a pair with a constant embedding: neither case can
+        tell stable from unstable embeddings.
     """
     if isinstance(embeddings_by_seed, Mapping):
         seed_keys = list(embeddings_by_seed.keys())
@@ -457,6 +462,22 @@ def latent_stability(
         n_cells = max_cells
 
     k_eff = min(k, max(n_cells - 1, 1))
+    saturated = k_eff >= n_cells - 1
+    if saturated:
+        warnings.warn(
+            f"k={k} reaches n_cells - 1 = {n_cells - 1}: every other cell is a neighbour, so the kNN "
+            "overlap is 1.0 for any embedding and is reported as NaN. Use more cells or a smaller k.",
+            UserWarning,
+            stacklevel=2,
+        )
+    constant = [bool(np.all(np.ptp(mat, axis=0) <= 1e-12)) for mat in mats]
+    if any(constant):
+        warnings.warn(
+            f"Seed embedding(s) {[seed_keys[i] for i, c in enumerate(constant) if c]} are constant, so "
+            "their neighbours and distances carry no information; their pairs are reported as NaN.",
+            UserWarning,
+            stacklevel=2,
+        )
     knn_sets: list[list[set[int]]] = []
     dist_vecs: list[np.ndarray] = []
     for mat in mats:
@@ -472,8 +493,9 @@ def latent_stability(
                 len(knn_sets[i][c] & knn_sets[j][c]) / max(len(knn_sets[i][c] | knn_sets[j][c]), 1)
                 for c in range(n_cells)
             ]
-            knn_ov = float(np.mean(jaccards))
-            rho = _safe_spearman(dist_vecs[i], dist_vecs[j])
+            uninformative = constant[i] or constant[j]
+            knn_ov = float("nan") if saturated or uninformative else float(np.mean(jaccards))
+            rho = float("nan") if uninformative else _safe_spearman(dist_vecs[i], dist_vecs[j])
             rows.append(
                 {
                     "seed_a": seed_keys[i],
@@ -603,10 +625,13 @@ def check_seed_stability(
         for s in seed_keys[1:]:
             if set(native_frames[s].columns) != set(prots):
                 raise ValueError(f"Seed {s!r} protein columns do not match seed {seed_keys[0]!r}.")
+            _check_same_cells(native_frames[s].index, ref_index, s, seed_keys[0])
             if not native_frames[s].index.equals(ref_index):
                 native_frames[s] = native_frames[s].reindex(ref_index)
-            if fg_frames and s in fg_frames and not fg_frames[s].index.equals(ref_index):
-                fg_frames[s] = fg_frames[s].reindex(ref_index)
+            if fg_frames and s in fg_frames:
+                _check_same_cells(fg_frames[s].index, ref_index, s, seed_keys[0])
+                if not fg_frames[s].index.equals(ref_index):
+                    fg_frames[s] = fg_frames[s].reindex(ref_index)
         prot_rows: list[dict[str, Any]] = []
         for prot in prots:
             vecs = [native_frames[s][prot].to_numpy(dtype=np.float64) for s in seed_keys]

@@ -43,6 +43,10 @@ def run_autotune(
     ``_train``), it also reports ``residual_active_units`` and ``residual_share`` for the
     same stage to flag trials whose donor residual ``eps`` may have collapsed.
 
+    A scib-metrics target goes through scvi-tools' own scib callback, with two upstream
+    limits: it passes a zero ``X`` to the scib benchmarker, so pass ``solver="randomized"``
+    (ARPACK fails on it), and the reported score pools the latent of every epoch.
+
     Needs the optional extra: ``pip install "hdprovi[autotune]"``.
 
     Parameters

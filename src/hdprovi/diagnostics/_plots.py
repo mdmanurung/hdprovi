@@ -32,13 +32,15 @@ def plot_diagnostic_report(
     """Plot a concise multi-panel summary of a :class:`DiagnosticReport`.
 
     Imports ``matplotlib`` lazily so core ``hdprovi`` stays free of plotting dependencies.
+    The figure grows by 0.2 in per protein above 15, so every protein label stays readable.
     """
     plt = _require_pyplot()
 
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4))
+    collapse = report.tables.get("protein_collapse")
+    n_rows = 0 if collapse is None else len(collapse)
+    fig, axes = plt.subplots(1, 2, figsize=(10, max(4.0, 1.0 + 0.2 * n_rows)))
 
     ax_prot, ax_ppc = axes
-    collapse = report.tables.get("protein_collapse")
     if collapse is not None and len(collapse) and "native_fraction" in collapse.columns:
         vals = collapse["native_fraction"].fillna(0.0)
         colors = [

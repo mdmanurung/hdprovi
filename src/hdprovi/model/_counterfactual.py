@@ -1322,6 +1322,28 @@ def get_counterfactual_latent(
     return dataset
 
 
+# What the protein_* variables hold under each noise model (module._deterministic_decode).
+_PROTEIN_MEAN_FORMULA = {
+    "totalvi": (
+        "efficiency * exp(back_alpha + 0.5 * back_beta**2); "
+        "foreground = background * fore_scale; "
+        "p_foreground = 1 - sigmoid(mixing)"
+    ),
+    "ambient": (
+        "background = efficiency * exp(back_alpha + 0.5 * back_beta**2); "
+        "foreground = background * fore_scale; "
+        "p_foreground = 1 - sigmoid(mixing); "
+        "ambient c * a excluded"
+    ),
+    "ambient_isotype": (
+        "background = 0; "
+        "foreground = efficiency * exp(back_alpha) * fore_scale (0 for isotype controls); "
+        "p_foreground = 1 - sigmoid(mixing) (NaN for isotype controls); "
+        "total = p_foreground * foreground; ambient A and nonspecific N excluded"
+    ),
+}
+
+
 def get_counterfactual_expression(
     model,
     adata=None,
@@ -1713,6 +1735,11 @@ def get_counterfactual_expression(
         protein_available[:, None, :],
         (n_cells, n_targets, protein_indices.size),
     ).copy()
+    sample_mask = getattr(model.module, "sample_protein_mask", None)
+    if sample_mask is not None:
+        # A protein the target sample did not measure has no estimate in that sample.
+        target_measured = sample_mask.detach().cpu().numpy().astype(bool)[np.ix_(target_indices, protein_indices)]
+        availability &= target_measured[None, :, :]
     availability_draw = availability[None, ...]
     for variable_name in protein_values:
         protein_values[variable_name] = np.where(
@@ -1720,6 +1747,11 @@ def get_counterfactual_expression(
             protein_values[variable_name],
             np.nan,
         ).astype(np.float32, copy=False)
+    noise_model = getattr(model.module, "protein_noise_model", "totalvi")
+    if noise_model == "ambient_isotype" and getattr(model, "isotype_names", None):
+        # The loss is the same for any mixing logit of an isotype control, so its gate is not identified.
+        is_isotype = np.isin(np.asarray(protein_labels).astype(str), model.isotype_names)
+        protein_values["protein_foreground_probability"][..., is_isotype] = np.nan
 
     variables = {
         "rna_scale": (
@@ -1765,11 +1797,7 @@ def get_counterfactual_expression(
             "observed_library_estimand": observed_context["library_estimand"],
             "specified_batch": ("" if specified_batch is None else str(specified_batch)),
             "specified_panel": ("" if specified_panel is None else str(specified_panel)),
-            "protein_mean_formula": (
-                "efficiency * exp(back_alpha + 0.5 * back_beta**2); "
-                "foreground = background * fore_scale; "
-                "p_foreground = 1 - sigmoid(mixing)"
-            ),
+            "protein_mean_formula": _PROTEIN_MEAN_FORMULA[noise_model],
             "context_table_sha256": context_hash,
             "dtype": "float32",
             "chunks": json.dumps(
