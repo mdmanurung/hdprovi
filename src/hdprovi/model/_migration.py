@@ -310,7 +310,12 @@ def convert_legacy_save(
         isotype_names = [str(x) for x in isotype_names]
 
     saved_buffer = payload["model_state_dict"].get("ambient_profile")
-    if ambient_profile is not None and saved_buffer is not None:
+    _, src_sidecar_profile, _ = read_v2_sidecars(src_dir, prefix=prefix)
+    same_as_saved = ambient_profile is not None and any(
+        isinstance(saved, AmbientProfile) and ambient_profile == saved
+        for saved in (src_sidecar_profile, (init_params.get("non_kwargs") or {}).get("ambient_profile"))
+    )
+    if ambient_profile is not None and saved_buffer is not None and not same_as_saved:
         sample_key = str(registry.get("setup_args", {}).get("sample_key") or "sample")
         _check_profile_matches_buffer(ambient_profile, saved_buffer, protein_names, sample_names, sample_key)
 
