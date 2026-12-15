@@ -1690,7 +1690,9 @@ def sample_divergence(
         ``"GMM"`` fits a Gaussian mixture per sample; ``"KNN"`` uses k-nearest-neighbour
         estimators with no density fit.
     dist_metric
-        ``"KL"``: ``KL(p||q) + KL(q||p)``. ``"JS"``: Jensen-Shannon divergence.
+        ``"KL"``: ``KL(p||q) + KL(q||p)``. ``"JS"``: Jensen-Shannon divergence. The
+        plug-in JS estimators can fall below zero for close samples; such values are set
+        to 0 with a warning that gives their count.
     r
         Monte Carlo draws per sample pair and direction (GMM only).
     num_components
@@ -1781,6 +1783,17 @@ def sample_divergence(
             else:
                 value = _knn_js(groups[s], groups[t], k)
             out[i, j] = out[j, i] = value
+    if dist_metric == "JS":
+        negative = out < 0
+        if negative.any():
+            warnings.warn(
+                f"{int(np.triu(negative).sum())} sample pairs have a negative Jensen-Shannon estimate "
+                f"(min {float(out[negative].min()):.3g}); they are set to 0, so that MDS and PERMANOVA, "
+                "which square the divergence, do not read them as distant.",
+                UserWarning,
+                stacklevel=2,
+            )
+            out[negative] = 0.0
     return out, samples
 
 
