@@ -33,6 +33,8 @@ dependencies = [
   # Private scvi-tools API is imported (scvi.model._totalvi, scvi.module._totalvae and others), so
   # a new scvi-tools minor release can break this package. Only 1.5.2 is tested, so the next minor is excluded.
   "scvi-tools>=1.5.2,<1.6",
+  # pyro-ppl (imported by scvi-tools) references torch.jit.script, which was removed in PyTorch 2.16.
+  "torch<2.16",
   # for debug logging (referenced from the issue template)
   "session-info2",
   "xarray",
