@@ -459,4 +459,52 @@ def test_ambient_profile_strict_no_silent_broadcast_and_hashed_lanes(synthetic_m
     model.train(max_epochs=2, accelerator="cpu", batch_size=64)
     comp = model.get_protein_noise_decomposition(n_samples=2)
     assert np.isfinite(comp["native"].to_numpy()).all()
+    assert np.isfinite(comp["native_posterior"].to_numpy()).all()
+    assert (comp["native_posterior"].to_numpy() >= 0).all()
     assert (comp["ambient"].to_numpy() > 0).all()
+
+
+def test_ambient_isotype_nonnegative_and_isotype_reg(synthetic_multidonor_citeseq):
+    """nonspecific_nonnegative keeps loadings positive, nonspecific_isotype_reg trains cleanly, and native_posterior scales."""
+    adata = synthetic_multidonor_citeseq["adata"].copy()
+    adt_features = list(adata.obsm["protein"].columns)
+    lanes = synthetic_multidonor_citeseq["lanes"]
+    prof = estimate_adt_ambient_per_sample(
+        {s: lanes[s] for s in sorted(lanes)},
+        adt_features=adt_features,
+        index_key="sample",
+        method="umi_window",
+    )
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch")
+
+    with pytest.raises(ValueError, match="nonspecific_isotype_reg"):
+        HDProVI(
+            adata,
+            sample_key="sample",
+            protein_noise_model="ambient_isotype",
+            ambient_profile=prof,
+            isotype_names=synthetic_multidonor_citeseq["isotype_names"],
+            nonspecific_isotype_reg=-0.1,
+        )
+
+    model = HDProVI(
+        adata,
+        sample_key="sample",
+        protein_noise_model="ambient_isotype",
+        ambient_profile=prof,
+        isotype_names=synthetic_multidonor_citeseq["isotype_names"],
+        nonspecific_nonnegative=True,
+        nonspecific_isotype_reg=0.2,
+        n_latent=6,
+        n_latent_u=4,
+    )
+    assert (model.module._effective_nuisance_lambda() > 0).all()
+    model.train(max_epochs=2, accelerator="cpu", batch_size=64)
+    assert (model.module._effective_nuisance_lambda() > 0).all()
+
+    comp = model.get_protein_noise_decomposition(n_samples=2)
+    comp_sf = model.get_protein_noise_decomposition(n_samples=2, size_factor="total_adt")
+    assert set(comp.keys()) >= {"native", "native_posterior", "ambient", "nonspecific", "observed", "positive_probability"}
+    assert np.isfinite(comp["native_posterior"].to_numpy()).all()
+    assert (comp["native_posterior"].to_numpy() >= 0).all()
+    assert np.isfinite(comp_sf["native_posterior"].to_numpy()).all()

@@ -1092,7 +1092,7 @@ class HDProVAE(TOTALVAE):
         else:
             stream, nuisance_kl = kl_branch
             _join(stream, nuisance_kl)
-        kl_div_back_pro = kl_div_back_pro + nuisance_kl
+        kl_div_back_pro = kl_div_back_pro + nuisance_kl + self._nonspecific_isotype_penalty(tensors[REGISTRY_KEYS.BATCH_KEY])
         reconst_losses = {
             "reconst_loss_gene": reconst_loss_gene,
             "reconst_loss_protein": reconst_loss_protein,
@@ -1458,6 +1458,8 @@ class HDProVAE(TOTALVAE):
         ambient_burden_prior: tuple[float, float] = (0.0, 2.0),
         n_nuisance: int = 1,
         background_mixing_reg: float = 1e-3,
+        nonspecific_nonnegative: bool = False,
+        nonspecific_isotype_reg: float = 0.0,
         *,
         sample_ambient_rates: np.ndarray | None = None,
         sample_ambient_log_scale: np.ndarray | None = None,
@@ -1487,7 +1489,11 @@ class HDProVAE(TOTALVAE):
             raise ValueError("background_mixing_reg must be finite and >= 0.")
         if isinstance(n_nuisance, bool) or int(n_nuisance) != n_nuisance or n_nuisance < 1:
             raise ValueError("n_nuisance must be a positive whole number.")
+        if not (np.isfinite(nonspecific_isotype_reg) and nonspecific_isotype_reg >= 0):
+            raise ValueError("nonspecific_isotype_reg must be finite and >= 0.")
         self.background_mixing_reg = float(background_mixing_reg)
+        self.nonspecific_nonnegative = bool(nonspecific_nonnegative)
+        self.nonspecific_isotype_reg = float(nonspecific_isotype_reg)
         P = self.n_input_proteins
         self.protein_noise_model = protein_noise_model
         self.protein_background_source = protein_background_source
@@ -1567,9 +1573,30 @@ class HDProVAE(TOTALVAE):
                 self.register_buffer("isotype_index", torch.as_tensor(np.flatnonzero(mask), dtype=torch.long))
                 self.register_buffer("isotype_mask", torch.as_tensor(mask, dtype=torch.bool), persistent=False)
                 self.nuisance_eta = nn.Parameter(torch.zeros(max(self.n_batch, 1), P))
-                self.nuisance_lambda = nn.Parameter(0.1 * torch.ones(int(n_nuisance), P))
+                init_lam = math.log(math.expm1(0.1)) if self.nonspecific_nonnegative else 0.1
+                self.nuisance_lambda = nn.Parameter(torch.full((int(n_nuisance), P), init_lam))
             self.register_buffer("target_mask", torch.as_tensor(target))
             self.nuisance_encoder = AmbientNuisanceEncoder(P, n_isotypes=n_iso, n_nuisance=int(n_nuisance))
+
+    def _effective_nuisance_lambda(self) -> torch.Tensor:
+        if getattr(self, "nonspecific_nonnegative", False):
+            return F.softplus(self.nuisance_lambda)
+        return self.nuisance_lambda
+
+    def _nonspecific_isotype_penalty(self, batch_index: torch.Tensor) -> torch.Tensor | float:
+        reg = float(getattr(self, "nonspecific_isotype_reg", 0.0))
+        if reg <= 0.0 or getattr(self, "protein_noise_model", "totalvi") != "ambient_isotype":
+            return 0.0
+        iso_idx = self.isotype_index
+        target_mask = self.target_mask
+        n_target = target_mask.sum().clamp_min(1.0)
+        eta_b = self.nuisance_eta[batch_index.reshape(-1).to(torch.long)]
+        eta_iso_mean = eta_b.index_select(-1, iso_idx).mean(dim=-1, keepdim=True).detach()
+        eta_pen = (((eta_b - eta_iso_mean) ** 2) * target_mask).sum(dim=-1) / n_target
+        lam = self._effective_nuisance_lambda()
+        lam_iso_mean = lam.index_select(-1, iso_idx).mean(dim=-1, keepdim=True).detach()
+        lam_pen = (((lam - lam_iso_mean) ** 2) * target_mask).sum() / (n_target * lam.shape[0])
+        return reg * (eta_pen + lam_pen)
 
     def _context_rows(self, table: torch.Tensor, batch_index: torch.Tensor | None) -> torch.Tensor:
         if table.shape[0] == 1 or batch_index is None:
@@ -1729,7 +1756,7 @@ class HDProVAE(TOTALVAE):
                 if h is None:
                     raise NotImplementedError("protein_noise_model='ambient_isotype' needs h from inference.")
                 eta = self.nuisance_eta[b_idx.reshape(-1).to(torch.long)]
-                nonspecific = F.softplus(eta + h @ self.nuisance_lambda)
+                nonspecific = F.softplus(eta + h @ self._effective_nuisance_lambda())
                 if sample_index is not None and hasattr(self, "sample_protein_mask") and hasattr(self, "isotype_mask"):
                     s_idx = sample_index.reshape(-1).to(torch.long)
                     has_iso = (self.sample_protein_mask[s_idx] & self.isotype_mask.unsqueeze(0)).any(
@@ -1823,6 +1850,7 @@ class HDProVAE(TOTALVAE):
         )
         res = {
             "native": eff * fg * py_["native_mean"],
+            "native_posterior": eff * torch.nan_to_num(pos_prob, nan=0.0) * py_["native_mean"],
             "ambient": eff * py_["ambient_mean"].expand_as(fg),
             "nonspecific": eff * py_["nonspecific_mean"].expand_as(fg),
             "foreground_probability": fg,

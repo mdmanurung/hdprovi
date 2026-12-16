@@ -480,6 +480,8 @@ class HDProVI(TOTALVI):
         ambient_burden_prior: tuple[float, float] = (0.0, 2.0),
         n_nuisance: int = 1,
         background_mixing_reg: float = 1e-3,
+        nonspecific_nonnegative: bool = False,
+        nonspecific_isotype_reg: float = 0.0,
         measured_proteins_by_sample: Mapping[Any, Sequence[str]] | None = None,
         **model_kwargs,
     ) -> None:
@@ -683,6 +685,8 @@ class HDProVI(TOTALVI):
             ambient_burden_prior=ambient_burden_prior,
             n_nuisance=n_nuisance,
             background_mixing_reg=background_mixing_reg,
+            nonspecific_nonnegative=nonspecific_nonnegative,
+            nonspecific_isotype_reg=nonspecific_isotype_reg,
             sample_key=sample_key,
             sample_protein_mask=resolved_sample_mask,
         )
@@ -2154,6 +2158,8 @@ class HDProVI(TOTALVI):
         ambient_burden_prior,
         n_nuisance,
         background_mixing_reg=1e-3,
+        nonspecific_nonnegative=False,
+        nonspecific_isotype_reg=0.0,
         *,
         sample_key: str | None = None,
         sample_protein_mask: np.ndarray | None = None,
@@ -2330,6 +2336,8 @@ class HDProVI(TOTALVI):
             ambient_burden_prior=tuple(ambient_burden_prior),
             n_nuisance=n_nuisance,
             background_mixing_reg=background_mixing_reg,
+            nonspecific_nonnegative=nonspecific_nonnegative,
+            nonspecific_isotype_reg=nonspecific_isotype_reg,
             sample_ambient_rates=sample_ambient_rates,
             sample_ambient_log_scale=sample_ambient_log_scale,
             sample_protein_mask=sample_protein_mask,
@@ -2629,7 +2637,7 @@ class HDProVI(TOTALVI):
             values = np.concatenate(parts)
             if inverse is not None:
                 values = values[inverse]
-            if available is not None and (mask_unmeasured or key == "positive_probability"):
+            if available is not None and (mask_unmeasured or key in ("positive_probability", "native_posterior")):
                 values = np.where(available, values, np.nan)
             result[key] = pd.DataFrame(values[:, keep], index=index, columns=names[keep])
         if size_factor == "total_adt":
@@ -2638,7 +2646,7 @@ class HDProVI(TOTALVI):
                 raise ValueError(
                     f"size_factor='total_adt': {int((factor == 0).sum())} requested cells have a raw protein total of 0."
                 )
-            for key in ("native", "ambient", "nonspecific", "observed"):
+            for key in ("native", "native_posterior", "ambient", "nonspecific", "observed"):
                 result[key] = result[key].div(factor, axis=0)
         return result
 
