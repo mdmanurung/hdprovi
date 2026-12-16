@@ -52,7 +52,7 @@ nitpick_ignore_regex = [
         "py:.*",
         r"(hdprovi\.)?(module\.|model\.|diagnostics\.|preprocessing\.)?_(components|stats|hdprovae|hdprovi|arches|cohort|cohort_v2|counterfactual|v2_counterfactual|migration|pseudobulk|ambient|digest|latent|protein|plots|report|contracts|constants|ensemble|autotune)\..*",
     ),
-    ("py:.*", r"EncoderUZ|EncoderXU_TotalVI|AmbientNuisanceEncoder|_setup_hierarchy|u_prior_mixture|super\(\)\..*"),
+    ("py:.*", r"EncoderUZ|EncoderXU_TotalVI|AmbientNuisanceEncoder|_setup_hierarchy|_legacy_module_aliases|u_prior_mixture|super\(\)\..*"),
     ("py:.*", r"annbatch\..*|scvi\.settings\..*|scvi\.autotune\..*|matplotlib\..*"),
 ]
 

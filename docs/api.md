@@ -78,7 +78,7 @@
     procrustes_mds_stability
 ```
 
-## Module Components
+## Module Helpers
 
 ```{eval-rst}
 .. module:: hdprovi.module
@@ -87,9 +87,7 @@
 .. autosummary::
     :toctree: generated
 
-    AmbientNuisanceEncoder
-    EncoderUZ
-    EncoderXU_TotalVI
+    RESIDUAL_ACTIVE_THRESHOLD
     build_u_prior
     init_u_prior
     kl_u
