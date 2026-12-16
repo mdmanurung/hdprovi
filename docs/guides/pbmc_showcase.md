@@ -55,7 +55,31 @@ calls = model.gate_proteins(adata, threshold=0.5, n_samples=10)
 Left: UMAP of `u` across the 20-donor Mulè PBMC cohort, cleanly resolving major immune lineages. Right: median ADT counts in lineage-negative cells and the unstained control before vs. after HDProVI denoising (`CD3_PROT` in non-T cells: `7.0 → 0.7`, `CD19_PROT` in non-B cells: `3.0 → 0.0`, `CD14_PROT` in non-monocytes: `6.0 → 0.4`, `CD8_PROT` in non-CD8 T cells: `31.0 → 4.6`) while preserving target-lineage signal (`CD3_PROT`: `95.0 → 94.1`, `CD19_PROT`: `195.0 → 190.1`, `CD8_PROT`: `758.0 → 676.5`).
 ```
 
-## 3. Run the executable diagnostic report
+## 3. Before vs. after decontamination on UMAP
+
+Comparing raw `log1p(ADT)` counts against denoised `log1p(native)` counts on the same `u` UMAP (with a shared per-marker color scale) shows how diffuse ambient soup and nonspecific binding are cleared from off-target lineages while preserving true lineage signal:
+
+```python
+import numpy as np
+import scanpy as sc
+
+adata.obsm["X_hdprovi_u"] = u
+sc.pp.neighbors(adata, use_rep="X_hdprovi_u", n_neighbors=15)
+sc.tl.umap(adata)
+
+for prot in ["CD57_PROT", "CD163_PROT", "CD19_PROT", "CD16_PROT"]:
+    adata.obs[f"{prot}_raw"] = np.log1p(adata.obsm["protein"][prot].to_numpy())
+    adata.obs[f"{prot}_native"] = np.log1p(native[prot].to_numpy())
+```
+
+```{figure} ../_static/user_guide/pbmc_umap_before_after.png
+:alt: Two-row UMAP comparison of raw log1p ADT counts (top) vs. HDProVI denoised log1p native counts (bottom) for CD57, CD163, CD19, and CD16 on the Mulè PBMC cohort.
+:width: 100%
+
+Before (top) vs. after (bottom) HDProVI decontamination on the Mulè PBMC UMAP (`shared color scale per marker`). High-background antibodies such as `CD57_PROT` (58% counts removed; median `10 → 0.04`), `CD163_PROT` (40% removed; median `4 → 0.00`), `CD19_PROT` (18% removed; median `4 → 0.04`), and `CD16_PROT` (18% removed; median `11 → 0.10`) shed ambient fog across off-target clusters while keeping Temra CD8/NK, monocyte, B-cell, and CD16+ NK populations sharp.
+```
+
+## 4. Run the executable diagnostic report
 
 {meth}`~hdprovi.HDProVI.run_diagnostics` audits protein collapse, ambient/isotype calibration, RNA–protein marker concordance, latent disentanglement, and donor posterior predictive checks in one call:
 
@@ -88,7 +112,7 @@ fig = plot_diagnostic_report(report, save_path="diagnostics.png")
 Output of `plot_diagnostic_report(report)` on the Mulè PBMC cohort. Left: native signal share across all 83 biological antibodies (canonical lineage markers sit near 0.7–0.95; orange/red flags mark low-signal or rare-population proteins). Right: donor-level posterior predictive check comparing predicted vs. observed protein means across all 21 samples.
 ```
 
-## 4. Inspect pre- vs. post-decontamination diffs
+## 5. Inspect pre- vs. post-decontamination diffs
 
 {meth}`~hdprovi.HDProVI.get_decontamination_diff` and {meth}`~hdprovi.HDProVI.add_decontamination_diff` quantify ADT counts removed per protein, per cell, and per sample. In the Mulè cohort, the included `unstained` control provides a direct built-in sanity check:
 
