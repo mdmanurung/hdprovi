@@ -151,7 +151,7 @@ model.add_decontamination_diff(adata, inplace=True)  # writes hdprovi_* columns 
 - **Surgical query mapping & migration:** `prepare_query_anndata()`, `prepare_query_mudata()`, `load_query_data()` (CITE-seq, partial-panel, and RNA-only queries), `get_query_ood_diagnostics()`, and `convert_legacy_save()`.
 - **Multi-seed uncertainty & hyperparameter tuning:** `combine_hdprovi_seed_results()`, `summarize_protein_seed_stability()`, `latent_stability()`, `check_seed_stability()`, and `run_autotune()`.
 
-See `docs/examples/v2_multidonor_workflow.py` for a complete runnable multi-donor workflow script. The ambient protein models are experimental. The [user guide][] shows how to run each workflow end to end, and the [API reference][] lists every public class and function.
+See `docs/examples/v2_multidonor_workflow.py` for a complete runnable multi-donor workflow script. The ambient protein models are experimental. Follow the [quickstart][] for a 5-minute first fit, browse the task-oriented [user guide][] for multi-donor workflows with figures, and see the [API reference][] for every public class and function.
 
 ## Citation
 
@@ -179,6 +179,7 @@ BSD 3-Clause. The code derives from the scvi-tools TOTALVI and MrVI implementati
 [issue tracker]: https://github.com/mdmanurung/hdprovi/issues
 [tests]: https://github.com/mdmanurung/hdprovi/actions/workflows/test.yaml
 [documentation]: https://hdprovi.readthedocs.io
-[installation]: https://hdprovi.readthedocs.io/page/installation.html
-[user guide]: https://hdprovi.readthedocs.io/page/user_guide.html
-[api reference]: https://hdprovi.readthedocs.io/page/api.html
+[installation]: https://hdprovi.readthedocs.io/en/latest/installation.html
+[quickstart]: https://hdprovi.readthedocs.io/en/latest/quickstart.html
+[user guide]: https://hdprovi.readthedocs.io/en/latest/user_guide.html
+[api reference]: https://hdprovi.readthedocs.io/en/latest/api.html

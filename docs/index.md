@@ -7,7 +7,28 @@
 :maxdepth: 1
 
 installation.md
+quickstart.md
+```
+
+```{toctree}
+:caption: User guides
+:hidden: true
+:maxdepth: 1
+
 user_guide.md
+guides/multidonor_mudata.md
+guides/denoising_diagnostics.md
+guides/cohort_analysis.md
+guides/counterfactual_de.md
+guides/query_mapping.md
+guides/autotune.md
+```
+
+```{toctree}
+:caption: Concepts
+:hidden: true
+:maxdepth: 1
+
 ambient_isotype.md
 ```
 
