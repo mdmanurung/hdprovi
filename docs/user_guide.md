@@ -80,13 +80,60 @@ calls = model.gate_proteins(threshold=0.5)  # nullable boolean DataFrame
 # Unified executable diagnostic report & scCustomize-style decontamination diffs
 # (cell_type_key and marker_pairs are optional; names must match your obs, protein, and var_names)
 report = model.run_diagnostics(adata, cell_type_key="cell_type", marker_pairs={"CD3_TotalSeqB": "CD3E"})
+print(report.to_markdown())
 diff = model.get_decontamination_diff(adata, groupby="donor")
 model.add_decontamination_diff(adata, inplace=True)  # writes hdprovi_* metrics to adata.obs
+
+# Optional figures (requires matplotlib / `hdprovi[plots]`)
+fig_diag = report.plot(save_path="diagnostics.png")
+fig_diff = report.plot_decontamination(save_path="decontamination_diff.png")
 ```
 
-For multi-donor or hashed-lane CITE-seq cohorts, estimate per-sample or per-lane ambient profiles with `estimate_adt_ambient_per_sample()` and pass `MuData` directly via `HDProVI.setup_mudata()` (including partial-panel or RNA-only donors via `measured_proteins_by_sample`).
+The model can leave some proteins flat, so check `report.switched_off_proteins` and `diff["feature_diff"]` before you read a protein as absent. Note that the default `p95_fg_prob < 0.10` collapse rule is computed over all measured cells, so a marker restricted to a rare cell population (<5% of cells, e.g., pDCs) can be flagged even when positive cells are cleanly separated; inspect the flag message and `DiagnosticThresholds` if you have rare-population markers.
 
-The model can leave some proteins flat, so check `report.switched_off_proteins` and `diff["feature_diff"]` before you read a protein as absent.
+## Multi-donor MuData, per-lane ambient & partial panels
+
+For multi-donor or hashed-lane CITE-seq cohorts — including cohorts with partial antibody panels or RNA-only donors — estimate per-sample or per-lane ambient profiles and register a `MuData` object directly:
+
+```python
+from hdprovi import HDProVI, LaneAmbientInput, estimate_adt_ambient_per_sample
+
+lanes = {
+    "lane_1": LaneAmbientInput(
+        raw_counts=raw_1.X,
+        raw_barcodes=raw_1.obs_names.to_numpy(),
+        cell_barcodes=cells_1.obs_names.to_numpy(),
+        feature_names=raw_1.var_names.tolist(),
+        adt_features=adt_names,
+    ),
+    # ... one LaneAmbientInput per sample or hashed lane
+}
+# Use index_key="sample" for per-sample lanes or index_key="lane" for hashed multi-donor lanes;
+# method="scar" (default, whole-transcriptome) or method="umi_window" (ADT-only matrices).
+ambient = estimate_adt_ambient_per_sample(
+    lanes, adt_features=adt_names, index_key="lane", shrinkage="empirical_bayes"
+)
+
+HDProVI.setup_mudata(
+    mdata,
+    rna_layer="counts",
+    protein_layer="counts",
+    sample_key="donor",
+    batch_key="batch",
+    modalities={"rna_layer": "rna", "protein_layer": "prot"},
+)
+model = HDProVI(
+    mdata,
+    sample_key="donor",
+    ambient_profile=ambient,
+    isotype_names=isotype_names,
+    measured_proteins_by_sample=measured_by_donor,  # dict[donor -> measured protein names] (empty list for RNA-only)
+)
+print(model.sample_noise_modes_)  # resolved per-donor mode: ambient_isotype -> ambient -> rna_only
+model.train()
+```
+
+Unmeasured proteins are returned as `NaN` by default (`mask_unmeasured=True`); pass `mask_unmeasured=False` to `get_protein_noise_decomposition()` to inspect imputed native protein counts. A complete runnable multi-donor script covering every v2.0 feature sits in `docs/examples/v2_multidonor_workflow.py`.
 
 ## Denoise proteins without empty droplets
 
@@ -102,9 +149,15 @@ from hdprovi import check_design, sample_group_test
 design = check_design(
     adata.obs, sample_key="donor", covariate_keys=["condition"], donor_key="subject", batch_key="batch"
 )
-da = model.differential_abundance_test(sample_cov_key="condition", groupby="cell_type")
+# Design-aware differential abundance (supports donor_key, strata_key, and sample_subset)
+da = model.differential_abundance_test(
+    sample_cov_key="condition", groupby="cell_type", donor_key="subject", strata_key="batch"
+)
 distances = model.get_local_sample_distances(space="protein_native", groupby="cell_type", keep_cell=False)
 shifts = model.attribute_sample_shifts(group1="disease", group2="control", group_key="condition")
+cov_effects = model.get_sample_covariate_effects(
+    sample_cov_keys=["condition"], include_features=True, groupby="cell_type"
+)
 ```
 
 ### Embed and test sample clouds
@@ -116,7 +169,9 @@ shifts = model.attribute_sample_shifts(group1="disease", group2="control", group
 divergence = model.get_sample_divergence(dens="KNN", k=50, min_cells=500, max_cells_per_sample=2000)
 embedding = model.get_sample_embedding(divergence=divergence, stability_n_boot=25)
 share = embedding.attrs["variance_share"]  # share of the whole configuration carried by each axis
-perm = sample_group_test(divergence, adata.obs, sample_key="donor", group_key="condition")
+perm = sample_group_test(divergence, adata.obs, sample_key="donor", group_key="condition", batch_key="batch")
+# Split divergence into composition vs within-type cell-state shift (use method="knn" to avoid gaussian ridge sensitivity)
+decomp_div = model.decompose_sample_divergence("cell_type", method="knn", k=20)
 audit = model.audit_sample_effects()
 ```
 
@@ -139,16 +194,36 @@ pb = model.export_pseudobulk(
 
 For quick exploratory donor-level contrasts directly from ambient-clean counterfactual decoding, pass explicit `group1` and `group2` to `model.differential_expression(group1=..., group2=..., group_key="condition", cell_subset_key="cell_type", cell_subset="T_cell")`. Note that default `expected_fdr` is not calibrated error control on real cohorts; pass `n_permutations` for empirical donor-label permutation p-values, or use `export_pseudobulk()` with PyDESeq2/edgeR/dreamlet. Ungrouped cell-level `differential_expression()` remains disabled to avoid cell-level pseudoreplication.
 
+### Multi-seed uncertainty & stability
+
+To quantify training-seed variability across multiple fits (`scvi.settings.seed = 0, 1, ...`), combine counterfactual draws and summarize protein/latent stability across seeds:
+
+```python
+from hdprovi import combine_hdprovi_seed_results, latent_stability, summarize_protein_seed_stability
+from hdprovi.diagnostics import check_seed_stability
+
+cf_by_seed = {
+    seed: m.sample_counterfactual_expression(adata, target_samples=["D_0", "D_1"], n_samples=10, random_state=seed)
+    for seed, m in models_by_seed.items()
+}
+combined = combine_hdprovi_seed_results(cf_by_seed)  # total variance = within-seed + between-seed
+prot_stab = summarize_protein_seed_stability({s: m.get_protein_noise_decomposition() for s, m in models_by_seed.items()})
+lat_stab = latent_stability({s: m.get_latent_representation() for s, m in models_by_seed.items()})
+seed_report = check_seed_stability({s: m.get_latent_representation() for s, m in models_by_seed.items()})
+```
+
 ## Map new query donors onto a reference
 
 ```python
 prepared = HDProVI.prepare_query_anndata(query_adata, ref_model)
 q_model = HDProVI.load_query_data(
     prepared, ref_model, ambient_profile=query_ambient
-)  # omit ambient_profile for RNA-only queries
+)  # omit ambient_profile for RNA-only queries; partial-panel queries can pass a profile over their own measured proteins
 q_model.train(max_epochs=30)
 ood = q_model.get_query_ood_diagnostics(prepared)
 ```
+
+For `MuData` queries (including queries whose modality names differ from the reference), use `HDProVI.prepare_query_mudata(query_mdata, ref_model, rna_mod="gex", prot_mod="adt")` before `HDProVI.load_query_data()`. Unseen query batch, panel, or label values are mapped cleanly to a reference fallback with a warning while preserving the original query values in `obs[col + "_query"]`.
 
 `is_ood` marks a cell farther from the reference in `u` than 95% of reference cells are from each other. RNA-only queries get more flags than the same cells with protein: on one PBMC set, hiding protein raised the flagged share from 7% to 22% and from 10% to 50% in two held-out donors. Do not compare the share between modalities.
 
@@ -159,3 +234,37 @@ A folder saved by 1.0.0 does not record its training cells. `prepare_query_annda
 A checkpoint written during training (for example by scvi’s `SaveCheckpoint`) holds no `ref_u_posterior.npy`. Load it with the training data and pass the model.
 
 Legacy `v1.0` and pre-rename checkpoints can be upgraded to `v2.0` sidecar format via `HDProVI.convert_legacy_save(old_dir, new_dir)`.
+
+## Save, load & hyperparameter search
+
+Save and reload models with `v2.0` sidecar metadata (`hdprovi_meta.json`, `ambient_profile.json`, `sample_protein_mask.npz`, `ref_u_posterior.npy`):
+
+```python
+model.save("my_hdprovi_model", overwrite=True, save_anndata=True)
+reloaded = HDProVI.load("my_hdprovi_model")
+```
+
+To tune hyperparameters with Ray Tune (requires the `autotune` extra; cap CPUs first on shared machines):
+
+```python
+import ray
+from ray import tune
+from hdprovi import run_autotune
+
+ray.init(num_cpus=4, ignore_reinit_error=True)
+exp = run_autotune(
+    adata,
+    metrics="validation_loss",
+    mode="min",
+    search_space={
+        "model_params": {"sample_key": "donor", "n_latent": tune.choice([16, 30]), "n_latent_u": 10},
+        "train_params": {"max_epochs": 50, "batch_size": 128},
+    },
+    num_samples=4,
+    protein_noise_model="ambient_isotype",
+    ambient_profile=profile,
+    isotype_names=isotype_names,
+    resources={"cpu": 2, "gpu": 0},
+    ignore_reinit_error=True,
+)
+```

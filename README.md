@@ -149,8 +149,9 @@ model.add_decontamination_diff(adata, inplace=True)  # writes hdprovi_* columns 
 - **Exact Bayes positivity & diagnostics:** `get_protein_noise_decomposition()["positive_probability"]`, `gate_proteins()`, `run_diagnostics()`, and pre/post decontamination diff tables & plots (`plot_decontamination_diff`).
 - **Counterfactuals, donor-aware DE & cohort statistics:** `sample_counterfactual_expression()`, `attribute_sample_shifts()`, donor-bootstrapped `differential_expression(group1=..., group2=...)`, `export_pseudobulk()`, `check_design()`, `sample_group_test()`, `decompose_sample_divergence()`, and `audit_sample_effects()`.
 - **Surgical query mapping & migration:** `prepare_query_anndata()`, `prepare_query_mudata()`, `load_query_data()` (CITE-seq, partial-panel, and RNA-only queries), `get_query_ood_diagnostics()`, and `convert_legacy_save()`.
+- **Multi-seed uncertainty & hyperparameter tuning:** `combine_hdprovi_seed_results()`, `summarize_protein_seed_stability()`, `latent_stability()`, `check_seed_stability()`, and `run_autotune()`.
 
-The ambient protein models are experimental. The [user guide][] shows how to inspect protein collapse and decontamination diffs. The [API reference][] lists every public class and function.
+See `docs/examples/v2_multidonor_workflow.py` for a complete runnable multi-donor workflow script. The ambient protein models are experimental. The [user guide][] shows how to run each workflow end to end, and the [API reference][] lists every public class and function.
 
 ## Citation
 
