@@ -1,16 +1,13 @@
-# User guide
+# Tutorials & guides
 
-Choose the task-focused guide that matches your workflow. Every guide includes runnable code, output figures, and interpretation caveats.
+Start with the [Quickstart](quickstart.md) for a 5-minute single-sample fit, then follow the task-oriented guides below. All multi-donor figures and results come from the public **Mulè et al. (2022) / Kotliarov et al. (2020) human PBMC CITE-seq cohort** (53,974 PBMCs, 20 healthy donors plus an unstained control, 87 surface proteins including 4 isotype controls).
 
 | Guide | What it covers |
 | --- | --- |
-| [Quickstart](quickstart.md) | 5-minute single-sample fit, choosing a protein noise model (`ambient_isotype`, `ambient`, `totalvi`), and extracting `u`, `z`, and `native` counts. |
-| [Multi-donor MuData & ambient profiling](guides/multidonor_mudata.md) | Per-sample and hashed-lane `estimate_adt_ambient_per_sample()`, native `MuData` setup, partial antibody panels, and RNA-only donors (`measured_proteins_by_sample`). |
-| [Denoising, gating & diagnostics](guides/denoising_diagnostics.md) | `get_protein_noise_decomposition()`, Bayes positivity & `gate_proteins()`, `run_diagnostics()`, decontamination diffs, and diagnostic figures. |
-| [Cohort statistics & sample clouds](guides/cohort_analysis.md) | `check_design()`, donor-aware `differential_abundance_test()`, `attribute_sample_shifts()`, sample MDS embeddings, PERMANOVA/PERMDISP, shift decomposition, and null-floor audits. |
-| [Counterfactuals, DE & multi-seed](guides/counterfactual_de.md) | `export_pseudobulk()`, donor-bootstrapped `differential_expression()` (+ `n_permutations`), `get_sample_covariate_effects()`, and multi-seed uncertainty (`combine_hdprovi_seed_results()`). |
-| [Query mapping, OOD & checkpoints](guides/query_mapping.md) | Surgical `prepare_query_anndata()` / `prepare_query_mudata()`, `load_query_data()`, `get_query_ood_diagnostics()`, save/load, and `convert_legacy_save()`. |
-| [Hyperparameter tuning](guides/autotune.md) | `run_autotune()` with Ray Tune, `MuData`, and ambient profiles. |
-| [How the ambient isotype model works](ambient_isotype.md) | Generative equations, plate diagram, encoders, and methodological limits. |
+| [PBMC cohort showcase](guides/pbmc_showcase.md) | End-to-end denoising on real human PBMCs: ambient profiling, `ambient_isotype` fit, `get_protein_noise_decomposition()`, Bayes gating, `run_diagnostics()`, and pre/post decontamination diffs. |
+| [Cohort statistics & DE](guides/cohort_and_de.md) | `check_design()`, donor-aware `differential_abundance_test()`, sample-cloud MDS + PERMANOVA + `audit_sample_effects()`, donor-bootstrapped `differential_expression()`, `export_pseudobulk()`, and two-seed stability. |
+| [MuData, partial panels & query mapping](guides/mudata_and_query.md) | Per-lane `estimate_adt_ambient_per_sample()`, native `MuData`, partial antibody panels & RNA-only donors (`measured_proteins_by_sample`), surgical query mapping (`ArchesMixin`), OOD diagnostics, and checkpoint migration. |
+| [Hyperparameter tuning](guides/autotune.md) | `run_autotune()` with Ray Tune for `AnnData` and `MuData`. |
+| [How the ambient-isotype model works](ambient_isotype.md) | Generative model equations, plate diagram, encoders, and methodological limits. |
 
-For a single end-to-end runnable script exercising the full v2.0 multi-donor workflow, see `docs/examples/v2_multidonor_workflow.py`.
+Runnable scripts live in `docs/examples/first_fit.py` (10x 5k PBMC) and `docs/examples/v2_multidonor_workflow.py` (full multi-donor workflow).

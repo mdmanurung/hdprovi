@@ -1,8 +1,8 @@
 # Quickstart
 
-HDProVI models CITE-seq RNA and protein counts together in a two-level sample-aware latent space combining the totalVI likelihood {cite:p}`Gayoso_2021` with the MrVI hierarchy {cite:p}`Boyeau_2025`:
+HDProVI models CITE-seq RNA and protein counts jointly in a two-level sample-aware latent space combining the totalVI likelihood {cite:p}`Gayoso_2021` with the MrVI sample hierarchy {cite:p}`Boyeau_2025`:
 
-- **`u`** is the cell state. Use it for UMAPs, clustering, and cross-donor integration.
+- **`u`** is the cell state. Use it for UMAPs, clustering, and reference mapping.
 - **`z = z_base(u) + eps(u, sample)`** adds a sample-specific residual. Use it for donor-level comparisons and counterfactual decoding.
 
 ```{figure} _static/architecture.svg
@@ -22,53 +22,64 @@ All RNA and protein inputs must be raw, non-negative, integer-like counts.
 | Empty droplets, no isotype controls | `protein_noise_model="ambient", ambient_profile=...` |
 | Neither | `protein_noise_model="totalvi"` |
 
-## Fit your first model
+## 5-minute fit on 10x 5k PBMCs
+
+Download the filtered and raw `.h5` matrices of the public 10x Genomics dataset *"5k PBMCs from a healthy donor with cell surface proteins (Next GEM)"* (32 antibodies including 3 isotype controls).
 
 ```python
+import scanpy as sc
 from hdprovi import HDProVI
 from hdprovi.preprocessing import estimate_adt_ambient
 
-# 1. Estimate the ambient profile from unfiltered droplets (`raw`) and called cells (`filtered`)
+# 1. Load called cells (filtered) and all droplets (raw)
+prefix = "data/5k_pbmc_protein_v3_nextgem"
+filtered = sc.read_10x_h5(f"{prefix}_filtered_feature_bc_matrix.h5", gex_only=False)
+raw = sc.read_10x_h5(f"{prefix}_raw_feature_bc_matrix.h5", gex_only=False)
+filtered.var_names_make_unique()
+raw.var_names_make_unique()
+
+is_prot = (filtered.var["feature_types"] == "Antibody Capture").to_numpy()
+proteins = filtered.var_names[is_prot].tolist()
+isotypes = [p for p in proteins if "control" in p]
+
+# 2. Estimate ambient protein profile from empty droplets
 ambient = estimate_adt_ambient(
     raw.X,
     raw_barcodes=raw.obs_names.to_numpy(),
     cell_barcodes=filtered.obs_names.to_numpy(),
     feature_names=raw.var_names.tolist(),
-    adt_features=adt_names,
+    adt_features=proteins,
 )
 
-# 2. Register AnnData (raw RNA counts in a layer, protein counts in obsm)
+# 3. Prepare AnnData (raw RNA counts in a layer, protein counts in obsm)
+adata = filtered[:, ~is_prot].copy()
+adata.layers["counts"] = adata.X.copy()
+adata.obsm["protein"] = filtered[:, is_prot].to_df()
+adata.obs["sample"] = "pbmc_5k"
+adata.obs["batch"] = "pbmc_5k"
+sc.pp.highly_variable_genes(adata, n_top_genes=2000, flavor="seurat_v3", layer="counts", subset=True)
+
+# 4. Fit HDProVI
 HDProVI.setup_anndata(
     adata,
     layer="counts",
     protein_expression_obsm_key="protein",
-    sample_key="donor",
+    sample_key="sample",
     batch_key="batch",
 )
+model = HDProVI(adata, sample_key="sample", ambient_profile=ambient, isotype_names=isotypes)
+model.train(max_epochs=100)
 
-# 3. Fit the default ambient_isotype model
-model = HDProVI(adata, sample_key="donor", ambient_profile=ambient, isotype_names=isotype_names)
-model.train()
-
-# 4. Extract latents and denoised native protein counts
+# 5. Extract latents and denoised native protein counts
 u = model.get_latent_representation()  # cell state (default)
 z = model.get_latent_representation(give_z=True)  # donor-aware
 native = model.get_protein_noise_decomposition(n_samples=10)["native"]
 ```
 
-If you have neither empty droplets nor isotype controls, pass `protein_noise_model="totalvi"` to `HDProVI(...)`.
-
-`z` separates donors more strongly than totalVI even under a null donor effect, as upstream MrVI does. Use `u` for cell maps and pair `z` with the [cohort analysis guide](guides/cohort_analysis.md) before interpreting donor separation.
-
-## Runnable example scripts
-
-- **Single-sample 10x PBMC quickstart**: `docs/examples/first_fit.py`
-- **Complete multi-donor v2.0 workflow**: `docs/examples/v2_multidonor_workflow.py`
+On this dataset, denoised `native` counts stay high in RNA-positive cells (median ~465 for CD3, ~350 for CD19) and drop near zero in RNA-negative cells (~2 for CD3, 0 for CD19). Run the full script with `python docs/examples/first_fit.py data/`.
 
 ## Next steps
 
-- Working with multiple donors, hashed lanes, `MuData`, or partial panels? See [Multi-donor MuData & ambient profiling](guides/multidonor_mudata.md).
-- Inspecting protein collapse and pre/post decontamination? See [Denoising, gating & diagnostics](guides/denoising_diagnostics.md).
-- Comparing donor groups or embedding sample clouds? See [Cohort statistics & sample clouds](guides/cohort_analysis.md).
-- Running counterfactual DE, pseudobulk export, or multi-seed checks? See [Counterfactuals, DE & multi-seed](guides/counterfactual_de.md).
-- Mapping new donors onto a trained reference? See [Query mapping, OOD & checkpoints](guides/query_mapping.md).
+- **[PBMC cohort showcase](guides/pbmc_showcase.md)**: Multi-donor denoising, Bayes gating, and diagnostics on the 53,974-cell Mulè et al. (2022) PBMC cohort.
+- **[Cohort statistics & DE](guides/cohort_and_de.md)**: Donor-aware differential abundance, sample-cloud MDS, counterfactual DE, and multi-seed stability.
+- **[MuData, partial panels & query mapping](guides/mudata_and_query.md)**: Multi-lane ambient profiling, `MuData`, RNA-only donors, and surgical query mapping.

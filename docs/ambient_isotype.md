@@ -1,6 +1,6 @@
 # How the ambient isotype model works
 
-`protein_noise_model="ambient_isotype"` splits the expected count of each protein into ambient, nonspecific and native parts. It is the default, and it needs an ambient profile and isotype names ([quickstart](user_guide.md)). This page explains how it works and gives its equations. It is experimental, and its denoising is not shown to beat dsb.
+`protein_noise_model="ambient_isotype"` splits the expected count of each protein into ambient, nonspecific and native parts. It is the default, and it needs an ambient profile and isotype names ([quickstart](quickstart.md)). This page explains how it works and gives its equations. It is experimental, and its denoising is not shown to beat dsb.
 
 ````{admonition} Key features
 :class: tip

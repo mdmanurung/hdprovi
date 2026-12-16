@@ -11,32 +11,23 @@ quickstart.md
 ```
 
 ```{toctree}
-:caption: User guides
+:caption: Tutorials & guides
 :hidden: true
 :maxdepth: 1
 
 user_guide.md
-guides/multidonor_mudata.md
-guides/denoising_diagnostics.md
-guides/cohort_analysis.md
-guides/counterfactual_de.md
-guides/query_mapping.md
+guides/pbmc_showcase.md
+guides/cohort_and_de.md
+guides/mudata_and_query.md
 guides/autotune.md
 ```
 
 ```{toctree}
-:caption: Concepts
+:caption: Method & reference
 :hidden: true
 :maxdepth: 1
 
 ambient_isotype.md
-```
-
-```{toctree}
-:caption: Reference
-:hidden: true
-:maxdepth: 1
-
 api.md
 ```
 

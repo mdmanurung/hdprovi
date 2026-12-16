@@ -1,0 +1,111 @@
+# MuData, partial panels & query mapping
+
+Use these workflows when your study combines multiple capture lanes, `MuData` containers, partial antibody panels, RNA-only donors, or surgical mapping of new query donors onto a trained reference.
+
+## 1. Per-lane or hashed-lane ambient profiles
+
+Wrap each capture lane's raw droplet matrix in {class}`~hdprovi.preprocessing.LaneAmbientInput` and call {func}`~hdprovi.preprocessing.estimate_adt_ambient_per_sample`. HDProVI enforces strict lane/sample matching without silently broadcasting one lane's soup to another:
+
+```python
+from hdprovi import LaneAmbientInput, estimate_adt_ambient_per_sample
+
+lanes = {
+    "lane_1": LaneAmbientInput(
+        raw_counts=raw_1.X,
+        raw_barcodes=raw_1.obs_names.to_numpy(),
+        cell_barcodes=cells_1.obs_names.to_numpy(),
+        feature_names=raw_1.var_names.tolist(),
+        adt_features=adt_names,
+    ),
+    "lane_2": LaneAmbientInput(
+        raw_counts=raw_2.X,
+        raw_barcodes=raw_2.obs_names.to_numpy(),
+        cell_barcodes=cells_2.obs_names.to_numpy(),
+        feature_names=raw_2.var_names.tolist(),
+        adt_features=adt_names,
+    ),
+}
+
+# index_key="sample" for one lane per donor, or index_key="lane" for hashed multi-donor lanes.
+# method="scar" (default) uses whole-transcriptome droplets; use method="umi_window" for ADT-only matrices.
+ambient = estimate_adt_ambient_per_sample(
+    lanes,
+    adt_features=adt_names,
+    index_key="lane",
+    method="scar",
+    shrinkage="empirical_bayes",
+)
+```
+
+## 2. Native `MuData`, partial panels & RNA-only donors
+
+{meth}`~hdprovi.HDProVI.setup_mudata` registers `MuData` natively. Pass `measured_proteins_by_sample` (a mapping from donor ID to measured antibody names, with `[]` for RNA-only donors) so unmeasured proteins are masked out of both the encoder and likelihood and each donor falls back cleanly from `ambient_isotype` → `ambient` → `rna_only`:
+
+```python
+from hdprovi import HDProVI
+
+HDProVI.setup_mudata(
+    mdata,
+    rna_layer="counts",
+    protein_layer="counts",
+    sample_key="donor",
+    batch_key="batch",
+    modalities={"rna_layer": "rna", "protein_layer": "prot"},
+)
+
+model = HDProVI(
+    mdata,
+    sample_key="donor",
+    ambient_profile=ambient,
+    isotype_names=isotype_names,
+    measured_proteins_by_sample=measured_by_donor,
+)
+print(model.sample_noise_modes_)
+model.train()
+
+# mask_unmeasured=True (default) returns NaN for unmeasured donor-protein entries;
+# pass mask_unmeasured=False to inspect model-imputed native protein counts.
+decomp_masked = model.get_protein_noise_decomposition(mdata, n_samples=10, mask_unmeasured=True)
+decomp_imputed = model.get_protein_noise_decomposition(mdata, n_samples=10, mask_unmeasured=False)
+```
+
+## 3. Surgical query mapping & OOD diagnostics
+
+Use surgical query-to-reference mapping (`ArchesMixin`) to project new donors — full CITE-seq, partial antibody panel, or RNA-only — onto a trained HDProVI reference without altering reference weights or reference sample embeddings:
+
+```python
+# Use prepare_query_mudata(q_mdata, ref_model, rna_mod="rna", prot_mod="prot") for MuData
+prepared = HDProVI.prepare_query_anndata(query_adata, ref_model)
+q_model = HDProVI.load_query_data(
+    prepared,
+    ref_model,
+    ambient_profile=query_ambient,  # omit for RNA-only queries
+)
+q_model.train(max_epochs=30)
+ood = q_model.get_query_ood_diagnostics(prepared)
+```
+
+```{figure} ../_static/user_guide/query_ood.png
+:alt: Held-out Mulè PBMC query donors projected onto reference u PCA on the left, and kNN distance to reference boxplots comparing CITE-seq vs RNA-only queries on the right.
+:width: 100%
+
+Surgical query mapping of 6 held-out Mulè PBMC donors (`d201`, `d209`, `d234`, `d256`, `d268`, `d279`) onto a reference trained on the remaining donors. Left: query cells projected into the reference cell-state space `u` (red marks cells flagged `is_ood`). Right: `knn_distance_to_ref` distributions for the exact same held-out cells mapped as full CITE-seq (`5.9%` OOD) vs. RNA-only (`7.5%` OOD).
+```
+
+## 4. Save, load & migrate legacy checkpoints
+
+{meth}`~hdprovi.HDProVI.save` writes v2.0 sidecar metadata (`hdprovi_meta.json`, `ambient_profile.json`, `sample_protein_mask.npz`, and `ref_u_posterior.npy`), so query mapping and OOD diagnostics give identical results from an in-memory reference or from a saved folder:
+
+```python
+model.save("my_hdprovi_model", overwrite=True, save_anndata=True)
+reloaded = HDProVI.load("my_hdprovi_model")
+
+# Upgrade a v1.0 or pre-rename MrTotalVI checkpoint to v2.0 sidecar format
+HDProVI.convert_legacy_save("old_v1_dir", "upgraded_v2_dir", overwrite=True)
+```
+
+## Practical caveats
+
+- **Comparing `is_ood` across modalities**: `is_ood` marks query cells farther from the reference in `u` than 95% of reference cells are from each other. RNA-only queries naturally show higher OOD shares than the same cells with protein; do not compare OOD shares across different query modalities.
+- **Unseen batch, panel, or label values**: Unseen query categories are mapped cleanly to a reference fallback with a warning while preserving the original query values in `obs[col + "_query"]`.
+- **Legacy v1.0 folders**: A folder saved by `1.0.0` lacks `ref_u_posterior.npy`; migrate it with `HDProVI.convert_legacy_save()` or load it with its training data before calling `load_query_data()`.
