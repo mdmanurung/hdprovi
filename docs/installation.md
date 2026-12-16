@@ -5,13 +5,13 @@ We recommend [uv][], which installs Python for you and keeps each project’s de
 
 ## Release
 
-hdprovi is not on PyPI yet. Install the 1.0.0 release from its GitHub tag:
+hdprovi is not on PyPI yet. Install the 2.0.0 release from its GitHub tag:
 
 ```bash
-pip install git+https://github.com/mdmanurung/hdprovi.git@v1.0.0
+pip install git+https://github.com/mdmanurung/hdprovi.git@v2.0.0
 ```
 
-1.0.0 defaults to `protein_noise_model="auto"`. The development version below defaults to `"ambient_isotype"`, and the rest of this documentation describes it.
+2.0.0 defaults to `protein_noise_model="ambient_isotype"` (1.0.0 defaulted to `"auto"`). Pass `protein_noise_model="totalvi"` if you do not have empty droplets or isotype controls.
 
 ## Development version
 
@@ -40,6 +40,7 @@ pip install git+https://github.com/mdmanurung/hdprovi.git
   | Extra      | Adds                                                                                                                      | Install                                                                           |
   | ---------- | ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
   | `autotune` | hyperparameter search with {func}`hdprovi.run_autotune` (Ray Tune, hyperopt, scib-metrics through `scvi-tools[autotune]`) | `pip install "hdprovi[autotune] @ git+https://github.com/mdmanurung/hdprovi.git"` |
+  | `plots`    | diagnostic and decontamination figures with {func}`hdprovi.plot_diagnostic_report` and {func}`hdprovi.plot_decontamination_diff` (`matplotlib`) | `pip install "hdprovi[plots] @ git+https://github.com/mdmanurung/hdprovi.git"`    |
 
 With uv, add the extra in brackets: `uv add "hdprovi[autotune] @ git+https://github.com/mdmanurung/hdprovi.git"`.
 On a shared machine, start Ray with a CPU cap first, for example `ray.init(num_cpus=4)`, and pass `ignore_reinit_error=True` to `run_autotune`. Left alone, Ray claims every CPU on the node and can stall at startup.

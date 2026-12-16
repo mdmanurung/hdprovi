@@ -63,6 +63,39 @@
     plot_diagnostic_report
 ```
 
+## Model & Cohort Helpers
+
+```{eval-rst}
+.. module:: hdprovi.model
+.. currentmodule:: hdprovi.model
+
+.. autosummary::
+    :toctree: generated
+
+    convert_legacy_save
+    export_pseudobulk
+    generate_design_permutations
+    procrustes_mds_stability
+```
+
+## Module Components
+
+```{eval-rst}
+.. module:: hdprovi.module
+.. currentmodule:: hdprovi.module
+
+.. autosummary::
+    :toctree: generated
+
+    AmbientNuisanceEncoder
+    EncoderUZ
+    EncoderXU_TotalVI
+    build_u_prior
+    init_u_prior
+    kl_u
+    residual_collapse_metrics
+```
+
 ## Exceptions
 
 ```{eval-rst}

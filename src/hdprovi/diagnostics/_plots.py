@@ -19,7 +19,8 @@ def _require_pyplot() -> Any:
         import matplotlib.pyplot as plt
     except ImportError as exc:
         raise ImportError(
-            "Diagnostic plotting requires matplotlib; install with `pip install 'hdprovi[plots]'`."
+            "Diagnostic plotting requires matplotlib; install it with `pip install matplotlib` "
+            'or the optional extra `pip install "hdprovi[plots] @ git+https://github.com/mdmanurung/hdprovi.git"`.'
         ) from exc
     return plt
 

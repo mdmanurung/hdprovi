@@ -53,6 +53,7 @@ def generate_design_permutations(
     """Generate design-respecting permuted label vectors for DA and PERMANOVA/PERMDISP.
 
     Supports four study designs:
+
     - ``"unblocked"`` (no ``donor_ids``, no ``strata``): free sample-label permutations.
     - ``"stratified"`` (no ``donor_ids``, with ``strata``): sample permutations restricted within each stratum.
     - ``"between_donor"`` (``donor_ids`` given, label constant within every donor): whole-donor

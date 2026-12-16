@@ -22,7 +22,7 @@ hdprovi needs Python 3.12 or newer. It is not on PyPI yet, so install it from Gi
 
 ```bash
 pip install git+https://github.com/mdmanurung/hdprovi.git          # latest
-pip install git+https://github.com/mdmanurung/hdprovi.git@v1.0.0   # 1.0.0 release
+pip install git+https://github.com/mdmanurung/hdprovi.git@v2.0.0   # 2.0.0 release
 ```
 
 See [installation][] for uv and GPU setups.
@@ -136,7 +136,8 @@ u = model.get_latent_representation()  # cell state (default); donor information
 z = model.get_latent_representation(give_z=True)  # cell state with the sample residual
 
 # Unified v2.0 diagnostics & scCustomize-style pre/post decontamination summaries
-report = model.run_diagnostics(adata, cell_type_key="cell_type", marker_pairs={"CD3": "CD3E"})
+# (pass cell_type_key and marker_pairs matching your obs / protein / var names when available)
+report = model.run_diagnostics(adata, marker_pairs={"CD3_TotalSeqB": "CD3E"})
 diff = model.get_decontamination_diff(adata, groupby="sample")
 model.add_decontamination_diff(adata, inplace=True)  # writes hdprovi_* columns into adata.obs
 ```

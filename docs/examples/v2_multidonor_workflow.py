@@ -184,8 +184,11 @@ def main() -> None:
     report = model.run_diagnostics(mdata, cell_type_key="cell_type", marker_pairs={"P_0": "G_0"}, n_samples=5)
     diff = model.get_decontamination_diff(mdata, groupby="sample", n_samples=5)
     print(f"Gated calls shape: {calls.shape}; Diagnostic flags: {[f.code for f in report.flags]}")
-    print("Top decontamination features (overall):")
+    print("Per-sample decontamination summary:")
     print(diff["sample_summary"].head(4).to_string())
+    print("Top decontamination features (overall):")
+    overall_feature_diff = model.get_decontamination_diff(mdata, groupby=None, n_samples=5)["feature_diff"]
+    print(overall_feature_diff.head(4).to_string())
 
     if args.out_dir is not None:
         args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -196,7 +199,7 @@ def main() -> None:
 
         fig1 = plot_diagnostic_report(report, save_path=str(args.out_dir / "diagnostics.png"))
         fig2 = plot_decontamination_diff(
-            model.get_decontamination_diff(mdata, groupby=None, n_samples=5)["feature_diff"],
+            overall_feature_diff,
             diff["cell_diff"],
             sample_ids=mdata.obs["sample"].astype(str).to_numpy(),
             save_path=str(args.out_dir / "decontamination_diff.png"),

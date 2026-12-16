@@ -78,8 +78,9 @@ pos_prob = decomp["positive_probability"]  # Bayes posterior positivity
 calls = model.gate_proteins(threshold=0.5)  # nullable boolean DataFrame
 
 # Unified executable diagnostic report & scCustomize-style decontamination diffs
-report = model.run_diagnostics(adata, cell_type_key="cell_type", marker_pairs={"CD3": "CD3E"})
-diff = model.get_decontamination_diff(adata, groupby="sample")
+# (cell_type_key and marker_pairs are optional; names must match your obs, protein, and var_names)
+report = model.run_diagnostics(adata, cell_type_key="cell_type", marker_pairs={"CD3_TotalSeqB": "CD3E"})
+diff = model.get_decontamination_diff(adata, groupby="donor")
 model.add_decontamination_diff(adata, inplace=True)  # writes hdprovi_* metrics to adata.obs
 ```
 
@@ -111,6 +112,7 @@ shifts = model.attribute_sample_shifts(group1="disease", group2="control", group
 `get_sample_divergence` measures how far apart two samples’ cell clouds are in `z` (default) or `u` (`latent="u"`), `get_sample_embedding` turns the matrix into coordinates by classical MDS with optional Procrustes bootstrap stability (`stability_n_boot`), `sample_group_test` runs design-aware PERMANOVA/PERMDISP, `decompose_sample_divergence` separates composition from cell-state shifts, and `audit_sample_effects` estimates the half-sample null floor.
 
 ```python
+# Adjust min_cells and k to your cohort's sample sizes (samples below min_cells are dropped)
 divergence = model.get_sample_divergence(dens="KNN", k=50, min_cells=500, max_cells_per_sample=2000)
 embedding = model.get_sample_embedding(divergence=divergence, stability_n_boot=25)
 share = embedding.attrs["variance_share"]  # share of the whole configuration carried by each axis
@@ -135,7 +137,7 @@ pb = model.export_pseudobulk(
 )  # dict[cell_type, AnnData] with RNA in .X/.layers["counts"] and proteins in .obsm["protein_raw"|"protein_native"|"protein_gated"]
 ```
 
-For quick exploratory donor-level contrasts directly from ambient-clean counterfactual decoding, pass explicit `group1` and `group2` to `model.differential_expression(group1=..., group2=..., group_key="condition", cell_subset_key="cell_type", cell_subset="T_cell")`. Ungrouped cell-level `differential_expression()` remains disabled to avoid cell-level pseudoreplication.
+For quick exploratory donor-level contrasts directly from ambient-clean counterfactual decoding, pass explicit `group1` and `group2` to `model.differential_expression(group1=..., group2=..., group_key="condition", cell_subset_key="cell_type", cell_subset="T_cell")`. Note that default `expected_fdr` is not calibrated error control on real cohorts; pass `n_permutations` for empirical donor-label permutation p-values, or use `export_pseudobulk()` with PyDESeq2/edgeR/dreamlet. Ungrouped cell-level `differential_expression()` remains disabled to avoid cell-level pseudoreplication.
 
 ## Map new query donors onto a reference
 
