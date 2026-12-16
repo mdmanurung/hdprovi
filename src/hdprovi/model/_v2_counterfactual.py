@@ -692,7 +692,7 @@ def attribute_sample_shifts(
     batch_size: int = 256,
     library_size: float = 1e4,
     batch_idx: int = 0,
-    pseudocount: float = 1e-2,
+    pseudocount: float | None = None,
     protein_pseudocount: float = 0.5,
     discordance_lfc_threshold: float = 0.5,
     impute_unmeasured: bool = False,
@@ -711,6 +711,7 @@ def attribute_sample_shifts(
       ``is_post_transcriptional`` calls (when ``marker_pairs`` is supplied).
     """
     model._check_if_trained(warn=False)
+    pseudocount = 0.5 * (float(library_size) / 1e4) if pseudocount is None else float(pseudocount)
     if pseudocount <= 0 or protein_pseudocount <= 0:
         raise ValueError("pseudocount and protein_pseudocount must be positive.")
     batch_idx = _validate_batch_idx(model, batch_idx)
@@ -896,7 +897,7 @@ def get_sample_covariate_effects(
     batch_size: int = 256,
     library_size: float = 1e4,
     batch_idx: int = 0,
-    pseudocount: float = 1e-2,
+    pseudocount: float | None = None,
     protein_pseudocount: float = 0.5,
     impute_unmeasured: bool = False,
     allow_untrained_samples: bool = False,
@@ -917,6 +918,7 @@ def get_sample_covariate_effects(
     model._check_if_trained(warn=False)
     if ridge_alpha < 0 or not np.isfinite(ridge_alpha):
         raise ValueError("ridge_alpha must be finite and >= 0.")
+    pseudocount = 0.5 * (float(library_size) / 1e4) if pseudocount is None else float(pseudocount)
     if pseudocount <= 0 or protein_pseudocount <= 0:
         raise ValueError("pseudocount and protein_pseudocount must be positive.")
     batch_idx = _validate_batch_idx(model, batch_idx)
@@ -1306,7 +1308,7 @@ def donor_bootstrapped_differential_expression(
     batch_size: int = 256,
     library_size: float = 1e4,
     batch_idx: int = 0,
-    pseudocount: float = 1e-2,
+    pseudocount: float | None = None,
     protein_pseudocount: float = 0.5,
     min_group_mean: float = 0.0,
     random_state: int = 0,
@@ -1355,6 +1357,7 @@ def donor_bootstrapped_differential_expression(
         raise ValueError("delta must be >= 0.")
     if not (0.0 < fdr_target < 1.0):
         raise ValueError("fdr_target must lie in (0, 1).")
+    pseudocount = 0.5 * (float(library_size) / 1e4) if pseudocount is None else float(pseudocount)
     if pseudocount <= 0 or protein_pseudocount <= 0:
         raise ValueError("pseudocount and protein_pseudocount must be positive.")
     batch_idx = _validate_batch_idx(model, batch_idx)
@@ -1434,6 +1437,7 @@ def donor_bootstrapped_differential_expression(
 
     if not (np.isfinite(min_group_mean) and min_group_mean >= 0.0):
         raise ValueError("min_group_mean must be finite and >= 0.")
+    eff_pseudocount = 0.5 * (float(library_size) / 1e4) if pseudocount is None else float(pseudocount)
     rng = np.random.default_rng(int(random_state))
     sort_now = n_permutations == 0
     rna_excl_mask: np.ndarray | None = None
@@ -1446,7 +1450,7 @@ def donor_bootstrapped_differential_expression(
         n_bootstrap=n_bootstrap,
         delta=delta,
         fdr_target=fdr_target,
-        pseudocount=pseudocount,
+        pseudocount=eff_pseudocount,
         rng=rng,
         excluded_mask=rna_excl_mask,
         sort=sort_now,
@@ -1469,7 +1473,7 @@ def donor_bootstrapped_differential_expression(
         perm_rng = np.random.default_rng([int(random_state), 1])
         tables = []
         for frame, mat, pc, excl in (
-            (rna_df, rna_mat, pseudocount, rna_excl_mask),
+            (rna_df, rna_mat, eff_pseudocount, rna_excl_mask),
             (prot_df, prot_mat, protein_pseudocount, prot_excl_mask),
         ):
             calib, n_done, exact = _permutation_calibration(

@@ -156,19 +156,19 @@ def _decompose_inputs():
 
 def test_decompose_exposes_the_gaussian_ridge():
     emb, sids, cts = _decompose_inputs()
-    default = decompose_sample_divergence(emb, sids, cts)
-    explicit = decompose_sample_divergence(emb, sids, cts, ridge=1e-4)
-    wider = decompose_sample_divergence(emb, sids, cts, ridge=1e-2)
+    default = decompose_sample_divergence(emb, sids, cts, method="gaussian")
+    explicit = decompose_sample_divergence(emb, sids, cts, method="gaussian", ridge=1e-4)
+    wider = decompose_sample_divergence(emb, sids, cts, method="gaussian", ridge=1e-2)
     np.testing.assert_array_equal(default["cell_state"].values, explicit["cell_state"].values)
     assert default.attrs["ridge"] == 1e-4
     assert wider["cell_state"].values[0, 1] < default["cell_state"].values[0, 1]
     with pytest.raises(ValueError, match="ridge"):
-        decompose_sample_divergence(emb, sids, cts, ridge=-1.0)
+        decompose_sample_divergence(emb, sids, cts, method="gaussian", ridge=-1.0)
 
 
 def test_decompose_method_passes_the_ridge(fitted):
     model, adata = fitted
-    dec = model.decompose_sample_divergence("cell_type", adata=adata, ridge=1e-2)
+    dec = model.decompose_sample_divergence("cell_type", adata=adata, method="gaussian", ridge=1e-2)
     assert dec.attrs["ridge"] == 1e-2
 
 

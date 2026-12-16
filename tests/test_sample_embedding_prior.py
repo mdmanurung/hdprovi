@@ -35,7 +35,10 @@ ONE_STEP_SCRIPT = textwrap.dedent(
     # whose defaults differ from the current MrVI-matching ones.
     # The pinned commit has no protein_noise_model argument; this tree defaults to a model that needs droplets.
     import inspect
-    noise = {"protein_noise_model": "totalvi"} if "protein_noise_model" in inspect.signature(HDProVI).parameters else {}
+    params = inspect.signature(HDProVI).parameters
+    noise = {"protein_noise_model": "totalvi"} if "protein_noise_model" in params else {}
+    if "protein_dropout_rate" in params:
+        noise["protein_dropout_rate"] = 0.0
     model = HDProVI(
         adata, sample_key="sample", n_latent=10, n_latent_u=None,
         qu_kwargs={"n_layers": 1},

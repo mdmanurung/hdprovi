@@ -1,10 +1,10 @@
 # Cohort statistics, counterfactual DE & stability
 
-This guide covers donor-level downstream analysis on the public **Mulè et al. (2022) human PBMC CITE-seq cohort** (20 healthy donors: 10 `young` vs. 10 `old`, 10 `M` vs. 10 `F`; excluding the `unstained` control via `sample_subset`).
+This guide covers donor-level downstream analysis on the public **Mulè et al. (2022) human PBMC CITE-seq cohort** (20 healthy donors: 10 `young` vs. 10 `old`, 10 `M` vs. 10 `F`; excluding the `unstained` control via `sample_subset`), fitted with HDProVI's default KL-warm-up-gated training and modality dropout.
 
 ## 1. Study design audit & donor-aware differential abundance
 
-Always start with {func}`~hdprovi.check_design` to check effective donor counts and batch confounding, then run donor-aware {meth}`~hdprovi.HDProVI.differential_abundance_test` across cell types:
+Always start with {func}`~hdprovi.check_design` to verify effective donor counts and batch confounding, then run donor-aware {meth}`~hdprovi.HDProVI.differential_abundance_test` across cell types:
 
 ```python
 from hdprovi import check_design
@@ -48,12 +48,12 @@ decomp_div = model.decompose_sample_divergence("celltypist", adata=adata, method
 :alt: Donor-aware differential abundance across age groups on the left, and classical MDS sample embedding with PERMANOVA and null-floor audit SNR on the right.
 :width: 100%
 
-Left: donor-aware differential abundance across age groups in the 20 Mulè PBMC donors, recovering classic human immunosenescence — depletion of MAIT cells ($p=0.005$) and Tcm/Naive cytotoxic T cells ($p=0.005$) alongside expansion of CD16+ NK cells ($p=0.045$). Right: classical MDS of donor cell clouds in `z` colored by `age_group` (PERMANOVA $R^2=0.11$, $p=0.020$; half-sample null-floor audit SNR $= 15.54\times$; Procrustes bootstrap $r=0.99$).
+Left: donor-aware differential abundance across age groups in the 20 Mulè PBMC donors, recovering classic human immunosenescence (depletion of MAIT and Tcm/Naive cytotoxic T cells in older donors). Right: classical MDS of donor cell clouds in `z` colored by `age_group` (PERMANOVA $R^2=0.13$, $p=0.003$; half-sample null-floor audit SNR $= 12.9\times$; Procrustes bootstrap $r=0.99$).
 ```
 
 You can also attribute group-level shifts to RNA vs. native protein per cell type with {meth}`~hdprovi.HDProVI.attribute_sample_shifts`.
 
-## 3. Pseudobulk export & donor-bootstrapped counterfactual DE
+## 3. Pseudobulk export & calibrated donor-bootstrapped DE
 
 For formal replicate-aware hypothesis testing (PyDESeq2, edgeR, dreamlet), export donor-by-cell-type pseudobulk tables with {meth}`~hdprovi.HDProVI.export_pseudobulk`:
 
@@ -63,7 +63,7 @@ pb = model.export_pseudobulk(adata, groupby="celltypist", min_cells=10)
 # and protein matrices in .obsm["protein_raw"], .obsm["protein_native"], .obsm["protein_gated"].
 ```
 
-For exploratory donor-level contrasts directly from ambient-clean counterfactual decoding, pass explicit `group1` and `group2` to {meth}`~hdprovi.HDProVI.differential_expression` (or use {meth}`~hdprovi.HDProVI.get_sample_covariate_effects` for continuous / multi-level covariates):
+For fast donor-level contrasts directly from ambient-clean counterfactual decoding, pass explicit `group1` and `group2` to {meth}`~hdprovi.HDProVI.differential_expression` (default `pseudocount=0.5` on `library_size=1e4` keeps shuffled null false-positive splits near `6%`, and you can also pass `min_group_mean` or `n_permutations` for empirical donor-label p-values):
 
 ```python
 de_sex = model.differential_expression(
@@ -74,19 +74,20 @@ de_sex = model.differential_expression(
     cell_subset_key="celltypist",
     cell_subset="Tcm/Naive helper T cells",
     n_bootstrap=200,
-    n_permutations=30,  # empirical donor-label permutation p-values
+    n_permutations=30,  # optional empirical donor-label permutation p-values
 )
 ```
 
 ## 4. Multi-seed uncertainty & stability
 
-To separate Monte Carlo variance from training-seed variability across independent fits, combine counterfactual draws with {func}`~hdprovi.combine_hdprovi_seed_results` and summarize stability with {func}`~hdprovi.summarize_protein_seed_stability`, {func}`~hdprovi.latent_stability`, and {func}`~hdprovi.diagnostics.check_seed_stability`:
+To separate Monte Carlo variance from training-seed variability across independent fits, combine counterfactual draws with {func}`~hdprovi.combine_hdprovi_seed_results` and summarize stability with {func}`~hdprovi.summarize_protein_seed_stability` (supporting `component="native_posterior"` or `"native"`), {func}`~hdprovi.latent_stability`, and {func}`~hdprovi.diagnostics.check_seed_stability`:
 
 ```python
 from hdprovi import combine_hdprovi_seed_results, latent_stability, summarize_protein_seed_stability
 
 prot_stab = summarize_protein_seed_stability(
-    {seed: m.get_protein_noise_decomposition(adata, n_samples=5) for seed, m in models_by_seed.items()}
+    {seed: m.get_protein_noise_decomposition(adata, n_samples=5) for seed, m in models_by_seed.items()},
+    component="native_posterior",
 )
 lat_stab = latent_stability(
     {seed: m.get_latent_representation(adata) for seed, m in models_by_seed.items()}
@@ -94,15 +95,15 @@ lat_stab = latent_stability(
 ```
 
 ```{figure} ../_static/user_guide/sex_de_and_stability.png
-:alt: Donor-bootstrapped RNA DE in CD4 T cells comparing Male vs Female donors on the left, and two-seed native protein Spearman correlation histogram on the right.
+:alt: Calibrated donor-bootstrapped RNA DE in CD4 T cells comparing Male vs Female donors on the left, and two-seed native_posterior Spearman correlation histogram on the right.
 :width: 100%
 
-Left: donor-bootstrapped counterfactual RNA DE in CD4 T cells (Male vs. Female positive control), cleanly separating `XIST` ($\text{log}_2\text{FC} = -4.90$) and Y-chromosome genes `RPS4Y1` ($+5.60$), `DDX3Y` ($+4.37$), and `UTY` ($+4.28$) at bootstrap $P(|\text{LFC}| > 0.5) = 1.0$. Right: cross-seed Spearman correlation of denoised native protein expression across two independent GPU fits on Mulè PBMCs (median $r = 0.941$ across all 83 biological proteins; latent `u` kNN overlap $= 0.40$).
+Left: calibrated donor-bootstrapped counterfactual RNA DE (`pseudocount=0.5`) in CD4 T cells (Male vs. Female positive control), calling only 12 genes out of 4,000 HVGs while cleanly separating `XIST` ($\text{log}_2\text{FC} = -3.37$) and Y-chromosome genes `RPS4Y1` ($+4.83$), `DDX3Y` ($+1.90$), and `UTY` ($+1.55$) at bootstrap $P(|\text{LFC}| > 0.5) = 1.0$. Right: cross-seed Spearman correlation of `native_posterior` expression across two independent GPU fits on Mulè PBMCs (median $r = 0.951$ across all 83 biological proteins; latent `u` kNN overlap $= 0.38$).
 ```
 
 ## Practical caveats
 
-- **Calibration of `differential_expression()`**: Default `expected_fdr` is exploratory, not calibrated error control on real cohorts (on shuffled 10-vs-10 null splits of the 20 Mulè donors, ~60% of splits called $\ge 1$ rare RNA gene at `fdr_target=0.05`, while protein calls occurred in 0–2% of splits). Pass `n_permutations` for empirical donor-label p-values, or pair with `export_pseudobulk()` + PyDESeq2 / edgeR / dreamlet. Ungrouped DE without `group1`/`group2` is disabled.
-- **MDS axis shares & sample sizes**: Label MDS axes with `emb.attrs["variance_share"]` and equalize cells per sample with `max_cells_per_sample`. Always pair `get_sample_divergence(latent="z")` with `audit_sample_effects()` or compare against `latent="u"`, because `z` can separate donors even under a null effect.
+- **Calibration of `differential_expression()`**: Raising default RNA `pseudocount` to `0.5` brings shuffled 10-vs-10 null splits on Mulè PBMCs down from `58%` to `6%` (`0.08` false genes/split) while keeping `4/4` sex positive-control hits. For formal frequentist error control, pass `n_permutations > 0` or pair with `export_pseudobulk()` + PyDESeq2 / edgeR / dreamlet. Ungrouped DE without `group1`/`group2` is disabled.
+- **MDS axis shares & sample sizes**: Label MDS axes with `emb.attrs["variance_share"]` and equalize cells per sample with `max_cells_per_sample`. Always pair `get_sample_divergence(latent="z")` with `audit_sample_effects()` or compare against `latent="u"`.
 - **Shift decomposition estimator**: In `decompose_sample_divergence()`, prefer `method="knn"` over `method="gaussian"` (which is sensitive to `ridge`).
 - **Matched estimands across seeds**: `combine_hdprovi_seed_results()` verifies that every seed used identical `library_size`, `batch_idx`, `ambient_clean`, `impute_unmeasured`, and `protein_noise_model`.

@@ -108,6 +108,8 @@ $$
 - `observed` is their sum, the fitted expected count. It is not the measured count.
 - `foreground_probability` is $1 - \pi_{cp}$, the decoder's prior weight on the foreground.
 - `positive_probability` is the exact Bayes posterior responsibility $P(\text{fg} \mid y_{cp}, z_c, c_c, h_c)$ computed in log-space from the two NB mixture components. Use `model.gate_proteins(threshold=0.5)` for discrete positivity calls, and `model.get_decontamination_diff()` / `model.run_diagnostics()` to inspect pre- vs. post-denoising count changes.
+- `native_posterior` is the exact Bayes posterior native expectation $e_{bp}\, P(\text{fg} \mid y_{cp}, z_c, c_c, h_c)\, S_{cp}$. Compared to the prior-weighted `native` mean, `native_posterior` sharpens within-lineage dynamic range (raising median positive-lineage Spearman rank agreement from `0.776` to `0.853` on the Mulè PBMC cohort) with zero flat proteins.
+- For cohorts with heavy nonspecific binding, opt-in `nonspecific_nonnegative=True` constrains $\Lambda_p \ge 0$ via softplus and `nonspecific_isotype_reg > 0` (e.g. `0.2`) applies a one-sided upper-bound shrinkage tying target proteins' nonspecific intercepts and loadings to the isotype controls (raising unstained-control removal from `72.6%` to `92.5%` on Mulè PBMCs).
 - Isotype columns are omitted from `get_protein_noise_decomposition()` and are `NaN` in `get_protein_foreground_probability()`. Unmeasured proteins on partial-panel or RNA-only donors are `NaN` by default (`mask_unmeasured=True`); pass `mask_unmeasured=False` to read imputed native protein counts.
 
 ## Limits

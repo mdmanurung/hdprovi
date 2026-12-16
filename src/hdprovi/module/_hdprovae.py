@@ -1604,7 +1604,9 @@ class HDProVAE(TOTALVAE):
         n_target = target_mask.sum().clamp_min(1.0)
         eta_b = self.nuisance_eta[batch_index.reshape(-1).to(torch.long)]
         eta_iso_mean = eta_b.index_select(-1, iso_idx).mean(dim=-1, keepdim=True).detach()
-        eta_pen = (((eta_b - eta_iso_mean) ** 2) * target_mask).sum(dim=-1) / n_target
+        # One-sided upper bound: prevents target nonspecific intercept from exceeding the
+        # isotype background floor (stealing native signal) without pulling low-count markers up.
+        eta_pen = ((F.relu(eta_b - eta_iso_mean) ** 2) * target_mask).sum(dim=-1) / n_target
         lam = self._effective_nuisance_lambda()
         lam_iso_mean = lam.index_select(-1, iso_idx).mean(dim=-1, keepdim=True).detach()
         lam_pen = (((lam - lam_iso_mean) ** 2) * target_mask).sum() / (n_target * lam.shape[0])

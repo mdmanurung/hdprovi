@@ -623,7 +623,7 @@ def decompose_sample_divergence(
     cell_types: np.ndarray,
     *,
     samples: Sequence[Any] | None = None,
-    method: Literal["gaussian", "knn"] = "gaussian",
+    method: Literal["knn", "gaussian"] = "knn",
     k: int = 20,
     min_cells_per_type: int = 5,
     eps: float = 1e-6,

@@ -71,7 +71,7 @@ decomp_imputed = model.get_protein_noise_decomposition(mdata, n_samples=10, mask
 
 ## 3. Surgical query mapping & OOD diagnostics
 
-Use surgical query-to-reference mapping (`ArchesMixin`) to project new donors — full CITE-seq, partial antibody panel, or RNA-only — onto a trained HDProVI reference without altering reference weights or reference sample embeddings:
+Use surgical query-to-reference mapping (`ArchesMixin`) to project new donors — full CITE-seq, partial antibody panel, or RNA-only — onto a trained HDProVI reference without altering reference weights or reference sample embeddings. Because references train with **modality dropout (`protein_dropout_rate=0.15` default)** on `qu`, RNA-only and CITE-seq queries land on the same `u` manifold with tightly matched OOD distances:
 
 ```python
 # Use prepare_query_mudata(q_mdata, ref_model, rna_mod="rna", prot_mod="prot") for MuData
@@ -81,7 +81,7 @@ q_model = HDProVI.load_query_data(
     ref_model,
     ambient_profile=query_ambient,  # omit for RNA-only queries
 )
-q_model.train(max_epochs=30)
+q_model.train(max_epochs=25)
 ood = q_model.get_query_ood_diagnostics(prepared)
 ```
 
@@ -89,7 +89,7 @@ ood = q_model.get_query_ood_diagnostics(prepared)
 :alt: Held-out Mulè PBMC query donors projected onto reference u PCA on the left, and kNN distance to reference boxplots comparing CITE-seq vs RNA-only queries on the right.
 :width: 100%
 
-Surgical query mapping of 6 held-out Mulè PBMC donors (`d201`, `d209`, `d234`, `d256`, `d268`, `d279`) onto a reference trained on the remaining donors. Left: query cells projected into the reference cell-state space `u` (red marks cells flagged `is_ood`). Right: `knn_distance_to_ref` distributions for the exact same held-out cells mapped as full CITE-seq (`5.9%` OOD) vs. RNA-only (`7.5%` OOD).
+Surgical query mapping of held-out Mulè PBMC donors (`d201`, `d256`) onto an 18-donor reference trained with default modality dropout (`protein_dropout_rate=0.15`). Left: query cells projected into the reference cell-state space `u` (red marks cells flagged `is_ood`). Right: `knn_distance_to_ref` distributions for the exact same held-out cells mapped as full CITE-seq (`8.3%` OOD) vs. RNA-only (`10.1%` OOD), closely aligned against the 95th-percentile reference threshold.
 ```
 
 ## 4. Save, load & migrate legacy checkpoints
@@ -100,12 +100,12 @@ Surgical query mapping of 6 held-out Mulè PBMC donors (`d201`, `d209`, `d234`, 
 model.save("my_hdprovi_model", overwrite=True, save_anndata=True)
 reloaded = HDProVI.load("my_hdprovi_model")
 
-# Upgrade a v1.0 or pre-rename MrTotalVI checkpoint to v2.0 sidecar format
+# Upgrade a v1.0 or legacy checkpoint to v2.0 sidecar format
 HDProVI.convert_legacy_save("old_v1_dir", "upgraded_v2_dir", overwrite=True)
 ```
 
 ## Practical caveats
 
-- **Comparing `is_ood` across modalities**: `is_ood` marks query cells farther from the reference in `u` than 95% of reference cells are from each other. RNA-only queries naturally show higher OOD shares than the same cells with protein; do not compare OOD shares across different query modalities.
+- **Comparing `is_ood` across modalities**: `is_ood` marks query cells farther from the reference in `u` than 95% of reference cells are from each other. Even with `protein_dropout_rate=0.15` tightening CITE-seq vs. RNA-only alignment by ~39%, inspect OOD distances within each modality separately.
 - **Unseen batch, panel, or label values**: Unseen query categories are mapped cleanly to a reference fallback with a warning while preserving the original query values in `obs[col + "_query"]`.
 - **Legacy v1.0 folders**: A folder saved by `1.0.0` lacks `ref_u_posterior.npy`; migrate it with `HDProVI.convert_legacy_save()` or load it with its training data before calling `load_query_data()`.

@@ -17,7 +17,13 @@ def _model(**kw):
     adata.obs["sample"] = [f"s{i % 4}" for i in range(adata.n_obs)]
     HDProVI.setup_anndata(adata, **SETUP)
     model = HDProVI(
-        adata, sample_key="sample", n_latent=10, u_encoder_mode="sample_blind", u_invariance_weight=5.0, **kw
+        adata,
+        sample_key="sample",
+        n_latent=10,
+        u_encoder_mode="sample_blind",
+        u_invariance_weight=5.0,
+        protein_dropout_rate=0.0,
+        **kw,
     )
     tensors = next(iter(model._make_data_loader(adata, batch_size=64, shuffle=False)))
     return model, tensors
