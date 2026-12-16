@@ -454,6 +454,7 @@ class HDProVAE(TOTALVAE):
             raise ValueError("hierarchy_mode='centered_v2' requires z_u_prior=True.")
 
         self._n_sample = n_sample
+        self._n_latent_sample = n_latent_sample
         self._use_map = use_map
         self.hierarchy_mode = hierarchy_mode
         self.u_encoder_mode = u_encoder_mode
@@ -1855,6 +1856,21 @@ class HDProVAE(TOTALVAE):
             h.remove()
         self._query_surgery_handles = []
         self._frozen_reference_slices = []
+        # Frozen BatchNorm layers keep their running statistics: momentum 0 leaves them as they are.
+        for bn, momentum in getattr(self, "_frozen_batchnorm_momentum", []):
+            bn.momentum = momentum
+        self._frozen_batchnorm_momentum = []
+        frozen_parts = [
+            *((self.encoder, self.qu) if freeze_encoder else ()),
+            *((self.decoder, self.qz) if freeze_decoder else ()),
+        ]
+        if freeze_nuisance and hasattr(self, "nuisance_encoder"):
+            frozen_parts.append(self.nuisance_encoder)
+        for part in frozen_parts:
+            for m in part.modules():
+                if isinstance(m, torch.nn.modules.batchnorm._BatchNorm) and m.track_running_stats:
+                    self._frozen_batchnorm_momentum.append((m, m.momentum))
+                    m.momentum = 0.0
 
         if freeze_encoder:
             for mod in (self.encoder, self.qu):
