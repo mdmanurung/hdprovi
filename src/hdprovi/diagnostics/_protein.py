@@ -145,8 +145,10 @@ def check_protein_collapse(
                     "ambient_fraction": float("nan"),
                     "mean_fg_prob": float("nan"),
                     "p95_fg_prob": float("nan"),
+                    "p995_fg_prob": float("nan"),
                     "mean_pos_prob": float("nan"),
                     "p95_pos_prob": float("nan"),
+                    "p995_pos_prob": float("nan"),
                     "spearman_raw_native": float("nan"),
                     "status": "UNMEASURED",
                 }
@@ -172,14 +174,19 @@ def check_protein_collapse(
         ambient_fraction = mean_amb / denom
         mean_fg = float(np.nanmean(fg_v))
         p95_fg = float(np.nanpercentile(fg_v, 95))
+        p995_fg = float(np.nanpercentile(fg_v, 99.5))
         finite_pos = pos_v[np.isfinite(pos_v)]
         mean_pos = float(np.mean(finite_pos)) if finite_pos.size else float("nan")
         p95_pos = float(np.percentile(finite_pos, 95)) if finite_pos.size else float("nan")
+        p995_pos = float(np.percentile(finite_pos, 99.5)) if finite_pos.size else float("nan")
         rho = _safe_spearman(raw_v, nat_v)
 
         status = "OK"
         low_native = native_fraction < thr.switched_off_native_fraction
-        low_p95 = p95_fg < thr.switched_off_fg_p95
+        # Exempt true rare-population markers (e.g. pDC CD303 at ~0.5% of cells) whose
+        # 99.5th-percentile posterior positivity clearly separates foreground cells.
+        is_rare_marker = np.isfinite(p995_pos) and p995_pos >= thr.rare_marker_fg_p995
+        low_p95 = (p95_fg < thr.switched_off_fg_p95) and not is_rare_marker
         if mean_raw >= thr.min_raw_mean_for_collapse and (low_p95 or low_native):
             status = "FAIL"
             if low_native:
@@ -235,8 +242,10 @@ def check_protein_collapse(
                 "ambient_fraction": ambient_fraction,
                 "mean_fg_prob": mean_fg,
                 "p95_fg_prob": p95_fg,
+                "p995_fg_prob": p995_fg,
                 "mean_pos_prob": mean_pos,
                 "p95_pos_prob": p95_pos,
+                "p995_pos_prob": p995_pos,
                 "spearman_raw_native": rho,
                 "status": status,
             }

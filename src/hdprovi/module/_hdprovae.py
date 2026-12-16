@@ -249,6 +249,7 @@ class HDProVAE(TOTALVAE):
         protein_likelihood_weight: float = 1.0,
         u_invariance_weight: float = 0.0,
         u_invariance_mode: str = "counterfactual",
+        protein_dropout_rate: float = 0.0,
         **kwargs,
     ) -> None:
         if kwargs.get("latent_distribution", "normal") != "normal":
@@ -281,6 +282,9 @@ class HDProVAE(TOTALVAE):
         super().__init__(n_input_genes, n_input_proteins, **kwargs)
         # Same layers and parameters; only adds the skip of unread outputs (see generative).
         self.decoder.__class__ = _HDProDecoderTOTALVI
+        if not (np.isfinite(protein_dropout_rate) and 0.0 <= float(protein_dropout_rate) < 1.0):
+            raise ValueError("protein_dropout_rate must be finite and in [0, 1).")
+        self.protein_dropout_rate = float(protein_dropout_rate)
         self._replay_encoder_in_eval = False
         self._deferred_joins: list[torch.cuda.Stream] | None = None
         self._all_proteins_measured = True
@@ -799,15 +803,23 @@ class HDProVAE(TOTALVAE):
 
         # Pass technical covariates only when encode_covariates=True. Biological
         # sample conditioning is controlled separately by u_encoder_mode.
+        y_qu = y_safe
+        qu_protein_mask = cell_mask
+        p_drop = float(getattr(self, "protein_dropout_rate", 0.0))
+        if self.training and p_drop > 0.0:
+            keep_prot = torch.rand((y_safe.shape[0], 1), device=y_safe.device, dtype=y_safe.dtype) >= p_drop
+            y_qu = torch.where(keep_prot, y_safe, torch.zeros_like(y_safe))
+            if qu_protein_mask is not None:
+                qu_protein_mask = qu_protein_mask & keep_prot
         qu_batch_index = batch_index if self.qu_encode_covariates else None
         qu = self.qu(
             x,
-            y_safe,
+            y_qu,
             sample_index,
             batch_index=qu_batch_index,
             cont_covs=cont_covs if self.qu_encode_covariates else None,
             cat_covs=cat_covs if self.qu_encode_covariates else None,
-            protein_mask=cell_mask,
+            protein_mask=qu_protein_mask,
         )  # Normal: params (batch, n_latent_u)
         if n_samples > 1:
             u = qu.rsample((n_samples,))  # (n_samples, batch, n_latent)

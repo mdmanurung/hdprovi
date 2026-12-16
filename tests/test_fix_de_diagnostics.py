@@ -122,14 +122,39 @@ def _decomposition(model, adata, native, fg):
 def test_collapse_flag_reports_the_p95_rule_when_only_it_fired(fit):
     model, adata = fit["model"], fit["adata"]
     raw = adata.obsm["protein"][["P_0"]].astype(float)
-    # Native share 1.0, but only 2% of cells are foreground: the p95 rule alone fires.
-    fg = pd.DataFrame({"P_0": np.where(np.arange(adata.n_obs) % 50 == 0, 0.99, 0.01)}, index=adata.obs_names)
-    rep = check_protein_collapse(model, adata, decomp=_decomposition(model, adata, raw, fg))
+    # Rare-population marker (2% of cells at fg=0.99, p995=0.99 >= 0.50) is NOT false-flagged as collapsed.
+    fg_rare = pd.DataFrame({"P_0": np.where(np.arange(adata.n_obs) % 50 == 0, 0.99, 0.01)}, index=adata.obs_names)
+    rep_rare = check_protein_collapse(model, adata, decomp=_decomposition(model, adata, raw, fg_rare))
+    assert "P_0" not in rep_rare.switched_off_proteins
+    assert rep_rare.tables["protein_collapse"].loc["P_0", "p995_pos_prob"] >= 0.50
+
+    # Truly weak/collapsed marker (every cell <= 0.08, p995 < 0.50): the p95 rule fires.
+    fg_flat = pd.DataFrame({"P_0": np.full(adata.n_obs, 0.05)}, index=adata.obs_names)
+    rep = check_protein_collapse(model, adata, decomp=_decomposition(model, adata, raw, fg_flat))
     flag = next(f for f in rep.flags if f.target == "P_0")
     assert flag.code == "PROTEIN_SWITCHED_OFF"
     assert flag.threshold == rep.thresholds.switched_off_fg_p95
     assert flag.value == pytest.approx(rep.tables["protein_collapse"].loc["P_0", "p95_fg_prob"])
     assert "5%" in flag.message
+
+
+def test_de_min_group_mean_filters_sparse_genes(fit):
+    model, adata = fit["model"], fit["adata"]
+    with pytest.raises(ValueError, match="min_group_mean"):
+        model.differential_expression(
+            adata, group1="treated", group2="control", group_key="condition", n_bootstrap=20, min_group_mean=-1.0
+        )
+    res_high = model.differential_expression(
+        adata,
+        group1="treated",
+        group2="control",
+        group_key="condition",
+        n_bootstrap=20,
+        min_group_mean=1e6,
+        exclude_switched_off=False,
+    )
+    assert res_high["rna"]["is_de_fdr"].sum() == 0
+    assert res_high["rna"]["lfc_mean"].isna().all()
 
 
 def test_concordance_flag_reports_the_drop_threshold(fit):

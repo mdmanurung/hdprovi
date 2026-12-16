@@ -30,6 +30,7 @@ class DiagnosticThresholds:
     # Protein collapse & signal
     min_raw_mean_for_collapse: float = 0.5
     switched_off_fg_p95: float = 0.10
+    rare_marker_fg_p995: float = 0.50
     switched_off_native_fraction: float = 0.05
     low_signal_native_fraction: float = 0.15
 

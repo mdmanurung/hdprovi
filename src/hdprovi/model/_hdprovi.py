@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import logging
+import math
 import warnings
 import weakref
 from collections.abc import Mapping, Sequence
@@ -482,6 +483,7 @@ class HDProVI(TOTALVI):
         background_mixing_reg: float = 1e-3,
         nonspecific_nonnegative: bool = False,
         nonspecific_isotype_reg: float = 0.0,
+        protein_dropout_rate: float = 0.15,
         measured_proteins_by_sample: Mapping[Any, Sequence[str]] | None = None,
         **model_kwargs,
     ) -> None:
@@ -636,6 +638,7 @@ class HDProVI(TOTALVI):
             protein_likelihood_weight=protein_likelihood_weight,
             use_batch_norm=use_batch_norm,
             use_layer_norm=use_layer_norm,
+            protein_dropout_rate=protein_dropout_rate,
             **model_kwargs,
         )
 
@@ -1665,6 +1668,7 @@ class HDProVI(TOTALVI):
         shuffle_set_split: bool = True,
         batch_size: int = 256,
         early_stopping: bool = True,
+        early_stopping_after_kl_warmup: bool = True,
         check_val_every_n_epoch: int | None = None,
         reduce_lr_on_plateau: bool = False,
         n_steps_kl_warmup: int | None = None,
@@ -1771,6 +1775,21 @@ class HDProVI(TOTALVI):
         # or a strategy given by the caller keeps scvi's own choice.
         if not any(key in kwargs for key in ("logger", "log_save_dir", "strategy")):
             kwargs["logger"] = _BufferedSimpleLogger()
+        # Gate early stopping behind KL warm-up completion so training never halts while
+        # kl_weight < 1.0 (unless the caller explicitly set min_epochs or max_epochs is smaller).
+        if early_stopping and early_stopping_after_kl_warmup and "min_epochs" not in kwargs:
+            if n_epochs_kl_warmup is not None and int(n_epochs_kl_warmup) > 0:
+                kl_warmup_epochs = int(n_epochs_kl_warmup)
+            else:
+                eff_bs = max(int(batch_size or settings.batch_size), 1)
+                eff_train_frac = 0.9 if train_size is None else float(train_size)
+                n_train_est = max(int(round(self.adata.n_obs * eff_train_frac)), 1)
+                steps_per_epoch = max(math.ceil(n_train_est / eff_bs), 1)
+                kl_warmup_epochs = math.ceil(int(effective["n_steps_kl_warmup"]) / steps_per_epoch)
+            if max_epochs is not None:
+                kl_warmup_epochs = min(kl_warmup_epochs, int(max_epochs))
+            if kl_warmup_epochs > 1:
+                kwargs["min_epochs"] = kl_warmup_epochs
         # What a fit that raises, or one that leaves the u encoder as it was, gives back. The stored u is set
         # aside first, so a checkpoint written during the fit never holds the old one.
         is_query = getattr(self, "_is_query_model", False)
@@ -3324,6 +3343,7 @@ class HDProVI(TOTALVI):
         batch_idx: int = 0,
         pseudocount: float = 1e-2,
         protein_pseudocount: float = 0.5,
+        min_group_mean: float = 0.0,
         random_state: int = 0,
         use_vmap: bool = False,
         impute_unmeasured: bool = False,
@@ -3373,6 +3393,7 @@ class HDProVI(TOTALVI):
             batch_idx=batch_idx,
             pseudocount=pseudocount,
             protein_pseudocount=protein_pseudocount,
+            min_group_mean=min_group_mean,
             random_state=random_state,
             impute_unmeasured=impute_unmeasured,
             allow_untrained_samples=allow_untrained_samples,

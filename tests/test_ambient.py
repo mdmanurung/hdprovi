@@ -508,3 +508,25 @@ def test_ambient_isotype_nonnegative_and_isotype_reg(synthetic_multidonor_citese
     assert np.isfinite(comp["native_posterior"].to_numpy()).all()
     assert (comp["native_posterior"].to_numpy() >= 0).all()
     assert np.isfinite(comp_sf["native_posterior"].to_numpy()).all()
+
+
+def test_modality_dropout_and_kl_gated_early_stopping(synthetic_multidonor_citeseq):
+    """protein_dropout_rate defaults to 0.15, validates [0, 1), and KL-gated early stopping sets min_epochs."""
+    adata = synthetic_multidonor_citeseq["adata"].copy()
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch")
+    with pytest.raises(ValueError, match="protein_dropout_rate"):
+        HDProVI(adata, sample_key="sample", protein_noise_model="totalvi", protein_dropout_rate=1.0)
+
+    model = HDProVI(adata, sample_key="sample", protein_noise_model="totalvi", n_latent=6, n_latent_u=4)
+    assert model.module.protein_dropout_rate == pytest.approx(0.15)
+    # With n_epochs_kl_warmup=2 and max_epochs=3, KL-gated early stopping runs at least 2 epochs.
+    model.train(
+        max_epochs=3,
+        accelerator="cpu",
+        batch_size=64,
+        early_stopping=True,
+        early_stopping_after_kl_warmup=True,
+        n_epochs_kl_warmup=2,
+    )
+    assert model.is_trained_
+    assert len(model.history["elbo_train"]) >= 2

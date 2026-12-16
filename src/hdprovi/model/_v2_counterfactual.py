@@ -1308,6 +1308,7 @@ def donor_bootstrapped_differential_expression(
     batch_idx: int = 0,
     pseudocount: float = 1e-2,
     protein_pseudocount: float = 0.5,
+    min_group_mean: float = 0.0,
     random_state: int = 0,
     impute_unmeasured: bool = False,
     allow_untrained_samples: bool = False,
@@ -1431,8 +1432,13 @@ def donor_bootstrapped_differential_expression(
                 )
     prot_excl_mask = np.asarray([p in excluded_set for p in prot_names], dtype=bool)
 
+    if not (np.isfinite(min_group_mean) and min_group_mean >= 0.0):
+        raise ValueError("min_group_mean must be finite and >= 0.")
     rng = np.random.default_rng(int(random_state))
     sort_now = n_permutations == 0
+    rna_excl_mask: np.ndarray | None = None
+    if min_group_mean > 0.0:
+        rna_excl_mask = np.maximum(rna_mat[:n1].mean(axis=0), rna_mat[n1:].mean(axis=0)) < float(min_group_mean)
     rna_df = _dirichlet_bootstrap_de_table(
         rna_mat[:n1],
         rna_mat[n1:],
@@ -1442,6 +1448,7 @@ def donor_bootstrapped_differential_expression(
         fdr_target=fdr_target,
         pseudocount=pseudocount,
         rng=rng,
+        excluded_mask=rna_excl_mask,
         sort=sort_now,
     )
     prot_df = _dirichlet_bootstrap_de_table(
@@ -1462,7 +1469,7 @@ def donor_bootstrapped_differential_expression(
         perm_rng = np.random.default_rng([int(random_state), 1])
         tables = []
         for frame, mat, pc, excl in (
-            (rna_df, rna_mat, pseudocount, None),
+            (rna_df, rna_mat, pseudocount, rna_excl_mask),
             (prot_df, prot_mat, protein_pseudocount, prot_excl_mask),
         ):
             calib, n_done, exact = _permutation_calibration(
