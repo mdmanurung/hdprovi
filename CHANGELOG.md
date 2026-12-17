@@ -60,8 +60,8 @@ Major multi-donor, multi-modal, and diagnostic upgrade built on the harmonized `
 
 ### Known limits
 
-- Donor-bootstrapped `differential_expression()` `expected_fdr` is not calibrated error control on real cohorts (in 100 shuffled 10-vs-10 splits of a 20-donor PBMC cohort, 64% of splits called at least one RNA feature at `delta=0.5`, `fdr_target=0.05`; protein calls occurred in 0–2% of splits). Pass `n_permutations` for empirical donor-label permutation p-values, or pair with `export_pseudobulk()` + PyDESeq2/edgeR/dreamlet for formal hypothesis testing.
-- `get_query_ood_diagnostics()` flags more cells in RNA-only queries. In one reference fit on one PBMC set, hiding protein raised the flagged share from 7% to 22% in one held-out donor and from 10% to 50% in another. Read the share against the query's modality.
+- Donor-bootstrapped `differential_expression()` `expected_fdr` is heuristic rather than formal frequentist error control: raising the default RNA `pseudocount` to `0.5 * (library_size / 1e4)` reduces shuffled 10-vs-10 null splits on Mulè PBMCs from `64%` (`pseudocount=0.01`) to `6%` (`0.08` false genes/split; protein calls in `0–2%` of splits). Pass `n_permutations` for empirical donor-label permutation p-values, or pair with `export_pseudobulk()` + PyDESeq2/edgeR/dreamlet for formal hypothesis testing.
+- `get_query_ood_diagnostics()` can still flag slightly more cells in RNA-only queries than CITE-seq queries (even with default `protein_dropout_rate=0.15` bringing held-out Mulè CITE-seq vs. RNA-only `is_ood` to `8.5%` vs. `11.0%`, with `0.9%` vs. `1.3%` `severe_ood`). Read `is_ood`, `distance_ratio`, and `support_tier` against the query's modality.
 - `z` separates donors more strongly than totalVI even under a null donor effect; use `u` for cell maps and pair `get_sample_divergence()` with `audit_sample_effects()` before interpreting sample separation.
 - Under `ambient_isotype`, proteins with very low counts or colinear nonspecific binding can still be left flat; always inspect `model.run_diagnostics()` and `model.get_decontamination_diff()`.
 

@@ -48,7 +48,7 @@ decomp_div = model.decompose_sample_divergence("celltypist", adata=adata, method
 :alt: Donor-aware differential abundance across age groups on the left, and classical MDS sample embedding with PERMANOVA and null-floor audit SNR on the right.
 :width: 100%
 
-Left: donor-aware differential abundance across age groups in the 20 Mulè PBMC donors, recovering classic human immunosenescence (depletion of MAIT and Tcm/Naive cytotoxic T cells in older donors). Right: classical MDS of donor cell clouds in `z` colored by `age_group` (PERMANOVA $R^2=0.13$, $p=0.003$; half-sample null-floor audit SNR $= 12.9\times$; Procrustes bootstrap $r=0.99$).
+Left: donor-aware differential abundance across age groups in the 20 Mulè PBMC donors, recovering classic human immunosenescence (depletion of MAIT and Tcm/Naive cytotoxic T cells in older donors). Right: classical MDS of donor cell clouds in `z` colored by `age_group` (PERMANOVA $R^2=0.14$, $p=0.001$; half-sample null-floor audit SNR $= 11.2\times$; Procrustes bootstrap $r=0.95$).
 ```
 
 You can also attribute group-level shifts to RNA vs. native protein per cell type with {meth}`~hdprovi.HDProVI.attribute_sample_shifts`.
@@ -98,7 +98,7 @@ lat_stab = latent_stability(
 :alt: Calibrated donor-bootstrapped RNA DE in CD4 T cells comparing Male vs Female donors on the left, and two-seed native_posterior Spearman correlation histogram on the right.
 :width: 100%
 
-Left: calibrated donor-bootstrapped counterfactual RNA DE (`pseudocount=0.5`) in CD4 T cells (Male vs. Female positive control), calling only 12 genes out of 4,000 HVGs while cleanly separating `XIST` ($\text{log}_2\text{FC} = -3.37$) and Y-chromosome genes `RPS4Y1` ($+4.83$), `DDX3Y` ($+1.90$), and `UTY` ($+1.55$) at bootstrap $P(|\text{LFC}| > 0.5) = 1.0$. Right: cross-seed Spearman correlation of `native_posterior` expression across two independent GPU fits on Mulè PBMCs (median $r = 0.951$ across all 83 biological proteins; latent `u` kNN overlap $= 0.38$).
+Left: calibrated donor-bootstrapped counterfactual RNA DE (`pseudocount=0.5`) in CD4 T cells (Male vs. Female positive control), calling only 11 genes out of 4,000 HVGs while cleanly separating `XIST` ($\text{log}_2\text{FC} = -3.27$) and Y-chromosome genes `RPS4Y1` ($+4.72$), `DDX3Y` ($+1.84$), and `UTY` ($+1.31$) at bootstrap $P(|\text{LFC}| > 0.5) = 1.0$. Right: cross-seed Spearman correlation of `native_posterior` expression across two independent GPU fits on Mulè PBMCs (median $r = 0.947$ across all 83 biological proteins; latent `u` kNN overlap $= 0.39$).
 ```
 
 ## Practical caveats

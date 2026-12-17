@@ -10,7 +10,7 @@
 
 - **`u`** captures shared cell state across donors (for UMAPs, clustering, and reference mapping).
 - **`z = z_base(u) + eps(u, sample)`** adds a sample-specific residual (for donor-level comparisons and counterfactual decoding).
-- **`ambient_isotype`** (default) decomposes expected protein counts into `native`, `ambient`, and `nonspecific` parts with exact Bayes foreground probabilities.
+- **`ambient_isotype`** (default) decomposes expected protein counts into `native` / `native_posterior`, `ambient`, and `nonspecific` parts with exact Bayes foreground probabilities.
 
 ## Installation
 
@@ -51,7 +51,7 @@ model.train()
 # 4. Extract cell-state latents, denoised native protein counts, and diagnostics
 u = model.get_latent_representation()
 decomp = model.get_protein_noise_decomposition(n_samples=10)
-native, pos_prob = decomp["native"], decomp["positive_probability"]
+native_post, pos_prob = decomp["native_posterior"], decomp["positive_probability"]
 report = model.run_diagnostics(adata, cell_type_key="cell_type", marker_pairs={"CD3_PROT": "CD3D"})
 ```
 

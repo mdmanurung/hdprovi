@@ -86,10 +86,10 @@ ood = q_model.get_query_ood_diagnostics(prepared)
 ```
 
 ```{figure} ../_static/user_guide/query_ood.png
-:alt: Held-out Mulè PBMC query donors projected onto reference u PCA on the left, and kNN distance to reference boxplots comparing CITE-seq vs RNA-only queries on the right.
+:alt: Held-out Mulè PBMC query donors projected onto reference u PCA colored by support_tier on the left, and distance_ratio boxplots comparing CITE-seq vs RNA-only queries on the right.
 :width: 100%
 
-Surgical query mapping of held-out Mulè PBMC donors (`d201`, `d256`) onto an 18-donor reference trained with default modality dropout (`protein_dropout_rate=0.15`). Left: query cells projected into the reference cell-state space `u` (red marks cells flagged `is_ood`). Right: `knn_distance_to_ref` distributions for the exact same held-out cells mapped as full CITE-seq (`8.3%` OOD) vs. RNA-only (`10.1%` OOD), closely aligned against the 95th-percentile reference threshold.
+Surgical query mapping of held-out Mulè PBMC donors (`d201`, `d256`) onto an 18-donor reference trained with default modality dropout (`protein_dropout_rate=0.15`). Left: query cells projected into the reference cell-state space `u`, colored by `support_tier` (`in_support`, `moderate_shift`, `severe_ood`). Right: `distance_ratio` (`knn_distance_to_ref / ref_threshold`) distributions for the exact same held-out cells mapped as full CITE-seq (`91.5%` `in_support`, `7.6%` `moderate_shift`, `0.9%` `severe_ood`; `8.5%` total `is_ood`) vs. RNA-only (`89.0%` `in_support`, `9.7%` `moderate_shift`, `1.3%` `severe_ood`; `11.0%` total `is_ood`), closely aligned against the `1.0` (`in_support`) and `1.5` (`severe_ood`) cutoffs.
 ```
 
 ## 4. Save, load & migrate legacy checkpoints

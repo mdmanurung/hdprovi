@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 60 1240 460" font-family="Helvetica, Arial, sans-serif" font-size="14" role="img" aria-labelledby="t d">
   <title id="t">HDProVI model architecture</title>
-  <desc id="d">RNA counts, protein counts and the sample label enter an encoder that gives the cell state u. A projection of u plus a sample-specific residual from an attention block gives z. The totalVI decoder reads z, batch and library size and gives a negative binomial for RNA and a negative binomial mixture for protein.</desc>
+  <desc id="d">RNA counts, protein counts (masked by M_sp) and the sample label enter an encoder with modality dropout (p_drop = 0.15) that gives the cell state u. A projection of u plus a sample-specific residual from an attention block gives z. The totalVI decoder reads z, batch and library size and gives a negative binomial for RNA and a negative binomial mixture for protein with ambient_isotype decomposition and Bayes native_posterior readout.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0 0L10 5L0 10z" fill="#333"/>
@@ -48,15 +48,16 @@
       <rect x="950" y="90" width="260" height="50" rx="6"/>
       <rect x="950" y="170" width="260" height="66" rx="6"/>
     </g>
-    <rect x="950" y="270" width="260" height="110" rx="6" fill="#fff"/>
+    <rect x="950" y="270" width="260" height="125" rx="6" fill="#fff"/>
   </g>
   <g fill="#111" text-anchor="middle">
     <text x="85" y="135">RNA counts x</text>
-    <text x="85" y="185">Protein counts y</text>
+    <text x="85" y="185">Protein counts y · M_sp</text>
     <text x="85" y="325">Sample s</text>
-    <text x="85" y="425">Batch b</text>
-    <text x="255" y="150" font-weight="bold">Encoder</text>
-    <text x="255" y="172">q(u | x, y, s)</text>
+    <text x="85" y="425">Batch / Lane b</text>
+    <text x="255" y="148" font-weight="bold">Encoder</text>
+    <text x="255" y="168" font-size="12">q(u | x, drop(y), s)</text>
+    <text x="255" y="183" font-size="11" fill="#555">p_drop = 0.15</text>
     <text x="370" y="325">Sample embedding e_s</text>
     <text x="390" y="160" font-weight="bold">u</text>
     <text x="390" y="198" font-size="12" fill="#555" dx="62">cell state</text>
@@ -75,11 +76,12 @@
     <text x="1080" y="194" font-weight="bold">Protein</text>
     <text x="1080" y="212" font-size="12">negative binomial mixture:</text>
     <text x="1080" y="228" font-size="12">background and foreground</text>
-    <text x="1080" y="292" font-weight="bold">ambient_isotype (default)</text>
-    <text x="1080" y="312" font-size="12">mean = native + ambient + nonspecific</text>
-    <text x="1080" y="330" font-size="12">ambient: profile from empty droplets</text>
-    <text x="1080" y="348" font-size="12">nonspecific: tied to isotype controls</text>
-    <text x="1080" y="368" font-size="12" fill="#555">needs ambient profile + isotype names</text>
+    <text x="1080" y="290" font-weight="bold">ambient_isotype (default)</text>
+    <text x="1080" y="310" font-size="12">mean = native + ambient + nonspecific</text>
+    <text x="1080" y="328" font-size="12">ambient: empty droplets + log-burden prior</text>
+    <text x="1080" y="346" font-size="12">nonspecific: factor h tied to isotype controls</text>
+    <text x="1080" y="364" font-size="12">readout: Bayes native_posterior &amp; gate_proteins</text>
+    <text x="1080" y="384" font-size="11" fill="#555">supports MuData &amp; partial panels (M_sp)</text>
     <text x="620" y="490" font-size="13">Loss = reconstruction + KL(q(u) || p(u)) − log p(ε);  p(u) is a mixture of Gaussians by default, p(ε) is a zero-mean normal</text>
   </g>
 </svg>

@@ -8,7 +8,7 @@
 .. autoclass:: {{ fullname }}
 
 {% set methods = methods | select("ne", "__init__") | list %}
-{% if fullname == "hdprovi.HDProVAE" %}
+{% if fullname in ("hdprovi.HDProVAE", "hdprovi.module.AmbientNuisanceEncoder", "hdprovi.module.EncoderUZ", "hdprovi.module.EncoderXU_TotalVI") %}
 {% set methods = methods | reject("in", inherited_members) | list %}
 {% set attributes = attributes | reject("in", inherited_members) | list %}
 {% endif %}

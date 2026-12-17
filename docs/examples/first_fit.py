@@ -71,8 +71,8 @@ def main():
     model.train(max_epochs=EPOCHS, accelerator="cpu")
 
     # Check --------------------------------------------------------------------
-    # native: denoised protein counts, cells x proteins
-    native = model.get_protein_noise_decomposition(n_samples=10)["native"]
+    # native_posterior: exact Bayes denoised protein counts, cells x proteins
+    native = model.get_protein_noise_decomposition(n_samples=10)["native_posterior"]
 
     # each protein should be high only in cells that have its marker RNA
     for protein, gene in MARKERS.items():

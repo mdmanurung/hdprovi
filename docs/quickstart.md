@@ -9,7 +9,7 @@ HDProVI models CITE-seq RNA and protein counts jointly in a two-level sample-awa
 :alt: Schematic of the HDProVI architecture, from counts and sample label through u and z to the RNA and protein likelihoods.
 :width: 100%
 
-The encoder reads RNA counts, protein counts, and the sample label to produce `u`. An attention block over `u` and a learned sample embedding gives the residual `eps`. The totalVI decoder reads `z`, batch, and library size. The default protein model is `ambient_isotype`.
+The encoder reads RNA counts, protein counts (masked by `M_{s,p}` for partial panels/`MuData` and trained with default `protein_dropout_rate=0.15`), and the sample label to produce `u`. An attention block over `u` and a learned sample embedding gives the residual `eps`. The totalVI decoder reads `z`, batch, and library size. The default protein model is `ambient_isotype`, returning Bayes `native_posterior` counts and `gate_proteins()` positivity calls.
 ```
 
 ## Choose your protein noise model
@@ -73,7 +73,8 @@ model.train(max_epochs=100)
 # 5. Extract latents and denoised native protein counts
 u = model.get_latent_representation()  # cell state (default)
 z = model.get_latent_representation(give_z=True)  # donor-aware
-native = model.get_protein_noise_decomposition(n_samples=10)["native"]
+# native_posterior weights native signal by exact Bayes P(fg | y, z, c, h); decomp["native"] gives the prior-weighted mean
+native = model.get_protein_noise_decomposition(n_samples=10)["native_posterior"]
 ```
 
 On this dataset, denoised `native` counts stay high in RNA-positive cells (median ~465 for CD3, ~350 for CD19) and drop near zero in RNA-negative cells (~2 for CD3, 0 for CD19). Run the full script with `python docs/examples/first_fit.py data/`.

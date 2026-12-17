@@ -31,7 +31,9 @@
     :toctree: generated
 
     AmbientProfile
+    DSB_PSEUDOCOUNT
     LaneAmbientInput
+    MIN_CELL_FREE_DROPLETS
     estimate_adt_ambient
     estimate_adt_ambient_per_sample
     feature_digest
@@ -87,6 +89,9 @@
 .. autosummary::
     :toctree: generated
 
+    AmbientNuisanceEncoder
+    EncoderUZ
+    EncoderXU_TotalVI
     RESIDUAL_ACTIVE_THRESHOLD
     build_u_prior
     init_u_prior

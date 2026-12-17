@@ -54,7 +54,7 @@ nitpick_ignore_regex = [
     ),
     (
         "py:.*",
-        r"EncoderUZ|EncoderXU_TotalVI|AmbientNuisanceEncoder|_setup_hierarchy|_legacy_module_aliases|u_prior_mixture|super\(\)\..*",
+        r"EncoderUZ|EncoderXU_TotalVI|AmbientNuisanceEncoder|Module|ConditionalNormalization|NormalDistOutputNN|torch\.distributions\.Normal|_setup_hierarchy|_legacy_module_aliases|u_prior_mixture|super\(\)\..*",
     ),
     ("py:.*", r"annbatch\..*|scvi\.settings\..*|scvi\.autotune\..*|matplotlib\..*"),
 ]
