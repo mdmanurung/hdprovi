@@ -248,6 +248,7 @@ def check_donor_ppc(
     adata: AnnData | Any | None = None,
     *,
     group_key: str | None = None,
+    min_cells: int | None = None,
     decomp: Mapping[str, pd.DataFrame] | None = None,
     n_samples: int = 10,
     batch_size: int = 256,
@@ -258,8 +259,13 @@ def check_donor_ppc(
     Compares observed raw means vs fitted posterior expected means per ``(sample[, group], protein)``
     on measured entries, computes standardized residuals (so perturbed donor-protein pairs rank #1),
     and evaluates own-donor vs permuted-donor prediction error (``donor_specificity_margin``).
+    When ``group_key`` is set, strata with fewer than ``min_cells`` (default
+    ``thresholds.ppc_min_cells_per_stratum``, 5) measured cells are excluded to avoid 1-cell shot noise.
     """
     thr = DiagnosticThresholds() if thresholds is None else thresholds
+    eff_min_cells = (thr.ppc_min_cells_per_stratum if group_key is not None else 1) if min_cells is None else int(min_cells)
+    if isinstance(min_cells, bool) or eff_min_cells < 1:
+        raise ValueError(f"min_cells must be a positive integer; got {min_cells!r}.")
     target = model._validate_anndata(adata)
     if decomp is None:
         decomp = model.get_protein_noise_decomposition(
@@ -287,12 +293,16 @@ def check_donor_ppc(
     prots = list(pred_df.columns)
 
     rows: list[dict[str, Any]] = []
+    n_skipped_min_cells = 0
     for stratum in unique_strata:
         idx = strata_arr == stratum
         for prot in prots:
             pred_v = pred_df[prot].to_numpy(dtype=np.float64)[idx]
             valid = np.isfinite(pred_v)
             if not valid.any():
+                continue
+            if int(valid.sum()) < eff_min_cells:
+                n_skipped_min_cells += 1
                 continue
             raw_v = raw_df[_lookup_col(raw_df, prot)].to_numpy(dtype=np.float64)[idx][valid]
             p_v = pred_v[valid]
@@ -402,6 +412,7 @@ def check_donor_ppc(
         "ppc_own_donor_mse": own_err,
         "ppc_permuted_donor_mse": other_err,
         "ppc_donor_specificity_margin": specificity_margin,
+        "ppc_n_strata_skipped_min_cells": int(n_skipped_min_cells),
     }
     return DiagnosticReport(flags=flags, tables={"donor_ppc": ppc_table}, metrics=metrics, thresholds=thr)
 
@@ -517,6 +528,7 @@ def latent_stability(
 def check_seed_stability(
     seed_results: Mapping[Any, Any] | Sequence[Any],
     *,
+    component: str = "native_posterior",
     thresholds: DiagnosticThresholds | None = None,
 ) -> DiagnosticReport:
     """Assess cross-seed stability on embeddings or per-seed protein decompositions.
@@ -556,8 +568,13 @@ def check_seed_stability(
         for k, ds in items.items():
             if not isinstance(ds, xr.Dataset):
                 raise TypeError(f"Inconsistent seed_results element type for seed {k!r}: {type(ds)}.")
-            if "native" in ds.data_vars:
-                nat_da = ds["native"]
+            nat_key = (
+                component
+                if component in ds.data_vars
+                else ("native_posterior" if "native_posterior" in ds.data_vars else ("native" if "native" in ds.data_vars else None))
+            )
+            if nat_key is not None:
+                nat_da = ds[nat_key]
                 if "draw" in nat_da.dims:
                     nat_da = nat_da.mean(dim="draw")
                 row_dim = next((d for d in nat_da.dims if d != "protein"), nat_da.dims[0])
@@ -565,8 +582,13 @@ def check_seed_stability(
                 row_idx = ds.coords[row_dim].values if row_dim in ds.coords else np.arange(nat_arr.shape[0])
                 prot_cols = ds.coords["protein"].values if "protein" in ds.coords else np.arange(nat_arr.shape[1])
                 native_frames[k] = pd.DataFrame(nat_arr, index=row_idx, columns=prot_cols)
-            if "foreground_probability" in ds.data_vars:
-                fg_da = ds["foreground_probability"]
+            fg_key = (
+                "foreground_probability"
+                if "foreground_probability" in ds.data_vars
+                else ("protein_foreground_probability" if "protein_foreground_probability" in ds.data_vars else None)
+            )
+            if fg_key is not None:
+                fg_da = ds[fg_key]
                 if "draw" in fg_da.dims:
                     fg_da = fg_da.mean(dim="draw")
                 row_dim = next((d for d in fg_da.dims if d != "protein"), fg_da.dims[0])
@@ -579,15 +601,23 @@ def check_seed_stability(
         if not embeddings and not native_frames:
             raise ValueError("xarray.Dataset seed_results must contain 'native' and/or 'latent' data_vars.")
     elif isinstance(first, Mapping):
-        if "native" in first and isinstance(first["native"], pd.DataFrame):
-            native_frames = {k: v["native"] for k, v in items.items()}
+        if ("native" in first and isinstance(first["native"], pd.DataFrame)) or (
+            "native_posterior" in first and isinstance(first["native_posterior"], pd.DataFrame)
+        ):
+            use_k = component if all(component in v for v in items.values()) else "native"
+            native_frames = {k: v[use_k] for k, v in items.items()}
             if all("foreground_probability" in v for v in items.values()):
                 fg_frames = {k: v["foreground_probability"] for k, v in items.items()}
         else:
             if all("latent" in v for v in items.values()):
                 embeddings = {k: np.asarray(v["latent"], dtype=np.float64) for k, v in items.items()}
             if all("decomposition" in v for v in items.values()):
-                native_frames = {k: v["decomposition"]["native"] for k, v in items.items()}
+                use_k = (
+                    component
+                    if all(component in v["decomposition"] for v in items.values())
+                    else "native"
+                )
+                native_frames = {k: v["decomposition"][use_k] for k, v in items.items()}
                 if all("foreground_probability" in v["decomposition"] for v in items.values()):
                     fg_frames = {k: v["decomposition"]["foreground_probability"] for k, v in items.items()}
         if not embeddings and not native_frames:
@@ -602,7 +632,20 @@ def check_seed_stability(
         metrics["seed_knn_overlap_mean"] = lat_stab["knn_overlap_mean"]
         metrics["seed_distance_spearman_mean"] = lat_stab["distance_spearman_mean"]
         tables["seed_latent_stability"] = lat_stab["pairwise"]
-        if lat_stab["knn_overlap_mean"] < thr.seed_knn_overlap_warn:
+        constant_any = any(bool(np.all(np.ptp(m, axis=0) <= 1e-12)) for m in embeddings.values())
+        if constant_any:
+            flags.append(
+                DiagnosticFlag(
+                    code="SEED_LATENT_INSTABILITY",
+                    severity="WARN",
+                    scope="latent",
+                    target="embedding",
+                    value=0.0,
+                    threshold=thr.seed_knn_overlap_warn,
+                    message="One or more seed embeddings collapsed to a constant vector.",
+                )
+            )
+        elif lat_stab["knn_overlap_mean"] < thr.seed_knn_overlap_warn:
             flags.append(
                 DiagnosticFlag(
                     code="SEED_LATENT_INSTABILITY",

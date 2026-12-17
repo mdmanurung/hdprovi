@@ -40,14 +40,14 @@ model.train(max_epochs=150, n_epochs_kl_warmup=100)
 
 ## 2. Extract cell-state latents and posterior denoised protein counts
 
-{meth}`~hdprovi.HDProVI.get_latent_representation` returns the shared cell-state representation `u` by default. {meth}`~hdprovi.HDProVI.get_protein_noise_decomposition` splits every biological protein's expected count into `native` (prior-weighted), **`native_posterior`** (exact Bayes posterior expectation $P(\text{fg} \mid y, z, c, h) \cdot e_{bp} S_{cp}$, recommended for downstream visualization and ranking), `ambient`, and `nonspecific` parts alongside `positive_probability`. {meth}`~hdprovi.HDProVI.gate_proteins` thresholds `positive_probability` into nullable boolean calls:
+{meth}`~hdprovi.HDProVI.get_latent_representation` returns the shared cell-state representation `u` by default. {meth}`~hdprovi.HDProVI.get_protein_noise_decomposition` splits every biological protein's expected count into `native` (prior-weighted), **`native_posterior`** (exact Bayes posterior expectation $P(\text{fg} \mid y, z, c, h) \cdot e_{bp} S_{cp}$, recommended for downstream visualization and ranking), `ambient`, and `nonspecific` parts alongside `positive_probability`. {meth}`~hdprovi.HDProVI.gate_proteins` thresholds `positive_probability` into nullable boolean calls and supports optional biological effect-size guards (`min_native_counts`, `min_fold_over_background`) to suppress trace-excess off-lineage calls:
 
 ```python
 u = model.get_latent_representation(adata)
 decomp = model.get_protein_noise_decomposition(adata, n_samples=10)
 native_post = decomp["native_posterior"]  # sharpest count-scale denoised readout
 pos_prob = decomp["positive_probability"]
-calls = model.gate_proteins(adata, threshold=0.5, n_samples=10)
+calls = model.gate_proteins(adata, threshold=0.5, min_native_counts=3.0, n_samples=10)
 ```
 
 ```{figure} ../_static/user_guide/pbmc_umap_markers.png
@@ -142,6 +142,6 @@ Pre- vs. post-decontamination summary on the Mulè PBMC cohort. Left: `log1p` de
 
 ## Practical caveats
 
-- **Check switched-off proteins**: Inspect `report.switched_off_proteins` and `diff["feature_diff"]` before concluding a protein is biologically absent. Rare-population markers with `p995_pos_prob >= 0.50` are protected by default (`DiagnosticThresholds.rare_marker_fg_p995`).
+- **Check switched-off proteins & empty-droplet QC**: Inspect `report.switched_off_proteins` and `diff["feature_diff"]` before concluding a protein is biologically absent. Rare-population markers with `p995_pos_prob >= 0.50` are protected by default (`DiagnosticThresholds.rare_marker_fg_p995`). When estimating ambient profiles from raw droplets, `estimate_adt_ambient(..., max_adt_umi=...)` can filter upper-tail antibody aggregates.
 - **Heavy nonspecific binding**: On cohorts with high Fc/nonspecific background, passing `nonspecific_nonnegative=True, nonspecific_isotype_reg=0.2` anchors target nonspecific parameters to isotype controls (raising unstained-control removal from `72.6%` to `92.5%` on Mulè PBMCs).
 - **Plotting dependency**: Plotting helpers import `matplotlib` lazily; install `matplotlib` or the `plots` extra ([installation](../installation.md)).

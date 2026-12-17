@@ -414,11 +414,14 @@ def check_rna_protein_concordance(
     *,
     marker_pairs: Mapping[str, str],
     decomp: Mapping[str, pd.DataFrame] | None = None,
+    component: str = "native",
     thresholds: DiagnosticThresholds | None = None,
     n_samples: int = 10,
     batch_size: int = 256,
 ) -> DiagnosticReport:
     """Compare raw vs denoised native protein correlation with cognate RNA markers."""
+    if component not in {"native", "native_posterior"}:
+        raise ValueError(f"component must be 'native' or 'native_posterior'; got {component!r}.")
     thr = DiagnosticThresholds() if thresholds is None else thresholds
     target = model._validate_anndata(adata)
     if decomp is None:
@@ -426,7 +429,12 @@ def check_rna_protein_concordance(
             target, n_samples=n_samples, batch_size=batch_size, mask_unmeasured=True
         )
 
-    native_df = decomp["native"]
+    native_df = (
+        decomp["native_posterior"]
+        if (component == "native_posterior" and "native_posterior" in decomp)
+        else decomp["native"]
+    )
+    post_df = decomp.get("native_posterior")
     raw_df = _raw_protein_frame(model, target, row_index=native_df.index)
     rows: list[dict[str, Any]] = []
     flags: list[DiagnosticFlag] = []
@@ -443,6 +451,10 @@ def check_rna_protein_concordance(
         rho_raw = _safe_spearman(raw_log1p[valid], rna_log1p[valid])
         rho_native = _safe_spearman(np.log1p(np.clip(nat[valid], 0.0, None)), rna_log1p[valid])
         delta = rho_native - rho_raw
+        rho_post = float("nan")
+        if post_df is not None and prot_col in post_df.columns:
+            nat_p = post_df[prot_col].to_numpy(dtype=np.float64)
+            rho_post = _safe_spearman(np.log1p(np.clip(nat_p[valid], 0.0, None)), rna_log1p[valid])
 
         dropped = bool(np.isfinite(rho_raw) and rho_native < rho_raw - thr.concordance_drop_tol)
         low = bool(rho_native < thr.min_concordance_rho)
@@ -470,24 +482,32 @@ def check_rna_protein_concordance(
                     ),
                 )
             )
-        rows.append(
-            {
-                "protein": prot,
-                "gene": gene,
-                "n_measured_cells": int(valid.sum()),
-                "rho_raw": rho_raw,
-                "rho_native": rho_native,
-                "delta_rho": delta,
-            }
-        )
+        row_rec: dict[str, Any] = {
+            "protein": prot,
+            "gene": gene,
+            "n_measured_cells": int(valid.sum()),
+            "rho_raw": rho_raw,
+            "rho_native": rho_native,
+            "delta_rho": delta,
+        }
+        if post_df is not None:
+            row_rec["rho_native_posterior"] = rho_post
+            row_rec["delta_rho_posterior"] = rho_post - rho_raw
+        rows.append(row_rec)
 
     table = pd.DataFrame(rows).set_index("protein") if rows else pd.DataFrame()
     finite_rhos = table["rho_native"].dropna() if len(table) else pd.Series(dtype=float)
     median_rho_native = float(finite_rhos.median()) if len(finite_rhos) else float("nan")
+    out_metrics: dict[str, Any] = {"median_marker_rho_native": median_rho_native}
+    if len(table) and "rho_native_posterior" in table.columns:
+        finite_post = table["rho_native_posterior"].dropna()
+        out_metrics["median_marker_rho_native_posterior"] = (
+            float(finite_post.median()) if len(finite_post) else float("nan")
+        )
     return DiagnosticReport(
         flags=flags,
         tables={"rna_protein_concordance": table},
-        metrics={"median_marker_rho_native": median_rho_native},
+        metrics=out_metrics,
         thresholds=thr,
     )
 
@@ -513,12 +533,56 @@ def _positive_probability_matrix(decomp: Mapping[str, pd.DataFrame]) -> np.ndarr
     return np.where(measured, np.where(np.isfinite(pos), pos, fg), np.nan)
 
 
+def _validate_gate_args(
+    threshold: float,
+    min_native_counts: float,
+    min_fold_over_background: float | None,
+) -> None:
+    if isinstance(threshold, bool) or not np.isfinite(threshold) or not (0.0 <= float(threshold) <= 1.0):
+        raise ValueError(f"threshold must lie in [0, 1]; got {threshold!r}.")
+    if isinstance(min_native_counts, bool) or not np.isfinite(min_native_counts) or float(min_native_counts) < 0.0:
+        raise ValueError(f"min_native_counts must be finite and >= 0; got {min_native_counts!r}.")
+    if min_fold_over_background is not None and (
+        isinstance(min_fold_over_background, bool)
+        or not np.isfinite(min_fold_over_background)
+        or float(min_fold_over_background) <= 0.0
+    ):
+        raise ValueError(f"min_fold_over_background must be finite and > 0 when set; got {min_fold_over_background!r}.")
+
+
+def _compound_positive_mask(
+    decomp: Mapping[str, pd.DataFrame],
+    prots: list[Any],
+    measured: np.ndarray,
+    *,
+    threshold: float,
+    min_native_counts: float = 0.0,
+    min_fold_over_background: float | None = None,
+) -> np.ndarray:
+    pos = _positive_probability_matrix(decomp)
+    passed = measured & (pos >= float(threshold))
+    nat_post_df = decomp.get("native_posterior", decomp["native"])
+    nat_post = nat_post_df[prots].to_numpy(dtype=np.float64)
+    if float(min_native_counts) > 0.0:
+        passed = passed & (nat_post >= float(min_native_counts))
+    if min_fold_over_background is not None:
+        bg = (
+            decomp["ambient"][prots].to_numpy(dtype=np.float64)
+            + decomp["nonspecific"][prots].to_numpy(dtype=np.float64)
+        )
+        fold = (nat_post + bg) / np.maximum(bg, 1e-6)
+        passed = passed & (fold >= float(min_fold_over_background))
+    return passed
+
+
 def protein_cell_diff(
     model: HDProVI,
     adata: AnnData | Any | None = None,
     *,
     decomp: Mapping[str, pd.DataFrame] | None = None,
     threshold: float = 0.5,
+    min_native_counts: float = 0.0,
+    min_fold_over_background: float | None = None,
     raw_min_count: float = 1.0,
     inplace: bool = False,
     key_prefix: str = "hdprovi_",
@@ -563,6 +627,7 @@ def protein_cell_diff(
         proteins) receive ``NaN`` for count and percentage metrics.
     """
     target = model._validate_anndata(adata)
+    _validate_gate_args(threshold, min_native_counts, min_fold_over_background)
     if decomp is None:
         decomp = model.get_protein_noise_decomposition(
             target, n_samples=n_samples, batch_size=batch_size, mask_unmeasured=True
@@ -613,7 +678,15 @@ def protein_cell_diff(
         )
 
     n_prot_raw = np.where(has_meas, (measured & (raw >= float(raw_min_count))).sum(axis=1).astype(float), np.nan)
-    n_prot_pos = np.where(has_meas, (measured & (pos >= float(threshold))).sum(axis=1).astype(float), np.nan)
+    pos_passed = _compound_positive_mask(
+        decomp,
+        prots,
+        measured,
+        threshold=threshold,
+        min_native_counts=min_native_counts,
+        min_fold_over_background=min_fold_over_background,
+    )
+    n_prot_pos = np.where(has_meas, pos_passed.sum(axis=1).astype(float), np.nan)
     n_prot_diff = n_prot_raw - n_prot_pos
     with np.errstate(divide="ignore", invalid="ignore"):
         pct_prot_diff = np.where(
@@ -698,6 +771,8 @@ def protein_feature_diff(
     decomp: Mapping[str, pd.DataFrame] | None = None,
     groupby: str | None = None,
     threshold: float = 0.5,
+    min_native_counts: float = 0.0,
+    min_fold_over_background: float | None = None,
     raw_min_count: float = 1.0,
     n_samples: int = 10,
     batch_size: int = 256,
@@ -740,6 +815,7 @@ def protein_feature_diff(
         ``group`` and ``protein`` columns when ``groupby`` is provided).
     """
     target = model._validate_anndata(adata)
+    _validate_gate_args(threshold, min_native_counts, min_fold_over_background)
     if decomp is None:
         decomp = model.get_protein_noise_decomposition(
             target, n_samples=n_samples, batch_size=batch_size, mask_unmeasured=True
@@ -749,10 +825,17 @@ def protein_feature_diff(
     prots = list(native_df.columns)
     raw_full = _raw_protein_frame(model, target, row_index=native_df.index)
     raw_df = raw_full[[_lookup_col(raw_full, p) for p in prots]]
-    pos_mat = _positive_probability_matrix(decomp)
+    nat_arr = native_df.to_numpy(dtype=np.float64)
+    pos_passed_mat = _compound_positive_mask(
+        decomp,
+        prots,
+        np.isfinite(nat_arr),
+        threshold=threshold,
+        min_native_counts=min_native_counts,
+        min_fold_over_background=min_fold_over_background,
+    )
 
     raw_arr = raw_df.to_numpy(dtype=np.float64)
-    nat_arr = native_df.to_numpy(dtype=np.float64)
     amb_arr = decomp["ambient"][prots].to_numpy(dtype=np.float64)
     nsp_arr = decomp["nonspecific"][prots].to_numpy(dtype=np.float64)
     obs_arr = decomp["observed"][prots].to_numpy(dtype=np.float64)
@@ -786,7 +869,7 @@ def protein_feature_diff(
                 amb_v = amb_arr[mask_rows, j][valid]
                 nsp_v = nsp_arr[mask_rows, j][valid]
                 obs_v = obs_arr[mask_rows, j][valid]
-                pos_v = pos_mat[mask_rows, j][valid]
+                pos_ok_v = pos_passed_mat[mask_rows, j][valid]
 
                 raw_sum = float(np.sum(raw_v))
                 nat_sum = float(np.sum(nat_v))
@@ -798,7 +881,7 @@ def protein_feature_diff(
                 amb_pct = 100.0 * amb_sum / obs_sum if obs_sum > 0.0 else 0.0
                 nsp_pct = 100.0 * nsp_sum / obs_sum if obs_sum > 0.0 else 0.0
                 n_raw_pos = int(np.sum(raw_v >= float(raw_min_count)))
-                n_den_pos = int(np.sum(pos_v >= float(threshold)))
+                n_den_pos = int(np.sum(pos_ok_v))
                 pct_cells_diff = 100.0 * (n_raw_pos - n_den_pos) / n_raw_pos if n_raw_pos > 0 else 0.0
                 rec = {
                     "protein": prot,

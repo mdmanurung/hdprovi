@@ -131,14 +131,22 @@ class AmbientProfile:
                 f"AmbientProfile.profile has shape {prof.shape}; expected ({len(names)},) or (K, {len(names)})."
             )
         object.__setattr__(self, "profile", prof)
-        object.__setattr__(self, "log1p_mean", np.asarray(self.log1p_mean, dtype=np.float64))
-        object.__setattr__(self, "log1p_sd", np.asarray(self.log1p_sd, dtype=np.float64))
-        object.__setattr__(self, "dsb_log_mean", np.asarray(self.dsb_log_mean, dtype=np.float64))
-        object.__setattr__(self, "dsb_log_sd", np.asarray(self.dsb_log_sd, dtype=np.float64))
+        for attr_name in ("log1p_mean", "log1p_sd", "dsb_log_mean", "dsb_log_sd"):
+            arr = np.asarray(getattr(self, attr_name), dtype=np.float64)
+            if arr.shape != prof.shape:
+                raise AmbientProfileError(
+                    f"AmbientProfile.{attr_name} has shape {arr.shape}; expected {prof.shape} matching profile."
+                )
+            object.__setattr__(self, attr_name, arr)
         object.__setattr__(self, "n_cell_free", int(self.n_cell_free))
         object.__setattr__(self, "settings", dict(self.settings))
         if self.droplet_counts is not None:
-            object.__setattr__(self, "droplet_counts", np.asarray(self.droplet_counts, dtype=np.float64))
+            dc = np.asarray(self.droplet_counts, dtype=np.float64)
+            if dc.shape != prof.shape:
+                raise AmbientProfileError(
+                    f"AmbientProfile.droplet_counts has shape {dc.shape}; expected {prof.shape} matching profile."
+                )
+            object.__setattr__(self, "droplet_counts", dc)
 
         if self.index is not None:
             idx = tuple(_coerce_row_key(k) for k in self.index)
@@ -341,6 +349,7 @@ def estimate_adt_ambient(
     *,
     method: Literal["scar", "umi_window"] = "scar",
     umi_bounds: tuple[int, int] | None = None,
+    max_adt_umi: int | float | None = None,
     min_empty_droplets: int = MIN_CELL_FREE_DROPLETS,
 ) -> AmbientProfile:
     """Estimate a pooled ambient ADT profile from unfiltered droplets.
@@ -409,6 +418,8 @@ def estimate_adt_ambient(
         raise AmbientProfileError("iterations must be a positive integer.")
     if min_empty_droplets < 2:
         raise AmbientProfileError("min_empty_droplets must be at least 2.")
+    if max_adt_umi is not None and (isinstance(max_adt_umi, bool) or not np.isfinite(max_adt_umi) or max_adt_umi <= 0):
+        raise AmbientProfileError(f"max_adt_umi must be finite and > 0 when provided; got {max_adt_umi!r}.")
 
     cell_barcodes_arr = np.asarray(cell_barcodes).astype(str)
     if cell_barcodes_arr.size == 0:
@@ -475,9 +486,33 @@ def estimate_adt_ambient(
 
     cols = [feature_list.index(n) for n in adt_list]
     cell_free = candidates[selected][:, cols]
+    adt_droplet_totals = np.asarray(cell_free.sum(axis=1)).ravel()
+    if max_adt_umi is not None:
+        keep_adt = adt_droplet_totals <= float(max_adt_umi)
+        if int(keep_adt.sum()) < min_empty_droplets:
+            raise AmbientProfileError(
+                f"Only {int(keep_adt.sum())} cell-free droplets remain after max_adt_umi={max_adt_umi}; "
+                f"at least {min_empty_droplets} are needed."
+            )
+        cell_free = cell_free[keep_adt]
+        adt_droplet_totals = adt_droplet_totals[keep_adt]
     adt_sum = np.asarray(cell_free.sum(axis=0)).ravel()
     if adt_sum.sum() <= 0:
         raise AmbientProfileError("Cell-free droplets carry no ADT counts.")
+    n_selected = int(cell_free.shape[0])
+    mean_adt_umi = float(adt_droplet_totals.mean())
+    median_adt_umi = float(np.median(adt_droplet_totals))
+    p99_adt_umi = float(np.percentile(adt_droplet_totals, 99))
+    max_adt_umi_obs = float(adt_droplet_totals.max())
+    selected_fraction = float(n_selected / max(int(candidates.shape[0]), 1))
+    if max_adt_umi is None and max_adt_umi_obs > max(500.0, 20.0 * max(median_adt_umi, 1.0)):
+        warnings.warn(
+            f"Selected cell-free droplets include high-UMI ADT outliers (max={max_adt_umi_obs:.0f} vs "
+            f"median={median_adt_umi:.1f} ADT UMI across {n_selected} droplets), which may indicate antibody "
+            "aggregates or cell fragments. Pass max_adt_umi=... or umi_bounds=... to filter upper-tail droplets.",
+            UserWarning,
+            stacklevel=2,
+        )
     profile = adt_sum / adt_sum.sum()
     absent = [n for n, total in zip(adt_list, adt_sum, strict=True) if total == 0]
     if absent:
@@ -491,7 +526,6 @@ def estimate_adt_ambient(
     stats = (profile, l1_mean, l1_sd, dsb_mean, dsb_sd)
     if not all(np.all(np.isfinite(x)) for x in stats):
         raise AmbientProfileError("Ambient statistics are not finite.")
-    n_selected = int(selected.sum())
     return AmbientProfile(
         feature_names=list(adt_list),
         profile=profile,
@@ -506,8 +540,16 @@ def estimate_adt_ambient(
             "min_raw_counts": min_raw_counts,
             "iterations": iterations,
             "umi_bounds": list(umi_bounds) if umi_bounds is not None else None,
+            "max_adt_umi": float(max_adt_umi) if max_adt_umi is not None else None,
             "n_selection_features": int(counts.shape[1]),
             "n_candidates": int(candidates.shape[0]),
+            "qc": {
+                "mean_adt_umi": mean_adt_umi,
+                "median_adt_umi": median_adt_umi,
+                "p99_adt_umi": p99_adt_umi,
+                "max_adt_umi": max_adt_umi_obs,
+                "selected_fraction": selected_fraction,
+            },
         },
         droplet_counts=adt_sum,
         index=None,
@@ -526,6 +568,7 @@ def estimate_adt_ambient_per_sample(
     min_raw_counts: int = 2,
     iterations: int = 3,
     umi_bounds: tuple[int, int] | None = None,
+    max_adt_umi: int | float | None = None,
     shrinkage: Literal["none", "empirical_bayes"] = "none",
     eb_prior_strength: float = 100.0,
     min_empty_droplets: int = MIN_CELL_FREE_DROPLETS,
@@ -602,6 +645,7 @@ def estimate_adt_ambient_per_sample(
             iterations=iterations,
             method=method,
             umi_bounds=umi_bounds,
+            max_adt_umi=max_adt_umi,
             min_empty_droplets=min_empty_droplets,
         )
         if canonical_adt is None:

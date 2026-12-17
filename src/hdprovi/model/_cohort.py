@@ -64,12 +64,16 @@ def _leave_one_out_max(component_distribution, points: torch.Tensor, batch_size:
 
 def _as_indices(adata, indices):
     if indices is None:
+        if adata.n_obs == 0:
+            raise ValueError("indices selects no cells (adata has 0 observations).")
         return np.arange(adata.n_obs)
     indices = np.asarray(indices)
     if indices.dtype == np.bool_:
         if indices.shape != (adata.n_obs,):
             raise ValueError(f"Boolean indices have length {indices.size}, expected n_obs={adata.n_obs}.")
-        return np.flatnonzero(indices)
+        indices = np.flatnonzero(indices)
+    if indices.size == 0:
+        raise ValueError("indices selects no cells; pass at least one observation.")
     return indices
 
 
@@ -1499,6 +1503,8 @@ def get_outlier_cell_sample_pairs(
     admissibility_threshold: float = 0.0,
     batch_size: int = 256,
     random_state: int | None = None,
+    threshold_mode: str = "global",
+    require_matched_modality: bool = False,
 ) -> xr.Dataset:
     """Compute admissible cell-sample pairs using aggregated posteriors over ``u``.
 
@@ -1515,6 +1521,10 @@ def get_outlier_cell_sample_pairs(
     adds no threshold score. ``random_state`` seeds the per-sample subsample; ``None`` uses
     :attr:`scvi.settings.seed` when set, otherwise the subsample is not reproducible.
     """
+    if subsample_size is not None and (isinstance(subsample_size, bool) or int(subsample_size) < 1):
+        raise ValueError(f"subsample_size must be a positive integer or None; got {subsample_size!r}.")
+    if threshold_mode not in {"global", "per_sample"}:
+        raise ValueError(f"threshold_mode must be 'global' or 'per_sample'; got {threshold_mode!r}.")
     rng = np.random.default_rng(random_state if random_state is not None else settings.seed)
     adata = model._validate_anndata(adata)
     _repr_adata = None if getattr(getattr(model, "module", None), "modality_weights", None) == "cell" else adata
@@ -1528,13 +1538,17 @@ def get_outlier_cell_sample_pairs(
     sample_values = list(model.sample_order) if hasattr(model, "sample_order") else list(adata.obs[sample_key].unique())
     log_probs = []
     thresholds = []
+    per_sample_thresholds: list[float] = []
     n_splits = max(int(np.ceil(adata.n_obs / batch_size)), 1)
+    obs_df = model._get_obs_df(adata) if hasattr(model, "_get_obs_df") else adata.obs
+    cell_samples_str = obs_df[sample_key].astype(str).to_numpy()
     for sample_name in tqdm(sample_values, desc="Outlier cell-sample scores"):
-        sample_idxs = np.where(adata.obs[sample_key].to_numpy() == sample_name)[0]
+        sample_idxs = np.where(obs_df[sample_key].to_numpy() == sample_name)[0]
         if sample_idxs.size == 0:
             # A registered sample absent from this adata has no mixture: every pair is
             # NaN and inadmissible, and it adds no threshold scores.
             log_probs.append(np.full((us.shape[0], 1), np.nan, dtype=np.float32))
+            per_sample_thresholds.append(float("nan"))
             continue
         if subsample_size is not None and sample_idxs.shape[0] > subsample_size:
             # Sorted, so component j is the j-th index whatever order the loader keeps.
@@ -1553,7 +1567,11 @@ def get_outlier_cell_sample_pairs(
         # A one-component mixture has no leave-one-out score, so it adds nothing to the
         # pooled threshold (its 1x1 entry would be the cell's own self-density).
         if sample_idxs.shape[0] > 1:
-            thresholds.append(_leave_one_out_max(ap.component_distribution, in_sample, batch_size).detach().cpu())
+            loo_s = _leave_one_out_max(ap.component_distribution, in_sample, batch_size).detach().cpu()
+            thresholds.append(loo_s)
+            per_sample_thresholds.append(float(np.quantile(loo_s.numpy(), q=quantile_threshold)))
+        else:
+            per_sample_thresholds.append(float("nan"))
 
         # A cell inside this sample's subsample must not match its own component,
         # mirroring the leave-one-out thresholds above.
@@ -1591,7 +1609,19 @@ def get_outlier_cell_sample_pairs(
     threshold_values = torch.cat(thresholds).numpy()
     global_threshold = np.quantile(threshold_values, q=quantile_threshold)
     log_probs = np.concatenate(log_probs, axis=1)
-    log_ratios = log_probs - global_threshold
+    if threshold_mode == "per_sample":
+        thr_row = np.asarray(per_sample_thresholds, dtype=np.float64)[None, :]
+        log_ratios = log_probs - thr_row
+    else:
+        log_ratios = log_probs - global_threshold
+
+    admissible = log_ratios > admissibility_threshold
+    if require_matched_modality:
+        noise_modes = getattr(model, "sample_noise_modes_", None)
+        if isinstance(noise_modes, dict) and noise_modes:
+            cell_modes = np.asarray([noise_modes.get(str(s), "") for s in cell_samples_str], dtype=object)[:, None]
+            tgt_modes = np.asarray([noise_modes.get(str(s), "") for s in sample_values], dtype=object)[None, :]
+            admissible = admissible & (cell_modes == tgt_modes)
 
     coords = {"cell_name": adata.obs_names.to_numpy(), "sample": np.asarray(sample_values)}
     return xr.Dataset(
@@ -1600,7 +1630,7 @@ def get_outlier_cell_sample_pairs(
             "log_ratios": (["cell_name", "sample"], log_ratios),
             "is_admissible": (
                 ["cell_name", "sample"],
-                log_ratios > admissibility_threshold,
+                admissible,
             ),
         },
         coords=coords,

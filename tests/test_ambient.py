@@ -530,3 +530,74 @@ def test_modality_dropout_and_kl_gated_early_stopping(synthetic_multidonor_cites
     )
     assert model.is_trained_
     assert len(model.history["elbo_train"]) >= 2
+
+
+def test_batch_ambient_log_scale_parity_and_save_load(sim, tmp_path):
+    """Pooled and per-batch profiles center the log_c KL prior on empty-droplet UMI totals and round-trip cleanly."""
+    adata, _, _, profile = sim
+    expected_log_scale = float(np.log(np.sum(profile.droplet_counts) / profile.n_cell_free))
+    model, ad_copy = _model(sim, protein_noise_model="ambient_isotype", isotype_names=ISOTYPES)
+    assert model.module.ambient_indexing == "batch"
+    assert model.ambient_log_scale_by_batch_ == pytest.approx([expected_log_scale])
+    assert float(model.module.batch_ambient_log_scale[0]) == pytest.approx(expected_log_scale)
+
+    model.train(max_epochs=2, accelerator="cpu", batch_size=64)
+    torch.manual_seed(0)
+    elbo_before = float(model.get_elbo(ad_copy))
+    sdir = tmp_path / "batch_scale_ckpt"
+    model.save(sdir, overwrite=True, save_anndata=True)
+    reloaded = HDProVI.load(sdir)
+    assert reloaded.ambient_log_scale_by_batch_ == pytest.approx([expected_log_scale])
+    assert float(reloaded.module.batch_ambient_log_scale[0]) == pytest.approx(expected_log_scale)
+    torch.manual_seed(0)
+    assert float(reloaded.get_elbo(reloaded.adata)) == pytest.approx(elbo_before, rel=1e-5)
+
+
+def test_empty_droplet_aggregate_qc_and_max_adt_umi(sim):
+    """estimate_adt_ambient warns on upper-tail ADT aggregates, filters with max_adt_umi, and validates shapes."""
+    adata, _, empties, profile = sim
+    assert "qc" in profile.settings
+    assert profile.settings["qc"]["max_adt_umi"] >= profile.settings["qc"]["median_adt_umi"]
+
+    # Inject a synthetic 2000-UMI antibody aggregate into one non-cell droplet
+    raw_agg = empties["raw_counts"].tolil()
+    is_cell = np.isin(empties["raw_barcodes"], adata.obs_names)
+    non_cell_idx = int(np.flatnonzero(~is_cell)[0])
+    adt_col = empties["feature_names"].index(empties["adt_features"][0])
+    raw_agg[non_cell_idx, adt_col] = 2000
+    with pytest.warns(UserWarning, match="high-UMI ADT outliers"):
+        prof_warn = estimate_adt_ambient(
+            raw_agg.tocsr(),
+            empties["raw_barcodes"],
+            adata.obs_names,
+            empties["feature_names"],
+            adt_features=empties["adt_features"],
+            method="umi_window",
+            umi_bounds=(2, 5000),
+        )
+    assert prof_warn.settings["qc"]["max_adt_umi"] >= 2000.0
+
+    # Filtering with max_adt_umi removes the aggregate cleanly
+    prof_clean = estimate_adt_ambient(
+        raw_agg.tocsr(),
+        empties["raw_barcodes"],
+        adata.obs_names,
+        empties["feature_names"],
+        adt_features=empties["adt_features"],
+        method="umi_window",
+        umi_bounds=(2, 5000),
+        max_adt_umi=400,
+    )
+    assert prof_clean.settings["qc"]["max_adt_umi"] <= 400.0
+
+    # Mismatched stat vector lengths fail closed in AmbientProfile.__post_init__
+    with pytest.raises(AmbientProfileError, match="log1p_mean has shape"):
+        AmbientProfile(
+            feature_names=profile.feature_names,
+            profile=profile.profile,
+            log1p_mean=profile.log1p_mean[:2],
+            log1p_sd=profile.log1p_sd,
+            dsb_log_mean=profile.dsb_log_mean,
+            dsb_log_sd=profile.dsb_log_sd,
+            n_cell_free=100,
+        )

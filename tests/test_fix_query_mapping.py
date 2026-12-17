@@ -407,11 +407,11 @@ def test_summary_shows_the_requested_n_latent_sample():
 
 
 def test_frozen_batchnorm_statistics_do_not_move_in_query_training():
-    """Case 3: reference cells decode as before with use_batch_norm='both'."""
+    """Case 3: reference cells decode as before with use_batch_norm='both', even with 1-cell trailing minibatch."""
     adata = _data(["S0", "S1", "S2", "S3"], ["b0", "b1", "b0", "b1"], tag="r")
     _setup(adata)
     ref = _fit(_model(adata, use_batch_norm="both"))
-    query = _data(["Q0"], ["b0"], tag="q", seed=1)
+    query = _data(["Q0"], ["b0"], tag="q", seed=1, n=17)
     q_model = HDProVI.load_query_data(HDProVI.prepare_query_anndata(query, ref), ref)
     batchnorms = [
         m
@@ -420,12 +420,17 @@ def test_frozen_batchnorm_statistics_do_not_move_in_query_training():
         if isinstance(m, torch.nn.modules.batchnorm._BatchNorm)
     ]
     assert batchnorms
-    before = [(m.running_mean.clone(), m.running_var.clone()) for m in batchnorms]
+    before = [
+        (m.running_mean.clone(), m.running_var.clone(), m.num_batches_tracked.clone()) for m in batchnorms
+    ]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        _fit(q_model)
-    for m, (mean, var) in zip(batchnorms, before, strict=True):
-        assert torch.equal(m.running_mean, mean) and torch.equal(m.running_var, var)
+        settings.seed = 0
+        q_model.train(max_epochs=1, accelerator="cpu", batch_size=16)
+    for m, (mean, var, tracked) in zip(batchnorms, before, strict=True):
+        assert torch.equal(m.running_mean, mean)
+        assert torch.equal(m.running_var, var)
+        assert torch.equal(m.num_batches_tracked, tracked)
 
 
 def test_prepare_keeps_a_known_batch_column_as_is(ref_str):
@@ -436,3 +441,31 @@ def test_prepare_keeps_a_known_batch_column_as_is(ref_str):
         prepared = HDProVI.prepare_query_anndata(query, ref_str)
     assert "batch_query" not in prepared.obs.columns
     assert (prepared.obs["batch"].astype(str) == "b1").all()
+
+
+def test_group_d_prepare_query_validates_raw_counts_and_ood_tiers(ref_str):
+    """prepare_query_anndata rejects log-transformed counts and OOD diagnostics expose distance_ratio & support_tier."""
+    query = _data(["Q0"], ["b0"], tag="q", seed=1)
+    bad_rna = query.copy()
+    bad_rna.layers["counts"] = np.log1p(bad_rna.layers["counts"] + 0.5)
+    with pytest.raises(ValueError, match="query RNA"):
+        HDProVI.prepare_query_anndata(bad_rna, ref_str)
+
+    bad_prot = query.copy()
+    bad_prot.obsm["protein"] = np.log1p(bad_prot.obsm["protein"] + 0.5)
+    with pytest.raises(ValueError, match="query protein"):
+        HDProVI.prepare_query_anndata(bad_prot, ref_str)
+
+    prepared = HDProVI.prepare_query_anndata(query, ref_str)
+    q_model = _fit(HDProVI.load_query_data(prepared, ref_str))
+    ood = q_model.get_query_ood_diagnostics(prepared)
+    assert {"knn_distance_to_ref", "ref_threshold", "distance_ratio", "is_ood", "support_tier"} <= set(ood.columns)
+    assert set(ood["support_tier"].astype(str)) <= {"in_support", "moderate_shift", "severe_ood"}
+    assert np.isfinite(ood["distance_ratio"].to_numpy()).all()
+
+    with pytest.raises(ValueError, match="k"):
+        q_model.get_query_ood_diagnostics(prepared, k=0)
+    with pytest.raises(ValueError, match="quantile"):
+        q_model.get_query_ood_diagnostics(prepared, quantile=1.0)
+    with pytest.raises(ValueError, match="severe_ratio"):
+        q_model.get_query_ood_diagnostics(prepared, severe_ratio=0.9)

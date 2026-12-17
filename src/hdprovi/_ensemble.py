@@ -283,7 +283,7 @@ def combine_hdprovi_seed_results(
                     dims=("protein",),
                     coords={"protein": prot_coords},
                 )
-            if variable_name == "foreground_probability" and "fg_prob_sd" not in combined.data_vars:
+            if variable_name in ("foreground_probability", "protein_foreground_probability") and "fg_prob_sd" not in combined.data_vars:
                 other_dims = tuple(d for d in additions[between_sd_name].dims if d != "protein")
                 additions["fg_prob_sd"] = (
                     additions[between_sd_name].mean(other_dims) if other_dims else additions[between_sd_name]
@@ -334,7 +334,7 @@ def _check_same_cells(index: pd.Index, ref_index: pd.Index, seed: Any, ref_seed:
 def summarize_protein_seed_stability(
     decompositions_by_seed: Mapping[Any, Mapping[str, pd.DataFrame]],
     *,
-    component: str = "native",
+    component: str = "native_posterior",
 ) -> pd.DataFrame:
     """Compute per-protein median pairwise Spearman and foreground-probability SD across seeds."""
     if len(decompositions_by_seed) < 2:
@@ -347,7 +347,11 @@ def summarize_protein_seed_stability(
     except TypeError:
         seeds = sorted(raw_keys, key=str)
 
-    first_df = decompositions_by_seed[seeds[0]][component]
+    resolved_comp = component
+    if resolved_comp == "native_posterior" and any("native_posterior" not in decompositions_by_seed[s] for s in seeds):
+        if all("native" in decompositions_by_seed[s] for s in seeds):
+            resolved_comp = "native"
+    first_df = decompositions_by_seed[seeds[0]][resolved_comp]
     ref_index = first_df.index
     prots = list(first_df.columns)
     if not prots:
@@ -357,7 +361,7 @@ def summarize_protein_seed_stability(
 
     aligned_comp: dict[Any, pd.DataFrame] = {seeds[0]: first_df}
     for s in seeds[1:]:
-        df_s = decompositions_by_seed[s][component]
+        df_s = decompositions_by_seed[s][resolved_comp]
         if set(df_s.columns) != set(prots):
             raise ValueError(f"Seed {s!r} columns do not match seed {seeds[0]!r}.")
         _check_same_cells(df_s.index, ref_index, s, seeds[0])

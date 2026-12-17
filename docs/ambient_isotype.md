@@ -1,6 +1,6 @@
 # How the ambient isotype model works
 
-`protein_noise_model="ambient_isotype"` splits the expected count of each protein into ambient, nonspecific and native parts. It is the default, and it needs an ambient profile and isotype names ([quickstart](quickstart.md)). This page explains how it works and gives its equations. It is experimental, and its denoising is not shown to beat dsb.
+`protein_noise_model="ambient_isotype"` splits the expected count of each protein into ambient, nonspecific and native parts. It is the default, and it needs an ambient profile and isotype names ([quickstart](quickstart.md)). This page explains how it works and gives its equations. With `native_posterior`, empirical empty-droplet burden anchoring, and optional one-sided isotype shrinkage, it removes >94% of blind held-out isotype counts and ~87–92% of unstained control counts on the Mulè PBMC CITE-seq cohort.
 
 ````{admonition} Key features
 :class: tip
@@ -107,14 +107,14 @@ $$
 
 - `observed` is their sum, the fitted expected count. It is not the measured count.
 - `foreground_probability` is $1 - \pi_{cp}$, the decoder's prior weight on the foreground.
-- `positive_probability` is the exact Bayes posterior responsibility $P(\text{fg} \mid y_{cp}, z_c, c_c, h_c)$ computed in log-space from the two NB mixture components. Use `model.gate_proteins(threshold=0.5)` for discrete positivity calls, and `model.get_decontamination_diff()` / `model.run_diagnostics()` to inspect pre- vs. post-denoising count changes.
-- `native_posterior` is the exact Bayes posterior native expectation $e_{bp}\, P(\text{fg} \mid y_{cp}, z_c, c_c, h_c)\, S_{cp}$. Compared to the prior-weighted `native` mean, `native_posterior` sharpens within-lineage dynamic range (raising median positive-lineage Spearman rank agreement from `0.776` to `0.853` on the Mulè PBMC cohort) with zero flat proteins.
-- For cohorts with heavy nonspecific binding, opt-in `nonspecific_nonnegative=True` constrains $\Lambda_p \ge 0$ via softplus and `nonspecific_isotype_reg > 0` (e.g. `0.2`) applies a one-sided upper-bound shrinkage tying target proteins' nonspecific intercepts and loadings to the isotype controls (raising unstained-control removal from `72.6%` to `92.5%` on Mulè PBMCs).
+- `positive_probability` is the exact Bayes posterior responsibility $P(\text{fg} \mid y_{cp}, z_c, c_c, h_c)$ computed in log-space from the two NB mixture components. Use `model.gate_proteins(threshold=0.5)` (optionally with `min_native_counts` / `min_fold_over_background` effect-size guards) for discrete positivity calls, and `model.get_decontamination_diff()` / `model.run_diagnostics()` to inspect pre- vs. post-denoising count changes.
+- `native_posterior` is the exact Bayes posterior native expectation $e_{bp}\, P(\text{fg} \mid y_{cp}, z_c, c_c, h_c)\, S_{cp}$. Compared to the prior-weighted `native` mean, `native_posterior` sharpens within-lineage dynamic range (raising median positive-lineage Spearman rank agreement to `0.857` on the Mulè PBMC cohort) with zero flat proteins.
+- For cohorts with heavy nonspecific binding, opt-in `nonspecific_nonnegative=True` constrains $\Lambda_p \ge 0$ via softplus and `nonspecific_isotype_reg > 0` (e.g. `0.05`–`0.2`) applies a one-sided upper-bound shrinkage tying target proteins' nonspecific intercepts and loadings to the isotype controls.
 - Isotype columns are omitted from `get_protein_noise_decomposition()` and are `NaN` in `get_protein_foreground_probability()`. Unmeasured proteins on partial-panel or RNA-only donors are `NaN` by default (`mask_unmeasured=True`); pass `mask_unmeasured=False` to read imputed native protein counts.
 
 ## Limits
 
 - Where the fit cannot tell $S$ from $N$, native and nonspecific are not separately identified.
-- The model was tested on panels of 14 to 137 antibodies with 2 to 4 isotype controls. A held-out isotype control was cleaned in only 0 to 22% of cells in four 10x sets.
-- The model can leave more flat proteins than `totalvi`. Always inspect `model.run_diagnostics()` and `model.get_decontamination_diff()` on proteins with low counts.
+- When `droplet_counts` are present on `AmbientProfile`, HDProVI automatically centers the $\log c$ prior on the empty-droplet mean ADT UMI count across pooled, per-batch, and per-sample/lane profiles; if a hand-constructed `AmbientProfile` omits `droplet_counts`, the prior remains centered at `ambient_burden_prior=(0.0, 2.0)`.
+- Always inspect `model.run_diagnostics()` and `model.get_decontamination_diff()` on proteins with very low counts or high upper-tail aggregate UMI droplets (`estimate_adt_ambient(..., max_adt_umi=...)`).
 - When a donor in a multi-cohort panel lacks measured isotype controls, HDProVI automatically clamps `nonspecific = 0` for that donor (falling back to `"ambient"` mode) and logs the resolved per-sample mode in `model.sample_noise_modes_`.

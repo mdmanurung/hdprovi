@@ -106,6 +106,6 @@ HDProVI.convert_legacy_save("old_v1_dir", "upgraded_v2_dir", overwrite=True)
 
 ## Practical caveats
 
-- **Comparing `is_ood` across modalities**: `is_ood` marks query cells farther from the reference in `u` than 95% of reference cells are from each other. Even with `protein_dropout_rate=0.15` tightening CITE-seq vs. RNA-only alignment by ~39%, inspect OOD distances within each modality separately.
+- **Comparing `is_ood` across modalities**: `is_ood` marks query cells farther from the reference in `u` than 95% of reference cells are from each other, while `distance_ratio` (`knn_distance_to_ref / ref_threshold`) and `support_tier` (`"in_support"`, `"moderate_shift"`, `"severe_ood"`) distinguish mild cross-study protocol shift from true out-of-distribution cells. Even with `protein_dropout_rate=0.15` tightening CITE-seq vs. RNA-only alignment by ~39%, inspect OOD distances within each modality separately.
 - **Unseen batch, panel, or label values**: Unseen query categories are mapped cleanly to a reference fallback with a warning while preserving the original query values in `obs[col + "_query"]`.
 - **Legacy v1.0 folders**: A folder saved by `1.0.0` lacks `ref_u_posterior.npy`; migrate it with `HDProVI.convert_legacy_save()` or load it with its training data before calling `load_query_data()`.

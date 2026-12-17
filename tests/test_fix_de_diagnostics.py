@@ -387,3 +387,66 @@ def test_seed_stability_refuses_seeds_on_other_cells():
     # The same cells in another order are still aligned by name.
     reordered = {0: decomposition(cells), 1: decomposition(cells[::-1])}
     assert summarize_protein_seed_stability(reordered).shape[0] == 1
+
+    # Constant all-zero embeddings trigger SEED_LATENT_INSTABILITY in check_seed_stability
+    with pytest.warns(UserWarning, match="constant"):
+        rep_const = check_seed_stability({0: np.zeros((60, 3)), 1: np.zeros((60, 3))})
+    assert any(f.code == "SEED_LATENT_INSTABILITY" for f in rep_const.flags)
+
+
+def test_group_c_cell_keyed_counterfactual_draws_empty_indices_and_kl_gated_lr(fit):
+    """sample_counterfactual_expression draws are invariant to batch_size/order; empty indices fail cleanly; LR waits for KL warmup."""
+    model, adata = fit["model"], fit["adata"]
+
+    # 1. Batch-size and subset-order invariance of cell-keyed Philox draws
+    ds_full = model.sample_counterfactual_expression(
+        adata, indices=np.arange(10), target_samples=["S_0", "S_2"], n_samples=3, batch_size=64, random_state=42
+    )
+    ds_small_bs = model.sample_counterfactual_expression(
+        adata, indices=np.arange(10), target_samples=["S_0", "S_2"], n_samples=3, batch_size=3, random_state=42
+    )
+    ds_reordered = model.sample_counterfactual_expression(
+        adata, indices=[7, 1, 4], target_samples=["S_0", "S_2"], n_samples=3, batch_size=2, random_state=42
+    )
+    np.testing.assert_allclose(ds_full["rna_rate"].values, ds_small_bs["rna_rate"].values, rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(
+        ds_full["protein_native"].values, ds_small_bs["protein_native"].values, rtol=1e-5, atol=1e-5, equal_nan=True
+    )
+    sub_names = [str(adata.obs_names[i]) for i in [7, 1, 4]]
+    np.testing.assert_allclose(
+        ds_full["rna_rate"].sel(cell_name=sub_names).values,
+        ds_reordered["rna_rate"].values,
+        rtol=1e-5,
+        atol=1e-5,
+    )
+
+    # 2. Empty indices / all-False masks fail uniformly with a named ValueError
+    empty_mask = np.zeros(adata.n_obs, dtype=bool)
+    for fn in (
+        lambda idx: model.get_latent_representation(adata, indices=idx),
+        lambda idx: model.get_protein_noise_decomposition(adata, indices=idx, n_samples=2),
+        lambda idx: model.gate_proteins(adata, indices=idx, n_samples=2),
+        lambda idx: model.sample_counterfactual_expression(adata, indices=idx, n_samples=2),
+    ):
+        for bad_idx in ([], empty_mask):
+            with pytest.raises(ValueError, match="indices selects no cells"):
+                fn(bad_idx)
+
+    # 3. KL-gated reduce_lr_on_plateau does not decay LR before n_epochs_kl_warmup completes
+    ad_lr = adata.copy()
+    ad_lr.uns.pop("_scvi_uuid", None)
+    HDProVI.setup_anndata(
+        ad_lr, layer="counts", protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch"
+    )
+    m_lr = HDProVI(ad_lr, sample_key="sample", protein_noise_model="totalvi", n_latent=4, n_latent_u=4)
+    m_lr.train(
+        max_epochs=4,
+        n_epochs_kl_warmup=5,
+        lr=2e-3,
+        reduce_lr_on_plateau=True,
+        plan_kwargs={"lr_patience": 1, "lr_factor": 0.5},
+        accelerator="cpu",
+        batch_size=128,
+    )
+    opt = m_lr.trainer.optimizers[0]
+    assert opt.param_groups[0]["lr"] == pytest.approx(2e-3)

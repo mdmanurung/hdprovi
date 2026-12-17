@@ -435,6 +435,8 @@ class HDProVAE(TOTALVAE):
         """
         if n_latent_sample is None:
             n_latent_sample = self._n_latent_sample
+        else:
+            self._n_latent_sample = int(n_latent_sample)
         if z_u_prior_scale is None:
             z_u_prior_scale = self._z_u_prior_scale
         if learn_z_u_prior_scale is None:
@@ -1100,7 +1102,7 @@ class HDProVAE(TOTALVAE):
         if kl_div_back_pro.ndim > 1:
             kl_div_back_pro = kl_div_back_pro.mean(dim=0)
         if kl_branch is None:
-            nuisance_kl = self._nuisance_kl(inference_outputs)
+            nuisance_kl = self._nuisance_kl(inference_outputs, batch_index=tensors[REGISTRY_KEYS.BATCH_KEY])
         else:
             stream, nuisance_kl = kl_branch
             _join(stream, nuisance_kl)
@@ -1210,7 +1212,7 @@ class HDProVAE(TOTALVAE):
                 _record_tensors(kl_side, inference_outputs, tensors)
                 with torch.cuda.stream(kl_side):
                     kl_forked = self._two_level_kl(tensors, inference_outputs)
-                    nuisance_kl = self._nuisance_kl(inference_outputs)
+                    nuisance_kl = self._nuisance_kl(inference_outputs, batch_index=tensors[REGISTRY_KEYS.BATCH_KEY])
                 kl_branch = (kl_side, nuisance_kl)
             reconst_losses, kl_local, extra_metrics = self._loss_with_mc_samples(
                 tensors,
@@ -1475,6 +1477,7 @@ class HDProVAE(TOTALVAE):
         *,
         sample_ambient_rates: np.ndarray | None = None,
         sample_ambient_log_scale: np.ndarray | None = None,
+        batch_ambient_log_scale: np.ndarray | None = None,
         sample_protein_mask: np.ndarray | None = None,
         feature_digest: str | None = None,
     ) -> None:
@@ -1562,6 +1565,18 @@ class HDProVAE(TOTALVAE):
                 profile = profile / profile.sum(axis=1, keepdims=True)
                 self.register_buffer("ambient_profile", torch.as_tensor(profile))
                 self.ambient_indexing = "batch"
+                if batch_ambient_log_scale is not None:
+                    b_log_sc = np.asarray(batch_ambient_log_scale, dtype=np.float32).reshape(-1)
+                    if b_log_sc.shape != (profile.shape[0],) or not np.all(np.isfinite(b_log_sc)):
+                        raise ValueError(
+                            f"batch_ambient_log_scale must be finite with shape ({profile.shape[0]},); "
+                            f"got {b_log_sc.shape}."
+                        )
+                    self.register_buffer("batch_ambient_log_scale", torch.as_tensor(b_log_sc), persistent=False)
+                else:
+                    self.register_buffer(
+                        "batch_ambient_log_scale", torch.zeros(profile.shape[0], dtype=torch.float32), persistent=False
+                    )
                 if profile.shape[0] == 1:
                     expanded = np.repeat(profile, n_samp, axis=0)
                     self.register_buffer("sample_ambient_rates", torch.as_tensor(expanded), persistent=False)
@@ -1609,7 +1624,7 @@ class HDProVAE(TOTALVAE):
         eta_pen = ((F.relu(eta_b - eta_iso_mean) ** 2) * target_mask).sum(dim=-1) / n_target
         lam = self._effective_nuisance_lambda()
         lam_iso_mean = lam.index_select(-1, iso_idx).mean(dim=-1, keepdim=True).detach()
-        lam_pen = (((lam - lam_iso_mean) ** 2) * target_mask).sum() / (n_target * lam.shape[0])
+        lam_pen = ((F.relu(lam - lam_iso_mean) ** 2) * target_mask).sum() / (n_target * lam.shape[0])
         return reg * (eta_pen + lam_pen)
 
     def _context_rows(self, table: torch.Tensor, batch_index: torch.Tensor | None) -> torch.Tensor:
@@ -1621,12 +1636,17 @@ class HDProVAE(TOTALVAE):
         """Ambient composition table ``(rows, proteins)``: the fixed profile."""
         return self.ambient_profile
 
-    def _nuisance_kl(self, inference_outputs) -> torch.Tensor | float:
+    def _nuisance_kl(self, inference_outputs, batch_index: torch.Tensor | None = None) -> torch.Tensor | float:
         if getattr(self, "protein_noise_model", "totalvi") == "totalvi":
             return 0.0
         qc = inference_outputs["qc"]
+        prior_loc = torch.full_like(qc.loc, self.ambient_burden_prior_loc)
+        batch_log_scale = getattr(self, "batch_ambient_log_scale", None)
+        if batch_log_scale is not None and getattr(self, "ambient_indexing", "batch") == "batch":
+            b_offset = self._context_rows(batch_log_scale.unsqueeze(-1), batch_index)
+            prior_loc = prior_loc + b_offset
         prior_c = Normal(
-            torch.full_like(qc.loc, self.ambient_burden_prior_loc),
+            prior_loc,
             torch.full_like(qc.scale, self.ambient_burden_prior_scale),
         )
         kl = kl_divergence(qc, prior_c).sum(dim=-1)
@@ -1884,6 +1904,14 @@ class HDProVAE(TOTALVAE):
             for param, n_ref, saved in slices:
                 param.data[:n_ref].copy_(saved.to(device=param.device, dtype=param.dtype))
 
+    def train(self, mode: bool = True):
+        """Keep surgically frozen BatchNorm layers in ``eval()`` mode during query fine-tuning."""
+        super().train(mode)
+        if mode:
+            for bn, _ in getattr(self, "_frozen_batchnorm_momentum", ()):
+                bn.eval()
+        return self
+
     def configure_query_surgery(
         self,
         *,
@@ -1913,6 +1941,7 @@ class HDProVAE(TOTALVAE):
                 if isinstance(m, torch.nn.modules.batchnorm._BatchNorm) and m.track_running_stats:
                     self._frozen_batchnorm_momentum.append((m, m.momentum))
                     m.momentum = 0.0
+                    m.eval()
 
         if freeze_encoder:
             for mod in (self.encoder, self.qu):

@@ -52,6 +52,7 @@ class DiagnosticThresholds:
     # Donor PPC & specificity
     ppc_min_corr_warn: float = 0.50
     ppc_specificity_min_margin: float = 0.0
+    ppc_min_cells_per_stratum: int = 5
 
     # Cross-seed stability
     seed_protein_spearman_warn: float = 0.85

@@ -15,7 +15,7 @@ from scvi import REGISTRY_KEYS
 
 from hdprovi._contracts import validate_sample_metadata
 from hdprovi.model._cohort import _loader_order
-from hdprovi.model._counterfactual import _refuse_untrained_targets
+from hdprovi.model._counterfactual import _counter_normal_noise, _refuse_untrained_targets, _validate_random_state
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -28,16 +28,23 @@ if TYPE_CHECKING:
 def _resolve_cell_indices(adata: Any, indices: Any | None) -> np.ndarray:
     n_obs = int(adata.n_obs)
     if indices is None:
+        if n_obs == 0:
+            raise ValueError("indices selects no cells (adata has 0 observations).")
         return np.arange(n_obs, dtype=np.int64)
     arr = np.asarray(indices)
     if arr.dtype == bool:
         if arr.shape != (n_obs,):
             raise ValueError(f"Boolean indices must have shape ({n_obs},); got {arr.shape}.")
-        return np.flatnonzero(arr).astype(np.int64)
+        idx = np.flatnonzero(arr).astype(np.int64)
+        if idx.size == 0:
+            raise ValueError("indices selects no cells; pass at least one observation.")
+        return idx
+    if arr.size == 0:
+        raise ValueError("indices selects no cells; pass at least one observation.")
     if not np.issubdtype(arr.dtype, np.integer):
         raise ValueError(f"indices must be boolean or integer array; got dtype={arr.dtype}.")
     idx = arr.astype(np.int64).reshape(-1)
-    if idx.size > 0 and (int(idx.min()) < 0 or int(idx.max()) >= n_obs):
+    if int(idx.min()) < 0 or int(idx.max()) >= n_obs:
         raise ValueError(f"indices out of bounds for n_obs={n_obs}.")
     return idx
 
@@ -276,14 +283,14 @@ def sample_counterfactual_expression(
     Enforces a ``max_gb`` memory guard (default 2.0 GiB) before allocation and masks
     unmeasured ``(target_sample, protein)`` entries to ``NaN`` unless ``impute_unmeasured=True``.
 
-    The draws for one ``random_state`` are reproducible for a fixed request: the same cells,
-    in the same order, with the same ``batch_size``. One noise stream is consumed per
-    minibatch, so another ``batch_size`` or cell selection gives other (equally valid) draws.
+    The draws for one ``random_state`` are keyed per cell ID and draw via Philox, so each
+    cell's draws are invariant to ``batch_size``, cell ordering, and subsetting.
     ``random_state`` is stored in the attrs.
     """
     model._check_if_trained(warn=False)
     if n_samples < 1:
         raise ValueError("n_samples must be >= 1.")
+    _validate_random_state(random_state)
     _check_library_size(library_size)
     batch_idx = _validate_batch_idx(model, batch_idx)
 
@@ -321,7 +328,12 @@ def sample_counterfactual_expression(
     was_training = model.module.training
     model.module.eval()
     loader = model._make_data_loader(adata=target, indices=loader_idx, batch_size=batch_size, shuffle=False)
-    gen = torch.Generator(device="cpu").manual_seed(int(random_state))
+    obs_names_is_unique = bool(target.obs_names.is_unique)
+    loaded_keys = (
+        np.asarray([str(target.obs_names[i]) for i in loader_idx], dtype=object)
+        if obs_names_is_unique
+        else np.asarray([f"{target.obs_names[i]}\0{int(i)}" for i in loader_idx], dtype=object)
+    )
     cursor = 0
     try:
         for tensors in loader:
@@ -329,7 +341,13 @@ def sample_counterfactual_expression(
             inf_out = model.module.inference(**model.module._get_inference_input(tensors))
             qu = inf_out["qu"]
             bsz = int(qu.loc.shape[0])
-            eps_noise = torch.randn((n_samples, bsz, qu.loc.shape[-1]), generator=gen, dtype=qu.loc.dtype).to(device)
+            eps_np = _counter_normal_noise(
+                seed=int(random_state),
+                cell_names=loaded_keys[cursor : cursor + bsz],
+                n_draws=n_samples,
+                n_latent=int(qu.loc.shape[-1]),
+            )
+            eps_noise = torch.as_tensor(eps_np, dtype=qu.loc.dtype, device=device)
             u_draws = qu.loc.unsqueeze(0) + qu.scale.unsqueeze(0) * eps_noise  # (D, B, u_dim)
             z_cf = model.module.compute_counterfactual_z(u_draws, targets_t, deterministic=True)  # (D, B, T, z_dim)
 
@@ -711,6 +729,7 @@ def attribute_sample_shifts(
       ``is_post_transcriptional`` calls (when ``marker_pairs`` is supplied).
     """
     model._check_if_trained(warn=False)
+    _check_library_size(library_size)
     pseudocount = 0.5 * (float(library_size) / 1e4) if pseudocount is None else float(pseudocount)
     if pseudocount <= 0 or protein_pseudocount <= 0:
         raise ValueError("pseudocount and protein_pseudocount must be positive.")
@@ -918,6 +937,7 @@ def get_sample_covariate_effects(
     model._check_if_trained(warn=False)
     if ridge_alpha < 0 or not np.isfinite(ridge_alpha):
         raise ValueError("ridge_alpha must be finite and >= 0.")
+    _check_library_size(library_size)
     pseudocount = 0.5 * (float(library_size) / 1e4) if pseudocount is None else float(pseudocount)
     if pseudocount <= 0 or protein_pseudocount <= 0:
         raise ValueError("pseudocount and protein_pseudocount must be positive.")
@@ -1357,6 +1377,7 @@ def donor_bootstrapped_differential_expression(
         raise ValueError("delta must be >= 0.")
     if not (0.0 < fdr_target < 1.0):
         raise ValueError("fdr_target must lie in (0, 1).")
+    _check_library_size(library_size)
     pseudocount = 0.5 * (float(library_size) / 1e4) if pseudocount is None else float(pseudocount)
     if pseudocount <= 0 or protein_pseudocount <= 0:
         raise ValueError("pseudocount and protein_pseudocount must be positive.")
@@ -1375,7 +1396,10 @@ def donor_bootstrapped_differential_expression(
         sub_series = obs_df[cell_subset_key].iloc[cell_idx]
         if sub_series.isna().any():
             raise ValueError(f"cell_subset_key={cell_subset_key!r} contains missing values.")
-        allowed = {cell_subset} if isinstance(cell_subset, str) else set(cell_subset)
+        if isinstance(cell_subset, (str, bytes, int, float, np.generic)):
+            allowed = {str(cell_subset)}
+        else:
+            allowed = {str(v) for v in cell_subset}
         vals = sub_series.astype(str).to_numpy()
         cell_idx = cell_idx[np.isin(vals, list(allowed))]
         if cell_idx.size == 0:

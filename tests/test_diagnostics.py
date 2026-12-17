@@ -540,3 +540,46 @@ def test_plot_diagnostic_report_summarize_cell_diff_and_flag(synthetic_multidono
     fig_empty = plot_diagnostic_report(empty_rep, save_path=str(empty_png))
     assert empty_png.exists() and empty_png.stat().st_size > 0
     plt.close(fig_empty)
+
+
+def test_group_b_posterior_diagnostics_ppc_min_cells_and_outlier_modes(synthetic_multidonor_citeseq):
+    """Verify native_posterior concordance/seed stability, PPC min_cells guard, and outlier pair modes."""
+    model, adata = _train_multidonor_model(synthetic_multidonor_citeseq, noise_model="ambient_isotype", max_epochs=8)
+    decomp = model.get_protein_noise_decomposition(adata, n_samples=3)
+
+    # 1. Concordance reports rho_native_posterior and supports component="native_posterior"
+    marker_pairs = synthetic_multidonor_citeseq["truth"]["marker_pairs"]
+    conc = check_rna_protein_concordance(
+        model, adata, marker_pairs=marker_pairs, decomp=decomp, component="native_posterior"
+    )
+    assert "rho_native_posterior" in conc.tables["rna_protein_concordance"].columns
+    assert "median_marker_rho_native_posterior" in conc.metrics
+
+    # 2. Seed stability defaults to native_posterior when present and combine_hdprovi_seed_results adds fg_prob_sd for protein_foreground_probability
+    d2 = {k: v.copy() for k, v in decomp.items()}
+    stab_df = summarize_protein_seed_stability({0: decomp, 1: d2})
+    assert np.allclose(stab_df["median_spearman"].dropna().to_numpy(), 1.0)
+    stab_rep = check_seed_stability({0: decomp, 1: d2})
+    assert stab_rep.metrics["seed_protein_median_spearman"] == pytest.approx(1.0)
+
+    cf0 = model.sample_counterfactual_expression(adata, indices=range(8), target_samples=["S_0", "S_1"], n_samples=2, random_state=0)
+    cf1 = model.sample_counterfactual_expression(adata, indices=range(8), target_samples=["S_0", "S_1"], n_samples=2, random_state=1)
+    comb = combine_hdprovi_seed_results({0: cf0, 1: cf1})
+    assert "fg_prob_sd" in comb.data_vars
+
+    # 3. check_donor_ppc skips 1-cell strata when group_key is set
+    adata_rare = adata.copy()
+    ct_vals = adata_rare.obs["cell_type"].astype(str).to_numpy()
+    ct_vals[0] = "singleton_stratum"
+    adata_rare.obs["cell_type_rare"] = ct_vals
+    ppc_rep = check_donor_ppc(model, adata_rare, group_key="cell_type_rare", decomp=decomp)
+    assert ppc_rep.metrics["ppc_n_strata_skipped_min_cells"] > 0
+    assert not ppc_rep.tables["donor_ppc"]["stratum"].str.endswith("::singleton_stratum").any()
+
+    # 4. get_outlier_cell_sample_pairs validates subsample_size and supports per_sample + require_matched_modality
+    with pytest.raises(ValueError, match="subsample_size"):
+        model.get_outlier_cell_sample_pairs(adata, subsample_size=-1)
+    out_ps = model.get_outlier_cell_sample_pairs(
+        adata, threshold_mode="per_sample", require_matched_modality=True, random_state=0
+    )
+    assert out_ps["is_admissible"].shape == (adata.n_obs, len(model.sample_order))

@@ -130,6 +130,25 @@ def test_gate_proteins_and_positive_probability_on_multidonor_cohort(synthetic_m
 
     with pytest.raises(ValueError, match="threshold"):
         model.gate_proteins(adata, threshold=1.5)
+    with pytest.raises(ValueError, match="threshold"):
+        model.gate_proteins(adata, threshold=float("nan"))
+    with pytest.raises(ValueError, match="min_native_counts"):
+        model.gate_proteins(adata, min_native_counts=-1.0)
+    with pytest.raises(ValueError, match="min_fold_over_background"):
+        model.gate_proteins(adata, min_fold_over_background=0.0)
+
+    # Compound effect-size gating suppresses trace positive calls while retaining high-count markers
+    gates_strict = model.gate_proteins(
+        adata,
+        threshold=0.5,
+        min_native_counts=5.0,
+        min_fold_over_background=2.0,
+        n_samples=10,
+    )
+    assert int(gates_strict.to_numpy(dtype=bool, na_value=False).sum()) <= int(
+        gates.to_numpy(dtype=bool, na_value=False).sum()
+    )
+    assert float(gates_strict.loc[ct == "T_cell", "P_4"].mean()) > 0.70
 
 
 @pytest.mark.parametrize("mode", ["totalvi", "ambient"])

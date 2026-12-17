@@ -71,6 +71,34 @@ def _copy_into(static: dict, values: dict) -> None:
             static[name].copy_(value)
 
 
+def _detach_tree(obj):
+    if isinstance(obj, torch.Tensor):
+        return obj.detach()
+    if isinstance(obj, dict):
+        return {k: _detach_tree(v) for k, v in obj.items()}
+    return obj
+
+
+def _detach_loss_output(loss_out):
+    """Drop ``grad_fn`` / ``AccumulateGrad`` references while keeping exact CUDA storage pointers for replay."""
+    for field_name in (
+        "loss",
+        "reconstruction_loss",
+        "kl_local",
+        "kl_global",
+        "classification_loss",
+        "logits",
+        "true_labels",
+        "extra_metrics",
+        "reconstruction_loss_sum",
+        "kl_local_sum",
+        "kl_global_sum",
+    ):
+        if hasattr(loss_out, field_name):
+            object.__setattr__(loss_out, field_name, _detach_tree(getattr(loss_out, field_name)))
+    return loss_out
+
+
 class _BufferedExperiment(SimpleExperiment):
     """scvi's :class:`SimpleExperiment` that keeps the logged rows and builds ``data`` on read.
 
@@ -225,6 +253,7 @@ class HDProVITrainingPlan(AdversarialTrainingPlan):
         side = torch.cuda.Stream(self.device)
         side.wait_stream(torch.cuda.current_stream(self.device))
         debug_mode = torch.cuda.get_sync_debug_mode()
+        scvi_loss = None
         try:
             _set_sync_debug_mode("error")
             with torch.cuda.stream(side):
@@ -233,7 +262,9 @@ class HDProVITrainingPlan(AdversarialTrainingPlan):
                     _, _, scvi_loss = self.forward(static_batch, loss_kwargs=static_kwargs)
                     if backward:
                         self.manual_backward(scvi_loss.loss)
+                    scvi_loss = None
         except RuntimeError:
+            scvi_loss = None
             _set_sync_debug_mode(debug_mode)
             torch.cuda.current_stream(self.device).wait_stream(side)
             undo()
@@ -256,7 +287,9 @@ class HDProVITrainingPlan(AdversarialTrainingPlan):
                     self.manual_backward(scvi_loss.loss)
                 for stream in deferred or ():
                     torch.cuda.current_stream(self.device).wait_stream(stream)
+            scvi_loss = _detach_loss_output(scvi_loss)
         except RuntimeError:
+            scvi_loss = None
             undo()
             return False
         finally:
@@ -522,8 +555,22 @@ class HDProVITrainingPlan(AdversarialTrainingPlan):
         if scvi_loss.extra_metrics is not None and len(scvi_loss.extra_metrics.keys()) > 0:
             self.prepare_scib_autotune(scvi_loss.extra_metrics, "validation")
 
+    def _kl_warmup_complete(self) -> bool:
+        """Whether KL annealing has reached ``max_kl_weight`` so validation ELBO is stationary."""
+        if "kl_weight" not in self.loss_kwargs:
+            return True
+        klw = _compute_kl_weight(
+            self.current_epoch,
+            self.global_step,
+            self.n_epochs_kl_warmup,
+            self.n_steps_kl_warmup,
+            self.max_kl_weight,
+            self.min_kl_weight,
+        )
+        return float(klw) >= float(self.max_kl_weight)
+
     def on_train_epoch_end(self):
-        """Log the training epoch means, then step a training-metric plateau scheduler."""
+        """Log the training epoch means, then step a training-metric plateau scheduler after KL warm-up."""
         self._join_metric_stream()
         if self._metric_stream is not None:
             # Sums made on the metric stream are read and dropped here, on the current stream.
@@ -532,9 +579,11 @@ class HDProVITrainingPlan(AdversarialTrainingPlan):
                 if isinstance(total, torch.Tensor) and total.is_cuda:
                     total.record_stream(current)
         self._log_epoch_metrics(self.train_metrics, "train", "train_loss", prog_bar=True)
-        super().on_train_epoch_end()
+        if not self.reduce_lr_on_plateau or self._kl_warmup_complete():
+            super().on_train_epoch_end()
 
     def on_validation_epoch_end(self) -> None:
-        """Log the validation epoch means, then step a validation-metric plateau scheduler."""
+        """Log the validation epoch means, then step a validation-metric plateau scheduler after KL warm-up."""
         self._log_epoch_metrics(self.val_metrics, "validation", "validation_loss", prog_bar=False)
-        super().on_validation_epoch_end()
+        if not self.reduce_lr_on_plateau or self._kl_warmup_complete():
+            super().on_validation_epoch_end()

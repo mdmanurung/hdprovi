@@ -15,7 +15,7 @@ from anndata import AnnData
 from scipy import sparse
 from scvi import REGISTRY_KEYS
 
-from hdprovi._contracts import validate_sample_metadata
+from hdprovi._contracts import validate_count_matrix, validate_sample_metadata
 from hdprovi._exceptions import AmbientProfileError, FeatureMismatchError, MaskConfigurationError
 from hdprovi.preprocessing._ambient import AmbientProfile, _coerce_row_key
 
@@ -327,6 +327,7 @@ def prepare_query_anndata(
     names_key = spec["setup_args"].get("protein_names_uns_key")
 
     src_rna = adata.layers[rna_layer] if (rna_layer is not None and rna_layer in adata.layers) else adata.X
+    validate_count_matrix(src_rna, name="query RNA")
     aligned_rna, present_genes = _align_matrix_columns(src_rna, list(adata.var_names), ref_genes)
 
     obs_copy = adata.obs.copy()
@@ -341,6 +342,7 @@ def prepare_query_anndata(
     n_query_prots = 0
     if prot_key in adata.obsm:
         raw_prot = adata.obsm[prot_key]
+        validate_count_matrix(raw_prot.to_numpy() if isinstance(raw_prot, pd.DataFrame) else raw_prot, name="query protein")
         n_query_prots = int(raw_prot.shape[1])
         uns_names = adata.uns.get(names_key) if names_key is not None else None
         if isinstance(raw_prot, pd.DataFrame):
@@ -422,6 +424,7 @@ def prepare_query_mudata(
     src_rna = (
         src_rna_ad.layers[rna_layer] if (rna_layer is not None and rna_layer in src_rna_ad.layers) else src_rna_ad.X
     )
+    validate_count_matrix(src_rna, name="query MuData RNA")
     aligned_rna, present_genes = _align_matrix_columns(src_rna, list(src_rna_ad.var_names), ref_genes)
     new_rna = AnnData(
         X=aligned_rna.copy(),
@@ -440,6 +443,7 @@ def prepare_query_mudata(
             if (prot_layer is not None and prot_layer in src_prot_ad.layers)
             else src_prot_ad.X
         )
+        validate_count_matrix(src_prot, name="query MuData protein")
         aligned_prot, measured_prots = _align_matrix_columns(src_prot, list(src_prot_ad.var_names), ref_prots)
         n_query_prots = int(src_prot_ad.n_vars)
         prot_obs = src_prot_ad.obs.copy()

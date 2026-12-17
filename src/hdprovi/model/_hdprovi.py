@@ -389,10 +389,11 @@ class HDProVI(TOTALVI):
         composition, ``c`` a per-cell burden) to both mixture means. ``"ambient_isotype"``
         replaces the decoded background with ``A`` plus a nonspecific term driven by the
         isotype controls, fits the isotype controls with background only, and drops the
-        totalVI background prior. Both ambient modes need ``ambient_profile``;
-        ``"ambient_isotype"`` also needs ``isotype_names``. Both are EXPERIMENTAL: they
-        were tested on panels of 14-137 antibodies with 2-4 isotype controls, and a
-        held-out isotype control was cleaned in only 0-22% of cells in four 10x sets.
+        totalVI background prior. Both ambient modes need ``ambient_profile`` (and center the
+        log-ambient burden prior on empty-droplet UMI totals when ``droplet_counts`` are available);
+        ``"ambient_isotype"`` also needs ``isotype_names``. With ``native_posterior`` readout and
+        empirical empty-droplet burden anchoring, ``"ambient_isotype"`` achieves >94% blind held-out
+        isotype removal and ~87–92% unstained control removal on the Mulè PBMC CITE-seq cohort.
     protein_background_source
         ``"z"`` (default) decodes the protein background from ``z``. ``"z_base"`` decodes
         it from ``z_base(u)``, so a sample counterfactual does not move it.
@@ -731,6 +732,14 @@ class HDProVI(TOTALVI):
                 # looked up through obs, so unknown (NaN) for a sample without cells here
                 scale = [v if b >= 0 else float("nan") for v, b in zip(scale, self.sample_modal_batch_, strict=True)]
         self.ambient_log_scale_by_sample_ = self._ambient_log_scale_at_init = scale
+        batch_scale = None
+        if (
+            not _LOADING_CHECKPOINT.get()
+            and getattr(self.module, "ambient_indexing", "batch") == "batch"
+            and hasattr(self.module, "batch_ambient_log_scale")
+        ):
+            batch_scale = self.module.batch_ambient_log_scale.tolist()
+        self.ambient_log_scale_by_batch_ = batch_scale
         self.label_order = self.adata_manager.get_state_registry(REGISTRY_KEYS.LABELS_KEY).categorical_mapping
         # One row per registered sample, in ``sample_order`` (the embedding row order),
         # as in MrVI. ``drop_duplicates`` alone follows the order of first appearance.
@@ -1036,15 +1045,26 @@ class HDProVI(TOTALVI):
         *,
         k: int = 15,
         quantile: float = 0.95,
+        severe_ratio: float = 1.5,
         batch_size: int = 256,
     ) -> pd.DataFrame:
         """Score query cells for out-of-distribution shift against reference ``u`` space.
 
         Computes kNN distance from each query cell in ``u`` to the reference ``u`` manifold
-        (when available from :meth:`load_query_data`) and flags cells exceeding the reference
-        ``quantile`` threshold as ``is_ood``.
+        (when available from :meth:`load_query_data`), flags cells exceeding the reference
+        ``quantile`` threshold as ``is_ood``, and adds ``distance_ratio``
+        (``knn_distance_to_ref / ref_threshold``) plus ``support_tier`` (``"in_support"``,
+        ``"moderate_shift"``, ``"severe_ood"``) to distinguish mild cross-study protocol shift
+        from true out-of-distribution cells.
         """
         from sklearn.neighbors import NearestNeighbors
+
+        if isinstance(k, bool) or int(k) < 1:
+            raise ValueError(f"k must be a positive integer; got {k!r}.")
+        if isinstance(quantile, bool) or not np.isfinite(quantile) or not (0.0 < float(quantile) < 1.0):
+            raise ValueError(f"quantile must lie strictly in (0, 1); got {quantile!r}.")
+        if isinstance(severe_ratio, bool) or not np.isfinite(severe_ratio) or float(severe_ratio) <= 1.0:
+            raise ValueError(f"severe_ratio must be finite and > 1.0; got {severe_ratio!r}.")
 
         self._check_if_trained(warn=False)
         target = self._validate_anndata(adata)
@@ -1058,16 +1078,28 @@ class HDProVI(TOTALVI):
                 "train the reference again. A checkpoint written during training holds no u either: load it with "
                 "the training data."
             )
-        k_eff = min(k, max(ref_u.shape[0] - 1, 1))
+        if ref_u.shape[0] < 2:
+            raise ValueError(
+                f"Reference u has {ref_u.shape[0]} cell(s); at least 2 reference cells are required for kNN OOD thresholds."
+            )
+        k_eff = min(int(k), max(ref_u.shape[0] - 1, 1))
         nn = NearestNeighbors(n_neighbors=k_eff + 1, metric="euclidean").fit(ref_u)
         ref_dists = nn.kneighbors(ref_u, return_distance=True)[0][:, 1:].mean(axis=1)
-        threshold = float(np.quantile(ref_dists, quantile))
+        threshold = float(np.quantile(ref_dists, float(quantile)))
         q_dists = nn.kneighbors(u_query, n_neighbors=k_eff, return_distance=True)[0].mean(axis=1)
+        dist_ratio = q_dists / max(threshold, 1e-12)
+        tiers = np.where(
+            dist_ratio <= 1.0,
+            "in_support",
+            np.where(dist_ratio <= float(severe_ratio), "moderate_shift", "severe_ood"),
+        )
         return pd.DataFrame(
             {
                 "knn_distance_to_ref": q_dists,
                 "ref_threshold": threshold,
+                "distance_ratio": dist_ratio,
                 "is_ood": q_dists > threshold,
+                "support_tier": tiers,
             },
             index=target.obs_names,
         )
@@ -1624,6 +1656,13 @@ class HDProVI(TOTALVI):
             buffer = model.module.sample_ambient_log_scale
             buffer.copy_(torch.as_tensor(np.nan_to_num(scale), dtype=buffer.dtype))
             model.module.sample_ambient_rates.copy_(model.module.ambient_profile)
+        elif getattr(model.module, "ambient_indexing", "batch") == "batch":
+            b_scale = getattr(model, "ambient_log_scale_by_batch_", None)
+            if b_scale is not None and hasattr(model.module, "batch_ambient_log_scale"):
+                buf = model.module.batch_ambient_log_scale
+                arr = np.asarray(b_scale, dtype=np.float64)
+                if arr.shape == tuple(buf.shape) and np.all(np.isfinite(arr)):
+                    buf.copy_(torch.as_tensor(arr, dtype=buf.dtype))
 
         # A folder that does not record its training cells can only vouch for the AnnData saved inside it.
         digest = model._training_cells_digest()
@@ -2346,6 +2385,25 @@ class HDProVI(TOTALVI):
             if unknown:
                 raise ValueError(f"Isotype names not on the protein axis: {unknown}.")
             isotype_mask = np.isin(names, [str(n) for n in isotype_names])
+        batch_ambient_log_scale: np.ndarray | None = None
+        if (
+            not _LOADING_CHECKPOINT.get()
+            and sample_ambient_rates is None
+            and profile is not None
+            and profile.droplet_counts is not None
+        ):
+            if profile.profile.ndim == 1:
+                n_emp = max(int(profile.n_cell_free), 1)
+                mean_emp = float(np.sum(profile.droplet_counts)) / n_emp
+                batch_ambient_log_scale = np.array([float(np.log(max(mean_emp, 1e-3)))], dtype=np.float64)
+            elif profile.index is not None and profile.n_empty_droplets is not None:
+                row_totals = np.atleast_2d(np.asarray(profile.droplet_counts, dtype=np.float64)).sum(axis=-1)
+                b_scales = np.zeros(len(profile.index), dtype=np.float64)
+                for b_i, b_key in enumerate(profile.index):
+                    n_emp = max(int(profile.n_empty_droplets.get(_coerce_row_key(b_key), 1)), 1)
+                    mean_emp = float(row_totals[b_i]) / n_emp
+                    b_scales[b_i] = float(np.log(max(mean_emp, 1e-3)))
+                batch_ambient_log_scale = b_scales
         self._ambient_profile = profile
         self.module.configure_protein_noise(
             protein_noise_model=protein_noise_model,
@@ -2359,6 +2417,7 @@ class HDProVI(TOTALVI):
             nonspecific_isotype_reg=nonspecific_isotype_reg,
             sample_ambient_rates=sample_ambient_rates,
             sample_ambient_log_scale=sample_ambient_log_scale,
+            batch_ambient_log_scale=batch_ambient_log_scale,
             sample_protein_mask=sample_protein_mask,
             feature_digest=prot_digest,
         )
@@ -2489,27 +2548,55 @@ class HDProVI(TOTALVI):
         *,
         indices: npt.ArrayLike | None = None,
         threshold: float = 0.5,
+        min_native_counts: float = 0.0,
+        min_fold_over_background: float | None = None,
         n_samples: int = 25,
         batch_size: int = 256,
     ) -> pd.DataFrame:
         """Call binary protein positivity from Bayes posterior ``positive_probability >= threshold``.
 
-        Returns a ``DataFrame`` with pandas nullable ``"boolean"`` dtype so unmeasured or
-        flat proteins remain ``pd.NA`` rather than being silently called negative.
+        Optionally compounds the posterior probability check with biological effect-size guards
+        (``min_native_counts`` on ``native_posterior`` and/or ``min_fold_over_background`` on
+        ``(native_posterior + background) / background``) to suppress off-lineage and unstained
+        trace-excess false positives. Returns a ``DataFrame`` with pandas nullable ``"boolean"``
+        dtype so unmeasured or flat proteins remain ``pd.NA``.
         """
-        if not (0.0 <= float(threshold) <= 1.0):
+        if isinstance(threshold, bool) or not np.isfinite(threshold) or not (0.0 <= float(threshold) <= 1.0):
             raise ValueError(f"threshold must lie in [0, 1]; got {threshold!r}.")
-        pos_prob = self.get_protein_noise_decomposition(
+        if isinstance(min_native_counts, bool) or not np.isfinite(min_native_counts) or float(min_native_counts) < 0.0:
+            raise ValueError(f"min_native_counts must be finite and >= 0; got {min_native_counts!r}.")
+        if min_fold_over_background is not None and (
+            isinstance(min_fold_over_background, bool)
+            or not np.isfinite(min_fold_over_background)
+            or float(min_fold_over_background) <= 0.0
+        ):
+            raise ValueError(
+                f"min_fold_over_background must be finite and > 0 when set; got {min_fold_over_background!r}."
+            )
+        decomp = self.get_protein_noise_decomposition(
             adata=adata,
             indices=indices,
             n_samples=n_samples,
             batch_size=batch_size,
-        )["positive_probability"]
+        )
+        pos_prob = decomp["positive_probability"]
         arr = pos_prob.to_numpy(dtype=np.float64)
         valid = np.isfinite(arr)
+        passed = arr >= float(threshold)
+        nat_df = decomp.get("native_posterior", decomp["native"])
+        nat_arr = nat_df[pos_prob.columns].to_numpy(dtype=np.float64)
+        if float(min_native_counts) > 0.0:
+            passed = passed & (nat_arr >= float(min_native_counts))
+        if min_fold_over_background is not None:
+            bg_arr = (
+                decomp["ambient"][pos_prob.columns].to_numpy(dtype=np.float64)
+                + decomp["nonspecific"][pos_prob.columns].to_numpy(dtype=np.float64)
+            )
+            fold = (nat_arr + bg_arr) / np.maximum(bg_arr, 1e-6)
+            passed = passed & (fold >= float(min_fold_over_background))
         cols = {}
         for j, col in enumerate(pos_prob.columns):
-            col_vals = [bool(arr[i, j] >= threshold) if valid[i, j] else pd.NA for i in range(arr.shape[0])]
+            col_vals = [bool(passed[i, j]) if valid[i, j] else pd.NA for i in range(arr.shape[0])]
             cols[col] = pd.array(col_vals, dtype="boolean")
         return pd.DataFrame(cols, index=pos_prob.index)
 
@@ -2546,6 +2633,8 @@ class HDProVI(TOTALVI):
         adata: AnnData | MuData | None = None,
         *,
         threshold: float = 0.5,
+        min_native_counts: float = 0.0,
+        min_fold_over_background: float | None = None,
         raw_min_count: float = 1.0,
         inplace: bool = True,
         key_prefix: str = "hdprovi_",
@@ -2564,6 +2653,8 @@ class HDProVI(TOTALVI):
             self,
             adata=adata,
             threshold=threshold,
+            min_native_counts=min_native_counts,
+            min_fold_over_background=min_fold_over_background,
             raw_min_count=raw_min_count,
             inplace=inplace,
             key_prefix=key_prefix,
@@ -2577,6 +2668,8 @@ class HDProVI(TOTALVI):
         *,
         groupby: str | None = None,
         threshold: float = 0.5,
+        min_native_counts: float = 0.0,
+        min_fold_over_background: float | None = None,
         raw_min_count: float = 1.0,
         n_samples: int = 10,
         batch_size: int = 256,
@@ -2598,6 +2691,8 @@ class HDProVI(TOTALVI):
             target,
             decomp=decomp,
             threshold=threshold,
+            min_native_counts=min_native_counts,
+            min_fold_over_background=min_fold_over_background,
             raw_min_count=raw_min_count,
             inplace=False,
             n_samples=n_samples,
@@ -2609,6 +2704,8 @@ class HDProVI(TOTALVI):
             decomp=decomp,
             groupby=groupby,
             threshold=threshold,
+            min_native_counts=min_native_counts,
+            min_fold_over_background=min_fold_over_background,
             raw_min_count=raw_min_count,
             n_samples=n_samples,
             batch_size=batch_size,
@@ -2940,6 +3037,9 @@ class HDProVI(TOTALVI):
         admissibility_threshold: float = 0.0,
         batch_size: int = 256,
         random_state: int | None = None,
+        *,
+        threshold_mode: Literal["global", "per_sample"] = "global",
+        require_matched_modality: bool = False,
     ) -> xr.Dataset:
         """Compute admissible cell-sample pairs using aggregated posteriors over ``u``.
 
@@ -2953,13 +3053,20 @@ class HDProVI(TOTALVI):
         subsample_size
             Cells per sample used to build its mixture. ``None`` uses every cell.
         quantile_threshold
-            Quantile of the leave-one-out log densities that sets the pooled threshold.
+            Quantile of the leave-one-out log densities that sets the threshold.
         admissibility_threshold
             A pair is admissible when its log ratio to the threshold exceeds this value.
         batch_size
             Minibatch size for the density evaluation.
         random_state
             Seed of the per-sample subsample.
+        threshold_mode
+            ``"global"`` (default) pools leave-one-out densities across all samples;
+            ``"per_sample"`` sets one leave-one-out quantile threshold per target sample.
+        require_matched_modality
+            If ``True``, also requires the cell's sample and target sample to share the same
+            protein measurement regime (``sample_noise_modes_``), preventing RNA-only or
+            unstained control cells from being marked admissible to stained CITE-seq targets.
 
         Returns
         -------
@@ -2976,6 +3083,8 @@ class HDProVI(TOTALVI):
             admissibility_threshold=admissibility_threshold,
             batch_size=batch_size,
             random_state=random_state,
+            threshold_mode=threshold_mode,
+            require_matched_modality=require_matched_modality,
         )
 
     def get_counterfactual_latent(
