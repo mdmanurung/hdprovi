@@ -1106,7 +1106,9 @@ class HDProVAE(TOTALVAE):
         else:
             stream, nuisance_kl = kl_branch
             _join(stream, nuisance_kl)
-        kl_div_back_pro = kl_div_back_pro + nuisance_kl + self._nonspecific_isotype_penalty(tensors[REGISTRY_KEYS.BATCH_KEY])
+        kl_div_back_pro = (
+            kl_div_back_pro + nuisance_kl + self._nonspecific_isotype_penalty(tensors[REGISTRY_KEYS.BATCH_KEY])
+        )
         reconst_losses = {
             "reconst_loss_gene": reconst_loss_gene,
             "reconst_loss_protein": reconst_loss_protein,

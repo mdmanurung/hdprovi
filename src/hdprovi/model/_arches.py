@@ -342,7 +342,9 @@ def prepare_query_anndata(
     n_query_prots = 0
     if prot_key in adata.obsm:
         raw_prot = adata.obsm[prot_key]
-        validate_count_matrix(raw_prot.to_numpy() if isinstance(raw_prot, pd.DataFrame) else raw_prot, name="query protein")
+        validate_count_matrix(
+            raw_prot.to_numpy() if isinstance(raw_prot, pd.DataFrame) else raw_prot, name="query protein"
+        )
         n_query_prots = int(raw_prot.shape[1])
         uns_names = adata.uns.get(names_key) if names_key is not None else None
         if isinstance(raw_prot, pd.DataFrame):

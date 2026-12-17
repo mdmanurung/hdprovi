@@ -504,7 +504,14 @@ def test_ambient_isotype_nonnegative_and_isotype_reg(synthetic_multidonor_citese
 
     comp = model.get_protein_noise_decomposition(n_samples=2)
     comp_sf = model.get_protein_noise_decomposition(n_samples=2, size_factor="total_adt")
-    assert set(comp.keys()) >= {"native", "native_posterior", "ambient", "nonspecific", "observed", "positive_probability"}
+    assert set(comp.keys()) >= {
+        "native",
+        "native_posterior",
+        "ambient",
+        "nonspecific",
+        "observed",
+        "positive_probability",
+    }
     assert np.isfinite(comp["native_posterior"].to_numpy()).all()
     assert (comp["native_posterior"].to_numpy() >= 0).all()
     assert np.isfinite(comp_sf["native_posterior"].to_numpy()).all()

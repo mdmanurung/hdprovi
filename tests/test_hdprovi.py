@@ -2001,7 +2001,9 @@ def test_hdprovi_lfc_sign_known_positive_control():
         sample_key="sample",
         batch_key="batch",
     )
-    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4, u_prior="mog", protein_dropout_rate=0.0)
+    model = HDProVI(
+        adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4, u_prior="mog", protein_dropout_rate=0.0
+    )
     model.train(max_epochs=30, accelerator="cpu")
 
     de = model._legacy_differential_expression_for_reproducibility(

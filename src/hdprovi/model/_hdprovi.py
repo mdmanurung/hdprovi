@@ -2588,10 +2588,9 @@ class HDProVI(TOTALVI):
         if float(min_native_counts) > 0.0:
             passed = passed & (nat_arr >= float(min_native_counts))
         if min_fold_over_background is not None:
-            bg_arr = (
-                decomp["ambient"][pos_prob.columns].to_numpy(dtype=np.float64)
-                + decomp["nonspecific"][pos_prob.columns].to_numpy(dtype=np.float64)
-            )
+            bg_arr = decomp["ambient"][pos_prob.columns].to_numpy(dtype=np.float64) + decomp["nonspecific"][
+                pos_prob.columns
+            ].to_numpy(dtype=np.float64)
             fold = (nat_arr + bg_arr) / np.maximum(bg_arr, 1e-6)
             passed = passed & (fold >= float(min_fold_over_background))
         cols = {}

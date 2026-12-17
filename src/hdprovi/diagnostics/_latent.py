@@ -263,7 +263,9 @@ def check_donor_ppc(
     ``thresholds.ppc_min_cells_per_stratum``, 5) measured cells are excluded to avoid 1-cell shot noise.
     """
     thr = DiagnosticThresholds() if thresholds is None else thresholds
-    eff_min_cells = (thr.ppc_min_cells_per_stratum if group_key is not None else 1) if min_cells is None else int(min_cells)
+    eff_min_cells = (
+        (thr.ppc_min_cells_per_stratum if group_key is not None else 1) if min_cells is None else int(min_cells)
+    )
     if isinstance(min_cells, bool) or eff_min_cells < 1:
         raise ValueError(f"min_cells must be a positive integer; got {min_cells!r}.")
     target = model._validate_anndata(adata)
@@ -571,7 +573,11 @@ def check_seed_stability(
             nat_key = (
                 component
                 if component in ds.data_vars
-                else ("native_posterior" if "native_posterior" in ds.data_vars else ("native" if "native" in ds.data_vars else None))
+                else (
+                    "native_posterior"
+                    if "native_posterior" in ds.data_vars
+                    else ("native" if "native" in ds.data_vars else None)
+                )
             )
             if nat_key is not None:
                 nat_da = ds[nat_key]
@@ -612,11 +618,7 @@ def check_seed_stability(
             if all("latent" in v for v in items.values()):
                 embeddings = {k: np.asarray(v["latent"], dtype=np.float64) for k, v in items.items()}
             if all("decomposition" in v for v in items.values()):
-                use_k = (
-                    component
-                    if all(component in v["decomposition"] for v in items.values())
-                    else "native"
-                )
+                use_k = component if all(component in v["decomposition"] for v in items.values()) else "native"
                 native_frames = {k: v["decomposition"][use_k] for k, v in items.items()}
                 if all("foreground_probability" in v["decomposition"] for v in items.values()):
                     fg_frames = {k: v["decomposition"]["foreground_probability"] for k, v in items.items()}

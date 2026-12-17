@@ -562,8 +562,12 @@ def test_group_b_posterior_diagnostics_ppc_min_cells_and_outlier_modes(synthetic
     stab_rep = check_seed_stability({0: decomp, 1: d2})
     assert stab_rep.metrics["seed_protein_median_spearman"] == pytest.approx(1.0)
 
-    cf0 = model.sample_counterfactual_expression(adata, indices=range(8), target_samples=["S_0", "S_1"], n_samples=2, random_state=0)
-    cf1 = model.sample_counterfactual_expression(adata, indices=range(8), target_samples=["S_0", "S_1"], n_samples=2, random_state=1)
+    cf0 = model.sample_counterfactual_expression(
+        adata, indices=range(8), target_samples=["S_0", "S_1"], n_samples=2, random_state=0
+    )
+    cf1 = model.sample_counterfactual_expression(
+        adata, indices=range(8), target_samples=["S_0", "S_1"], n_samples=2, random_state=1
+    )
     comb = combine_hdprovi_seed_results({0: cf0, 1: cf1})
     assert "fg_prob_sd" in comb.data_vars
 

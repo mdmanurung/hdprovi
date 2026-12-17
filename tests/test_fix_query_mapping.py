@@ -420,9 +420,7 @@ def test_frozen_batchnorm_statistics_do_not_move_in_query_training():
         if isinstance(m, torch.nn.modules.batchnorm._BatchNorm)
     ]
     assert batchnorms
-    before = [
-        (m.running_mean.clone(), m.running_var.clone(), m.num_batches_tracked.clone()) for m in batchnorms
-    ]
+    before = [(m.running_mean.clone(), m.running_var.clone(), m.num_batches_tracked.clone()) for m in batchnorms]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         settings.seed = 0

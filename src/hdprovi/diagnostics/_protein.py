@@ -566,9 +566,8 @@ def _compound_positive_mask(
     if float(min_native_counts) > 0.0:
         passed = passed & (nat_post >= float(min_native_counts))
     if min_fold_over_background is not None:
-        bg = (
-            decomp["ambient"][prots].to_numpy(dtype=np.float64)
-            + decomp["nonspecific"][prots].to_numpy(dtype=np.float64)
+        bg = decomp["ambient"][prots].to_numpy(dtype=np.float64) + decomp["nonspecific"][prots].to_numpy(
+            dtype=np.float64
         )
         fold = (nat_post + bg) / np.maximum(bg, 1e-6)
         passed = passed & (fold >= float(min_fold_over_background))
@@ -643,7 +642,6 @@ def protein_cell_diff(
     amb = decomp["ambient"][prots].to_numpy(dtype=np.float64)
     nsp = decomp["nonspecific"][prots].to_numpy(dtype=np.float64)
     obs = decomp["observed"][prots].to_numpy(dtype=np.float64)
-    pos = _positive_probability_matrix(decomp)
 
     measured = np.isfinite(nat)
     n_meas = measured.sum(axis=1)

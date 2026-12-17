@@ -283,7 +283,10 @@ def combine_hdprovi_seed_results(
                     dims=("protein",),
                     coords={"protein": prot_coords},
                 )
-            if variable_name in ("foreground_probability", "protein_foreground_probability") and "fg_prob_sd" not in combined.data_vars:
+            if (
+                variable_name in ("foreground_probability", "protein_foreground_probability")
+                and "fg_prob_sd" not in combined.data_vars
+            ):
                 other_dims = tuple(d for d in additions[between_sd_name].dims if d != "protein")
                 additions["fg_prob_sd"] = (
                     additions[between_sd_name].mean(other_dims) if other_dims else additions[between_sd_name]
