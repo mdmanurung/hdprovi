@@ -587,7 +587,7 @@ def cmd_plot() -> None:
     )
     markers_ds = {"mule": "o", "pdc101": "^"}
     seen_arms = set()
-    dead_offsets = [(4, -9), (4, 5), (-24, -9), (-24, 5), (4, -17), (-24, -17)]  # points, cycled over the labelled markers
+    dead_offsets = [(4, -9), (-26, -9), (-24, -9), (-24, 5), (4, -17), (-24, -17)]  # points, cycled over the labelled markers
     n_dead_labels = 0
     for _, r in p_agg.iterrows():
         col = PALETTE.get(r["arm"], "#666666")
@@ -603,6 +603,7 @@ def cmd_plot() -> None:
             ax_a.annotate(f"{r['dead_m']:.0f} dead", (r["rem_m"], r["pos_m"]), xytext=(dx, dy), textcoords="offset points", fontsize=4.4, color=col)
     ax_a.axvline(0.0, color="#999999", ls=":", lw=0.6)
     ax_a.set_xlim(min(-0.1, float(p_agg["rem_m"].min()) - 0.25), 1.12)
+    ax_a.set_ylim(0.70, 1.07)  # room for the legend below the data
     ax_a.set_xlabel("Background removal (1 = all removed)")
     ax_a.set_ylabel("Positive Score (TPR)")
     ax_a.set_title("Pareto denoising (Mulè ○, PDC101 △)")
@@ -635,18 +636,19 @@ def cmd_plot() -> None:
         rem_sd = [100 * float(heldout["unstained_removal"].std(ddof=1)), 100 * float(heldout["heldout_iso_removal"].std(ddof=1))]
         ax_c.bar([0, 1], rem_vals, yerr=rem_sd, color=["#0072B2", "#56B4E9"], width=0.6, capsize=2)
         for i, v in enumerate(rem_vals):
-            ax_c.text(i, v + 6, f"{v:.1f}%", ha="center", va="bottom", fontsize=4.8)
+            ax_c.text(i, v + rem_sd[i] + 2, f"{v:.1f}%", ha="center", va="bottom", fontsize=4.8)
     ax_c.set_ylabel("% removed (HDProVI, 86-protein pool)")
     ax_c.set_ylim(0, 118)
     malt_agg = summary[(summary["dataset"] == "malt") & summary["lineage_auroc"].notna()].groupby("arm", as_index=False)["lineage_auroc"].mean()
     malt_agg = malt_agg.sort_values("lineage_auroc", ascending=False)
     ax_c2 = ax_c.twinx()
     ax_c2.spines["right"].set_visible(True)
-    x_m = 2.8 + np.arange(len(malt_agg))
+    x_m = 3.4 + np.arange(len(malt_agg))
     ax_c2.bar(x_m, 100 * malt_agg["lineage_auroc"], color=[PALETTE.get(a_, "#888888") for a_ in malt_agg["arm"]], width=0.7)
     ax_c2.set_ylim(80, 100)
     ax_c2.set_ylabel("MALT lineage AUROC (%)")
-    ax_c.axvline(2.1, color="#444444", ls="--", lw=0.6)
+    ax_c.axvline(2.4, color="#444444", ls="--", lw=0.6)
+    ax_c.set_xlim(left=-1.7)
     ax_c.set_xticks([0, 1, *x_m])
     ax_c.set_xticklabels(["Mulè unstained", "Mulè held-out iso", *[a_.replace("HDProVI (", "HDP (").replace("ambient_isotype", "amb_iso").replace(" (subtracted)", " (sub.)") for a_ in malt_agg["arm"]]], rotation=90, ha="center", fontsize=4.2)
     ax_c.set_title("Controls and MALT")
@@ -780,12 +782,13 @@ def cmd_plot() -> None:
         axes1[2].bar(x_b + 0.18, agg_b[("pos_rank_rho", "mean")] * 100, yerr=agg_b[("pos_rank_rho", "std")] * 100, width=0.34, color="#009E73", label="Pos rank ρ × 100", capsize=2)
         axes1[2].set_xticks(x_b)
         axes1[2].set_xticklabels(["Anchored\n(batch scale)", "Unanchored\nN(0, 2)"], fontsize=5.0)
-        axes1[2].set_ylim(0, 125)
+        axes1[2].set_ylim(-12, 125)
         axes1[2].set_yticks([0, 20, 40, 60, 80, 100])
         axes1[2].set_ylabel("Score (%)")
         axes1[2].set_title("Burden anchoring (Mulè, 5 seeds)")
         axes1[2].legend(fontsize=4.6, loc="upper center", ncol=2)
         axes1[2].grid(True, axis="y")
+        axes1[2].axhline(0, color="#444444", lw=0.6)
     save_pub_figure(fig1, "ed_fig1")
 
     # ------------------------------------------------------------------

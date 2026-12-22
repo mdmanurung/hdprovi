@@ -46,6 +46,7 @@ interval decision points (I1-I7, Q1) in the uncertainty grill plan.
    - Per-protein worst coverage stays at 0.90 (realistic) and 0.68 (stress).
    - With a single seed and an offset, coverage ranges from 0.88 to 0.96 depending on the seed.
 8. **On real data the held-out isotype is not a usable control.**
+   - **Correction (2026-12-22):** the pilot's Mulè fits relabelled the unstained cells before the split, so they trained on about 90% of them; this Mulè result is in-sample. With a true hold-out (5 seeds), 6 of 84 proteins stay uncalibrated, and only 5.6% of unstained counts are removed (`experiments/2026-12-22-release-checks/NOTES.md`, sections 4 and 5). The simulation results are not affected.
    - The held-out isotype has 100% coverage at offset 0, so it calibrates nothing.
    - In the same 773 antibody-free unstained cells, 8 of 87 proteins get confident native counts: CD18 (coverage 0.23; median native 31 of 66 raw), HLA-ABC (0.41), CD5 (0.60), CD45RA (0.73), CD31 (0.82), CD32, CD4, CD2 (0.88-0.89) (`fig_mule_proteins.png`).
    - These are the proteins with the highest raw counts. This is the panel's pan-positive identifiability risk, now seen on real data.

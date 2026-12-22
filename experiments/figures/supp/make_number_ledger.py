@@ -34,7 +34,7 @@ for (ds, arm), g in f2.groupby(["dataset", "arm"]):
             add(f"fig2 {ds} | {arm} | {col}", ms(g[col]), "mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits")
 ho = rd("fig2_heldout_iso.tsv")
 for col in ho.columns[1:]:
-    add(f"fig2 mule held-out isotype run | {col}", ms(ho[col]), "5 seeds, trained on the unstained cells; held out: see 2026-12-22-release-checks/NOTES.md")
+    add(f"fig2 mule held-out isotype run | {col}", ms(ho[col]), "5 seeds, unstained cells kept out of training, isotype not declared")
 
 co = rd("fig2_coexpression.tsv")
 for (ds, pair, role, arm), g in co.groupby(["dataset", "pair", "role", "arm"]):

@@ -4,7 +4,8 @@
 #          DRY_RUN=1 bash experiments/figures/rebuild.sh   print the steps and check the inputs only
 # Needs:   the packages in experiments/figures/requirements.lock, and the prepared data listed in
 #          experiments/figures/output/tables/table_s1_datasets.tsv (paths and SHA-256 sums)
-# Stops at the first step that fails. Figure 3 scoring failed twice on 2026-12-21 (scib-metrics kBET, out of memory).
+# Stops at the first step that fails. Figure 3 scoring needs the jax.clear_caches() call in run_fig3.py: without it,
+# JAX runs into the limit on memory maps and stops with "Cannot allocate memory".
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 PY=${PY:-.venv/bin/python}

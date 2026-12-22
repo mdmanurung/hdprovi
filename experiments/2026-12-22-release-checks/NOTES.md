@@ -64,7 +64,7 @@ Both parts of the first rule hold, so the hold-out bug explains the published va
 - **Section 3 (`fig_resources.png`):** three runs per size.
 - **Failure messages (`runs/failure-messages.tsv`):** an ambient profile with its proteins in reverse order raised no flag.
 
-## Stale until refitted
+## Figure suite refitted
 
-Mulè arms of the figure suite: Fig. 2, ED Figs. 2, 3 and 7, and their rows in table S2 and `number_ledger.md`. Those HDProVI fits trained on the unstained cells.
+The Mulè fits behind Figs. 2 and 3 and ED Figs. 1, 2, 3 and 7 were refitted with the unstained cells held out. Old and new numbers: `../2026-12-22-mule-refit/NOTES.md`.
 

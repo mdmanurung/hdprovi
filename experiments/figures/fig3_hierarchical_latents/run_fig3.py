@@ -210,6 +210,7 @@ def _two_stage_embedding(u_mrvi: np.ndarray, prot_mat: np.ndarray, batch: np.nda
 
 
 def _scib_scores(adata_sub: ad.AnnData, emb_dict: dict[str, np.ndarray], batch_key: str, label_key: str) -> pd.DataFrame:
+    import jax
     from scib_metrics.benchmark import BatchCorrection, Benchmarker, BioConservation
     from scib_metrics.nearest_neighbors import NeighborsResults
 
@@ -237,6 +238,8 @@ def _scib_scores(adata_sub: ad.AnnData, emb_dict: dict[str, np.ndarray], batch_k
             )
     bm.benchmark()
     res = bm.get_results(min_max_scale=False, clean_names=False).drop(index="Metric Type").astype(float)
+    # Compiled code is never freed otherwise; it hits vm.max_map_count and LLVM reports "Cannot allocate memory"
+    jax.clear_caches()
     return res
 
 
@@ -497,7 +500,7 @@ def cmd_plot() -> None:
     ax_a.set_xlabel("scIB batch correction")
     ax_a.set_ylabel("scIB bio conservation")
     ax_a.set_title("Bio vs. batch (sim_stress ○, holdout △)")
-    ax_a.legend(fontsize=4.6, loc="lower left", ncol=2)
+    ax_a.legend(fontsize=5.0, loc="center", ncol=2)
     ax_a.grid(True)
 
     # Panel b: Protein-defined subset resolution (kNN purity on Mulè)
@@ -530,7 +533,7 @@ def cmd_plot() -> None:
         has_prot = stab["native_spearman_mean"].notna().to_numpy()
         ax_c.bar(x_c[has_prot] + 0.18, stab.loc[has_prot, "native_spearman_mean"], yerr=stab.loc[has_prot, "native_spearman_sd"], width=0.34, color="#009E73", label="Native protein ρ", capsize=2)
         for xi in x_c[~has_prot]:
-            ax_c.text(xi + 0.18, 0.04, "n/a\n(RNA only)", ha="center", va="bottom", fontsize=4.4, color="#555555")
+            ax_c.text(xi + 0.22, 0.04, "n/a\n(RNA only)", ha="left", va="bottom", fontsize=5.0, color="#555555")
         ax_c.set_xticks(x_c)
         ax_c.set_xticklabels(stab["arm"], fontsize=5.0)
         ax_c.set_ylim(0, 1.3)

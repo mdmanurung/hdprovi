@@ -27,4 +27,10 @@
 !2026-12-22-release-checks/*
 !2026-12-22-release-checks/runs/*.tsv
 2026-12-22-release-checks/logs/
+!figures/output/tables/fig2_summary.tsv
+!figures/output/png/fig2.png
+!figures/output/png/ed_fig2.png
+!figures/output/png/ed_fig7.png
+!2026-12-22-mule-refit/*
+2026-12-22-mule-refit/logs/
 **/__pycache__/

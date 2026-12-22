@@ -185,7 +185,7 @@ def build_table_s5() -> pd.DataFrame:
     da.insert(0, "section", "pso_vs_healthy_da")
 
     de = pd.read_csv(OUT_TABLES / "fig6_pso_vs_healthy_de.tsv", sep="\t")
-    top_de = de.sort_values("prob_de", ascending=False).head(250).copy() if "prob_de" in de.columns else de.head(250).copy()
+    top_de = de.sort_values("prob_de", ascending=False, kind="stable").head(250).copy() if "prob_de" in de.columns else de.head(250).copy()
     top_de.insert(0, "section", "pso_vs_healthy_de_top250")
 
     out = pd.concat([lqc, da, top_de], ignore_index=True)

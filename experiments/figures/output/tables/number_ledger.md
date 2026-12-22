@@ -43,21 +43,21 @@
 | fig2 malt | totalVI (subtracted) | lineage_auroc | 0.977 ± 0.0021 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
 | fig2 mule | CLR | pos_rank_rho | 0.855 (n=1) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
 | fig2 mule | CLR | lineage_auroc | 0.926 (n=1) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
-| fig2 mule | HDProVI (ambient) | removal | 0.831 ± 0.017 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
-| fig2 mule | HDProVI (ambient) | positive_score | 0.884 ± 0.044 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
-| fig2 mule | HDProVI (ambient) | pos_rank_rho | 0.822 ± 0.0076 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
-| fig2 mule | HDProVI (ambient) | n_dead | 13.6 ± 0.89 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
-| fig2 mule | HDProVI (ambient) | lineage_auroc | 0.946 ± 0.027 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
-| fig2 mule | HDProVI (ambient_isotype) | removal | 0.817 ± 0.031 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
-| fig2 mule | HDProVI (ambient_isotype) | positive_score | 0.907 ± 0.0013 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
-| fig2 mule | HDProVI (ambient_isotype) | pos_rank_rho | 0.84 ± 0.0023 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
+| fig2 mule | HDProVI (ambient) | removal | 0.388 ± 0.036 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
+| fig2 mule | HDProVI (ambient) | positive_score | 0.886 ± 0.045 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
+| fig2 mule | HDProVI (ambient) | pos_rank_rho | 0.821 ± 0.0074 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
+| fig2 mule | HDProVI (ambient) | n_dead | 13 ± 0 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
+| fig2 mule | HDProVI (ambient) | lineage_auroc | 0.947 ± 0.028 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
+| fig2 mule | HDProVI (ambient_isotype) | removal | 0.361 ± 0.043 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
+| fig2 mule | HDProVI (ambient_isotype) | positive_score | 0.906 ± 0.00035 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
+| fig2 mule | HDProVI (ambient_isotype) | pos_rank_rho | 0.836 ± 0.0023 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
 | fig2 mule | HDProVI (ambient_isotype) | n_dead | 0 ± 0 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
-| fig2 mule | HDProVI (ambient_isotype) | lineage_auroc | 0.957 ± 0.0028 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
-| fig2 mule | HDProVI (totalvi) | removal | 0.709 ± 0.038 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
-| fig2 mule | HDProVI (totalvi) | positive_score | 0.892 ± 0.054 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
-| fig2 mule | HDProVI (totalvi) | pos_rank_rho | 0.799 ± 0.0082 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
-| fig2 mule | HDProVI (totalvi) | n_dead | 12.8 ± 1.1 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
-| fig2 mule | HDProVI (totalvi) | lineage_auroc | 0.919 ± 0.032 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
+| fig2 mule | HDProVI (ambient_isotype) | lineage_auroc | 0.955 ± 0.003 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
+| fig2 mule | HDProVI (totalvi) | removal | 0.00267 ± 0.12 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
+| fig2 mule | HDProVI (totalvi) | positive_score | 0.873 ± 0.057 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
+| fig2 mule | HDProVI (totalvi) | pos_rank_rho | 0.797 ± 0.0049 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
+| fig2 mule | HDProVI (totalvi) | n_dead | 12.6 ± 1.5 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
+| fig2 mule | HDProVI (totalvi) | lineage_auroc | 0.906 ± 0.033 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
 | fig2 mule | Raw | removal | 0 (n=1) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
 | fig2 mule | Raw | positive_score | 0.982 (n=1) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
 | fig2 mule | Raw | pos_rank_rho | 1 (n=1) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
@@ -197,68 +197,68 @@
 | fig2 sim_stress | totalVI (subtracted) | pos_rank_rho | 0.527 ± 0.022 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
 | fig2 sim_stress | totalVI (subtracted) | n_dead | 0.4 ± 0.55 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
 | fig2 sim_stress | totalVI (subtracted) | lineage_auroc | 0.992 ± 0.011 (n=5) | mean ± SD(ddof=1) over training seeds; Raw/CLR/dsb are single fits |
-| fig2 mule held-out isotype run | heldout_iso_removal | 0.947 ± 0.02 (n=5) | 5 seeds, trained on the unstained cells; held out: see 2026-12-22-release-checks/NOTES.md |
-| fig2 mule held-out isotype run | unstained_removal | 0.756 ± 0.032 (n=5) | 5 seeds, trained on the unstained cells; held out: see 2026-12-22-release-checks/NOTES.md |
-| fig2 mule held-out isotype run | unstained_ambient_share | 0.454 ± 0.039 (n=5) | 5 seeds, trained on the unstained cells; held out: see 2026-12-22-release-checks/NOTES.md |
-| fig2 mule held-out isotype run | unstained_nonspecific_share | 0.307 ± 0.015 (n=5) | 5 seeds, trained on the unstained cells; held out: see 2026-12-22-release-checks/NOTES.md |
+| fig2 mule held-out isotype run | heldout_iso_removal | 0.953 ± 0.0082 (n=5) | 5 seeds, unstained cells kept out of training, isotype not declared |
+| fig2 mule held-out isotype run | unstained_removal | 0.0549 ± 0.063 (n=5) | 5 seeds, unstained cells kept out of training, isotype not declared |
+| fig2 mule held-out isotype run | unstained_ambient_share | 0.218 ± 0.032 (n=5) | 5 seeds, unstained cells kept out of training, isotype not declared |
+| fig2 mule held-out isotype run | unstained_nonspecific_share | 0.187 ± 0.011 (n=5) | 5 seeds, unstained cells kept out of training, isotype not declared |
 | fig2 coexp mule CD19/CD14 (exclusive) | CLR | fdp_tpr95 0.000508 (n=1); dp>=1 nan (n=0); dp>=3 nan (n=0); NaN fdp in 0/1 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 coexp mule CD19/CD14 (exclusive) | HDProVI (ambient) | fdp_tpr95 0.000192 ± 2.5e-05 (n=5); dp>=1 0.000658 ± 8.1e-05 (n=5); dp>=3 0.000575 ± 6.9e-05 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 coexp mule CD19/CD14 (exclusive) | HDProVI (ambient_isotype) | fdp_tpr95 0.000154 ± 2.5e-05 (n=5); dp>=1 0.00154 ± 0.00036 (n=5); dp>=3 0.0011 ± 0.0002 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 coexp mule CD19/CD14 (exclusive) | HDProVI (totalvi) | fdp_tpr95 0.000132 ± 1.3e-05 (n=5); dp>=1 0.145 ± 0.012 (n=5); dp>=3 0.0703 ± 0.013 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
+| fig2 coexp mule CD19/CD14 (exclusive) | HDProVI (ambient) | fdp_tpr95 0.000169 ± 3.5e-05 (n=5); dp>=1 0.000699 ± 0.00012 (n=5); dp>=3 0.000594 ± 0.00011 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
+| fig2 coexp mule CD19/CD14 (exclusive) | HDProVI (ambient_isotype) | fdp_tpr95 0.000135 ± 2.1e-05 (n=5); dp>=1 0.00201 ± 0.00038 (n=5); dp>=3 0.00124 ± 0.0002 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
+| fig2 coexp mule CD19/CD14 (exclusive) | HDProVI (totalvi) | fdp_tpr95 0.000124 ± 2.1e-05 (n=5); dp>=1 0.133 ± 0.045 (n=5); dp>=3 0.0678 ± 0.028 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD19/CD14 (exclusive) | Raw | fdp_tpr95 0.00216 (n=1); dp>=1 0.94 (n=1); dp>=3 0.598 (n=1); NaN fdp in 0/1 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD19/CD14 (exclusive) | dsb | fdp_tpr95 0.00205 (n=1); dp>=1 nan (n=0); dp>=3 nan (n=0); NaN fdp in 0/1 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD19/CD14 (exclusive) | scAR | fdp_tpr95 0.000102 ± 1e-05 (n=5); dp>=1 0.0017 ± 0.00054 (n=5); dp>=3 0.000883 ± 0.00027 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD19/CD14 (exclusive) | totalVI | fdp_tpr95 3.01e-05 ± 1.7e-05 (n=5); dp>=1 0.142 ± 0.012 (n=5); dp>=3 0.111 ± 0.004 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD19/CD14 (exclusive) | totalVI (subtracted) | fdp_tpr95 3.38e-05 ± 1.6e-05 (n=5); dp>=1 0.131 ± 0.0093 (n=5); dp>=3 0.0598 ± 0.0072 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD19/CD20 (positive_control) | CLR | fdp_tpr95 0.908 (n=1); dp>=1 nan (n=0); dp>=3 nan (n=0); NaN fdp in 0/1 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 coexp mule CD19/CD20 (positive_control) | HDProVI (ambient) | fdp_tpr95 0.933 ± 0.0015 (n=5); dp>=1 1 ± 0 (n=5); dp>=3 1 ± 7.7e-05 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 coexp mule CD19/CD20 (positive_control) | HDProVI (ambient_isotype) | fdp_tpr95 0.926 ± 0.002 (n=5); dp>=1 1 ± 0 (n=5); dp>=3 1 ± 0 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 coexp mule CD19/CD20 (positive_control) | HDProVI (totalvi) | fdp_tpr95 0.938 ± 0.0022 (n=5); dp>=1 1 ± 0 (n=5); dp>=3 1 ± 0 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
+| fig2 coexp mule CD19/CD20 (positive_control) | HDProVI (ambient) | fdp_tpr95 0.932 ± 0.0022 (n=5); dp>=1 1 ± 0 (n=5); dp>=3 1 ± 0 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
+| fig2 coexp mule CD19/CD20 (positive_control) | HDProVI (ambient_isotype) | fdp_tpr95 0.926 ± 0.0012 (n=5); dp>=1 1 ± 0 (n=5); dp>=3 1 ± 7.7e-05 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
+| fig2 coexp mule CD19/CD20 (positive_control) | HDProVI (totalvi) | fdp_tpr95 0.938 ± 0.00062 (n=5); dp>=1 1 ± 0 (n=5); dp>=3 1 ± 0 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD19/CD20 (positive_control) | Raw | fdp_tpr95 0.917 (n=1); dp>=1 1 (n=1); dp>=3 1 (n=1); NaN fdp in 0/1 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD19/CD20 (positive_control) | dsb | fdp_tpr95 0.91 (n=1); dp>=1 nan (n=0); dp>=3 nan (n=0); NaN fdp in 0/1 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD19/CD20 (positive_control) | scAR | fdp_tpr95 0.922 ± 0.0017 (n=5); dp>=1 1 ± 9.4e-05 (n=5); dp>=3 1 ± 0.00019 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD19/CD20 (positive_control) | totalVI | fdp_tpr95 0.938 ± 0.001 (n=5); dp>=1 1 ± 0 (n=5); dp>=3 1 ± 0 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD19/CD20 (positive_control) | totalVI (subtracted) | fdp_tpr95 0.938 ± 0.00089 (n=5); dp>=1 1 ± 0 (n=5); dp>=3 1 ± 0 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD14 (exclusive) | CLR | fdp_tpr95 0.259 (n=1); dp>=1 nan (n=0); dp>=3 nan (n=0); NaN fdp in 0/1 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 coexp mule CD3/CD14 (exclusive) | HDProVI (ambient) | fdp_tpr95 0.0238 ± 0.013 (n=5); dp>=1 0.41 ± 0.039 (n=5); dp>=3 0.386 ± 0.018 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 coexp mule CD3/CD14 (exclusive) | HDProVI (ambient_isotype) | fdp_tpr95 0.0278 ± 0.0079 (n=5); dp>=1 0.512 ± 0.0039 (n=5); dp>=3 0.437 ± 0.0086 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 coexp mule CD3/CD14 (exclusive) | HDProVI (totalvi) | fdp_tpr95 0.0342 ± 0.0081 (n=5); dp>=1 0.777 ± 0.0054 (n=5); dp>=3 0.655 ± 0.012 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
+| fig2 coexp mule CD3/CD14 (exclusive) | HDProVI (ambient) | fdp_tpr95 0.0196 ± 0.0056 (n=5); dp>=1 0.395 ± 0.013 (n=5); dp>=3 0.38 ± 0.0048 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
+| fig2 coexp mule CD3/CD14 (exclusive) | HDProVI (ambient_isotype) | fdp_tpr95 0.0432 ± 0.039 (n=5); dp>=1 0.513 ± 0.0065 (n=5); dp>=3 0.434 ± 0.011 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
+| fig2 coexp mule CD3/CD14 (exclusive) | HDProVI (totalvi) | fdp_tpr95 0.0327 ± 0.014 (n=5); dp>=1 0.735 ± 0.1 (n=5); dp>=3 0.617 ± 0.09 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD14 (exclusive) | Raw | fdp_tpr95 0.184 (n=1); dp>=1 0.98 (n=1); dp>=3 0.84 (n=1); NaN fdp in 0/1 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD14 (exclusive) | dsb | fdp_tpr95 0.261 (n=1); dp>=1 nan (n=0); dp>=3 nan (n=0); NaN fdp in 0/1 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD14 (exclusive) | scAR | fdp_tpr95 0.0496 ± 0.015 (n=5); dp>=1 0.512 ± 0.025 (n=5); dp>=3 0.455 ± 0.011 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD14 (exclusive) | totalVI | fdp_tpr95 0.0215 ± 0.008 (n=5); dp>=1 0.821 ± 0.0096 (n=5); dp>=3 0.775 ± 0.01 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD14 (exclusive) | totalVI (subtracted) | fdp_tpr95 0.0181 ± 0.0074 (n=5); dp>=1 0.802 ± 0.011 (n=5); dp>=3 0.671 ± 0.022 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD19 (exclusive) | CLR | fdp_tpr95 9.4e-05 (n=1); dp>=1 nan (n=0); dp>=3 nan (n=0); NaN fdp in 0/1 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 coexp mule CD3/CD19 (exclusive) | HDProVI (ambient) | fdp_tpr95 0.000305 ± 2.5e-05 (n=5); dp>=1 0.00127 ± 0.00016 (n=5); dp>=3 0.00103 ± 0.00014 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 coexp mule CD3/CD19 (exclusive) | HDProVI (ambient_isotype) | fdp_tpr95 0.000199 ± 5.1e-05 (n=5); dp>=1 0.00572 ± 0.0014 (n=5); dp>=3 0.00312 ± 0.00075 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 coexp mule CD3/CD19 (exclusive) | HDProVI (totalvi) | fdp_tpr95 8.27e-05 ± 3.9e-05 (n=5); dp>=1 0.0484 ± 0.01 (n=5); dp>=3 0.0223 ± 0.0042 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
+| fig2 coexp mule CD3/CD19 (exclusive) | HDProVI (ambient) | fdp_tpr95 0.000308 ± 2.9e-05 (n=5); dp>=1 0.00146 ± 0.0002 (n=5); dp>=3 0.00111 ± 0.00016 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
+| fig2 coexp mule CD3/CD19 (exclusive) | HDProVI (ambient_isotype) | fdp_tpr95 0.000195 ± 1.7e-05 (n=5); dp>=1 0.0068 ± 0.0016 (n=5); dp>=3 0.0035 ± 0.00084 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
+| fig2 coexp mule CD3/CD19 (exclusive) | HDProVI (totalvi) | fdp_tpr95 9.77e-05 ± 4.5e-05 (n=5); dp>=1 0.0556 ± 0.0096 (n=5); dp>=3 0.0258 ± 0.0039 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD19 (exclusive) | Raw | fdp_tpr95 0.000301 (n=1); dp>=1 0.945 (n=1); dp>=3 0.631 (n=1); NaN fdp in 0/1 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD19 (exclusive) | dsb | fdp_tpr95 0.000921 (n=1); dp>=1 nan (n=0); dp>=3 nan (n=0); NaN fdp in 0/1 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD19 (exclusive) | scAR | fdp_tpr95 0.000154 ± 3.1e-05 (n=5); dp>=1 0.00668 ± 0.0019 (n=5); dp>=3 0.00406 ± 0.0012 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD19 (exclusive) | totalVI | fdp_tpr95 4.14e-05 ± 8.4e-06 (n=5); dp>=1 0.0484 ± 0.015 (n=5); dp>=3 0.0112 ± 0.0045 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD19 (exclusive) | totalVI (subtracted) | fdp_tpr95 4.14e-05 ± 8.4e-06 (n=5); dp>=1 0.033 ± 0.011 (n=5); dp>=3 0.00677 ± 0.0027 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD4 (positive_control) | CLR | fdp_tpr95 0.916 (n=1); dp>=1 nan (n=0); dp>=3 nan (n=0); NaN fdp in 0/1 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 coexp mule CD3/CD4 (positive_control) | HDProVI (ambient) | fdp_tpr95 0.921 ± 0.0019 (n=5); dp>=1 0.894 ± 0.00016 (n=5); dp>=3 0.894 ± 0.00021 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 coexp mule CD3/CD4 (positive_control) | HDProVI (ambient_isotype) | fdp_tpr95 0.92 ± 0.001 (n=5); dp>=1 0.898 ± 0.003 (n=5); dp>=3 0.896 ± 0.0021 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 coexp mule CD3/CD4 (positive_control) | HDProVI (totalvi) | fdp_tpr95 0.921 ± 0.00083 (n=5); dp>=1 0.895 ± 0.00061 (n=5); dp>=3 0.895 ± 0.00066 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
+| fig2 coexp mule CD3/CD4 (positive_control) | HDProVI (ambient) | fdp_tpr95 0.921 ± 0.0018 (n=5); dp>=1 0.894 ± 0.00023 (n=5); dp>=3 0.894 ± 0.00025 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
+| fig2 coexp mule CD3/CD4 (positive_control) | HDProVI (ambient_isotype) | fdp_tpr95 0.918 ± 0.0012 (n=5); dp>=1 0.896 ± 0.0017 (n=5); dp>=3 0.895 ± 0.0012 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
+| fig2 coexp mule CD3/CD4 (positive_control) | HDProVI (totalvi) | fdp_tpr95 0.921 ± 0.0015 (n=5); dp>=1 0.895 ± 0.00054 (n=5); dp>=3 0.894 ± 0.0005 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD4 (positive_control) | Raw | fdp_tpr95 0.92 (n=1); dp>=1 1 (n=1); dp>=3 0.995 (n=1); NaN fdp in 0/1 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD4 (positive_control) | dsb | fdp_tpr95 0.919 (n=1); dp>=1 nan (n=0); dp>=3 nan (n=0); NaN fdp in 0/1 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD4 (positive_control) | scAR | fdp_tpr95 nan (n=0); dp>=1 0.913 ± 0.0039 (n=5); dp>=3 0.909 ± 0.0028 (n=5); NaN fdp in 5/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD4 (positive_control) | totalVI | fdp_tpr95 0.925 ± 0.0031 (n=5); dp>=1 0.996 ± 0.0019 (n=5); dp>=3 0.986 ± 0.0056 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD4 (positive_control) | totalVI (subtracted) | fdp_tpr95 0.925 ± 0.003 (n=5); dp>=1 0.995 ± 0.0019 (n=5); dp>=3 0.985 ± 0.0057 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD8 (positive_control) | CLR | fdp_tpr95 0.89 (n=1); dp>=1 nan (n=0); dp>=3 nan (n=0); NaN fdp in 0/1 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 coexp mule CD3/CD8 (positive_control) | HDProVI (ambient) | fdp_tpr95 0.874 ± 0.0038 (n=5); dp>=1 0.839 ± 0.0015 (n=5); dp>=3 0.837 ± 0.0012 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 coexp mule CD3/CD8 (positive_control) | HDProVI (ambient_isotype) | fdp_tpr95 0.875 ± 0.0058 (n=5); dp>=1 0.844 ± 0.0025 (n=5); dp>=3 0.841 ± 0.0017 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 coexp mule CD3/CD8 (positive_control) | HDProVI (totalvi) | fdp_tpr95 0.872 ± 0.003 (n=5); dp>=1 0.876 ± 0.062 (n=5); dp>=3 0.871 ± 0.061 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
+| fig2 coexp mule CD3/CD8 (positive_control) | HDProVI (ambient) | fdp_tpr95 0.874 ± 0.0038 (n=5); dp>=1 0.839 ± 0.0013 (n=5); dp>=3 0.837 ± 0.0012 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
+| fig2 coexp mule CD3/CD8 (positive_control) | HDProVI (ambient_isotype) | fdp_tpr95 0.877 ± 0.0074 (n=5); dp>=1 0.844 ± 0.0025 (n=5); dp>=3 0.841 ± 0.0018 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
+| fig2 coexp mule CD3/CD8 (positive_control) | HDProVI (totalvi) | fdp_tpr95 0.87 ± 0.0047 (n=5); dp>=1 0.875 ± 0.058 (n=5); dp>=3 0.869 ± 0.055 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD8 (positive_control) | Raw | fdp_tpr95 0.894 (n=1); dp>=1 1 (n=1); dp>=3 0.997 (n=1); NaN fdp in 0/1 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD8 (positive_control) | dsb | fdp_tpr95 0.887 (n=1); dp>=1 nan (n=0); dp>=3 nan (n=0); NaN fdp in 0/1 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD8 (positive_control) | scAR | fdp_tpr95 nan (n=0); dp>=1 0.919 ± 0.011 (n=5); dp>=3 0.908 ± 0.0096 (n=5); NaN fdp in 5/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD8 (positive_control) | totalVI | fdp_tpr95 0.871 ± 0.0056 (n=5); dp>=1 0.993 ± 0.002 (n=5); dp>=3 0.988 ± 0.0034 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD3/CD8 (positive_control) | totalVI (subtracted) | fdp_tpr95 0.87 ± 0.006 (n=5); dp>=1 0.993 ± 0.002 (n=5); dp>=3 0.988 ± 0.0036 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD4/CD8 (exclusive) | CLR | fdp_tpr95 0.593 (n=1); dp>=1 nan (n=0); dp>=3 nan (n=0); NaN fdp in 0/1 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 coexp mule CD4/CD8 (exclusive) | HDProVI (ambient) | fdp_tpr95 0.324 ± 0.017 (n=5); dp>=1 0.0185 ± 0.00052 (n=5); dp>=3 0.0175 ± 0.00055 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 coexp mule CD4/CD8 (exclusive) | HDProVI (ambient_isotype) | fdp_tpr95 0.291 ± 0.024 (n=5); dp>=1 0.0318 ± 0.0091 (n=5); dp>=3 0.0272 ± 0.0063 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 coexp mule CD4/CD8 (exclusive) | HDProVI (totalvi) | fdp_tpr95 0.429 ± 0.16 (n=5); dp>=1 0.162 ± 0.27 (n=5); dp>=3 0.152 ± 0.27 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
+| fig2 coexp mule CD4/CD8 (exclusive) | HDProVI (ambient) | fdp_tpr95 0.309 ± 0.031 (n=5); dp>=1 0.0181 ± 0.00071 (n=5); dp>=3 0.0172 ± 0.00076 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
+| fig2 coexp mule CD4/CD8 (exclusive) | HDProVI (ambient_isotype) | fdp_tpr95 0.299 ± 0.016 (n=5); dp>=1 0.0262 ± 0.0061 (n=5); dp>=3 0.0233 ± 0.0042 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
+| fig2 coexp mule CD4/CD8 (exclusive) | HDProVI (totalvi) | fdp_tpr95 0.467 ± 0.16 (n=5); dp>=1 0.157 ± 0.26 (n=5); dp>=3 0.145 ± 0.25 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD4/CD8 (exclusive) | Raw | fdp_tpr95 0.611 (n=1); dp>=1 0.999 (n=1); dp>=3 0.987 (n=1); NaN fdp in 0/1 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD4/CD8 (exclusive) | dsb | fdp_tpr95 0.569 (n=1); dp>=1 nan (n=0); dp>=3 nan (n=0); NaN fdp in 0/1 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp mule CD4/CD8 (exclusive) | scAR | fdp_tpr95 nan (n=0); dp>=1 0.232 ± 0.12 (n=5); dp>=3 0.192 ± 0.1 (n=5); NaN fdp in 5/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
@@ -300,27 +300,27 @@
 | fig2 coexp pdc101 CD4/CD8 (exclusive) | scAR | fdp_tpr95 0 ± 0 (n=5); dp>=1 0.028 ± 0.0052 (n=5); dp>=3 0.00991 ± 0.0021 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp pdc101 CD4/CD8 (exclusive) | totalVI | fdp_tpr95 0.00238 ± 0.00047 (n=5); dp>=1 0.185 ± 0.02 (n=5); dp>=3 0.0768 ± 0.01 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
 | fig2 coexp pdc101 CD4/CD8 (exclusive) | totalVI (subtracted) | fdp_tpr95 0.00249 ± 0.00045 (n=5); dp>=1 0.183 ± 0.019 (n=5); dp>=3 0.0758 ± 0.01 (n=5); NaN fdp in 0/5 fits | share of eligible cells; fdp_tpr95 is NaN where 95% TPR is not reachable |
-| fig2 gating mule off_target median p_pos | 1.82e-05 ± 4e-05 (n=10) | median over cells of the lineage, mean over seeds |
+| fig2 gating mule off_target median p_pos | 8.64e-07 ± 2.7e-06 (n=10) | median over cells of the lineage, mean over seeds |
 | fig2 gating mule on_target median p_pos | 1 ± 0 (n=10) | median over cells of the lineage, mean over seeds |
 | fig2 gating pdc101 off_target median p_pos | 4.75e-05 ± 0.00015 (n=10) | median over cells of the lineage, mean over seeds |
 | fig2 gating pdc101 on_target median p_pos | 1 ± 0 (n=10) | median over cells of the lineage, mean over seeds |
-| fig3 seed stability | HDProVI (ambient_isotype) | u 0.933; native 0.954 | pairwise Spearman over 10 seed pairs, Mulè stained cells |
+| fig3 seed stability | HDProVI (ambient_isotype) | u 0.913; native 0.945 | pairwise Spearman over 10 seed pairs, Mulè stained cells |
 | fig3 seed stability | totalVI | u 0.920; native 0.979 | pairwise Spearman over 10 seed pairs, Mulè stained cells |
 | fig3 seed stability | MrVI | u 0.943; native nan | pairwise Spearman over 10 seed pairs, Mulè stained cells |
 | fig3 latent gse328561_holdout | HDProVI (ambient_isotype) | bio 0.625 ± 0.011 (n=5); batch 0.633 ± 0.0094 (n=5); capture mixing 0.723 ± 0.0046 (n=5) | scIB on 20,000 cells, 5 seeds |
 | fig3 latent gse328561_holdout | HDProVI (totalvi) | bio 0.616 ± 0.0059 (n=5); batch 0.636 ± 0.0033 (n=5); capture mixing 0.731 ± 0.0063 (n=5) | scIB on 20,000 cells, 5 seeds |
-| fig3 latent gse328561_holdout | MrVI | bio 0.617 ± 0.011 (n=5); batch 0.637 ± 0.0082 (n=5); capture mixing 0.745 ± 0.0091 (n=5) | scIB on 20,000 cells, 5 seeds |
-| fig3 latent gse328561_holdout | dsb + MrVI | bio 0.582 ± 0.0073 (n=5); batch 0.654 ± 0.0033 (n=5); capture mixing 0.639 ± 0.0068 (n=5) | scIB on 20,000 cells, 5 seeds |
-| fig3 latent gse328561_holdout | scAR + MrVI | bio 0.576 ± 0.0085 (n=5); batch 0.624 ± 0.0053 (n=5); capture mixing 0.551 ± 0.0084 (n=5) | scIB on 20,000 cells, 5 seeds |
-| fig3 latent gse328561_holdout | scVI | bio 0.601 ± 0.0071 (n=5); batch 0.589 ± 0.0032 (n=5); capture mixing 0.585 ± 0.0068 (n=5) | scIB on 20,000 cells, 5 seeds |
-| fig3 latent gse328561_holdout | totalVI | bio 0.586 ± 0.005 (n=5); batch 0.685 ± 0.0052 (n=5); capture mixing 0.632 ± 0.0053 (n=5) | scIB on 20,000 cells, 5 seeds |
-| fig3 latent mule | HDProVI (ambient_isotype) | bio 0.671 ± 0.0097 (n=5); batch 0.877 ± 0.0078 (n=5); capture mixing nan (n=0) | scIB on 20,000 cells, 5 seeds |
-| fig3 latent mule | HDProVI (totalvi) | bio 0.659 ± 0.015 (n=5); batch 0.869 ± 0.0072 (n=5); capture mixing nan (n=0) | scIB on 20,000 cells, 5 seeds |
+| fig3 latent gse328561_holdout | MrVI | bio 0.617 ± 0.011 (n=5); batch 0.637 ± 0.0081 (n=5); capture mixing 0.745 ± 0.0091 (n=5) | scIB on 20,000 cells, 5 seeds |
+| fig3 latent gse328561_holdout | dsb + MrVI | bio 0.582 ± 0.0073 (n=5); batch 0.654 ± 0.0029 (n=5); capture mixing 0.639 ± 0.0068 (n=5) | scIB on 20,000 cells, 5 seeds |
+| fig3 latent gse328561_holdout | scAR + MrVI | bio 0.576 ± 0.0085 (n=5); batch 0.624 ± 0.0051 (n=5); capture mixing 0.551 ± 0.0084 (n=5) | scIB on 20,000 cells, 5 seeds |
+| fig3 latent gse328561_holdout | scVI | bio 0.601 ± 0.0071 (n=5); batch 0.59 ± 0.003 (n=5); capture mixing 0.585 ± 0.0068 (n=5) | scIB on 20,000 cells, 5 seeds |
+| fig3 latent gse328561_holdout | totalVI | bio 0.586 ± 0.005 (n=5); batch 0.685 ± 0.0051 (n=5); capture mixing 0.632 ± 0.0053 (n=5) | scIB on 20,000 cells, 5 seeds |
+| fig3 latent mule | HDProVI (ambient_isotype) | bio 0.658 ± 0.012 (n=5); batch 0.872 ± 0.0099 (n=5); capture mixing nan (n=0) | scIB on 20,000 cells, 5 seeds |
+| fig3 latent mule | HDProVI (totalvi) | bio 0.665 ± 0.011 (n=5); batch 0.869 ± 0.0095 (n=5); capture mixing nan (n=0) | scIB on 20,000 cells, 5 seeds |
 | fig3 latent mule | MrVI | bio 0.652 ± 0.01 (n=5); batch 0.882 ± 0.0041 (n=5); capture mixing nan (n=0) | scIB on 20,000 cells, 5 seeds |
 | fig3 latent mule | dsb + MrVI | bio 0.633 ± 0.0052 (n=5); batch 0.883 ± 0.0072 (n=5); capture mixing nan (n=0) | scIB on 20,000 cells, 5 seeds |
-| fig3 latent mule | scAR + MrVI | bio 0.644 ± 0.0087 (n=5); batch 0.831 ± 0.025 (n=5); capture mixing nan (n=0) | scIB on 20,000 cells, 5 seeds |
+| fig3 latent mule | scAR + MrVI | bio 0.644 ± 0.0087 (n=5); batch 0.831 ± 0.024 (n=5); capture mixing nan (n=0) | scIB on 20,000 cells, 5 seeds |
 | fig3 latent mule | scVI | bio 0.625 ± 0.0029 (n=5); batch 0.826 ± 0.011 (n=5); capture mixing nan (n=0) | scIB on 20,000 cells, 5 seeds |
-| fig3 latent mule | totalVI | bio 0.622 ± 0.0032 (n=5); batch 0.864 ± 0.0035 (n=5); capture mixing nan (n=0) | scIB on 20,000 cells, 5 seeds |
+| fig3 latent mule | totalVI | bio 0.622 ± 0.0032 (n=5); batch 0.865 ± 0.0035 (n=5); capture mixing nan (n=0) | scIB on 20,000 cells, 5 seeds |
 | fig3 latent pdc101 | HDProVI (ambient_isotype) | bio 0.565 ± 0.022 (n=5); batch nan (n=0); capture mixing nan (n=0) | scIB on 20,000 cells, 5 seeds |
 | fig3 latent pdc101 | HDProVI (totalvi) | bio 0.522 ± 0.088 (n=5); batch nan (n=0); capture mixing nan (n=0) | scIB on 20,000 cells, 5 seeds |
 | fig3 latent pdc101 | MrVI | bio 0.539 ± 0.08 (n=5); batch nan (n=0); capture mixing nan (n=0) | scIB on 20,000 cells, 5 seeds |

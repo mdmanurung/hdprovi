@@ -13,11 +13,11 @@ This page lists every default of {class}`~hdprovi.HDProVI` and {meth}`~hdprovi.H
 | `protein_noise_model` | `"ambient_isotype"` | Tested, then chosen by the maintainer | It was not eligible under the benchmark's pre-set rule. On held-out data it removed more background than `"totalvi"` (0.76 against 0.50), but left more proteins flat (3.2 against 1.0). ADR-0014 to ADR-0016 |
 | `ambient_efficiency` | `"scaled"` | Tested | `"observed"` leaks less ambient in simulation, but removed no background in a tumour and weakened a real sex effect |
 | `ambient_burden_prior` | `(0.0, 2.0)` | Tested | A width of 0.25 has the same trade-off |
-| `nonspecific_nonnegative`, `nonspecific_isotype_reg` | `False`, `0.0` | Tested, 3 seeds | Values from 0 to 1 gave the same removal on one blood cohort (0.79-0.82) |
+| `nonspecific_nonnegative`, `nonspecific_isotype_reg` | `False`, `0.0` | Tested, 3 seeds | Values from 0 to 1 gave similar removal on one blood cohort (0.33-0.38; single seeds 0.28-0.45) |
 | `n_nuisance` | `1` | Not compared | One factor per cell |
 | `background_mixing_reg` | `1e-3` | Inherited (totalVI) | none |
 | `protein_background_source` | `"z"` | Tested in simulation | `"z_base"` matched it. ADR-0012 |
-| `protein_dropout_rate` | `0.15` | Tested, 3 seeds | 0, 0.15 and 0.25 gave similar removal. It cut the gap in `u` between RNA-only and CITE-seq queries by 35-49% (two query refits of one reference seed) |
+| `protein_dropout_rate` | `0.15` | Tested, 3 seeds | On Mulè cells kept out of training, 0 removed more background (score 0.46-0.51) than 0.15 (0.33-0.42) or 0.25 (0.27-0.38). 0.15 stays because it cut the gap in `u` between RNA-only and CITE-seq queries by 35-49% (two query refits of one reference seed) |
 | `protein_likelihood_weight` | `1.0` | Off | 20 was worse on batch correction or detection. ADR-0014 |
 | `anneal_protein_likelihood` | `True` | Inherited (totalVI) | Turning it off often removed the donor signal from `z`. ADR-0012 |
 
