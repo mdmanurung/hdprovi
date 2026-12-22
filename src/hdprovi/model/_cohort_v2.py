@@ -493,6 +493,15 @@ def sample_group_test(
             UserWarning,
             stacklevel=2,
         )
+    if np.isfinite(p_disp) and p_disp < 0.05:
+        # PERMANOVA is anticonservative when the smaller group has the larger spread
+        # (review audit: 8 vs 24 donors with 2x spread rejected 28% of true nulls).
+        warnings.warn(
+            f"PERMDISP p={p_disp:.3g}: groups differ in spread, so the PERMANOVA p-value "
+            "mixes location and dispersion and can be too small when the smaller group is more spread out.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     return {
         "permanova": {
