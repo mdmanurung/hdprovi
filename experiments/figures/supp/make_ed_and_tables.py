@@ -194,7 +194,7 @@ def build_table_s5() -> pd.DataFrame:
 
 
 def audit_deliverables() -> None:
-    expected_figs = [f"fig{i}" for i in range(1, 7)] + [f"ed_fig{i}" for i in range(1, 8)]
+    expected_figs = [f"fig{i}" for i in range(1, 7)] + [f"ed_fig{i}" for i in range(1, 9)]
     missing = []
     for name in expected_figs:
         png = OUT_PNG / f"{name}.png"

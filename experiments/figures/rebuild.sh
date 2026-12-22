@@ -50,6 +50,7 @@ steps=(
   "fig6_clinical_gse194315/run_fig6.py run --gpu 0"
   "fig6_clinical_gse194315/run_fig6.py ed2 --gpu 0"
   "fig6_clinical_gse194315/run_fig6.py plot"
+  "supp/make_ed_fig8.py"
   "supp/make_ed_and_tables.py"
   "supp/make_number_ledger.py"
   "../2026-12-21-rerun-new-api/pbmc_showcase_refit.py"
