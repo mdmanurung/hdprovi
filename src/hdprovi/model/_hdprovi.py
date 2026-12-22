@@ -156,6 +156,9 @@ DEFAULT_PLAN_KWARGS: dict = {"eps": 1e-8, "weight_decay": 1e-8}
 # The schedule every published benchmark fit used (experiments/figures/common/runners.py).
 DEFAULT_MAX_EPOCHS = 150
 DEFAULT_KL_WARMUP_EPOCHS = 100
+# The smallest benchmark data set has 5,527 cells. In simulations of 480 to 4,000 cells the default schedule missed
+# the donor effects in 3 of 24 fits, 400 epochs in 0 of 24 (experiments/2026-12-22-small-cohort-schedule/NOTES.md).
+MIN_CELLS_DEFAULT_SCHEDULE = 5000
 
 
 @contextmanager
@@ -405,14 +408,14 @@ class HDProVI(TOTALVI):
         isotype controls, fits the isotype controls with background only, and drops the
         totalVI background prior. Both ambient modes need ``ambient_profile`` (and center the
         log-ambient burden prior on empty-droplet UMI totals when ``droplet_counts`` are available);
-        ``"ambient_isotype"`` also needs ``isotype_names``. With ``native_posterior`` readout and
-        empirical empty-droplet burden anchoring, ``"ambient_isotype"`` achieves >94% blind held-out
-        isotype removal and ~87–92% unstained control removal on the Mulè PBMC CITE-seq cohort.
+        ``"ambient_isotype"`` also needs ``isotype_names``. On the Mulè PBMC cohort it removed
+        95.3% of the counts of an isotype that was not declared as one. It removed 75.6% of the counts of
+        unstained cells it had trained on, but 5.6% when they were kept out of training (5 seeds each).
     protein_background_source
         ``"z"`` (default) decodes the protein background from ``z``. ``"z_base"`` decodes
         it from ``z_base(u)``, so a sample counterfactual does not move it.
     ambient_profile
-        An :class:`~hdprovi.preprocessing.AmbientProfile` from
+        An :class:`~hdprovi.AmbientProfile` from
         :func:`~hdprovi.preprocessing.estimate_adt_ambient`, or a dict of one profile per
         registered batch. Required by every opt-in protein setting.
     isotype_names
@@ -428,7 +431,7 @@ class HDProVI(TOTALVI):
     ambient_efficiency
         How the learned per-batch protein efficiency acts on the ambient term. ``"scaled"`` (default)
         multiplies ambient by the efficiency; there the efficiency and the burden can trade off and
-        native protein can absorb ambient with long training. ``"observed"`` (opt-in) keeps ambient in
+        native protein can absorb ambient, more so with more training. ``"observed"`` (opt-in) keeps ambient in
         observed counts, the scale of the empty-droplet anchor, so the efficiency rescales only the
         cell-bound terms. Checkpoints saved without this option load as ``"scaled"``.
     n_nuisance
@@ -968,7 +971,13 @@ class HDProVI(TOTALVI):
         return self.adata_manager.registry.get("setup_args", {}).get("donor_key")
 
     def update_sample_info(self, adata: AnnData | MuData | None = None) -> pd.DataFrame:
-        """Refresh ``self.sample_info`` from ``adata`` in canonical ``sample_order`` (MrVI convention)."""
+        """Refresh ``self.sample_info`` from ``adata`` in canonical ``sample_order`` (MrVI convention).
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        """
         target = self.adata if adata is None else adata
         obs_df = self._get_obs_df(target)
         sample_key = self.sample_key
@@ -1003,6 +1012,15 @@ class HDProVI(TOTALVI):
         Genes and proteins are aligned by name, and sample, batch, panel, label and covariate
         columns are coded with the reference categories; see
         :func:`hdprovi.model._arches.prepare_query_anndata` for the rules and warnings.
+
+        Parameters
+        ----------
+        adata
+            The query cells.
+        reference_model
+            The trained reference: a model or the folder it was saved in.
+        inplace
+            Replace the contents of ``adata`` with the aligned data. By default a new object is returned.
         """
         return _prepare_query_anndata(adata, reference_model, inplace=inplace)
 
@@ -1019,6 +1037,17 @@ class HDProVI(TOTALVI):
 
         ``rna_mod`` and ``prot_mod`` name the query's modalities; the result uses the reference's
         names. See :func:`hdprovi.model._arches.prepare_query_mudata`.
+
+        Parameters
+        ----------
+        mdata
+            The query cells.
+        reference_model
+            The trained reference: a model or the folder it was saved in.
+        rna_mod
+            Name of the query's RNA modality. ``None`` uses the reference's name.
+        prot_mod
+            Name of the query's protein modality. ``None`` uses the reference's name.
         """
         return _prepare_query_mudata(mdata, reference_model, rna_mod=rna_mod, prot_mod=prot_mod)
 
@@ -1042,6 +1071,31 @@ class HDProVI(TOTALVI):
 
         See :func:`hdprovi.model._arches.load_query_data` for how batches, covariates, measured
         proteins and a partial-panel ``ambient_profile`` are handled.
+
+        Parameters
+        ----------
+        adata
+            The query cells, aligned with :meth:`prepare_query_anndata` or :meth:`prepare_query_mudata`.
+        reference_model
+            The trained reference: a model or the folder it was saved in.
+        ambient_profile
+            Ambient profile of the query samples. It may cover only the measured proteins.
+        measured_proteins_by_sample
+            Measured proteins of each query sample. ``None`` infers them from nonzero counts.
+        unfrozen
+            Train every weight. It turns off the four ``freeze_`` arguments.
+        freeze_encoder
+            Keep the encoder of ``u`` and its prior fixed.
+        freeze_decoder
+            Keep the decoder, the dispersions and the network from ``u`` to ``z`` fixed.
+        freeze_reference_samples
+            Keep the embeddings of the reference samples fixed.
+        freeze_nuisance
+            Keep the weights of the ambient and nonspecific binding terms fixed.
+        accelerator
+            Device type, for example ``"cpu"`` or ``"gpu"``.
+        device
+            Device index, or ``"auto"``.
         """
         return _load_query_data(
             cls,
@@ -1073,6 +1127,21 @@ class HDProVI(TOTALVI):
 
         See :func:`hdprovi.model._migration.convert_legacy_save`: ``ambient_profile`` only fills a
         checkpoint without one, and options removed in 1.0.0 raise.
+
+        Parameters
+        ----------
+        legacy_dir
+            Folder of the old checkpoint.
+        output_dir
+            Folder to write the converted checkpoint to.
+        prefix
+            File name prefix the checkpoint was saved with.
+        ambient_profile
+            Profile for a checkpoint that holds none.
+        sample_protein_mask
+            Boolean samples x proteins array of measured proteins, for a checkpoint that holds none.
+        overwrite
+            Allow writing into an ``output_dir`` that is not empty.
         """
         return _convert_legacy_save(
             legacy_dir,
@@ -1100,6 +1169,19 @@ class HDProVI(TOTALVI):
         (``knn_distance_to_ref / ref_threshold``) plus ``support_tier`` (``"in_support"``,
         ``"moderate_shift"``, ``"severe_ood"``) to distinguish mild cross-study protocol shift
         from true out-of-distribution cells.
+
+        Parameters
+        ----------
+        adata
+            The query cells. Defaults to the object the model was set up with.
+        k
+            Number of nearest neighbours.
+        quantile
+            Quantile of the reference cells' own distances above which a query cell is flagged.
+        severe_ratio
+            ``distance_ratio`` above which a cell is ``"severe_ood"``. It must exceed 1.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
         """
         from sklearn.neighbors import NearestNeighbors
 
@@ -1398,6 +1480,17 @@ class HDProVI(TOTALVI):
 
         With ``save_anndata=False`` an ``adata.h5ad`` or ``mdata.h5mu`` left in the folder by an
         earlier save is removed, so a later :meth:`load` cannot attach it to these weights.
+
+        Parameters
+        ----------
+        dir_path
+            Folder to save to.
+        prefix
+            Prefix for the file names.
+        overwrite
+            Replace an existing folder.
+        save_anndata
+            Also save the data.
         """
         protein_names = [
             str(n) for n in self.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names
@@ -1792,6 +1885,45 @@ class HDProVI(TOTALVI):
         Data-initialized Vamp pseudo-inputs are resolved from the exact training
         indices before the first optimizer step. Pass ``accelerator='cpu'``
         explicitly to suppress the no-GPU warning.
+
+        Parameters
+        ----------
+        max_epochs
+            Passes over the training cells. ``None`` gives 150; see above.
+        lr
+            Learning rate.
+        accelerator
+            Device type: ``"auto"``, ``"cpu"`` or ``"gpu"``.
+        devices
+            Devices to use, as in the Lightning trainer.
+        train_size
+            Share of cells to train on. ``None`` uses the scvi-tools default of 0.9.
+        validation_size
+            Share of cells held out for validation. ``None`` takes the rest.
+        shuffle_set_split
+            Shuffle cells before the split into training and validation cells.
+        batch_size
+            Cells per minibatch.
+        early_stopping
+            Stop when ``elbo_validation`` no longer improves.
+        early_stopping_after_kl_warmup
+            Do not stop before the KL warm-up ends.
+        check_val_every_n_epoch
+            Epochs between validation checks. ``None`` uses the scvi-tools rule.
+        reduce_lr_on_plateau
+            Lower the learning rate when the validation loss stalls.
+        n_steps_kl_warmup
+            KL warm-up length in minibatches. Used when ``n_epochs_kl_warmup`` is ``None``.
+        n_epochs_kl_warmup
+            KL warm-up length in epochs. It wins over ``n_steps_kl_warmup``.
+        adversarial_classifier
+            Train a classifier that mixes batches in the latent space. ``None`` keeps the model's own setting.
+        datasplitter_kwargs
+            Extra arguments of :class:`scvi.dataloaders.DataSplitter`.
+        plan_kwargs
+            Extra arguments of the training plan. Arguments of this method win.
+        external_indexing
+            Cell positions of the training, validation and test sets, to set the split yourself.
         """
         empty_trainable = self._empty_sample_positions
         if getattr(self, "_is_query_model", False):
@@ -1817,6 +1949,15 @@ class HDProVI(TOTALVI):
                 )
 
         if not getattr(self, "_is_query_model", False):
+            if max_epochs is None and self.adata.n_obs < MIN_CELLS_DEFAULT_SCHEDULE:
+                warnings.warn(
+                    f"The default schedule was tested on data sets above {MIN_CELLS_DEFAULT_SCHEDULE} cells; this one "
+                    f"has {self.adata.n_obs}. With few cells some fits miss donor effects. Fit several seeds and compare with "
+                    f"train(max_epochs=400, n_steps_kl_warmup={int(0.75 * self.adata.n_obs)}), which missed fewer in "
+                    "simulations but leaves more background in the native counts.",
+                    UserWarning,
+                    stacklevel=2,
+                )
             max_epochs, n_epochs_kl_warmup = _reference_schedule(max_epochs, n_epochs_kl_warmup, n_steps_kl_warmup)
 
         self._warn_inherited_training_schedule(
@@ -2606,6 +2747,27 @@ class HDProVI(TOTALVI):
         several seeds and :func:`hdprovi.calibrate_protein_intervals` before reading it as an
         uncertainty. Use ``n_draws >= 100`` for 95% intervals. ``random_state`` seeds the draws
         of the intervals only.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        indices
+            Positions of the cells to use. Defaults to all cells.
+        n_draws
+            Posterior draws averaged per cell.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        size_factor
+            ``"total_adt"`` divides the count outputs by each cell's protein total over the median total.
+        impute_unmeasured
+            Return the model's prediction for proteins a sample did not measure. By default they are ``NaN``.
+        drop_isotypes
+            Leave out the isotype controls.
+        quantiles
+            Levels in (0, 1) for per-cell intervals of native counts.
+        random_state
+            Seed of the interval draws.
         """
         self._check_if_trained(warn=False)
         if isinstance(n_draws, bool) or not isinstance(n_draws, (int, np.integer)) or n_draws < 1:
@@ -2671,6 +2833,24 @@ class HDProVI(TOTALVI):
         ``(native_posterior + background) / background``) to suppress off-lineage and unstained
         trace-excess false positives. Returns a ``DataFrame`` with pandas nullable ``"boolean"``
         dtype so unmeasured or flat proteins remain ``pd.NA``.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        indices
+            Positions of the cells to use. Defaults to all cells.
+        threshold
+            Smallest ``positive_probability`` at which a cell is called positive.
+        min_native_counts
+            A positive call also needs at least this many native counts.
+        min_fold_over_background
+            A positive call also needs this ratio of native plus background to background. ``None`` skips the
+            rule.
+        n_draws
+            Posterior draws averaged per cell.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
         """
         if isinstance(threshold, bool) or not np.isfinite(threshold) or not (0.0 <= float(threshold) <= 1.0):
             raise ValueError(f"threshold must lie in [0, 1]; got {threshold!r}.")
@@ -2722,7 +2902,28 @@ class HDProVI(TOTALVI):
         batch_size: int = 256,
         include_ppc: bool = True,
     ) -> DiagnosticReport:
-        """Run the unified HDProVI v2.0 diagnostic suite and return a :class:`~hdprovi.diagnostics.DiagnosticReport`."""
+        """Run the unified HDProVI v2.0 diagnostic suite and return a :class:`~hdprovi.DiagnosticReport`.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        cell_type_key
+            Column of ``adata.obs`` with cell types, for the per-type checks.
+        marker_pairs
+            Mapping of protein name to gene name for the RNA agreement check.
+        seed_results
+            Results of several training seeds, for the stability check.
+        thresholds
+            Limits for the flags. ``None`` uses the defaults of
+            :class:`~hdprovi.DiagnosticThresholds`.
+        n_draws
+            Posterior draws averaged per cell.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        include_ppc
+            Compare simulated donor averages with the data.
+        """
         from hdprovi.diagnostics import run_diagnostics as _run_diagnostics
 
         self._check_if_trained(warn=False)
@@ -2755,6 +2956,28 @@ class HDProVI(TOTALVI):
 
         Analogous to ``scCustomize::Add_CellBender_Diff`` with explicit ambient vs.
         nonspecific attribution and partial-panel/RNA-only masking.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        threshold
+            Smallest ``positive_probability`` at which a cell is called positive.
+        min_native_counts
+            A positive call also needs at least this many native counts.
+        min_fold_over_background
+            A positive call also needs this ratio of native plus background to background. ``None`` skips the
+            rule.
+        raw_min_count
+            Smallest raw count at which a protein counts as detected before denoising.
+        inplace
+            Write the columns into ``adata.obs``.
+        key_prefix
+            Prefix of those column names.
+        n_draws
+            Posterior draws averaged per cell.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
         """
         from hdprovi.diagnostics import protein_cell_diff
 
@@ -2788,6 +3011,26 @@ class HDProVI(TOTALVI):
 
         Returns a dictionary with keys ``"cell_diff"``, ``"feature_diff"``, and
         ``"sample_summary"`` computed from a single posterior noise decomposition pass.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        group_key
+            Column of ``adata.obs`` to split the per-protein table by.
+        threshold
+            Smallest ``positive_probability`` at which a cell is called positive.
+        min_native_counts
+            A positive call also needs at least this many native counts.
+        min_fold_over_background
+            A positive call also needs this ratio of native plus background to background. ``None`` skips the
+            rule.
+        raw_min_count
+            Smallest raw count at which a protein counts as detected before denoising.
+        n_draws
+            Posterior draws averaged per cell.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
         """
         from hdprovi.diagnostics import protein_cell_diff, protein_feature_diff, summarize_cell_diff_by_sample
 
@@ -2993,6 +3236,8 @@ class HDProVI(TOTALVI):
             maps onto ``log_probs`` and the covariate outputs.
         k
             Neighbours per query cell for ``"knn"``.
+        max_components_per_sample
+            Largest number of cells per sample used as its reference. ``None`` uses all.
 
         Notes
         -----
@@ -3234,6 +3479,33 @@ class HDProVI(TOTALVI):
         admissibility indicators. ``posterior_mc`` also adds posterior means and
         quantiles without dropping the ``draw`` dimension.
 
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        indices
+            Positions of the cells to use. Defaults to all cells.
+        target_samples
+            Names of the registered samples to predict for. Defaults to all.
+        inference_mode
+            ``"latent_mean"`` uses the posterior mean of ``u``. ``"posterior_mc"`` draws from its posterior.
+        n_draws
+            Number of posterior draws. ``inference_mode="latent_mean"`` needs 1.
+        quantiles
+            Quantiles reported over the draws with ``inference_mode="posterior_mc"``.
+        reference_indices
+            Cells that define each sample's support. Defaults to all cells.
+        support_quantile
+            Quantile of a sample's own support scores used as its cut-off.
+        admissibility_threshold
+            Margin a score must exceed that cut-off by.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        target_chunk_size
+            Target samples processed at once. ``None`` takes all. Smaller values use less memory.
+        random_state
+            Seed of the posterior draws.
+
         Notes
         -----
         This method requires ``hierarchy_mode="centered_v2"``. Centering always
@@ -3302,6 +3574,47 @@ class HDProVI(TOTALVI):
         use the decoder's stochastic background-rate sample. Unavailable
         proteins are marked by ``protein_available=False`` and all associated
         protein estimands are ``NaN``.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        indices
+            Positions of the cells to use. Defaults to all cells.
+        target_samples
+            Names of the registered samples to predict for. Defaults to all.
+        gene_list
+            Genes to return. Defaults to all.
+        protein_list
+            Proteins to return. Defaults to all.
+        inference_mode
+            ``"latent_mean"`` uses the posterior mean of ``u``. ``"posterior_mc"`` draws from its posterior.
+        n_draws
+            Number of posterior draws. ``inference_mode="latent_mean"`` needs 1.
+        quantiles
+            Quantiles reported over the draws with ``inference_mode="posterior_mc"``.
+        batch_policy
+            ``"observed"``, ``"specified"`` or ``"sample_balanced_marginal"``; see above.
+        specified_batch
+            Batch name for ``batch_policy="specified"``.
+        panel_policy
+            As ``batch_policy``, for the antibody panel.
+        specified_panel
+            Panel name for ``panel_policy="specified"``.
+        library_policy
+            As ``batch_policy``, for the RNA library size.
+        specified_library_size
+            One size, or one per cell, for ``library_policy="specified"``.
+        marginal_reference_indices
+            Cells whose contexts are averaged by the marginal policies. Defaults to all cells.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        target_chunk_size
+            Target samples processed at once. ``None`` takes all. Smaller values use less memory.
+        feature_chunk_size
+            Genes or proteins processed at once. ``None`` takes all.
+        random_state
+            Seed of the posterior draws.
 
         Notes
         -----
@@ -3373,6 +3686,39 @@ class HDProVI(TOTALVI):
 
         With ``max_reference_cells_per_sample`` the retained reference cells are fixed by
         a hash of the cell names; they do not follow ``random_state``.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        indices
+            Positions of the cells to use. Defaults to all cells.
+        target_samples
+            Names of the registered samples to score. Defaults to all.
+        reference_adata
+            Data that hold the reference cells. Defaults to ``adata``.
+        reference_indices
+            Positions of the reference cells. Defaults to all.
+        inference_mode
+            ``"latent_mean"`` uses the posterior mean of ``u``. ``"posterior_mc"`` draws from its posterior.
+        n_draws
+            Number of posterior draws. ``inference_mode="latent_mean"`` needs 1.
+        quantiles
+            Quantiles reported over the draws with ``inference_mode="posterior_mc"``.
+        group_key
+            Sample-level column to average the densities by.
+        contrast
+            Two levels of ``group_key``: numerator, denominator.
+        donor_key
+            Column that pairs one numerator sample with one denominator sample per donor.
+        max_reference_cells_per_sample
+            Largest number of reference cells per sample. ``None`` uses all.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        reference_chunk_size
+            Reference cells processed at once. ``None`` uses ``batch_size``.
+        random_state
+            Seed of the posterior draws.
         """
         return _local_sample_enrichment(
             self,
@@ -3413,6 +3759,29 @@ class HDProVI(TOTALVI):
         unmeasured sample-protein entries to ``NaN`` unless ``impute_unmeasured=True``.
         For v1 policy-based deterministic expectations or Zarr streaming under ``totalvi``,
         see :meth:`get_counterfactual_expression`.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        indices
+            Positions of the cells to use. Defaults to all cells.
+        target_samples
+            Names of the registered samples to predict for. Defaults to all.
+        n_draws
+            Posterior draws to return.
+        library_size
+            RNA total that decoded expression is scaled to.
+        transform_batch
+            Batch to decode in: an integer is a batch code, a string a batch name.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        max_gb
+            Raise before computing when the output would exceed this many GiB.
+        random_state
+            Seed of the random draws.
+        impute_unmeasured
+            Return the model's prediction for proteins a sample did not measure. By default they are ``NaN``.
         """
         return _sample_counterfactual_expression(
             self,
@@ -3446,7 +3815,41 @@ class HDProVI(TOTALVI):
         discordance_lfc_threshold: float = 0.5,
         impute_unmeasured: bool = False,
     ) -> dict[str, Any]:
-        """Decompose group1-vs-group2 counterfactual shifts into RNA vs native protein."""
+        """Decompose group1-vs-group2 counterfactual shifts into RNA vs native protein.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        group1
+            First donor group: a level of ``group_key``, or a list of sample names. Fold changes are ``group1``
+            over ``group2``.
+        group2
+            Second donor group, given in the same way as ``group1``.
+        group_key
+            Column of ``adata.obs`` that holds the group of each sample. Not needed with lists of sample names.
+        cell_type_key
+            Column of ``adata.obs`` to report each cell type separately. ``None`` pools all cells.
+        marker_pairs
+            Pairs of protein and gene name to compare.
+        indices
+            Positions of the cells to use. Defaults to all cells.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        library_size
+            RNA total that decoded expression is scaled to.
+        transform_batch
+            Batch to decode in: an integer is a batch code, a string a batch name.
+        pseudocount
+            Added to RNA means before ``log2``. ``None`` uses ``0.5 * library_size / 1e4``.
+        protein_pseudocount
+            Added to native protein means before ``log2``, in counts.
+        discordance_lfc_threshold
+            Smallest protein change, and smallest gap to the RNA change, for a post-transcriptional call
+            (``log2``).
+        impute_unmeasured
+            Return the model's prediction for proteins a sample did not measure. By default they are ``NaN``.
+        """
         return _attribute_sample_shifts(
             self,
             adata=adata,
@@ -3482,7 +3885,37 @@ class HDProVI(TOTALVI):
         protein_pseudocount: float = 0.5,
         impute_unmeasured: bool = False,
     ) -> xr.Dataset:
-        """Closed-form ridge OLS (unpenalized intercept) of sample covariates onto ``eps`` and features."""
+        """Closed-form ridge OLS (unpenalized intercept) of sample covariates onto ``eps`` and features.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        sample_cov_keys
+            One or more sample-level columns of ``adata.obs``.
+        sample_subset
+            Names of the samples to fit. Defaults to all.
+        indices
+            Positions of the cells to use. Defaults to all cells.
+        ridge_alpha
+            Ridge penalty on every term but the intercept.
+        include_features
+            Also fit gene and protein expression.
+        cell_type_key
+            Column of ``adata.obs`` to average the gene and protein effects by.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        library_size
+            RNA total that decoded expression is scaled to.
+        transform_batch
+            Batch to decode in: an integer is a batch code, a string a batch name.
+        pseudocount
+            Added to RNA means before ``log2``. ``None`` uses ``0.5 * library_size / 1e4``.
+        protein_pseudocount
+            Added to native protein means before ``log2``, in counts.
+        impute_unmeasured
+            Return the model's prediction for proteins a sample did not measure. By default they are ``NaN``.
+        """
         return _get_sample_covariate_effects(
             self,
             adata=adata,
@@ -3512,7 +3945,27 @@ class HDProVI(TOTALVI):
         batch_size: int = 256,
         as_mudata: bool = False,
     ) -> dict[str, Any]:
-        """Export noise-aware sample-level pseudobulk objects per ``cell_type_key`` level."""
+        """Export noise-aware sample-level pseudobulk objects per ``cell_type_key`` level.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        cell_type_key
+            Column of ``adata.obs``. One object is returned per level.
+        sample_key
+            Column that identifies samples. Defaults to the model's own.
+        min_cells
+            Drop a sample from a cell type when it has fewer cells than this.
+        protein_gate_threshold
+            Smallest ``positive_probability`` for a positive cell.
+        n_draws
+            Posterior draws for the noise decomposition.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        as_mudata
+            Return MuData objects with ``rna`` and ``protein`` modalities. By default the objects are AnnData.
+        """
         return _export_pseudobulk(
             self,
             adata=adata,
@@ -3560,11 +4013,60 @@ class HDProVI(TOTALVI):
 
         ``expected_fdr`` and ``is_de_fdr`` rank features by a per-feature donor bootstrap and
         do not control the false discovery rate: on 20 donors with no real difference the
-        default calls named at least one gene in 64 of 100 random 10-vs-10 splits.
+        default calls named at least one gene in 17 of 100 random 10-vs-10 splits.
         ``n_permutations > 0`` adds donor-label permutation p-values with a
         Benjamini-Hochberg FDR (``permutation_pvalue``, ``permutation_fdr``,
         ``is_de_permutation``). See
         :func:`~hdprovi.model._v2_counterfactual.donor_bootstrapped_differential_expression`.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        group1
+            First donor group: a level of ``group_key``, or a list of sample names. Fold changes are ``group1``
+            over ``group2``.
+        group2
+            Second donor group, given in the same way as ``group1``.
+        group_key
+            Column of ``adata.obs`` that holds the group of each sample. Not needed with lists of sample names.
+        cell_type_key
+            Column of ``adata.obs`` with cell types. It needs ``cell_type``.
+        cell_type
+            Cell type or types to test in.
+        indices
+            Positions of the cells to use. Defaults to all cells.
+        n_bootstrap
+            Donor bootstrap replicates, at least 10.
+        delta
+            Smallest absolute ``log2`` fold change that counts as different.
+        fdr_target
+            Cut-off for ``is_de_fdr`` and ``is_de_permutation``.
+        exclude_switched_off
+            Leave out proteins the model switched off.
+        switched_off_proteins
+            Names of those proteins. ``None`` finds them with
+            :func:`~hdprovi.diagnostics.check_protein_collapse`.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        library_size
+            RNA total that decoded expression is scaled to.
+        transform_batch
+            Batch to decode in: an integer is a batch code, a string a batch name.
+        pseudocount
+            Added to RNA means before ``log2``. ``None`` uses ``0.5 * library_size / 1e4``.
+        protein_pseudocount
+            Added to native protein means before ``log2``, in counts.
+        min_group_mean
+            Leave out genes whose mean is below this in both groups.
+        random_state
+            Seed of the bootstrap and the permutations.
+        use_vmap
+            Not supported: ``True`` raises.
+        impute_unmeasured
+            Return the model's prediction for proteins a sample did not measure. By default they are ``NaN``.
+        n_permutations
+            Donor-label permutations. ``0`` skips them.
         """
         if use_vmap:
             raise NotImplementedError("use_vmap=True is not implemented for HDProVI statistics.")
@@ -3752,6 +4254,25 @@ class HDProVI(TOTALVI):
         For backed AnnData, rows come back in the requested order (upstream returns them
         sorted but labels them in request order). See
         :meth:`scvi.model.TOTALVI.get_normalized_expression`.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        indices
+            Positions of the cells to use. Defaults to all cells.
+        n_samples_overall
+            Cells drawn at random from ``indices``. ``None`` uses all.
+        transform_batch
+            Batch or batches to decode in. ``None`` uses each cell's own.
+        gene_list
+            Genes to return. Defaults to all.
+        protein_list
+            Proteins to return. Defaults to all.
+        library_size
+            RNA total to scale to, or ``"latent"``.
+        impute_unmeasured
+            Return the model's prediction for proteins a sample did not measure. By default they are ``NaN``.
         """
         resolved = self.adata if adata is None else adata
         if library_size is None:
@@ -3874,6 +4395,13 @@ class HDProVI(TOTALVI):
         cell's batch or panel are ``NaN`` in every mode. Pass
         arguments after ``indices`` by keyword. See
         :meth:`scvi.model.TOTALVI.get_protein_foreground_probability`.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        indices
+            Positions of the cells to use. Defaults to all cells.
         """
         resolved = self.adata if adata is None else adata
         protein_list = kwargs.get("protein_list")
@@ -4008,7 +4536,15 @@ class HDProVI(TOTALVI):
         return samples if inverse is None else samples[inverse]
 
     def posterior_predictive_sample(self, adata=None, indices=None, **kwargs):
-        """TOTALVI ``posterior_predictive_sample`` with rows in the requested order on backed data."""
+        """TOTALVI ``posterior_predictive_sample`` with rows in the requested order on backed data.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        indices
+            Positions of the cells to use. Defaults to all cells.
+        """
         return self._in_request_order(super().posterior_predictive_sample, adata, indices, **kwargs)
 
     @torch.inference_mode()
@@ -4035,6 +4571,29 @@ class HDProVI(TOTALVI):
         cells x ``n_draws`` x features; a call estimated above ``max_gb`` GiB raises before it
         allocates (``None`` turns the check off). See
         :meth:`scvi.model.TOTALVI.get_feature_correlation_matrix`.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        indices
+            Positions of the cells to use. Defaults to all cells.
+        n_draws
+            Posterior draws per cell. The draws are pooled, not averaged.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        library_size
+            RNA total that decoded expression is scaled to.
+        transform_batch
+            Batch or batches to decode in. ``None`` uses each cell's own.
+        correlation_type
+            ``"spearman"`` or ``"pearson"``.
+        log_transform
+            Take logs of the denoised values first.
+        silent
+            Hide the progress bar.
+        max_gb
+            Raise when the estimated memory exceeds this many GiB. ``None`` turns the check off.
         """
         from collections.abc import Iterable
 
@@ -4676,6 +5235,14 @@ class HDProVI(TOTALVI):
             average each sample pair over the cells with support in that pair, and a
             ``<column>_n_cells`` variable holds those counts. ``None`` (default) masks
             nothing, as upstream MrVI.
+        space
+            Where to measure distance: ``"latent"``, ``"rna"`` or ``"protein_native"``.
+        library_size
+            RNA total that decoded expression is scaled to.
+        transform_batch
+            Batch to decode in: an integer is a batch code, a string a batch name.
+        impute_unmeasured
+            Return the model's prediction for proteins a sample did not measure. By default they are ``NaN``.
 
         Returns
         -------
@@ -4862,6 +5429,8 @@ class HDProVI(TOTALVI):
             samples of very different size are not on the same footing. The draw is seeded by
             ``random_state`` (``None`` uses :attr:`scvi.settings.seed`). ``None`` (default) uses
             every cell.
+        latent
+            ``"z"`` includes the donor effect. ``"u"`` is the shared cell state.
 
         Returns
         -------
@@ -5101,6 +5670,31 @@ class HDProVI(TOTALVI):
         ``None``; with a ``divergence`` they raise a ``ValueError``, so a misspelled design
         argument is never dropped silently. ``donor_key=None`` uses the ``donor_key`` registered
         in ``setup_anndata``.
+
+        Parameters
+        ----------
+        group_key
+            Sample-level column that holds the groups to test.
+        divergence
+            Output of :meth:`get_sample_divergence`. ``None`` computes it.
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        donor_key
+            Donor column, for repeated samples. ``None`` uses the registered one.
+        strata_key
+            Column within whose levels labels are permuted.
+        batch_key
+            Column checked for full confounding with ``group_key``.
+        min_samples_per_group
+            Smallest group size (donors in a between-donor design).
+        max_exact
+            Enumerate all permutations when there are at most this many.
+        n_permutations
+            Random permutations drawn otherwise.
+        pairwise
+            With more than two groups, also test each pair, with Benjamini-Hochberg adjustment.
+        random_state
+            Seed of the permutations.
         """
         if divergence is not None and divergence_kwargs:
             raise ValueError(
@@ -5142,7 +5736,7 @@ class HDProVI(TOTALVI):
     ) -> xr.Dataset:
         """Chain-rule decomposition of sample KL into cell-type composition vs within-type state shift.
 
-        See :func:`hdprovi.decompose_sample_divergence` for the outputs. With the default
+        See :func:`hdprovi.decompose_sample_divergence` for the outputs. With
         ``method="gaussian"``, ``ridge`` is added to each within-type covariance. When the
         latent's within-type variances lie below it, as they often do in ``z``, the ridge sets
         the absolute size of ``cell_state`` (roughly tenfold smaller per tenfold larger
@@ -5150,6 +5744,27 @@ class HDProVI(TOTALVI):
         ``cell_state`` and ``state_fraction`` only at one ridge, and do not read the size of
         ``cell_state`` against ``composition`` as a ratio of effects. ``method="knn"`` does
         not use the ridge.
+
+        Parameters
+        ----------
+        cell_type_key
+            Column of ``adata.obs`` with cell types.
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        indices
+            Positions of the cells to use. Defaults to all cells.
+        latent
+            ``"z"`` includes the donor effect. ``"u"`` is the shared cell state.
+        method
+            ``"knn"`` or ``"gaussian"``; see above.
+        k
+            Number of nearest neighbours.
+        min_cells_per_type
+            Smallest number of cells per sample and type for ``method="gaussian"``. ``"knn"`` needs ``k + 1``.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        ridge
+            Added to each covariance diagonal with ``method="gaussian"``.
         """
         self._check_if_trained(warn=False)
         if latent not in ("z", "u"):
@@ -5193,7 +5808,29 @@ class HDProVI(TOTALVI):
         random_state: int = 0,
         batch_size: int | None = None,
     ) -> dict[str, Any]:
-        """Half-sample split null-floor audit comparing within-sample noise vs between-sample divergence."""
+        """Half-sample split null-floor audit comparing within-sample noise vs between-sample divergence.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        indices
+            Positions of the cells to use. Defaults to all cells.
+        latent
+            ``"z"`` includes the donor effect. ``"u"`` is the shared cell state.
+        k
+            Number of nearest neighbours.
+        n_splits
+            Number of random half splits.
+        density_estimator
+            Density estimator, as in :meth:`~hdprovi.HDProVI.get_sample_divergence`.
+        dist_metric
+            ``"KL"`` (symmetric) or ``"JS"``.
+        random_state
+            Seed of the splits.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        """
         self._check_if_trained(warn=False)
         if latent not in ("z", "u"):
             raise ValueError(f"latent must be 'z' or 'u'; got {latent!r}.")

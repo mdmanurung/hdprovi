@@ -125,6 +125,21 @@ def check_protein_collapse(
     the model separates the positive population well (for example CD303 on pDC). Check such
     proteins before excluding them; :meth:`~hdprovi.HDProVI.differential_expression` warns
     with the names it excludes.
+
+    Parameters
+    ----------
+    model
+        A trained :class:`~hdprovi.HDProVI` model.
+    adata
+        AnnData or MuData to use. Defaults to the object the model was set up with.
+    decomp
+        Output of :meth:`~hdprovi.HDProVI.get_protein_noise_decomposition`. ``None`` computes it.
+    thresholds
+        Limits for the flags. ``None`` uses the defaults of :class:`~hdprovi.DiagnosticThresholds`.
+    n_draws
+        Posterior draws for the noise decomposition, when it is computed here.
+    batch_size
+        Cells per minibatch. It changes speed and memory only.
     """
     thr = DiagnosticThresholds() if thresholds is None else thresholds
     target = model._validate_anndata(adata)
@@ -298,7 +313,23 @@ def check_ambient_isotype_calibration(
     n_draws: int = 10,
     batch_size: int = 256,
 ) -> DiagnosticReport:
-    """Audit isotype control leakage and ambient calibration drift."""
+    """Audit isotype control leakage and ambient calibration drift.
+
+    Parameters
+    ----------
+    model
+        A trained :class:`~hdprovi.HDProVI` model.
+    adata
+        AnnData or MuData to use. Defaults to the object the model was set up with.
+    decomp
+        Output of :meth:`~hdprovi.HDProVI.get_protein_noise_decomposition`. ``None`` computes it.
+    thresholds
+        Limits for the flags. ``None`` uses the defaults of :class:`~hdprovi.DiagnosticThresholds`.
+    n_draws
+        Posterior draws for the noise decomposition, when it is computed here.
+    batch_size
+        Cells per minibatch. It changes speed and memory only.
+    """
     thr = DiagnosticThresholds() if thresholds is None else thresholds
     target = model._validate_anndata(adata)
     mode = getattr(model.module, "protein_noise_model", "totalvi")
@@ -444,7 +475,27 @@ def check_rna_protein_concordance(
     n_draws: int = 10,
     batch_size: int = 256,
 ) -> DiagnosticReport:
-    """Compare raw vs denoised native protein correlation with cognate RNA markers."""
+    """Compare raw vs denoised native protein correlation with cognate RNA markers.
+
+    Parameters
+    ----------
+    model
+        A trained :class:`~hdprovi.HDProVI` model.
+    adata
+        AnnData or MuData to use. Defaults to the object the model was set up with.
+    marker_pairs
+        Mapping of protein name to gene name.
+    decomp
+        Output of :meth:`~hdprovi.HDProVI.get_protein_noise_decomposition`. ``None`` computes it.
+    component
+        ``"native"`` or ``"native_posterior"``.
+    thresholds
+        Limits for the flags. ``None`` uses the defaults of :class:`~hdprovi.DiagnosticThresholds`.
+    n_draws
+        Posterior draws for the noise decomposition, when it is computed here.
+    batch_size
+        Cells per minibatch. It changes speed and memory only.
+    """
     if component not in {"native", "native_posterior"}:
         raise ValueError(f"component must be 'native' or 'native_posterior'; got {component!r}.")
     thr = DiagnosticThresholds() if thresholds is None else thresholds
@@ -640,6 +691,10 @@ def protein_cell_diff(
         Posterior MC draws if ``decomp`` is not supplied.
     batch_size
         Minibatch size if ``decomp`` is not supplied.
+    min_native_counts
+        A positive call also needs at least this many native counts.
+    min_fold_over_background
+        A positive call also needs this ratio of native plus background to background. ``None`` skips the rule.
 
     Returns
     -------
@@ -756,7 +811,17 @@ def summarize_cell_diff_by_sample(
     cell_diff: pd.DataFrame,
     adata: AnnData | Any | None = None,
 ) -> pd.DataFrame:
-    """Aggregate per-cell decontamination diffs into a compact per-sample summary table."""
+    """Aggregate per-cell decontamination diffs into a compact per-sample summary table.
+
+    Parameters
+    ----------
+    model
+        A trained :class:`~hdprovi.HDProVI` model.
+    cell_diff
+        Output of :func:`protein_cell_diff`.
+    adata
+        AnnData or MuData to use. Defaults to the object the model was set up with.
+    """
     target = model._validate_anndata(adata)
     samples = _sample_labels_for_obs(model, target, row_index=cell_diff.index)
     df = cell_diff.copy()
@@ -828,6 +893,10 @@ def protein_feature_diff(
         Posterior MC draws if ``decomp`` is not supplied.
     batch_size
         Minibatch size if ``decomp`` is not supplied.
+    min_native_counts
+        A positive call also needs at least this many native counts.
+    min_fold_over_background
+        A positive call also needs this ratio of native plus background to background. ``None`` skips the rule.
 
     Returns
     -------

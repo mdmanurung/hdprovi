@@ -4,7 +4,7 @@ Use these workflows when your study combines multiple capture lanes, `MuData` co
 
 ## 1. Per-lane or hashed-lane ambient profiles
 
-Wrap each capture lane's raw droplet matrix in {class}`~hdprovi.preprocessing.LaneAmbientInput` and call {func}`~hdprovi.preprocessing.estimate_adt_ambient_per_sample`. HDProVI enforces strict lane/sample matching without silently broadcasting one lane's soup to another:
+Wrap each capture lane's raw droplet matrix in {class}`~hdprovi.LaneAmbientInput` and call {func}`~hdprovi.preprocessing.estimate_adt_ambient_per_sample`. HDProVI enforces strict lane/sample matching without silently broadcasting one lane's soup to another:
 
 ```python
 from hdprovi import LaneAmbientInput, estimate_adt_ambient_per_sample

@@ -1,0 +1,54 @@
+"""Every named parameter of a public callable has an entry in its Parameters section."""
+
+import inspect
+import re
+
+import pytest
+
+import hdprovi
+import hdprovi.diagnostics
+import hdprovi.preprocessing
+from hdprovi import HDProVI
+
+# These always raise, whatever the arguments.
+UNSUPPORTED = {"get_likelihood_parameters", "minify_adata"}
+
+
+def _documented(doc: str) -> set[str]:
+    """Names listed in the numpydoc Parameters section of ``doc``."""
+    match = re.search(r"^Parameters\n-+\n(.*?)(?=^\w[\w ]*\n-{3,}|\Z)", doc, re.S | re.M)
+    lines = match.group(1).splitlines() if match else []
+    heads = [line.split(":")[0] for line in lines if line and not line[0].isspace()]
+    return {name.strip().lstrip("*") for head in heads for name in head.split(",")}
+
+
+def _public_callables() -> dict[str, object]:
+    found = {
+        f"HDProVI.{name}": inspect.unwrap(getattr(getattr(HDProVI, name), "__func__", getattr(HDProVI, name)))
+        for name in vars(HDProVI)
+        if not name.startswith("_") and name not in UNSUPPORTED and callable(getattr(HDProVI, name))
+    }
+    for module in (hdprovi, hdprovi.diagnostics, hdprovi.preprocessing):
+        for name in module.__all__:
+            if inspect.isfunction(getattr(module, name)):
+                found[f"{module.__name__}.{name}"] = getattr(module, name)
+    return found
+
+
+CALLABLES = _public_callables()
+
+
+def test_the_list_of_callables_is_not_empty():
+    assert len(CALLABLES) > 50
+
+
+@pytest.mark.parametrize("name", sorted(CALLABLES))
+def test_every_parameter_is_documented(name):
+    function = CALLABLES[name]
+    named = {
+        p.name
+        for p in inspect.signature(function).parameters.values()
+        if p.name not in ("self", "cls") and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
+    }
+    missing = named - _documented(inspect.getdoc(function) or "")
+    assert not missing, f"{name} does not document {sorted(missing)}"

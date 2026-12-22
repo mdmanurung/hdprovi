@@ -677,6 +677,27 @@ def decompose_sample_divergence(
     and do not compare their absolute size with ``composition`` or ``state_fraction``
     across ridges. ``method="knn"`` has no ridge. A pair whose covariance stays singular
     gets NaN, with a warning. ``ridge`` is stored in ``attrs``.
+
+    Parameters
+    ----------
+    embedding
+        Cells x dimensions array.
+    sample_ids
+        Sample of each cell.
+    cell_types
+        Cell type of each cell.
+    samples
+        Samples to compare, in output order. ``None`` uses all, sorted.
+    method
+        ``"knn"`` or ``"gaussian"``; see above.
+    k
+        Number of nearest neighbours.
+    min_cells_per_type
+        Smallest number of cells per sample and type for ``method="gaussian"``. ``"knn"`` needs ``k + 1``.
+    eps
+        Added to each cell-type share, so that an absent type gives a finite value.
+    ridge
+        Added to each covariance diagonal with ``method="gaussian"``.
     """
     from ._cohort import _knn_kl
 
@@ -805,6 +826,25 @@ def audit_sample_effects(
     replicates and compares within-sample half-split noise ``|D(s_A, s_B)|`` against
     size-matched between-sample half-split divergence ``D(s_A, t_A)`` so numerator and
     denominator share identical sample size ``N/2`` and finite-sample variance.
+
+    Parameters
+    ----------
+    embedding
+        Cells x dimensions array.
+    sample_ids
+        Sample of each cell.
+    samples
+        Samples to compare, in output order. ``None`` uses all, sorted.
+    k
+        Number of nearest neighbours.
+    n_splits
+        Number of random half splits.
+    density_estimator
+        Density estimator, as in :meth:`~hdprovi.HDProVI.get_sample_divergence`.
+    dist_metric
+        ``"KL"`` (symmetric) or ``"JS"``.
+    random_state
+        Seed of the splits.
     """
     from ._cohort import sample_divergence
 

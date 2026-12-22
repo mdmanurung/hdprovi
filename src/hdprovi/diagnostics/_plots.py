@@ -30,10 +30,17 @@ def plot_diagnostic_report(
     *,
     save_path: str | None = None,
 ) -> Any:
-    """Plot a concise multi-panel summary of a :class:`DiagnosticReport`.
+    """Plot a concise multi-panel summary of a :class:`~hdprovi.DiagnosticReport`.
 
     Imports ``matplotlib`` lazily so core ``hdprovi`` stays free of plotting dependencies.
     The figure grows by 0.2 in per protein above 15, so every protein label stays readable.
+
+    Parameters
+    ----------
+    report
+        Output of :meth:`~hdprovi.HDProVI.run_diagnostics`.
+    save_path
+        File to save the figure to.
     """
     plt = _require_pyplot()
 

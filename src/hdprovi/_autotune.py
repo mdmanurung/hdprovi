@@ -64,7 +64,7 @@ def run_autotune(
     protein_noise_model
         Optional fixed ``protein_noise_model`` forwarded into ``model_params``.
     ambient_profile
-        Optional :class:`~hdprovi.preprocessing.AmbientProfile` (per-sample, per-lane, or 1D) forwarded
+        Optional :class:`~hdprovi.AmbientProfile` (per-sample, per-lane, or 1D) forwarded
         into ``model_params`` so every Ray worker receives the exact empty-droplet prior.
     isotype_names
         Optional isotype control feature names forwarded into ``model_params``.

@@ -125,7 +125,21 @@ def check_latent_disentanglement(
     thresholds: DiagnosticThresholds | None = None,
     batch_size: int = 256,
 ) -> DiagnosticReport:
-    """Audit ``u``/``eps``/``z`` disentanglement, residual collapse, and donor leakage."""
+    """Audit ``u``/``eps``/``z`` disentanglement, residual collapse, and donor leakage.
+
+    Parameters
+    ----------
+    model
+        A trained :class:`~hdprovi.HDProVI` model.
+    adata
+        AnnData or MuData to use. Defaults to the object the model was set up with.
+    cell_type_key
+        Column of ``adata.obs`` with cell types, for the silhouette.
+    thresholds
+        Limits for the flags. ``None`` uses the defaults of :class:`~hdprovi.DiagnosticThresholds`.
+    batch_size
+        Cells per minibatch. It changes speed and memory only.
+    """
     thr = DiagnosticThresholds() if thresholds is None else thresholds
     target = model._validate_anndata(adata)
     manager = model.get_anndata_manager(target, required=True)
@@ -261,6 +275,26 @@ def check_donor_ppc(
     and evaluates own-donor vs permuted-donor prediction error (``donor_specificity_margin``).
     When ``group_key`` is set, strata with fewer than ``min_cells`` (default
     ``thresholds.ppc_min_cells_per_stratum``, 5) measured cells are excluded to avoid 1-cell shot noise.
+
+    Parameters
+    ----------
+    model
+        A trained :class:`~hdprovi.HDProVI` model.
+    adata
+        AnnData or MuData to use. Defaults to the object the model was set up with.
+    group_key
+        Column of ``adata.obs`` to split each donor by.
+    min_cells
+        Smallest number of measured cells per stratum. ``None`` uses 1, or the threshold's value with
+        ``group_key``.
+    decomp
+        Output of :meth:`~hdprovi.HDProVI.get_protein_noise_decomposition`. ``None`` computes it.
+    n_draws
+        Posterior draws for the noise decomposition, when it is computed here.
+    batch_size
+        Cells per minibatch. It changes speed and memory only.
+    thresholds
+        Limits for the flags. ``None`` uses the defaults of :class:`~hdprovi.DiagnosticThresholds`.
     """
     thr = DiagnosticThresholds() if thresholds is None else thresholds
     eff_min_cells = (
@@ -556,6 +590,15 @@ def check_seed_stability(
     - Mapping ``seed -> dict`` containing ``"latent"`` and/or ``"decomposition"``
       (output of :meth:`~hdprovi.HDProVI.get_protein_noise_decomposition`), OR
     - Mapping ``seed -> pd.DataFrame`` of native protein estimates.
+
+    Parameters
+    ----------
+    seed_results
+        Results per training seed, in one of the forms above.
+    component
+        Which decomposition table to compare.
+    thresholds
+        Limits for the flags. ``None`` uses the defaults of :class:`~hdprovi.DiagnosticThresholds`.
     """
     thr = DiagnosticThresholds() if thresholds is None else thresholds
     flags: list[DiagnosticFlag] = []

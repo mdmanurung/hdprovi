@@ -339,7 +339,16 @@ def summarize_protein_seed_stability(
     *,
     component: str = "native_posterior",
 ) -> pd.DataFrame:
-    """Compute per-protein median pairwise Spearman and foreground-probability SD across seeds."""
+    """Compute per-protein median pairwise Spearman and foreground-probability SD across seeds.
+
+    Parameters
+    ----------
+    decompositions_by_seed
+        Mapping of training seed to the output of :meth:`~hdprovi.HDProVI.get_protein_noise_decomposition`, on
+        the same cells.
+    component
+        Which table of that output to compare.
+    """
     if len(decompositions_by_seed) < 2:
         raise ValueError("summarize_protein_seed_stability requires at least two training seeds.")
     raw_keys = list(decompositions_by_seed.keys())

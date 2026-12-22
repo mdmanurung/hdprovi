@@ -217,7 +217,7 @@ def run_diagnostics(
     batch_size: int = 256,
     include_ppc: bool = True,
 ) -> DiagnosticReport:
-    """Run the unified HDProVI v2.0 diagnostic suite and return a :class:`DiagnosticReport`.
+    """Run the unified HDProVI v2.0 diagnostic suite and return a :class:`~hdprovi.DiagnosticReport`.
 
     Parameters
     ----------
@@ -233,7 +233,7 @@ def run_diagnostics(
         Optional multi-seed results (embeddings, decompositions, or ``xarray.Dataset`` objects)
         for cross-seed stability checks.
     thresholds
-        Optional :class:`DiagnosticThresholds` overriding defaults.
+        Optional :class:`~hdprovi.DiagnosticThresholds` overriding defaults.
     n_draws
         Posterior MC draws for protein decomposition and PPC checks.
     batch_size
@@ -243,7 +243,7 @@ def run_diagnostics(
 
     Returns
     -------
-    :class:`DiagnosticReport`
+    :class:`~hdprovi.DiagnosticReport`
         Aggregated report with flags, tables, and summary metrics.
     """
     from ._latent import check_donor_ppc, check_latent_disentanglement, check_seed_stability

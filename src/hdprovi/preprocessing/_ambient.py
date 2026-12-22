@@ -7,7 +7,7 @@ retaining droplets with joint log-probability >= ``log(prob) * n_features``.
 
 An optional ``method="umi_window"`` estimator selects non-cell droplets within an
 explicit total-UMI window, and :func:`estimate_adt_ambient_per_sample` builds a
-sample- or lane-indexed :class:`AmbientProfile` with optional empirical Bayes
+sample- or lane-indexed :class:`~hdprovi.AmbientProfile` with optional empirical Bayes
 Dirichlet shrinkage toward the cohort mean.
 """
 
@@ -303,7 +303,7 @@ class AmbientProfile:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> AmbientProfile:
-        """Reconstruct an :class:`AmbientProfile` from :meth:`to_dict` output."""
+        """Reconstruct an :class:`~hdprovi.AmbientProfile` from :meth:`to_dict` output."""
         feature_names = [str(n) for n in data["feature_names"]]
         stored_digest = data.get("feature_digest")
         if stored_digest is not None and stored_digest != feature_digest(feature_names):
@@ -380,10 +380,13 @@ def estimate_adt_ambient(
         (also acts as an optional pre-filter when provided with ``method="scar"``).
     min_empty_droplets
         Minimum required number of selected empty droplets.
+    max_adt_umi
+        Drop empty droplets with more ADT counts than this. ``None`` keeps them, with a warning when some are
+        extreme.
 
     Returns
     -------
-    :class:`~hdprovi.preprocessing.AmbientProfile`
+    :class:`~hdprovi.AmbientProfile`
         Pooled ambient composition and log statistics of the cell-free droplets, over ``adt_features``.
     """
     if method not in {"scar", "umi_window"}:
@@ -578,7 +581,7 @@ def estimate_adt_ambient_per_sample(
     Parameters
     ----------
     lanes
-        Mapping from sample or capture-lane ID to :class:`LaneAmbientInput` (or dict with
+        Mapping from sample or capture-lane ID to :class:`~hdprovi.LaneAmbientInput` (or dict with
         ``raw_counts``/``raw_X``, ``raw_barcodes``, ``cell_barcodes``, ``feature_names``,
         and optional ``adt_features``).
     adt_features
@@ -594,10 +597,12 @@ def estimate_adt_ambient_per_sample(
         Dirichlet prior strength ``eb_prior_strength``.
     eb_prior_strength
         Total prior pseudo-counts for ``shrinkage="empirical_bayes"`` (must be > 0).
+    max_adt_umi
+        Passed to :func:`estimate_adt_ambient` for each lane.
 
     Returns
     -------
-    :class:`AmbientProfile`
+    :class:`~hdprovi.AmbientProfile`
         Multi-row indexed ambient profile with ``index_key=index_key``.
     """
     if not lanes:

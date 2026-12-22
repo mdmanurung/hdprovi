@@ -39,6 +39,8 @@
 
 ## Preprocessing
 
+{class}`~hdprovi.AmbientProfile` and {class}`~hdprovi.LaneAmbientInput` can also be imported from here.
+
 ```{eval-rst}
 .. module:: hdprovi.preprocessing
 .. currentmodule:: hdprovi.preprocessing
@@ -46,9 +48,7 @@
 .. autosummary::
     :toctree: generated
 
-    AmbientProfile
     DSB_PSEUDOCOUNT
-    LaneAmbientInput
     MIN_CELL_FREE_DROPLETS
     estimate_adt_ambient
     estimate_adt_ambient_per_sample
@@ -57,6 +57,8 @@
 
 ## Diagnostics
 
+{class}`~hdprovi.DiagnosticFlag`, {class}`~hdprovi.DiagnosticReport` and {class}`~hdprovi.DiagnosticThresholds` can also be imported from here.
+
 ```{eval-rst}
 .. module:: hdprovi.diagnostics
 .. currentmodule:: hdprovi.diagnostics
@@ -64,9 +66,6 @@
 .. autosummary::
     :toctree: generated
 
-    DiagnosticFlag
-    DiagnosticReport
-    DiagnosticThresholds
     run_diagnostics
     check_protein_collapse
     check_ambient_isotype_calibration
@@ -85,6 +84,8 @@
 
 ## Model & Cohort Helpers
 
+{class}`~hdprovi.HDProVI` can also be imported from here.
+
 ```{eval-rst}
 .. module:: hdprovi.model
 .. currentmodule:: hdprovi.model
@@ -92,7 +93,6 @@
 .. autosummary::
     :toctree: generated
 
-    HDProVI
     audit_sample_effects
     convert_legacy_save
     decompose_sample_divergence
