@@ -381,6 +381,21 @@ def check_donor_ppc(
             specificity_margin = other_err - own_err
 
     flags: list[DiagnosticFlag] = []
+    if ppc_table.empty:
+        flags.append(
+            DiagnosticFlag(
+                code="DONOR_PPC_NOT_TESTED",
+                severity="WARN",
+                scope="sample",
+                target="protein",
+                value=float(n_skipped_min_cells),
+                threshold=float(eff_min_cells),
+                message=(
+                    f"The donor check tested nothing: all {n_skipped_min_cells} sample-protein strata with "
+                    f"measured cells have fewer than {eff_min_cells} of them."
+                ),
+            )
+        )
     if np.isfinite(ppc_corr) and ppc_corr < thr.ppc_min_corr_warn:
         flags.append(
             DiagnosticFlag(

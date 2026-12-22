@@ -582,6 +582,12 @@ def test_group_b_posterior_diagnostics_ppc_min_cells_and_outlier_modes(synthetic
     assert ppc_rep.metrics["ppc_n_strata_skipped_min_cells"] > 0
     assert not ppc_rep.tables["donor_ppc"]["stratum"].str.endswith("::singleton_stratum").any()
 
+    # A check that skipped every stratum must not read as a pass
+    untested = check_donor_ppc(model, adata, group_key="cell_type", decomp=decomp, min_cells=adata.n_obs + 1)
+    assert untested.tables["donor_ppc"].empty
+    assert "DONOR_PPC_NOT_TESTED" in [flag.code for flag in untested.flags]
+    assert "DONOR_PPC_NOT_TESTED" not in [flag.code for flag in ppc_rep.flags]
+
     # 4. get_outlier_cell_sample_pairs validates subsample_size and supports per_sample + require_matched_modality
     with pytest.raises(ValueError, match="subsample_size"):
         model.get_outlier_cell_sample_pairs(adata, subsample_size=-1)
