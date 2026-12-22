@@ -223,13 +223,21 @@ def _encode_u_params(model, adata, indices: np.ndarray, batch_size: int):
                 inputs = model.module._get_inference_input(tensors)
                 qu_covs = model.module.qu_encode_covariates
                 qu_batch_index = inputs.get("batch_index") if qu_covs else None
+                # Same protein input and mask as HDProVAE.inference, so partial-panel and
+                # RNA-only cells get the u the model was trained with.
+                y = inputs["y"]
+                cell_mask = model.module._cell_protein_mask(inputs["sample_index"])
+                if cell_mask is not None:
+                    cell_mask = cell_mask.to(y.device)
+                    y = torch.where(cell_mask, y.clamp_min(0.0), torch.zeros_like(y))
                 qu = model.module.qu(
                     inputs["x"],
-                    inputs["y"],
+                    y,
                     inputs["sample_index"],
                     batch_index=qu_batch_index,
                     cont_covs=inputs.get("cont_covs") if qu_covs else None,
                     cat_covs=inputs.get("cat_covs") if qu_covs else None,
+                    protein_mask=cell_mask,
                 )
                 locs.append(qu.loc.detach().cpu())
                 scales.append(qu.scale.detach().cpu())
