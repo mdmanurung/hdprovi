@@ -8,6 +8,7 @@
 
 installation.md
 quickstart.md
+scope.md
 ```
 
 ```{toctree}
@@ -17,6 +18,7 @@ quickstart.md
 
 user_guide.md
 guides/pbmc_showcase.md
+guides/outputs.md
 guides/cohort_and_de.md
 guides/mudata_and_query.md
 guides/autotune.md
@@ -28,6 +30,7 @@ guides/autotune.md
 :maxdepth: 1
 
 ambient_isotype.md
+defaults.md
 api.md
 ```
 

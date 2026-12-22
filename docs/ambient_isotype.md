@@ -1,6 +1,8 @@
 # How the ambient isotype model works
 
-`protein_noise_model="ambient_isotype"` splits the expected count of each protein into ambient, nonspecific and native parts. It is the default, and it needs an ambient profile and isotype names ([quickstart](quickstart.md)). This page explains how it works and gives its equations. With `native_posterior`, empirical empty-droplet burden anchoring, and optional one-sided isotype shrinkage, On the Mulè PBMC CITE-seq cohort, with unstained cells and one isotype held out of training, it removes `75.6%` of unstained control counts (5 seeds, `0.71-0.79`) and `94.7%` of the held-out isotype counts (`experiments/figures/output/tables/fig2_heldout_iso.tsv`).
+`protein_noise_model="ambient_isotype"` splits the expected count of each protein into ambient, nonspecific and native parts. It is the default, and it needs an ambient profile and isotype names ([quickstart](quickstart.md)). This page explains how it works and gives its equations. With `native_posterior`, empirical empty-droplet burden anchoring, and optional one-sided isotype shrinkage, it was tested on the Mulè PBMC CITE-seq cohort. It removed `95.3%` of the counts of an isotype that was not declared as one (5 seeds, `94.5-96.6%`).
+
+Unstained cells show a limit. When they were part of the training data, the model removed `75.6%` of their counts (5 seeds, `71-79%`). When they were kept out of training, it removed only `5.6%` (5 seeds, `-1%` to `14%`). So the model does not recognise a kind of cell it never saw as background. Figure: `experiments/2026-12-22-release-checks/fig_heldout.png`.
 
 ````{admonition} Key features
 :class: tip
@@ -86,7 +88,7 @@ $$
 2. **Native signal is the excess of the foreground over the background.** Only $S$ is native. $A$ and $N$ are removed.
 3. **The native signal of a target protein is positive.** Both $e^{\alpha_{cp}} > 0$ and $f_{cp} \ge 1$, so the fit can make $S_{cp}$ small but not zero.
 
-The prior on $\log c$ defaults to `ambient_burden_prior=(0.0, 2.0)`. With `droplet_counts`, it centers its mean on $\mu^{\text{emp}}_{b(c)}$. The factor $h$ has one dimension by default (`n_nuisance=1`). The efficiency has a log-normal prior with parameters 0 and 1, as in totalVI. By default (`ambient_efficiency="scaled"`) it scales all three terms; `ambient_efficiency="observed"` (opt-in) scales only the nonspecific and native terms, because the empty-droplet anchor is already in observed counts. On long fits (about 400 epochs) native protein can absorb ambient; see the known limits in the changelog.
+The prior on $\log c$ defaults to `ambient_burden_prior=(0.0, 2.0)`. With `droplet_counts`, it centers its mean on $\mu^{\text{emp}}_{b(c)}$. The factor $h$ has one dimension by default (`n_nuisance=1`). The efficiency has a log-normal prior with parameters 0 and 1, as in totalVI. By default (`ambient_efficiency="scaled"`) it scales all three terms; `ambient_efficiency="observed"` (opt-in) scales only the nonspecific and native terms, because the empty-droplet anchor is already in observed counts. Native protein can absorb ambient, more so on longer fits; see the known limits in the changelog.
 
 ## How it is fitted
 
@@ -122,9 +124,9 @@ Pass several fits of the same data that differ only in their training seed. Thei
 
 Intervals are uncalibrated until checked against cells with known native = 0. `hdprovi.calibrate_protein_intervals(intervals, control_cells)` widens the bounds by the smallest count offset that brings the controls to 95% coverage and labels each protein `calibrated` or `uncalibrated` (control coverage below 0.90). Control cells are unstained cells processed with the stained ones and kept out of training; a boolean cells x proteins table also works, for example for proteins known to be absent.
 
-- On both simulations the offset (1 and 2 counts) carried 95% coverage over to cells with real signal (0.948 on both).
+- On both simulations the offset (1 and 2 counts) carried 95% coverage over to cells with real signal (0.948 on both). Before calibration, five pooled seeds covered 0.89 and 0.84. The least covered protein reached 0.90 and 0.68 after calibration, so check single proteins (table fallback: per-protein minimum in `experiments/2026-12-22-protein-uncertainty/tables/package_validation.tsv`).
 - A held-out isotype is not a usable control: it was always covered while abundant proteins in the same cells were not.
-- On Mulè unstained cells, 8 of 87 proteins stay uncalibrated, led by CD18 (25% of cells covered) and HLA-ABC (45%). The model gives these abundant proteins native counts in cells without antibody. No interval corrects a bias shared by all seeds; treat their native counts with caution.
+- On Mulè unstained cells kept out of training, 6 of 84 proteins stay uncalibrated, led by CD18 (50% of cells covered), HLA-ABC (58%) and CD5 (60%; `experiments/2026-12-22-release-checks/fig_heldout.png`). The model gives these abundant proteins native counts in cells without antibody. No interval corrects a bias shared by all seeds; treat their native counts with caution.
 
 `get_protein_noise_decomposition(..., quantiles=(0.025, 0.5, 0.975))` adds `native_count_q<level>` from the one fit.
 

@@ -10,12 +10,14 @@ Outputs: two printed lines, one for CD3 and one for CD19
 import sys
 
 import scanpy as sc
+import scvi
 
 from hdprovi import HDProVI
 from hdprovi.preprocessing import estimate_adt_ambient
 
 DATA_DIR = sys.argv[1]
-EPOCHS = int(sys.argv[2]) if len(sys.argv) > 2 else 100  # about 2 minutes on a CPU
+EPOCHS = int(sys.argv[2]) if len(sys.argv) > 2 else 150  # the package default; about 10 minutes on one CPU thread
+SEED = 20261107  # any fixed value; medians change by a third between seeds
 PREFIX = "5k_pbmc_protein_v3_nextgem"
 N_GENES = 2000  # variable genes the model fits
 # each protein, and a gene whose RNA marks the same cells
@@ -24,6 +26,7 @@ MARKERS = {"CD3_TotalSeqB": "CD3E", "CD19_TotalSeqB": "MS4A1"}
 
 def main():
     """Load, fit and check."""
+    scvi.settings.seed = SEED
     # Load ---------------------------------------------------------------------
     # filtered holds the cells; raw also holds the empty droplets
     filtered = sc.read_10x_h5(f"{DATA_DIR}/{PREFIX}_filtered_feature_bc_matrix.h5", gex_only=False)

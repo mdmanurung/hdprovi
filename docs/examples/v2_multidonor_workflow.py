@@ -12,7 +12,7 @@ Demonstrates the complete v2.0 feature set in one self-contained script:
   7. Surgical Arches query mapping of an unseen RNA-only donor + OOD diagnostics
 
 Run:
-    python docs/examples/v2_multidonor_workflow.py [--epochs 20] [--out-dir ./hdprovi_v2_demo]
+    python docs/examples/v2_multidonor_workflow.py [--epochs 150] [--out-dir ./hdprovi_v2_demo]
 """
 
 from __future__ import annotations
@@ -135,7 +135,7 @@ def _build_synthetic_cohort(seed: int = 0) -> tuple[md.MuData, dict[str, LaneAmb
 def main() -> None:
     """Run the full HDProVI v2.0 workflow on a multi-donor synthetic CITE-seq MuData."""
     parser = argparse.ArgumentParser(description="End-to-end HDProVI v2.0 workflow example.")
-    parser.add_argument("--epochs", type=int, default=15, help="Training epochs for the reference fit.")
+    parser.add_argument("--epochs", type=int, default=150, help="Training epochs for the reference fit.")
     parser.add_argument("--accelerator", type=str, default="auto", help="Lightning accelerator ('auto', 'gpu', 'cpu').")
     parser.add_argument(
         "--out-dir", type=Path, default=None, help="Optional directory for diagnostic plots and checkpoints."
@@ -177,7 +177,7 @@ def main() -> None:
         n_latent_u=6,
         n_latent_sample=4,
     )
-    model.train(max_epochs=args.epochs, accelerator=args.accelerator, batch_size=64, n_epochs_kl_warmup=args.epochs)
+    model.train(max_epochs=args.epochs, accelerator=args.accelerator, batch_size=64)
 
     # 3. Denoise, gate proteins, run executable diagnostics & decontamination diffs
     calls = model.gate_proteins(mdata, threshold=0.5, n_draws=5)

@@ -235,6 +235,13 @@ This means that local testing via hatch and remote testing on CI tests against t
 
 ## Publishing a release
 
+### Deprecation policy
+
+From 2.0.0 on, a public name or argument that is renamed or removed keeps working for at least one minor release.
+During that time it raises a `FutureWarning` that names the replacement, and the changelog lists it.
+It can be removed in the next major release. A change of a default that alters results is listed under “Breaking”.
+The newest minor release gets bug fixes; older ones do not.
+
 ### Updating the version number
 
 The version comes from git tags through [hatch-vcs][]; `pyproject.toml` holds no version number.
@@ -326,3 +333,19 @@ sphinx-build -M html . _build -W
 ```
 ::::
 :::::
+
+(rebuild-figures)=
+
+### Rebuilding the figures
+
+One command rebuilds the benchmark figures and tables, and the figures of the PBMC guide. It needs a GPU and takes about 2 hours with cached fits:
+
+```bash
+DRY_RUN=1 bash experiments/figures/rebuild.sh   # check the inputs and list the steps
+bash experiments/figures/rebuild.sh
+```
+
+- **Packages:** `experiments/figures/requirements.lock` lists the exact versions.
+- **Data:** `experiments/figures/output/tables/table_s1_datasets.tsv` gives the path and SHA-256 sum of each input. The script stops if one differs. `experiments/figures/common/fetch_public_datasets.py` downloads the public sets again.
+- **Mulè:** the prepared file exists only on the authors' server. The script that made it from the published data was not found, so others cannot rebuild the Mulè figures yet.
+- **Known failure:** the scoring step of figure 3 failed twice on 2026-12-21 in `scib-metrics` (kBET, `Cannot allocate memory`). Its tables come from an earlier run.

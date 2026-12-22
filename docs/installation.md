@@ -50,5 +50,20 @@ On a shared machine, start Ray with a CPU cap first, for example `ray.init(num_c
 hdprovi depends on scvi-tools, which pulls in PyTorch.
 For a GPU or CPU-only build, install PyTorch first by following the [PyTorch install guide][pytorch].
 
+## Time and memory
+
+Mean of three runs per size, with the default model and schedule (150 epochs). The GPU was one 24 GB slice of an NVIDIA RTX PRO 6000 Blackwell, with 4 CPU cores.
+
+| Cells | Training | Protein decomposition | Differential expression | Peak GPU memory | Peak host memory |
+| --- | --- | --- | --- | --- | --- |
+| 5,000 | 13 s | 0.2 s | 1 s | 0.5 GiB | 2.8 GiB |
+| 15,000 | 27 s | 0.6 s | 3 s | 0.5 GiB | 2.8 GiB |
+| 50,000 | 95 s | 2 s | 10 s | 0.9 GiB | 3.3 GiB |
+| 100,000 | 186 s | 4 s | 21 s | 1.6 GiB | 4.1 GiB |
+
+These are subsets of one public blood data set with 4,000 genes and 87 proteins; the largest was resampled with repeated cells. `get_sample_divergence()` took 14 to 60 s and did not follow the number of cells. Figure: `experiments/2026-12-22-release-checks/fig_resources.png`.
+
+`get_feature_correlation_matrix()` needs far more memory than training. It stops above 4 GiB; pass a random subset of cells or raise `max_gb`.
+
 [uv]: https://docs.astral.sh/uv/
 [pytorch]: https://pytorch.org/get-started/locally/

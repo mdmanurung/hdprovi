@@ -1,10 +1,11 @@
 # Tutorials & guides
 
-Start with the [Quickstart](quickstart.md) for a 5-minute single-sample fit, then follow the task-oriented guides below. All multi-donor figures and results come from the public **Mulè et al. (2022) / Kotliarov et al. (2020) human PBMC CITE-seq cohort** (53,974 PBMCs, 20 healthy donors plus an unstained control, 87 surface proteins including 4 isotype controls).
+Check [Scope and limits](scope.md) first. Start with the [Quickstart](quickstart.md) for a first fit, then follow the task-oriented guides below. All multi-donor figures and results come from the public **Mulè et al. (2022) / Kotliarov et al. (2020) human PBMC CITE-seq cohort** (53,974 PBMCs, 20 healthy donors plus an unstained control, 87 surface proteins including 4 isotype controls).
 
 | Guide | What it covers |
 | --- | --- |
 | [PBMC cohort showcase](guides/pbmc_showcase.md) | End-to-end denoising on real human PBMCs: ambient profiling, `ambient_isotype` fit, `get_protein_noise_decomposition()`, Bayes gating, `run_diagnostics()`, and pre/post decontamination diffs. |
+| [Reading the outputs](guides/outputs.md) | Which output to use, its scale, and what to do when a diagnostic fails. |
 | [Cohort statistics & DE](guides/cohort_and_de.md) | `check_design()`, donor-aware `differential_abundance_test()`, sample-cloud MDS + PERMANOVA + `audit_sample_effects()`, donor-bootstrapped `differential_expression()`, `export_pseudobulk()`, and two-seed stability. |
 | [MuData, partial panels & query mapping](guides/mudata_and_query.md) | Per-lane `estimate_adt_ambient_per_sample()`, native `MuData`, partial antibody panels & RNA-only donors (`measured_proteins_by_sample`), surgical query mapping (`ArchesMixin`), OOD diagnostics, and checkpoint migration. |
 | [Hyperparameter tuning](guides/autotune.md) | `run_autotune()` with Ray Tune for `AnnData` and `MuData`. |

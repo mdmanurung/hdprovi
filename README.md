@@ -8,7 +8,7 @@
 
 **HDProVI** (*Hierarchical Denoising of Proteins via Variational Inference*) models multi-donor CITE-seq RNA and surface-protein counts in a two-level sample-aware latent space. Built on [scvi-tools][] (>= 1.5.2), it combines the totalVI multimodal likelihood ([Gayoso et al. 2021][totalvi]) with the MrVI sample hierarchy ([Boyeau et al. 2025][mrvi]) and empty-droplet / isotype-control protein denoising ([Sheng et al. 2022][scar]; [Mulè et al. 2022][dsb]):
 
-- **`u`** captures shared cell state across donors (for UMAPs, clustering, and reference mapping).
+- **`u`** is the cell state with donor differences reduced (for UMAPs, clustering, and reference mapping). It can still carry some donor information.
 - **`z = z_base(u) + eps(u, sample)`** adds a sample-specific residual (for donor-level comparisons and counterfactual decoding).
 - **`ambient_isotype`** (default) decomposes expected protein counts into `native` / `native_posterior`, `ambient`, and `nonspecific` parts with exact Bayes foreground probabilities.
 
@@ -59,9 +59,10 @@ report = model.run_diagnostics(adata, marker_pairs={"CD3_PROT": "CD3D"})
 
 | Guide | What it covers |
 | --- | --- |
-| [Quickstart][quickstart] | 5-minute single-sample fit on 10x 5k PBMCs and choosing a protein noise model (`ambient_isotype`, `ambient`, `totalvi`). |
+| [Quickstart][quickstart] | A no-download example (about 2 minutes), a single-sample fit on 10x 5k PBMCs, and choosing a protein noise model (`ambient_isotype`, `ambient`, `totalvi`). |
+| [Scope and limits][scope] | What the package answers, the data it was tested on, and when not to use it. |
 | [PBMC cohort showcase][pbmc] | End-to-end walkthrough on the public Mulè et al. (2022) human PBMC CITE-seq cohort (53,974 cells, 20 donors + unstained control, 87 proteins): denoising, Bayes gating, `run_diagnostics()`, and decontamination diffs. |
-| [Cohort statistics & DE][cohort] | Donor-aware differential abundance, sample-cloud MDS + PERMANOVA + null-floor audits, counterfactual donor-bootstrapped DE, pseudobulk export, and multi-seed stability. |
+| [Cohort statistics & DE][cohort] | Donor-aware differential abundance, sample-cloud MDS + PERMANOVA + null-floor audits, exploratory donor-bootstrapped DE, pseudobulk export, and multi-seed stability. |
 | [MuData, partial panels & query mapping][query] | Multi-lane ambient profiling, native `MuData`, partial antibody panels / RNA-only donors, surgical query mapping (`ArchesMixin`), OOD diagnostics, and checkpoint migration. |
 | [API reference][api reference] | Complete reference for all public classes, methods, and preprocessing/diagnostic helpers. |
 
@@ -93,6 +94,7 @@ BSD 3-Clause. Derived in part from scvi-tools TOTALVI and MrVI; see `LICENSE`.
 [documentation]: https://hdprovi.readthedocs.io
 [installation]: https://hdprovi.readthedocs.io/en/latest/installation.html
 [quickstart]: https://hdprovi.readthedocs.io/en/latest/quickstart.html
+[scope]: https://hdprovi.readthedocs.io/en/latest/scope.html
 [pbmc]: https://hdprovi.readthedocs.io/en/latest/guides/pbmc_showcase.html
 [cohort]: https://hdprovi.readthedocs.io/en/latest/guides/cohort_and_de.html
 [query]: https://hdprovi.readthedocs.io/en/latest/guides/mudata_and_query.html

@@ -1,0 +1,70 @@
+# Reading the outputs
+
+This page says which output to use, what scale it is on, and what to do when a diagnostic fails.
+
+## Which output to use
+
+| You want | Use | Scale |
+| --- | --- | --- |
+| A map or clusters | `get_latent_representation()` | latent `u` |
+| Donor-aware cell state | `get_latent_representation(give_z=True)` | latent `z` |
+| Denoised protein for plots and ranking | `get_protein_noise_decomposition()["native_posterior"]` | counts |
+| Positive or negative cells | `gate_proteins()` | true, false or missing |
+| Uncertainty of native counts | `protein_native_intervals()` on several seeds | counts |
+| Tests between donor groups | `export_pseudobulk()`, then edgeR, DESeq2 or dreamlet | raw counts |
+
+## Scale of each output
+
+`C` is cells, `G` genes, `P` proteins, `S` samples, `L` latent dimensions.
+
+| Output | What it holds | Units | Shape |
+| --- | --- | --- | --- |
+| `get_latent_representation` | `u`, or `z` with `give_z=True` | latent | `C x L` |
+| `get_normalized_expression`, RNA | decoded expression | share of the total, times `library_size` | `C x G` |
+| `get_normalized_expression`, protein | `native` under the ambient models | counts | `C x P` |
+| `get_protein_noise_decomposition` | `native`, `native_posterior`, `ambient`, `nonspecific`, and their sum `observed`, a fitted mean | counts | `C x P` each |
+| the same, `foreground_probability` | probability of signal before seeing the count | probability | `C x P` |
+| the same, `positive_probability` | probability of signal given the count | probability | `C x P` |
+| `differential_abundance_test` | mean log enrichment per cell type, with `pvalue` and `padj` | log ratio | one row per cell type |
+| `differential_expression` | `lfc_mean`, `prob_de`, `expected_fdr` | log2 fold change; ranking scores | one row per feature |
+| `get_sample_divergence` | distance between two samples' cell clouds | nats | `S x S` |
+| `get_sample_embedding` | map of those distances | arbitrary axes | one row per sample |
+| `get_feature_correlation_matrix` | correlation of sampled denoised values | none | `(G+P) x (G+P)` |
+
+Proteins a donor did not measure are missing (`NaN`), unless you pass `impute_unmeasured=True`. Isotype controls have no native count.
+
+## What a diagnostic flag means
+
+`run_diagnostics()` returns `FAIL` if any one check fails. One failed protein is enough, so a good cohort can return `FAIL`. Read the flags instead of the overall status.
+
+| Flag | Meaning | What to do |
+| --- | --- | --- |
+| `PROTEIN_SWITCHED_OFF` | almost no count was called native | Plot raw counts. If a known population is positive, do not use the denoised values of this protein |
+| `PROTEIN_LOW_SIGNAL` | little native signal, or a rare positive population | Check that the positive cells are the expected type |
+| `ISOTYPE_LEAKAGE` | an isotype control has native signal | Check `isotype_names` |
+| `AMBIENT_DOMINANCE` | most of a protein's counts were called ambient | Compare with its count in empty droplets |
+| `AMBIENT_CALIBRATION_DRIFT` | fitted ambient differs from the empty droplets | Check that each lane has its own profile |
+| `MARKER_CONCORDANCE_DROP` | a protein agrees less with its gene after denoising | Look at that marker before using it |
+| `RESIDUAL_COLLAPSE` | `z` holds almost no donor signal | Do not read donor comparisons from this fit |
+| `PZ_SCALE_CLAMPED` | the donor spread hit its lower limit | As for `RESIDUAL_COLLAPSE` |
+| `DONOR_LEAKAGE_IN_U` | the donor can be predicted from `u` | Check that clusters are not single donors |
+| `DONOR_PPC_LOW_CORRELATION`, `DONOR_PPC_NONSPECIFIC` | simulated donor averages do not match the data | Check sample labels and cells per donor |
+| `DONOR_PPC_NOT_TESTED` | every group had too few cells, so this check tested nothing | Lower `min_cells`, or use broader cell types |
+| `SEED_INSTABILITY`, `SEED_LATENT_INSTABILITY` | results change with the training seed | Report only what holds across seeds |
+
+## Common failures and what you see
+
+These messages come from one small simulated cohort (`experiments/2026-12-22-release-checks/07_failure-messages.py`; texts in `runs/failure-messages.tsv`).
+
+| Problem | What the package says | What to do |
+| --- | --- | --- |
+| Donors were removed by subsetting | `No ambient profile rows for sample keys ['D_6', 'D_7']` | Call `.cat.remove_unused_categories()` on the sample column |
+| Too few cells | `The default schedule was tested on data sets above 5000 cells` | Fit several seeds, and compare with the schedule in the warning |
+| The batch equals the group | `PERMANOVA cannot separate group effects from batch effects` | No analysis can fix this design. Do not report the group effect |
+| One donor gave several samples | `Pass donor_key='donor' if this column names the donors` | Pass `donor_key` |
+| Every group was too small for the donor check | `The donor check tested nothing` | Lower `min_cells`, or use broader cell types |
+
+Two failures are easy to misread:
+
+- **A wrong ambient profile can pass every check.** In the same cohort, reversing the protein order of the profile raised no flag. Compare the most abundant proteins of the profile with those of your empty droplets before you fit.
+- **A good cohort can return `FAIL`.** One switched-off protein is enough. Read the flags.

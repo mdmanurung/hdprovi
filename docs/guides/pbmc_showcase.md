@@ -35,7 +35,7 @@ model = HDProVI(
     # Optional for heavy nonspecific binding:
     # nonspecific_nonnegative=True, nonspecific_isotype_reg=0.2,
 )
-model.train(max_epochs=150, n_epochs_kl_warmup=100)
+model.train()  # 150 epochs, KL warm-up over the first 100
 ```
 
 ## 2. Extract cell-state latents and posterior denoised protein counts
@@ -83,7 +83,7 @@ Before (top) vs. after (bottom) HDProVI decontamination on the Mulè PBMC UMAP (
 
 ## 4. Avoiding false marker coexpression (e.g., CD4/CD8 double positives)
 
-Because `totalVI` retains background in its foreground prediction and decodes prior probabilities smoothly over a single shared latent `z`, it can induce synthetic double-positive populations across 3'-mRNA-sparse lineage boundaries (such as `CD4+CD8+` T cells) or Fc-sticky cells (`CD19+CD14+`). Pairing `native_posterior` with compound effect-size gating (`min_native_counts=3.0`, `min_fold_over_background=2.0`) eliminates these artifacts while preserving genuine obligate coexpression (`CD19+CD20+` B cells):
+Because `totalVI` retains background in its foreground prediction and decodes prior probabilities smoothly over a single shared latent `z`, it can induce synthetic double-positive populations across 3'-mRNA-sparse lineage boundaries (such as `CD4+CD8+` T cells) or Fc-sticky cells (`CD19+CD14+`). Pairing `native_posterior` with compound effect-size gating (`min_native_counts=3.0`, `min_fold_over_background=2.0`) reduces these artifacts at a fixed count cutoff while preserving genuine obligate coexpression (`CD19+CD20+` B cells):
 
 ```python
 calls = model.gate_proteins(
@@ -102,6 +102,15 @@ gated_counts = native_post * calls.fillna(False).to_numpy(dtype=float)
 
 Biaxial `log1p` marker-pair comparison on stained Mulè PBMCs (`%` annotated at `≥ 3` counts on both markers). `totalVI (scvi-tools 1.5.2)` induces a continuous `CD4+CD8+` latent-interpolation bridge (`68.5%` overall, `73.9%` within T cells) and `12.2%` `CD19+CD14+` cross-lineage double positives, whereas `HDProVI native_posterior` and compound gating cut `CD4+CD8+` to `2.0%` (`2.1%` T-cell DP) and `1.3%` (`1.6%` T-cell DP), `CD19+CD14+` to `0.1%`, and `CD3+CD19+` to `0.2%`/`0.1%`, while preserving true `CD19+CD20+` B-cell coexpression (`11.0%` vs. `11.7%`).
 ```
+
+This comparison uses a fixed cutoff of 3 counts, which favours methods that subtract background. The picture is mixed on other measures (5 seeds, stained Mulè cells; the HDProVI fits also trained on the 773 unstained cells, and totalVI did not):
+
+- At equal sensitivity (95% of true positives kept), totalVI has fewer false `CD4+CD8+` cells than HDProVI: `0.167` against `0.291` false discovery proportion.
+- `CD3+CD14+` cells at 3 counts or more remain common in every method: `43.7%` for HDProVI, `45.5%` for scAR and `77.5%` for totalVI.
+- Real pairs lose some cells: `CD3+CD4+` falls to `0.896` (totalVI `0.986`) and `CD3+CD8+` to `0.841` (`0.988`).
+- Within a lineage, agreement with the raw ranking is `0.84` for HDProVI, `0.94` for scAR, `0.89` for dsb and `0.75` for totalVI.
+
+Source: `experiments/figures/output/tables/number_ledger.md`.
 
 ## 5. Run the executable diagnostic report
 
@@ -159,11 +168,11 @@ fig = plot_decontamination_diff(
 :alt: Pre vs. post decontamination feature sums scatter on the left and per-sample percent ADT removed boxplots on the right, showing stained donors around 18% and the unstained control around 91% (in-sample: this fit trained on the unstained cells).
 :width: 100%
 
-Pre- vs. post-decontamination summary on the Mulè PBMC cohort. Left: `log1p` denoised native sums vs. raw ADT sums across all 83 biological antibodies. Right: per-cell percent ADT removed across all 20 stained donors (median `18.2%`) vs. the `unstained` control (median `91.1%`). This fit trained on the unstained cells, so `91.1%` is in-sample; with unstained cells held out of training, removal is `75.6%` (5 seeds, `0.71-0.79`; `experiments/figures/output/tables/fig2_heldout_iso.tsv`).
+Pre- vs. post-decontamination summary on the Mulè PBMC cohort. Left: `log1p` denoised native sums vs. raw ADT sums across all 83 biological antibodies. Right: per-cell percent ADT removed across all 20 stained donors (median `18.2%`) vs. the `unstained` control (median `91.1%`). This fit trained on the unstained cells, so `91.1%` is in-sample; with unstained cells kept out of training, removal falls to `5.6%` over all proteins (5 seeds, `-1%` to `14%`; `experiments/2026-12-22-release-checks/fig_heldout.png`). The unstained control therefore shows that the model fits these cells, and not that it would recognise new ones.
 ```
 
 ## Practical caveats
 
 - **Check switched-off proteins & empty-droplet QC**: Inspect `report.switched_off_proteins` and `diff["feature_diff"]` before concluding a protein is biologically absent. Rare-population markers with `p995_pos_prob >= 0.50` are protected by default (`DiagnosticThresholds.rare_marker_fg_p995`). When estimating ambient profiles from raw droplets, `estimate_adt_ambient(..., max_adt_umi=...)` can filter upper-tail antibody aggregates.
-- **Heavy nonspecific binding**: On cohorts with high Fc/nonspecific background, passing `nonspecific_nonnegative=True, nonspecific_isotype_reg=0.2` anchors target nonspecific parameters to isotype controls On Mulè PBMCs the benchmark removal score on held-out unstained cells (median over 8 markers) stayed at `0.79-0.82` across `nonspecific_isotype_reg` from `0` to `1` (3 seeds; `ed2_nonspecific_grid.tsv`), so a benefit is not shown on this cohort.
+- **Heavy nonspecific binding**: On cohorts with high Fc/nonspecific background, passing `nonspecific_nonnegative=True, nonspecific_isotype_reg=0.2` anchors target nonspecific parameters to isotype controls. On Mulè PBMCs the benchmark removal score on unstained cells that were part of training (median over 8 markers) stayed at `0.79-0.82` across `nonspecific_isotype_reg` from `0` to `1` (3 seeds; `ed2_nonspecific_grid.tsv`), so a benefit is not shown on this cohort.
 - **Plotting dependency**: Plotting helpers import `matplotlib` lazily; install `matplotlib` or the `plots` extra ([installation](../installation.md)).

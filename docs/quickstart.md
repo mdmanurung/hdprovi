@@ -2,7 +2,7 @@
 
 HDProVI models CITE-seq RNA and protein counts jointly in a two-level sample-aware latent space combining the totalVI likelihood {cite:p}`Gayoso_2021` with the MrVI sample hierarchy {cite:p}`Boyeau_2025`:
 
-- **`u`** is the cell state. Use it for UMAPs, clustering, and reference mapping.
+- **`u`** is the cell state with donor differences reduced. Use it for UMAPs, clustering, and reference mapping. It can still carry some donor information ([scope](scope.md)).
 - **`z = z_base(u) + eps(u, sample)`** adds a sample-specific residual. Use it for donor-level comparisons and counterfactual decoding.
 
 ```{figure} _static/architecture.svg
@@ -22,7 +22,17 @@ All RNA and protein inputs must be raw, non-negative, integer-like counts.
 | Empty droplets, no isotype controls | `protein_noise_model="ambient", ambient_profile=...` |
 | Neither | `protein_noise_model="totalvi"` |
 
-## 5-minute fit on 10x 5k PBMCs
+## Try it without a download
+
+From a clone of the repository, this script simulates 8 donors with empty droplets and isotype controls, then runs every main step on the CPU:
+
+```bash
+OMP_NUM_THREADS=1 python docs/examples/v2_multidonor_workflow.py --accelerator cpu
+```
+
+It takes about 2 minutes on one CPU thread. The data are very small, so expect warnings about cells and donors. On a busy shared machine, more threads made it much slower.
+
+## Fit the 10x 5k PBMC data
 
 Download the filtered and raw `.h5` matrices of the public 10x Genomics dataset *"5k PBMCs from a healthy donor with cell surface proteins (Next GEM)"* (32 antibodies including 3 isotype controls).
 
@@ -68,7 +78,7 @@ HDProVI.setup_anndata(
     batch_key="batch",
 )
 model = HDProVI(adata, sample_key="sample", ambient_profile=ambient, isotype_names=isotypes)
-model.train(max_epochs=100)
+model.train()  # 150 epochs, KL warm-up over the first 100
 
 # 5. Extract latents and denoised native protein counts
 u = model.get_latent_representation()  # cell state (default)
@@ -77,10 +87,12 @@ z = model.get_latent_representation(give_z=True)  # donor-aware
 native = model.get_protein_noise_decomposition(n_draws=10)["native_posterior"]
 ```
 
-On this dataset, denoised `native` counts stay high in RNA-positive cells (median ~465 for CD3, ~350 for CD19) and drop near zero in RNA-negative cells (~2 for CD3, 0 for CD19). Run the full script with `python docs/examples/first_fit.py data/`.
+On this dataset, denoised `native` counts stay high in RNA-positive cells (median 505 for CD3 and 404 for CD19) and drop near zero in RNA-negative cells (8 for CD3 and 0 for CD19). The script sets `scvi.settings.seed`, and two runs on the same GPU type gave the same medians. Other seeds gave 497 and 542 for CD3, and 385 and 519 for CD19. Run the full script with `python docs/examples/first_fit.py data/`; it takes about 10 minutes on one CPU thread.
 
 ## Next steps
 
+- **[Scope and limits](scope.md)**: The data the package was tested on, and when not to use it.
+- **[Reading the outputs](guides/outputs.md)**: Which output to use, and what to do when a diagnostic fails.
 - **[PBMC cohort showcase](guides/pbmc_showcase.md)**: Multi-donor denoising, Bayes gating, and diagnostics on the 53,974-cell Mulè et al. (2022) PBMC cohort.
 - **[Cohort statistics & DE](guides/cohort_and_de.md)**: Donor-aware differential abundance, sample-cloud MDS, counterfactual DE, and multi-seed stability.
 - **[MuData, partial panels & query mapping](guides/mudata_and_query.md)**: Multi-lane ambient profiling, `MuData`, RNA-only donors, and surgical query mapping.
