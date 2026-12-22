@@ -16,7 +16,7 @@ authors = [
 ]
 requires-python = ">=3.12"
 classifiers = [
-  "Development Status :: 5 - Production/Stable",
+  "Development Status :: 4 - Beta",
   "Intended Audience :: Science/Research",
   "License :: OSI Approved :: BSD License",
   "Operating System :: OS Independent",
@@ -31,7 +31,8 @@ dependencies = [
   "dask",
   "mudata>=0.3",
   # Private scvi-tools API is imported (scvi.model._totalvi, scvi.module._totalvae and others), so
-  # a new scvi-tools minor release can break this package. Only 1.5.2 is tested, so the next minor is excluded.
+  # a new scvi-tools minor release can break this package. CI tests 1.5.2 and the newest 1.5.x, so the next minor
+  # is excluded.
   "scikit-learn",
   "scvi-tools>=1.5.2,<1.6",
   "threadpoolctl>=3",
@@ -106,6 +107,8 @@ envs.hatch-test.env-vars.UV_INDEX_STRATEGY = "unsafe-best-match"
 envs.hatch-test.matrix = [
   # Test the lowest and highest supported Python versions with normal deps
   { deps = [ "stable" ], python = [ "3.12", "3.13" ] },
+  # Test the lowest supported scvi-tools
+  { deps = [ "min" ], python = [ "3.12" ] },
   # Test the newest supported Python version also with pre-release deps
   { deps = [ "pre" ], python = [ "3.13" ] },
 ]
@@ -113,6 +116,9 @@ envs.hatch-test.matrix = [
 # set the environment variable `UV_PRERELEASE` to "allow".
 envs.hatch-test.overrides.matrix.deps.env-vars = [
   { value = "allow", key = "UV_PRERELEASE", if = [ "pre" ] },
+]
+envs.hatch-test.overrides.matrix.deps.extra-dependencies = [
+  { value = "scvi-tools==1.5.2", if = [ "min" ] },
 ]
 envs.hatch-test.dependency-groups = [ "dev", "test" ]
 
