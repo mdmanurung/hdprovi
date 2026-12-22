@@ -80,7 +80,7 @@ def _enrich(estimator, depleted, **kwargs):
 
 
 ESTIMATORS = {
-    "knn": {"knn_k": K},
+    "knn": {"k": K},
 }
 
 
@@ -120,7 +120,7 @@ def test_knn_excludes_self_and_own_sample():
             adata=adata,
             sample_key="sample",
             density_estimator="knn",
-            knn_k=2,
+            k=2,
             omit_original_sample=omit,
         )["log_probs"].values
 
@@ -149,7 +149,7 @@ def test_default_equals_explicit_posterior_on_trained_model():
     assert default.attrs == explicit.attrs
     assert "density_estimator" not in default.attrs
     with pytest.warns(UserWarning, match="descriptive"):
-        knn = model.differential_abundance(density_estimator="knn", knn_k=5, **kwargs)
+        knn = model.differential_abundance(density_estimator="knn", k=5, **kwargs)
     assert knn.attrs["density_estimator"] == "knn"
     assert set(knn.data_vars) == set(default.data_vars)
     assert not np.array_equal(knn["log_probs"].values, default["log_probs"].values)
@@ -159,14 +159,14 @@ def test_default_equals_explicit_posterior_on_trained_model():
     ("kwargs", "match"),
     [
         ({"density_estimator": "kde"}, "must be 'posterior'"),
-        ({"density_estimator": "knn", "knn_k": 0}, "knn_k must be"),
-        ({"density_estimator": "posterior", "knn_k": -3}, "knn_k must be"),
-        ({"density_estimator": "knn", "n_mc_samples": 2}, "n_mc_samples=1"),
+        ({"density_estimator": "knn", "k": 0}, "k must be"),
+        ({"density_estimator": "posterior", "k": -3}, "k must be"),
+        ({"density_estimator": "knn", "n_draws": 2}, "n_draws=1"),
         (
             {"density_estimator": "knn", "donor_key": "sample", "omit_original_sample": False},
             "donor_key is not supported",
         ),
-        ({"density_estimator": "knn", "knn_k": 10_000}, "reference cells"),
+        ({"density_estimator": "knn", "k": 10_000}, "reference cells"),
     ],
 )
 def test_argument_validation(kwargs, match):
@@ -190,7 +190,7 @@ def test_default_outputs_match_pre_fix_golden():
     model, adata, _ = _stub_data(depleted=True, n_per_sample=60)
     golden = np.load(DEFAULT_GOLDEN)
     n_checked = 0
-    for est, kw in [("posterior", {}), ("knn", {"knn_k": 20})]:
+    for est, kw in [("posterior", {}), ("knn", {"k": 20})]:
         da = differential_abundance(
             model,
             adata=adata,

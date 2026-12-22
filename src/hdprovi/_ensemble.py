@@ -43,7 +43,7 @@ _ESTIMAND_ATTRS = (
     "max_reference_cells_per_sample",
     "protein_noise_model",
     "library_size",
-    "batch_idx",
+    "transform_batch",
     "ambient_clean",
     "impute_unmeasured",
 )

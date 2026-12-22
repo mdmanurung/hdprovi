@@ -36,18 +36,18 @@ def fitted():
     return model, adata
 
 
-def test_counts_match_split_and_donor_is_flagged(fitted):
+def test_counts_match_split_and_donor_is_flagged(fitted, monkeypatch):
     model, adata = fitted
     codes = adata.obs["_scvi_sample"].to_numpy()
     expected = np.bincount(codes[model.train_indices_], minlength=3)
     assert model.n_train_cells_per_sample_.tolist() == expected.tolist()
     assert 0 in expected
+    monkeypatch.setattr(model, "allow_untrained_samples", True)
     result = model.get_counterfactual_latent(
         adata=adata,
         indices=np.asarray(model.train_indices_[:2]),
         target_samples=list(model.sample_order),
         n_draws=1,
-        allow_untrained_samples=True,
     )
     flag = result["train_support"].to_numpy()
     assert flag.dtype == np.bool_
@@ -87,7 +87,7 @@ def test_no_warning_when_every_donor_has_training_cells():
     assert (model.n_train_cells_per_sample_ > 0).all()
 
 
-def test_untrained_target_is_refused_unless_allowed(fitted):
+def test_untrained_target_is_refused_unless_allowed(fitted, monkeypatch):
     model, adata = fitted
     empty = str(np.asarray(model.sample_order)[model.n_train_cells_per_sample_ == 0][0])
     trained = [str(s) for s, n in zip(model.sample_order, model.n_train_cells_per_sample_, strict=True) if n > 0]
@@ -101,18 +101,18 @@ def test_untrained_target_is_refused_unless_allowed(fitted):
     # Trained targets alone still work, and the override computes the untrained one.
     ok = model.get_counterfactual_latent(adata=adata, indices=cells, target_samples=trained, n_draws=1)
     assert list(ok["target_sample"].values) == trained
-    forced = model.get_counterfactual_latent(
-        adata=adata, indices=cells, target_samples=[empty], n_draws=1, allow_untrained_samples=True
-    )
+    monkeypatch.setattr(model, "allow_untrained_samples", True)
+    forced = model.get_counterfactual_latent(adata=adata, indices=cells, target_samples=[empty], n_draws=1)
     assert not forced["train_support"].to_numpy().any()
 
 
-def test_local_sample_methods_refuse_untrained_donor(fitted):
+def test_local_sample_methods_refuse_untrained_donor(fitted, monkeypatch):
     model, adata = fitted
     cells = np.asarray(model.train_indices_[:2])
     with pytest.raises(ValueError, match="had no training cells"):
         model.get_local_sample_representation(adata=adata, indices=cells)
     with pytest.raises(ValueError, match="had no training cells"):
         model.get_local_sample_distances(adata=adata, indices=cells)
-    rep = model.get_local_sample_representation(adata=adata, indices=cells, allow_untrained_samples=True)
+    monkeypatch.setattr(model, "allow_untrained_samples", True)
+    rep = model.get_local_sample_representation(adata=adata, indices=cells)
     assert rep.shape[1] == len(model.sample_order)

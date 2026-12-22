@@ -68,7 +68,7 @@ def test_a1_zbase_background_head_trains(sim):
         protein_background_source="z_base",
     )
     model.train(max_epochs=1, accelerator="cpu", batch_size=64)
-    native = model.get_protein_noise_decomposition(n_samples=2)["native"]
+    native = model.get_protein_noise_decomposition(n_draws=2)["native"]
     assert np.isfinite(native.to_numpy()).all()
 
 
@@ -128,7 +128,7 @@ def test_b1_ambient_normalized_protein_is_native(sim, mode, isotypes):
     scvi.settings.seed = 0
     _, protein = model.get_normalized_expression(n_samples=3, batch_size=64)
     scvi.settings.seed = 0
-    native = model.get_protein_noise_decomposition(n_samples=3, batch_size=64)["native"]
+    native = model.get_protein_noise_decomposition(n_draws=3, batch_size=64)["native"]
     np.testing.assert_allclose(protein[native.columns].to_numpy(), native.to_numpy(), rtol=1e-5)
     assert list(protein.columns) == _protein_names(model)
     if isotypes:
@@ -143,7 +143,7 @@ def test_b1_native_follows_indices_protein_list_and_numpy(sim):
     scvi.settings.seed = 0
     _, array = model.get_normalized_expression(indices=rows, protein_list=requested, n_samples=2, return_numpy=True)
     scvi.settings.seed = 0
-    native = model.get_protein_noise_decomposition(indices=rows, n_samples=2)["native"]
+    native = model.get_protein_noise_decomposition(indices=rows, n_draws=2)["native"]
     np.testing.assert_allclose(array, native[[names[1], names[5]]].to_numpy(), rtol=1e-5)
 
 
@@ -165,11 +165,12 @@ def test_b1_include_protein_background_is_the_count_scale_total(sim, mode, isoty
     scvi.settings.seed = 0
     _, total = model.get_normalized_expression(n_samples=3, include_protein_background=True)
     scvi.settings.seed = 0
-    parts = model.get_protein_noise_decomposition(n_samples=3)
+    parts = model.get_protein_noise_decomposition(n_draws=3)
     # Independent expectation: the three count-scale components of the decomposition, same draws.
     expected = parts["native"] + parts["ambient"] + parts["nonspecific"]
     np.testing.assert_allclose(total[proteins].to_numpy(), expected[proteins].to_numpy(), rtol=1e-5)
-    # The total carries the batch efficiency: doubling every efficiency doubles it.
+    # The total carries the batch efficiency (default ambient_efficiency="scaled"): doubling every
+    # efficiency doubles it.
     model.module.log_per_batch_efficiency.data.add_(float(np.log(2.0)))
     scvi.settings.seed = 0
     _, doubled = model.get_normalized_expression(n_samples=3, include_protein_background=True)
@@ -231,7 +232,7 @@ def test_b2_unmeasured_protein_is_nan_in_all_getters(sim, mode):
     _assert_nan_pattern(protein.to_numpy(), names, "P00", missing)
     fg = model.get_protein_foreground_probability()
     _assert_nan_pattern(fg.to_numpy(), names, "P00", missing)
-    native = model.get_protein_noise_decomposition(n_samples=2)["native"]
+    native = model.get_protein_noise_decomposition(n_draws=2)["native"]
     _assert_nan_pattern(native.to_numpy(), names, "P00", missing)
     # protein_list, indices and request order carry the mask with them
     rows = [30, 1, 22, 5]
@@ -256,7 +257,7 @@ def test_b2_panel_mask_is_keyed_by_panel_codes(sim):
     assert (batch_code[missing] == 0).any()
     assert (batch_code[missing] == 1).any()
     names = _protein_names(model)
-    _assert_nan_pattern(model.get_protein_noise_decomposition(n_samples=2)["native"].to_numpy(), names, "P00", missing)
+    _assert_nan_pattern(model.get_protein_noise_decomposition(n_draws=2)["native"].to_numpy(), names, "P00", missing)
     _assert_nan_pattern(model.get_normalized_expression()[1].to_numpy(), names, "P00", missing)
     _assert_nan_pattern(model.get_protein_foreground_probability().to_numpy(), names, "P00", missing)
 

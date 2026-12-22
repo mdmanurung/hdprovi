@@ -32,9 +32,12 @@ dependencies = [
   "mudata>=0.3",
   # Private scvi-tools API is imported (scvi.model._totalvi, scvi.module._totalvae and others), so
   # a new scvi-tools minor release can break this package. Only 1.5.2 is tested, so the next minor is excluded.
+  "scikit-learn",
   "scvi-tools>=1.5.2,<1.6",
+  "threadpoolctl>=3",
   # pyro-ppl (imported by scvi-tools) references torch.jit.script, which was removed in PyTorch 2.16.
   "torch<2.16",
+  "tqdm",
   # for debug logging (referenced from the issue template)
   "session-info2",
   "xarray",

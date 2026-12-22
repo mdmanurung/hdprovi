@@ -56,7 +56,7 @@ def _effects(model, mdata, levels_by_donor, **kwargs):
 def test_level_without_measured_donor_is_nan(model_and_mdata, full, partial):
     model, mdata = model_and_mdata
     levels = [full, full, partial, partial, partial, partial]
-    eff = _effects(model, mdata, levels, groupby="cell_type")
+    eff = _effects(model, mdata, levels, cell_type_key="cell_type")
 
     beta = eff["protein_native_log2_beta"]
     assert np.isnan(beta.sel(protein=FULL_ONLY).values).all()

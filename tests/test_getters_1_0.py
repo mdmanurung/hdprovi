@@ -70,7 +70,7 @@ def test_library_size_none_is_the_default_scale(totalvi):
 
 def test_feature_correlation_accepts_one_draw(totalvi):
     model, adata = totalvi
-    corr = model.get_feature_correlation_matrix(n_samples=1)
+    corr = model.get_feature_correlation_matrix(n_draws=1)
     assert corr.shape[0] == adata.n_vars + adata.obsm["protein"].shape[1]
 
 
@@ -96,7 +96,7 @@ def test_protein_background_mean_averages_draws(totalvi):
         runs = []
         for seed in range(4):
             scvi.settings.seed = seed
-            runs.append(model.get_protein_background_mean(adata, None, 128, n_samples=n_samples))
+            runs.append(model.get_protein_background_mean(adata, None, 128, n_draws=n_samples))
         return np.stack(runs).std(axis=0).mean()
 
     assert spread(50) < 0.5 * spread(1)

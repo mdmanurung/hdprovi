@@ -21,7 +21,7 @@ def _two_gaussians(shift, n=3000, seed=0, m=None, scale=1.0):
 def test_gmm_kl_matches_closed_form():
     # KL(N(0,I)||N(mu,I)) = |mu|^2 / 2 per direction, so the symmetric sum is |mu|^2 = 1.
     x, ids = _two_gaussians([1.0, 0.0])
-    d, samples = sample_divergence(x, ids, num_components=(1,), r=20000, random_state=0)
+    d, samples = sample_divergence(x, ids, density_estimator="gmm", num_components=(1,), n_draws=20000, random_state=0)
     assert samples == ["a", "b"]
     assert d[0, 1] == pytest.approx(1.0, abs=0.1)
     assert d[0, 1] == d[1, 0]
@@ -30,7 +30,7 @@ def test_gmm_kl_matches_closed_form():
 
 def test_knn_kl_matches_closed_form():
     x, ids = _two_gaussians([1.0, 0.0])
-    d, _ = sample_divergence(x, ids, dens="KNN", k=10)
+    d, _ = sample_divergence(x, ids, density_estimator="knn", k=10)
     assert d[0, 1] == pytest.approx(1.0, abs=0.2)
 
 
@@ -38,7 +38,7 @@ def test_gmm_kl_sums_both_directions():
     # N(0, I) vs N(0, 4I) in 2-D: KL = 0.5 (0.5 - 2 + ln 16) = 0.636 one way and
     # 0.5 (8 - 2 - ln 16) = 1.614 the other; the symmetric sum is 2.250.
     x, ids = _two_gaussians([0.0, 0.0], scale=2.0)
-    d, _ = sample_divergence(x, ids, num_components=(1,), r=20000, random_state=0)
+    d, _ = sample_divergence(x, ids, density_estimator="gmm", num_components=(1,), n_draws=20000, random_state=0)
     assert d[0, 1] == pytest.approx(2.25, abs=0.15)
 
 
@@ -47,8 +47,8 @@ def test_knn_kl_unequal_sizes():
     # unchanged: about 0 for one distribution and |mu|^2 = 1 for a unit shift.
     same, ids = _two_gaussians([0.0, 0.0], n=500, m=3000)
     shifted, _ = _two_gaussians([1.0, 0.0], n=500, m=3000)
-    assert sample_divergence(same, ids, dens="KNN", k=10)[0][0, 1] == pytest.approx(0.0, abs=0.15)
-    assert sample_divergence(shifted, ids, dens="KNN", k=10)[0][0, 1] == pytest.approx(1.0, abs=0.25)
+    assert sample_divergence(same, ids, density_estimator="knn", k=10)[0][0, 1] == pytest.approx(0.0, abs=0.15)
+    assert sample_divergence(shifted, ids, density_estimator="knn", k=10)[0][0, 1] == pytest.approx(1.0, abs=0.25)
 
 
 def test_gmm_bic_picks_true_component_count_and_caps_at_n_minus_1():
@@ -59,22 +59,24 @@ def test_gmm_bic_picks_true_component_count_and_caps_at_n_minus_1():
     assert _gmm(x[:4], (5, 10), random_state=0).n_components == 3
 
 
-@pytest.mark.parametrize("dens", ["GMM", "KNN"])
-def test_js_bounds(dens):
+@pytest.mark.parametrize("density_estimator", ["gmm", "knn"])
+def test_js_bounds(density_estimator):
     # JS is near 0 for one distribution and near log 2 for disjoint ones.
-    kwargs = {"num_components": (1,), "random_state": 0} if dens == "GMM" else {"k": 10}
+    kwargs = {"num_components": (1,), "random_state": 0} if density_estimator == "gmm" else {"k": 10}
     same, ids = _two_gaussians([0.0, 0.0])
     apart, _ = _two_gaussians([30.0, 0.0])
-    assert sample_divergence(same, ids, dens=dens, dist_metric="JS", **kwargs)[0][0, 1] == pytest.approx(0, abs=0.05)
-    assert sample_divergence(apart, ids, dens=dens, dist_metric="JS", **kwargs)[0][0, 1] == pytest.approx(
-        np.log(2), abs=0.05
-    )
+    assert sample_divergence(same, ids, density_estimator=density_estimator, dist_metric="JS", **kwargs)[0][
+        0, 1
+    ] == pytest.approx(0, abs=0.05)
+    assert sample_divergence(apart, ids, density_estimator=density_estimator, dist_metric="JS", **kwargs)[0][
+        0, 1
+    ] == pytest.approx(np.log(2), abs=0.05)
 
 
 def test_gmm_seed_reproducible():
     x, ids = _two_gaussians([1.0, 0.5], n=600)
-    first = sample_divergence(x, ids, num_components=(1, 2), r=2000, random_state=3)[0]
-    second = sample_divergence(x, ids, num_components=(1, 2), r=2000, random_state=3)[0]
+    first = sample_divergence(x, ids, density_estimator="gmm", num_components=(1, 2), n_draws=2000, random_state=3)[0]
+    second = sample_divergence(x, ids, density_estimator="gmm", num_components=(1, 2), n_draws=2000, random_state=3)[0]
     np.testing.assert_array_equal(first, second)
 
 
@@ -82,7 +84,7 @@ def test_knn_small_sample_is_nan():
     x, ids = _two_gaussians([1.0, 0.0], n=600)
     x, ids = np.vstack([x, np.zeros((5, 2))]), np.concatenate([ids, ["c"] * 5])
     with pytest.warns(UserWarning, match="NaN divergences"):
-        d, samples = sample_divergence(x, ids, dens="KNN", k=10)
+        d, samples = sample_divergence(x, ids, density_estimator="knn", k=10)
     c = samples.index("c")
     assert np.isnan(d[c]).all() and np.isnan(d[:, c]).all()
     assert np.isfinite(d[0, 1])
@@ -107,7 +109,7 @@ def test_model_sample_divergence_and_embedding():
     model = HDProVI(adata, sample_key="donor", n_latent=4)
     model.train(max_epochs=1, accelerator="cpu")
     with pytest.warns(UserWarning, match="fewer than 500 cells"):
-        div = model.get_sample_divergence(dens="KNN", k=5)
+        div = model.get_sample_divergence(density_estimator="knn", k=5)
     samples = list(model.sample_order)
     assert list(div["sample_x"].values) == samples
     np.testing.assert_allclose(div.values, div.values.T)
@@ -118,24 +120,30 @@ def test_model_sample_divergence_and_embedding():
     assert list(emb.index) == samples
     assert emb.shape[0] == len(samples)
     with pytest.raises(ValueError, match="not both"):
-        model.get_sample_embedding(div, dens="KNN")
+        model.get_sample_embedding(div, density_estimator="knn")
 
     # A selection that leaves out one donor drops that donor from the output.
     first = samples[0]
     mask = adata.obs["donor"].to_numpy() != first
     keep = np.flatnonzero(mask)
     with pytest.warns(UserWarning):
-        sub = model.get_sample_divergence(indices=keep, num_components=(1, 2), r=500, random_state=0)
+        sub = model.get_sample_divergence(
+            indices=keep, density_estimator="gmm", num_components=(1, 2), n_draws=500, random_state=0
+        )
     assert first not in list(sub["sample_x"].values)
     assert np.isfinite(sub.values).all()
 
     # Request order and repeats do not change the result: each sample is a set of cells.
     shuffled = np.concatenate([np.random.default_rng(1).permutation(keep), keep[:10]])
     with pytest.warns(UserWarning):
-        again = model.get_sample_divergence(indices=shuffled, num_components=(1, 2), r=500, random_state=0)
+        again = model.get_sample_divergence(
+            indices=shuffled, density_estimator="gmm", num_components=(1, 2), n_draws=500, random_state=0
+        )
     np.testing.assert_allclose(again.values, sub.values)
     with pytest.warns(UserWarning):
-        masked = model.get_sample_divergence(indices=mask, num_components=(1, 2), r=500, random_state=0)
+        masked = model.get_sample_divergence(
+            indices=mask, density_estimator="gmm", num_components=(1, 2), n_draws=500, random_state=0
+        )
     np.testing.assert_allclose(masked.values, sub.values)
 
 
@@ -160,14 +168,16 @@ def test_gmm_draws_fresh_points_per_pair_and_direction(monkeypatch, metric):
 
     monkeypatch.setattr(_gloscope, "_sample_gmm", counting)
     x, ids = _three_samples()
-    sample_divergence(x, ids, dist_metric=metric, num_components=(1,), r=50, random_state=0)
+    sample_divergence(
+        x, ids, dist_metric=metric, density_estimator="gmm", num_components=(1,), n_draws=50, random_state=0
+    )
     assert len(draws) == 6
     assert not any(np.array_equal(draws[i], draws[j]) for i in range(6) for j in range(i))
 
 
 def test_gmm_reproducible_and_invariant_to_sample_order():
     x, ids = _three_samples()
-    kw = {"num_components": (1, 2), "r": 500, "random_state": 7}
+    kw = {"density_estimator": "gmm", "num_components": (1, 2), "n_draws": 500, "random_state": 7}
     d1, s1 = sample_divergence(x, ids, samples=["a", "b", "c"], **kw)
     d2, s2 = sample_divergence(x, ids, samples=["c", "a", "b"], **kw)
     np.testing.assert_array_equal(d1, sample_divergence(x, ids, samples=["a", "b", "c"], **kw)[0])
@@ -178,7 +188,9 @@ def test_gmm_reproducible_and_invariant_to_sample_order():
 @pytest.mark.parametrize("metric", ["KL", "JS"])
 def test_gmm_identical_distributions_give_zero(metric):
     x, ids = _two_gaussians([0.0, 0.0], n=2000)
-    d, _ = sample_divergence(x, ids, dist_metric=metric, num_components=(1,), r=10000, random_state=0)
+    d, _ = sample_divergence(
+        x, ids, dist_metric=metric, density_estimator="gmm", num_components=(1,), n_draws=10000, random_state=0
+    )
     assert d[0, 1] == pytest.approx(0.0, abs=0.02)
 
 
@@ -187,7 +199,7 @@ def test_gmm_kl_matches_closed_form_1d():
     rng = np.random.default_rng(0)
     x = np.concatenate([rng.normal(size=4000), rng.normal(size=4000) * 2 + 1]).reshape(-1, 1)
     ids = np.repeat(["a", "b"], 4000)
-    d, _ = sample_divergence(x, ids, num_components=(1,), r=10000, random_state=0)
+    d, _ = sample_divergence(x, ids, density_estimator="gmm", num_components=(1,), n_draws=10000, random_state=0)
     expected = np.log(2) + 2 / 8 - 0.5 + (-np.log(2) + 5 / 2 - 0.5)
     assert d[0, 1] == pytest.approx(expected, rel=0.06)
 
@@ -197,8 +209,8 @@ def test_knn_output_unchanged():
     rng = np.random.default_rng(1)
     x = np.vstack([rng.normal(size=(80, 3)), rng.normal(size=(70, 3)) + 0.5, rng.normal(size=(60, 3)) * 1.5])
     ids = np.array(["a"] * 80 + ["b"] * 70 + ["c"] * 60)
-    kl = sample_divergence(x, ids, dens="KNN", dist_metric="KL", k=5)[0][np.triu_indices(3, 1)]
-    js = sample_divergence(x, ids, dens="KNN", dist_metric="JS", k=5)[0][np.triu_indices(3, 1)]
+    kl = sample_divergence(x, ids, density_estimator="knn", dist_metric="KL", k=5)[0][np.triu_indices(3, 1)]
+    js = sample_divergence(x, ids, density_estimator="knn", dist_metric="JS", k=5)[0][np.triu_indices(3, 1)]
     assert kl.tolist() == [0.8568844875415633, 0.7633190900994535, 0.5810372267817885]
     assert js.tolist() == [0.15727561603897433, 0.1490265491408627, 0.12496325529913326]
 
@@ -226,7 +238,7 @@ def test_gmm_full_output_unchanged_at_pr26_head():
     rng = np.random.default_rng(1)
     x = np.vstack([rng.normal(size=(300, 3)), rng.normal(size=(300, 3)) + 0.5, rng.normal(size=(300, 3)) * 1.5])
     ids = np.repeat(["a", "b", "c"], 300)
-    kw = {"num_components": (1, 2), "r": 500, "random_state": 7}
+    kw = {"density_estimator": "gmm", "num_components": (1, 2), "n_draws": 500, "random_state": 7}
     for extra in ({}, {"gmm_model": "full"}):
         kl = sample_divergence(x, ids, dist_metric="KL", **kw, **extra)[0][np.triu_indices(3, 1)]
         js = sample_divergence(x, ids, dist_metric="JS", **kw, **extra)[0][np.triu_indices(3, 1)]
@@ -268,21 +280,21 @@ def test_min_cells_leaves_out_small_samples_and_names_them():
     # keep only 25 cells of the first donor, so it is the one below min_cells
     rows = np.concatenate([np.flatnonzero(donor == first)[:25], np.flatnonzero(donor != first)])
     with pytest.warns(UserWarning, match="min_cells=30"):
-        div = model.get_sample_divergence(dens="KNN", k=5, indices=rows, min_cells=30)
+        div = model.get_sample_divergence(density_estimator="knn", k=5, indices=rows, min_cells=30)
     assert div.attrs["dropped"] == [first]
     assert first not in list(div["sample_x"].values)
     assert (div["n_cells"].values == 40).all()
     with pytest.warns(UserWarning):
-        kept = model.get_sample_divergence(dens="KNN", k=5, indices=rows)
+        kept = model.get_sample_divergence(density_estimator="knn", k=5, indices=rows)
     assert first in list(kept["sample_x"].values) and kept.attrs["dropped"] == []
 
 
 def test_max_cells_per_sample_caps_reproducibly():
     model, _ = _model_for_embedding()
     with pytest.warns(UserWarning):
-        a = model.get_sample_divergence(dens="KNN", k=5, max_cells_per_sample=20, random_state=3)
-        b = model.get_sample_divergence(dens="KNN", k=5, max_cells_per_sample=20, random_state=3)
-        c = model.get_sample_divergence(dens="KNN", k=5, max_cells_per_sample=20, random_state=4)
+        a = model.get_sample_divergence(density_estimator="knn", k=5, max_cells_per_sample=20, random_state=3)
+        b = model.get_sample_divergence(density_estimator="knn", k=5, max_cells_per_sample=20, random_state=3)
+        c = model.get_sample_divergence(density_estimator="knn", k=5, max_cells_per_sample=20, random_state=4)
     assert (a["n_cells"].values == 20).all()
     np.testing.assert_allclose(a.values, b.values)
     assert not np.allclose(a.values, c.values)
@@ -291,7 +303,7 @@ def test_max_cells_per_sample_caps_reproducibly():
 def test_embedding_drops_nan_samples_and_reports_true_variance_shares():
     model, _ = _model_for_embedding()
     with pytest.warns(UserWarning):
-        div = model.get_sample_divergence(dens="KNN", k=5)
+        div = model.get_sample_divergence(density_estimator="knn", k=5)
     bad = div.copy(deep=True)
     bad.values[0, :] = np.nan
     bad.values[:, 0] = np.nan

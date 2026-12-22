@@ -39,7 +39,7 @@ def test_sample_key_as_covariate_keeps_sample_labels(estimator):
         "sample_key": "sample",
         "omit_original_sample": False,
         "density_estimator": estimator,
-        "knn_k": 10,
+        "k": 10,
     }
     plain = differential_abundance(model, **kwargs)
     da = differential_abundance(model, sample_cov_keys=["sample"], compute_log_enrichment=True, **kwargs)

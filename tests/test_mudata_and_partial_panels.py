@@ -110,7 +110,7 @@ def test_setup_mudata_mixed_panel_end_to_end(synthetic_mixed_panel_mudata, tmp_p
         )
 
     # Masked decomposition (default): cohort C RNA-only and cohort B unmeasured proteins are NaN
-    decomp_masked = model.get_protein_noise_decomposition(mdata, n_samples=5)
+    decomp_masked = model.get_protein_noise_decomposition(mdata, n_draws=5)
     obs_sample = mdata.mod["rna"].obs["sample"].astype(str).to_numpy()
     is_cohort_b = np.isin(obs_sample, ["S_2", "S_3"])
     is_cohort_c = np.isin(obs_sample, ["S_4", "S_5"])
@@ -128,15 +128,15 @@ def test_setup_mudata_mixed_panel_end_to_end(synthetic_mixed_panel_mudata, tmp_p
     )
 
     # Unmasked decomposition (explicit imputation): finite native predictions for RNA-only & partial panels
-    decomp_imputed = model.get_protein_noise_decomposition(mdata, n_samples=5, mask_unmeasured=False)
+    decomp_imputed = model.get_protein_noise_decomposition(mdata, n_draws=5, impute_unmeasured=True)
     assert np.isfinite(decomp_imputed["native"].to_numpy()).all()
     # positive_probability always stays NaN on unmeasured entries (no observed y)
     assert decomp_imputed["positive_probability"].loc[is_cohort_c].isna().all().all()
     assert decomp_imputed["positive_probability"].loc[is_cohort_b, cohort_b_unmeasured_bio].isna().all().all()
 
     # get_normalized_expression supports mask_unmeasured=True (default) and False (imputation)
-    _, prot_masked = model.get_normalized_expression(mdata, n_samples=5, mask_unmeasured=True)
-    _, prot_imputed = model.get_normalized_expression(mdata, n_samples=5, mask_unmeasured=False)
+    _, prot_masked = model.get_normalized_expression(mdata, n_samples=5, impute_unmeasured=False)
+    _, prot_imputed = model.get_normalized_expression(mdata, n_samples=5, impute_unmeasured=True)
     bio_cols = [f"P_{i}" for i in range(10)]
     assert prot_masked.loc[is_cohort_c, bio_cols].isna().all().all()
     assert np.isfinite(prot_imputed.loc[is_cohort_c, bio_cols].to_numpy()).all()
@@ -310,7 +310,7 @@ def test_audit_regressions_mudata_alignment_ambient_and_masking(synthetic_multid
     )
     assert m_batch_amb.module.ambient_indexing == "batch"
     m_batch_amb.train(max_epochs=2, accelerator="cpu", batch_size=32)
-    dec = m_batch_amb.get_protein_noise_decomposition(sub, n_samples=2, mask_unmeasured=False)
+    dec = m_batch_amb.get_protein_noise_decomposition(sub, n_draws=2, impute_unmeasured=True)
     s1_rows = sub.obs["sample"].astype(str).to_numpy() == "S_1"
     np.testing.assert_allclose(dec["nonspecific"].to_numpy()[s1_rows], 0.0, atol=1e-7)
 

@@ -101,7 +101,7 @@ def test_gate_proteins_and_positive_probability_on_multidonor_cohort(synthetic_m
         plan_kwargs={"n_epochs_kl_warmup": 20},
     )
 
-    decomp = model.get_protein_noise_decomposition(adata, n_samples=10)
+    decomp = model.get_protein_noise_decomposition(adata, n_draws=10)
     assert "positive_probability" in decomp
     pos_prob = decomp["positive_probability"]
     fg_prob = decomp["foreground_probability"]
@@ -123,7 +123,7 @@ def test_gate_proteins_and_positive_probability_on_multidonor_cohort(synthetic_m
         assert in_ct > 0.85, f"Expected high positivity for {prot} in {target_ct}, got {in_ct}"
         assert out_ct < 0.25, f"Expected low positivity for {prot} outside {target_ct}, got {out_ct}"
 
-    gates = model.gate_proteins(adata, threshold=0.5, n_samples=10)
+    gates = model.gate_proteins(adata, threshold=0.5, n_draws=10)
     assert all(str(dtype) == "boolean" for dtype in gates.dtypes)
     assert float(gates.loc[ct == "T_cell", "P_4"].mean()) > 0.85
     assert float(gates.loc[ct != "T_cell", "P_4"].mean()) < 0.25
@@ -143,7 +143,7 @@ def test_gate_proteins_and_positive_probability_on_multidonor_cohort(synthetic_m
         threshold=0.5,
         min_native_counts=5.0,
         min_fold_over_background=2.0,
-        n_samples=10,
+        n_draws=10,
     )
     assert int(gates_strict.to_numpy(dtype=bool, na_value=False).sum()) <= int(
         gates.to_numpy(dtype=bool, na_value=False).sum()
@@ -185,13 +185,13 @@ def test_protein_positivity_across_noise_modes(synthetic_multidonor_citeseq, mod
         n_latent_u=4,
     )
     model.train(max_epochs=2, accelerator="cpu", batch_size=64)
-    decomp = model.get_protein_noise_decomposition(adata, n_samples=3)
+    decomp = model.get_protein_noise_decomposition(adata, n_draws=3)
     assert "positive_probability" in decomp
     finite_vals = decomp["positive_probability"].to_numpy()
     finite_vals = finite_vals[np.isfinite(finite_vals)]
     assert finite_vals.size > 0
     assert (finite_vals >= 0.0).all() and (finite_vals <= 1.0).all()
 
-    gates = model.gate_proteins(adata, threshold=0.5, n_samples=3)
+    gates = model.gate_proteins(adata, threshold=0.5, n_draws=3)
     assert isinstance(gates, pd.DataFrame)
     assert all(str(dtype) == "boolean" for dtype in gates.dtypes)

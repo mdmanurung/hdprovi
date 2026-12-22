@@ -1477,6 +1477,7 @@ class HDProVAE(TOTALVAE):
         nonspecific_nonnegative: bool = False,
         nonspecific_isotype_reg: float = 0.0,
         *,
+        ambient_efficiency: str = "scaled",
         sample_ambient_rates: np.ndarray | None = None,
         sample_ambient_log_scale: np.ndarray | None = None,
         batch_ambient_log_scale: np.ndarray | None = None,
@@ -1511,6 +1512,9 @@ class HDProVAE(TOTALVAE):
         self.background_mixing_reg = float(background_mixing_reg)
         self.nonspecific_nonnegative = bool(nonspecific_nonnegative)
         self.nonspecific_isotype_reg = float(nonspecific_isotype_reg)
+        if ambient_efficiency not in {"observed", "scaled"}:
+            raise ValueError(f"ambient_efficiency must be 'observed' or 'scaled'; got {ambient_efficiency!r}.")
+        self.ambient_efficiency = ambient_efficiency
         P = self.n_input_proteins
         self.protein_noise_model = protein_noise_model
         self.protein_background_source = protein_background_source
@@ -1550,7 +1554,7 @@ class HDProVAE(TOTALVAE):
                     self.register_buffer(
                         "sample_ambient_log_scale", torch.zeros(n_samp, dtype=torch.float32), persistent=False
                     )
-                self.register_buffer("ambient_profile", torch.as_tensor(rates))
+                self.register_buffer("ambient_profile", torch.tensor(rates))  # a copy, not shared memory
                 self.ambient_indexing = "sample"
             else:
                 if ambient_profile is None:
@@ -1783,6 +1787,10 @@ class HDProVAE(TOTALVAE):
                 amb_rows = self._context_rows(self.ambient_composition(), b_idx)
                 amb_scale = torch.exp(log_c.clamp(max=20.0))
                 ambient = torch.where(amb_rows > 0, amb_scale * amb_rows, zeros)
+            if getattr(self, "ambient_efficiency", "scaled") == "observed":
+                # The empty-droplet anchor is in observed counts, which already carry the capture
+                # efficiency; dividing here makes efficiency * rate leave the ambient term unscaled.
+                ambient = ambient / out["per_batch_efficiency"]
             if mode == "ambient":
                 raw_back = py_["rate_back"]
                 py_["rate_back"] = ambient + raw_back

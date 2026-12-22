@@ -93,7 +93,7 @@ def sim_slope(model, truth: dict, alpha: float) -> float:
     obs = model.adata.obs
     cells = np.flatnonzero((obs["cell_type"] == truth["donor_program_cell_type"]).to_numpy())
     donors = list(truth["donor_levels"].index)
-    reps = model.get_local_sample_representation(indices=cells, use_mean=True).sel(sample=donors).to_numpy()
+    reps = model.get_local_sample_representation(indices=cells, give_mean=True).sel(sample=donors).to_numpy()
     if alpha != 1.0:
         base = z_base(model, model.get_latent_representation(indices=cells, give_z=False))
         reps = base[:, None, :] + alpha * (reps - base[:, None, :])

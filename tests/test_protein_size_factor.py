@@ -38,7 +38,7 @@ def fitted():
 
 def _decompose(model, adata, **kwargs):
     torch.manual_seed(0)
-    return model.get_protein_noise_decomposition(adata, n_samples=3, **kwargs)
+    return model.get_protein_noise_decomposition(adata, n_draws=3, **kwargs)
 
 
 def _totals(adata):

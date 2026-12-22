@@ -40,15 +40,15 @@ def _bn_counters(module):
 def test_decomposition_refuses_untrained_model(sim):
     model = _model(sim)
     with pytest.raises(RuntimeError):
-        model.get_protein_noise_decomposition(n_samples=2)
+        model.get_protein_noise_decomposition(n_draws=2)
 
 
 @pytest.mark.parametrize("n_samples", [0, -3, 2.5, True])
 def test_decomposition_rejects_bad_n_samples(sim, n_samples):
     model = _model(sim)
     model.is_trained_ = True
-    with pytest.raises(ValueError, match="n_samples"):
-        model.get_protein_noise_decomposition(n_samples=n_samples)
+    with pytest.raises(ValueError, match="n_draws"):
+        model.get_protein_noise_decomposition(n_draws=n_samples)
 
 
 @pytest.mark.parametrize("start_training", [True, False])
@@ -58,7 +58,7 @@ def test_decomposition_keeps_batchnorm_state_and_flag(sim, start_training):
     model.module.train(start_training)
     before = _bn_counters(model.module)
     assert before
-    model.get_protein_noise_decomposition(n_samples=2)
+    model.get_protein_noise_decomposition(n_draws=2)
     after = _bn_counters(model.module)
     assert all(torch.equal(before[k], after[k]) for k in before)
     assert model.module.training is start_training
@@ -69,7 +69,7 @@ def test_feature_correlation_and_normalized_expression_keep_batchnorm_state(sim)
     model.is_trained_ = True
     model.module.train()
     before = _bn_counters(model.module)
-    model.get_feature_correlation_matrix(n_samples=2)
+    model.get_feature_correlation_matrix(n_draws=2)
     model.get_normalized_expression(n_samples_overall=10)
     after = _bn_counters(model.module)
     assert all(torch.equal(before[k], after[k]) for k in before)

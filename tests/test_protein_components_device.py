@@ -32,5 +32,5 @@ def test_zbase_decomposition_runs_on_gpu():
         protein_background_source="z_base",
     )
     model.train(max_epochs=1, accelerator="gpu", batch_size=128)
-    comp = model.get_protein_noise_decomposition(n_samples=2)
+    comp = model.get_protein_noise_decomposition(n_draws=2)
     assert np.isfinite(comp["native"].values).all()

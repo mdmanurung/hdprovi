@@ -50,24 +50,24 @@ def _tensors(model, n=16):
 
 
 def test_local_distances_size_check_groupby_and_keep_cell(trained):
-    plain = trained.get_local_sample_distances(batch_size=64)
+    plain = trained.get_local_sample_distances(batch_size=64)["cell"]
     with pytest.raises(ValueError, match="max_gb"):
         trained.get_local_sample_distances(max_gb=1e-9)
     with pytest.raises(ValueError, match="max_gb"):
         trained.get_local_sample_representation(max_gb=1e-9)
-    with pytest.raises(ValueError, match="keep_cell=False needs groupby"):
+    with pytest.raises(ValueError, match="keep_cell=False needs cell_type_key"):
         trained.get_local_sample_distances(keep_cell=False)
 
-    grouped = trained.get_local_sample_distances(batch_size=64, groupby="batch", keep_cell=False)
+    grouped = trained.get_local_sample_distances(batch_size=64, cell_type_key="batch", keep_cell=False)
     assert "cell" not in grouped
     batch = trained.adata.obs["batch"].to_numpy()
     for label in np.unique(batch):
         expected = plain.values[batch == label].mean(axis=0)
         np.testing.assert_allclose(grouped["batch_distances"].sel(batch=label).values, expected, rtol=1e-4, atol=1e-5)
-    both = trained.get_local_sample_distances(batch_size=64, groupby=["batch"], keep_cell=True)
+    both = trained.get_local_sample_distances(batch_size=64, cell_type_key=["batch"], keep_cell=True)
     np.testing.assert_allclose(both["cell"].values, plain.values, rtol=1e-6)
     # keep_cell=False stays under a limit that the per-cell output would break
-    trained.get_local_sample_distances(groupby="batch", keep_cell=False, max_gb=1e-9)
+    trained.get_local_sample_distances(cell_type_key="batch", keep_cell=False, max_gb=1e-9)
 
 
 # --- rank 8: DA directional bias with unequal groups (documented behaviour) --------------

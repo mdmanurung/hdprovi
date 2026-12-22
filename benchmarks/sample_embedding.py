@@ -41,7 +41,7 @@ sys.modules["mrtotalvi._ambient"] = hdprovi._ambient
 scvi.settings.seed = SEED
 adata = ad.read_h5ad(DATA)
 model = hdprovi.HDProVI.load(str(MODEL), adata=adata, accelerator="cpu")
-divergence = model.get_sample_divergence(dens="KNN", k=K_NEIGHBOURS, random_state=SEED)
+divergence = model.get_sample_divergence(density_estimator="knn", k=K_NEIGHBOURS, random_state=SEED)
 # drop the unstained control: pairwise divergences do not depend on the other samples
 stained = [name for name in divergence["sample_x"].values if name != UNSTAINED]
 divergence = divergence.sel(sample_x=stained, sample_y=stained)

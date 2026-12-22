@@ -66,7 +66,7 @@ def export() -> None:
             out = ROOT / "fits/zprior2" / key / f"s{seed}"
             out.mkdir(parents=True)
             scvi.settings.seed = seed
-            native = model.get_protein_noise_decomposition(n_samples=fit.N_DRAWS)["native"]
+            native = model.get_protein_noise_decomposition(n_draws=fit.N_DRAWS)["native"]
             native.to_parquet(out / "native.parquet")
             u = model.get_latent_representation(give_z=False)
             latent = pd.DataFrame(u, index=adata.obs_names, columns=[f"u{i}" for i in range(u.shape[1])])
@@ -135,7 +135,7 @@ def distances(default_only: bool) -> None:
                 fits.pop("zprior2")
             for arm, folder in fits.items():
                 model = hdprovi.HDProVI.load(str(folder), adata=adata.copy())
-                d = model.get_local_sample_distances(groupby="cell_type", keep_cell=False)["cell_type_distances"]
+                d = model.get_local_sample_distances(cell_type_key="cell_type", keep_cell=False)["cell_type_distances"]
                 at = {
                     c: [float(d.sel(cell_type=c, sample_x=a, sample_y=b)) for a, b in pairs] for c in d.cell_type.values
                 }

@@ -250,7 +250,7 @@ def check_donor_ppc(
     group_key: str | None = None,
     min_cells: int | None = None,
     decomp: Mapping[str, pd.DataFrame] | None = None,
-    n_samples: int = 10,
+    n_draws: int = 10,
     batch_size: int = 256,
     thresholds: DiagnosticThresholds | None = None,
 ) -> DiagnosticReport:
@@ -271,7 +271,7 @@ def check_donor_ppc(
     target = model._validate_anndata(adata)
     if decomp is None:
         decomp = model.get_protein_noise_decomposition(
-            target, n_samples=n_samples, batch_size=batch_size, mask_unmeasured=True
+            target, n_draws=n_draws, batch_size=batch_size, impute_unmeasured=False
         )
 
     pred_df = decomp["observed"]

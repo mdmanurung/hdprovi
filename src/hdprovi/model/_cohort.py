@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import threading
 import warnings
+from contextlib import contextmanager, nullcontext
 from typing import Literal
 
 import numpy as np
@@ -12,6 +14,7 @@ import torch
 import xarray as xr
 from scipy.special import logsumexp
 from scvi import settings
+from threadpoolctl import threadpool_limits
 from torch.distributions import Categorical, Independent, MixtureSameFamily, Normal
 from tqdm import tqdm
 
@@ -212,8 +215,8 @@ def _knn_sample_counts(
     def _count(query: np.ndarray, ref: np.ndarray, drop_self: bool) -> None:
         if ref.size < k + int(drop_self):
             raise ValueError(
-                f"density_estimator='knn' needs at least knn_k={k} reference cells for "
-                f"every query cell; found {ref.size}. Lower knn_k."
+                f"density_estimator='knn' needs at least k={k} reference cells for "
+                f"every query cell; found {ref.size}. Lower k."
             )
         nn = NearestNeighbors(n_neighbors=k + int(drop_self)).fit(u[ref])
         nbr = ref[nn.kneighbors(u[query], return_distance=False)]
@@ -321,10 +324,10 @@ def differential_abundance(
     omit_original_sample: bool = True,
     donor_key: str | None = None,
     batch_size: int = 128,
-    n_mc_samples: int = 1,
+    n_draws: int = 1,
     validated_sample_order: list | None = None,
     density_estimator: Literal["posterior", "knn"] = "posterior",
-    knn_k: int = 50,
+    k: int = 50,
     max_components_per_sample: int | None = 2000,
     _return_aggregator: bool = False,
 ) -> xr.Dataset:
@@ -365,7 +368,7 @@ def differential_abundance(
         This matches the MrVI formula. Use ``"knn"`` for unbalanced designs.
 
         ``"knn"`` replaces kernels with neighbour counts in the point-estimate ``u``
-        (``n_mc_samples`` must be 1). For each query cell, take its ``knn_k`` nearest
+        (``n_draws`` must be 1). For each query cell, take its ``k`` nearest
         reference cells, where the reference is every cell of an analysed sample except the
         cell itself, and also except the cell's own sample when
         ``omit_original_sample=True``. With ``k_g`` of those neighbours in group ``g`` and
@@ -383,12 +386,12 @@ def differential_abundance(
           neighbourhood volume differs per cell. Use differences (the enrichments) across
           cells. Within one cell they are comparable across samples of similar size only:
           the pseudocount 0.5 is fixed while the expected neighbour count of sample ``g``
-          is ``knn_k * n_g / N`` (``N`` the reference size). Where that is below about 1, the
+          is ``k * n_g / N`` (``N`` the reference size). Where that is below about 1, the
           score tends to ``log(0.5 / n_g)``, which favours the smaller sample (null stub with
-          samples of 2000, 2000, 2000 and 30 cells and ``knn_k=50``: the 30-cell sample
+          samples of 2000, 2000, 2000 and 30 cells and ``k=50``: the 30-cell sample
           ranked first for every cell). Group scores pool counts but share the bias when a
-          pooled group's expected count ``knn_k * n_g / N`` is below about 1 (null stub with
-          groups of 4000 and 30 cells, ``knn_k=50``: mean log-enrichment +0.65 towards the
+          pooled group's expected count ``k * n_g / N`` is below about 1 (null stub with
+          groups of 4000 and 30 cells, ``k=50``: mean log-enrichment +0.65 towards the
           30-cell group); a warning names such groups.
         - A group with no reference cells for a cell (its own sample under
           ``omit_original_sample=True``) scores NaN, as it does under ``"posterior"``.
@@ -398,45 +401,45 @@ def differential_abundance(
         - ``donor_key`` is not supported (the centering acts on densities, not counts).
         - Reference cells are those of ``sample_subset`` samples when given.
 
-    knn_k
+    k
         Neighbours per query cell for ``"knn"``; ignored otherwise. Must be at least 1 and
         not exceed the reference size.
-    n_mc_samples
+    n_draws
         Number of Monte-Carlo draws from ``q(u|x)`` used to estimate the
         per-cell log-probability under each sample's aggregated posterior.
 
-        When ``n_mc_samples=1`` (default) the posterior mean is used as a
+        When ``n_draws=1`` (default) the posterior mean is used as a
         plug-in estimate (``give_mean=True``).  This is fast and
         **deterministic** given fixed model weights.
 
-        When ``n_mc_samples > 1``, ``K`` draws ``u_k ~ q(u|x)`` are taken and
+        When ``n_draws > 1``, ``K`` draws ``u_k ~ q(u|x)`` are taken and
         the estimate is ``log(1/K * Σ_k p(u_k | sample))``, i.e.
         ``logsumexp(log_probs_k) - log(K)``.  This scores the cell's posterior
         ``q(u|x)`` against each sample mixture: the log of the expected density under
         ``q(u|x)``, a smoothed and stochastic alternative to the plug-in value
         ``log p(E[u])``. It is not a debiased version of the plug-in (the Jensen
         inequality is ``E[log p(u)] ≤ log E[p(u)]``, which does not relate the two), so
-        outputs from ``n_mc_samples=1`` and ``> 1`` sit on different scales and should not
+        outputs from ``n_draws=1`` and ``> 1`` sit on different scales and should not
         be mixed. It costs ``K`` forward passes.
 
-        **Important:** ``n_mc_samples > 1`` does *not* reduce cross-training-
+        **Important:** ``n_draws > 1`` does *not* reduce cross-training-
         seed variance in DA results.  The seed variance originates from
         training (the u-encoder converges to a different attractor per seed),
         not from the evaluation estimator.  Once model weights are fixed, DA
-        is deterministic for ``n_mc_samples=1``; for ``n_mc_samples > 1`` set
+        is deterministic for ``n_draws=1``; for ``n_draws > 1`` set
         :attr:`scvi.settings.seed` before calling to ensure reproducibility.
     """
     adata = model._validate_anndata(adata)
 
-    if n_mc_samples < 1:
-        raise ValueError("n_mc_samples must be >= 1.")
+    if n_draws < 1:
+        raise ValueError("n_draws must be >= 1.")
     if density_estimator not in ("posterior", "knn"):
         raise ValueError(f"density_estimator must be 'posterior' or 'knn'; got {density_estimator!r}.")
-    if int(knn_k) != knn_k or knn_k < 1:
-        raise ValueError("knn_k must be an integer >= 1.")
+    if int(k) != k or k < 1:
+        raise ValueError("k must be an integer >= 1.")
     if density_estimator == "knn":
-        if n_mc_samples != 1:
-            raise ValueError("density_estimator='knn' uses the posterior mean; set n_mc_samples=1.")
+        if n_draws != 1:
+            raise ValueError("density_estimator='knn' uses the posterior mean; set n_draws=1.")
         if donor_key is not None:
             raise ValueError("donor_key is not supported with density_estimator='knn'.")
 
@@ -502,12 +505,12 @@ def differential_abundance(
     # Per-cell modality-weight models cannot accept held-out adata in get_latent_representation.
     # DA is always run on the training data, so adata=None (→ model.adata) is equivalent.
     _repr_adata = None if getattr(getattr(model, "module", None), "modality_weights", None) == "cell" else adata
-    if n_mc_samples == 1:
+    if n_draws == 1:
         us_list = [model.get_latent_representation(_repr_adata, give_mean=True, give_z=False, batch_size=batch_size)]
     else:
         us_list = [
             model.get_latent_representation(_repr_adata, give_mean=False, give_z=False, batch_size=batch_size)
-            for _ in range(n_mc_samples)
+            for _ in range(n_draws)
         ]
 
     log_probs = []
@@ -516,7 +519,7 @@ def differential_abundance(
     if density_estimator == "knn":
         sample_codes = pd.Index(sample_values).get_indexer(obs[sample_key].to_numpy())
         knn_counts, knn_n_ref = _knn_sample_counts(
-            us_list[0], sample_codes, len(sample_values), int(knn_k), omit_original_sample
+            us_list[0], sample_codes, len(sample_values), int(k), omit_original_sample
         )
         sample_sequence = []
         log_probs = [_knn_log_density(knn_counts, knn_n_ref)]
@@ -565,10 +568,10 @@ def differential_abundance(
                     lp = _leave_one_cell_out(ap, u_tensor, lp, own_component[rows])
                 chunk_lps.append(lp)
             draw_log_probs.append(np.concatenate(chunk_lps, axis=0))  # (n_cells,)
-        if n_mc_samples == 1:
+        if n_draws == 1:
             cell_lp = draw_log_probs[0]
         else:
-            cell_lp = logsumexp(np.stack(draw_log_probs, axis=0), axis=0) - np.log(n_mc_samples)
+            cell_lp = logsumexp(np.stack(draw_log_probs, axis=0), axis=0) - np.log(n_draws)
         log_probs.append(cell_lp[:, None])
 
     log_probs = log_probs[0] if density_estimator == "knn" else np.concatenate(log_probs, axis=1)
@@ -651,12 +654,12 @@ def differential_abundance(
                 samples = sample_info.loc[sample_info[key] == value, sample_key]
                 samples = samples[samples.isin(sample_values)]  # analysed samples only
                 n_group = cells_per_sample.reindex(samples).fillna(0).sum()
-                if 0 < knn_k * n_group / n_reference < 1:
+                if 0 < k * n_group / n_reference < 1:
                     small_groups.append(f"{key}={value}")
         if small_groups:
             warnings.warn(
                 "knn group scores are biased towards groups whose expected neighbour "
-                f"count knn_k * n_g / N is below 1: {small_groups}. Increase knn_k or "
+                f"count k * n_g / N is below 1: {small_groups}. Increase k or "
                 "use density_estimator='posterior'.",
                 UserWarning,
                 stacklevel=2,
@@ -733,18 +736,18 @@ def differential_abundance_test(
     *,
     adata,
     sample_key: str,
-    sample_cov_key: str,
-    groupby: str,
+    group_key: str,
+    cell_type_key: str,
     validated_sample_order: list,
     density_estimator: Literal["knn"] = "knn",
-    knn_k: int = 50,
+    k: int = 50,
     batch_size: int = 128,
     min_samples_per_group: int = 8,
     max_exact: int = 10000,
     n_permutations: int = 9999,
     donor_key: str | None = None,
     strata_key: str | None = None,
-    random_state: int | None = None,
+    random_state: int | None = 0,
 ) -> pd.DataFrame:
     """Donor-level permutation test of differential abundance per cell group.
 
@@ -756,7 +759,7 @@ def differential_abundance_test(
     """
     from scipy.stats import false_discovery_control
 
-    from hdprovi._contracts import check_design
+    from hdprovi._contracts import check_design, warn_if_samples_share_donors
     from hdprovi.model._cohort_v2 import generate_design_permutations
 
     if density_estimator != "knn":
@@ -765,19 +768,17 @@ def differential_abundance_test(
         )
     obs = model._get_obs_df(adata) if hasattr(model, "_get_obs_df") else adata.obs
     extra_cols = [c for c in (donor_key, strata_key) if c is not None]
-    sample_info = (
-        obs[[sample_key, sample_cov_key, *extra_cols]].drop_duplicates(subset=sample_key).set_index(sample_key)
-    )
+    sample_info = obs[[sample_key, group_key, *extra_cols]].drop_duplicates(subset=sample_key).set_index(sample_key)
     samples = [s for s in validated_sample_order if s in sample_info.index]
-    levels = pd.unique(sample_info.loc[samples, sample_cov_key])
+    levels = pd.unique(sample_info.loc[samples, group_key])
     if len(levels) != 2:
-        raise ValueError(f"{sample_cov_key!r} must have exactly two levels across samples, found {len(levels)}.")
+        raise ValueError(f"{group_key!r} must have exactly two levels across samples, found {len(levels)}.")
     level_a, level_b = sorted(levels, key=str)
 
     design_df = check_design(
         obs,
         sample_key=sample_key,
-        covariate_keys=[sample_cov_key],
+        covariate_keys=[group_key],
         donor_key=donor_key,
         sample_subset=samples,
     )
@@ -785,11 +786,11 @@ def differential_abundance_test(
     design_type = str(design_row["design"])
     if design_type == "mixed":
         raise ValueError(
-            f"Mixed between/within-donor design for {sample_cov_key!r} with donor_key={donor_key!r} "
+            f"Mixed between/within-donor design for {group_key!r} with donor_key={donor_key!r} "
             "is unsupported. Subset to a pure between-donor or paired longitudinal cohort."
         )
 
-    labels = sample_info.loc[samples, sample_cov_key].to_numpy()
+    labels = sample_info.loc[samples, group_key].to_numpy()
     n_a, n_b = int((labels == level_a).sum()), int((labels == level_b).sum())
     n_donors = int(design_row["n_donors"])
     min_unit = int(design_row["min_donors_per_level"]) if donor_key is not None else min(n_a, n_b)
@@ -800,22 +801,25 @@ def differential_abundance_test(
             f"found {level_a}={n_a}, {level_b}={n_b} (min {unit_name}={min_unit})."
         )
 
+    if donor_key is None:
+        warn_if_samples_share_donors(obs, sample_key=sample_key, samples=samples)
+
     da_ds, aggregate = differential_abundance(
         model,
         adata=adata,
         sample_key=sample_key,
-        sample_cov_keys=[sample_cov_key],
+        sample_cov_keys=[group_key],
         omit_original_sample=True,
         batch_size=batch_size,
         validated_sample_order=samples,
         density_estimator=density_estimator,
-        knn_k=knn_k,
+        k=k,
         _return_aggregator=True,
     )
     in_subset = obs[sample_key].isin(samples).to_numpy()
-    if obs[groupby][in_subset].isna().any():
-        raise ValueError(f"groupby={groupby!r} contains missing values.")
-    groups = obs[groupby].astype(str).to_numpy()
+    if obs[cell_type_key][in_subset].isna().any():
+        raise ValueError(f"cell_type_key={cell_type_key!r} contains missing values.")
+    groups = obs[cell_type_key].astype(str).to_numpy()
     group_names = np.unique(groups[in_subset])
     members = [(groups == g) & in_subset for g in group_names]
     samples_arr = np.asarray(samples)
@@ -889,10 +893,10 @@ def differential_abundance_test(
                 "pvalue": np.where(finite, pvalue, np.nan),
                 "padj": padj,
             },
-            index=pd.Index(group_names, name=groupby),
+            index=pd.Index(group_names, name=cell_type_key),
         ).assign(
-            level_a=str(level_a),
-            level_b=str(level_b),
+            group_a=str(level_a),
+            group_b=str(level_b),
             n_samples_a=n_a,
             n_samples_b=n_b,
             n_donors=n_donors,
@@ -903,7 +907,7 @@ def differential_abundance_test(
         df.attrs["donor_log_ratios"] = pd.DataFrame(
             donor_deltas,
             index=pd.Index([str(d) for d in donor_order], name=donor_key),
-            columns=pd.Index(group_names, name=groupby),
+            columns=pd.Index(group_names, name=cell_type_key),
         )
         return df
 
@@ -945,10 +949,10 @@ def differential_abundance_test(
             "pvalue": np.where(finite, pvalue, np.nan),
             "padj": padj,
         },
-        index=pd.Index(group_names, name=groupby),
+        index=pd.Index(group_names, name=cell_type_key),
     ).assign(
-        level_a=str(level_a),
-        level_b=str(level_b),
+        group_a=str(level_a),
+        group_b=str(level_b),
         n_samples_a=n_a,
         n_samples_b=n_b,
         n_donors=n_donors,
@@ -1502,7 +1506,7 @@ def get_outlier_cell_sample_pairs(
     quantile_threshold: float = 0.05,
     admissibility_threshold: float = 0.0,
     batch_size: int = 256,
-    random_state: int | None = None,
+    random_state: int | None = 0,
     threshold_mode: str = "global",
     require_matched_modality: bool = False,
 ) -> xr.Dataset:
@@ -1643,6 +1647,16 @@ def get_outlier_cell_sample_pairs(
 
 MIN_CELLS = 500  # GloScope warns below this many cells per sample
 
+# threadpool limits are process-wide, so two threads must not set and restore them at once
+_BLAS_LOCK = threading.Lock()
+
+
+@contextmanager
+def _single_blas_thread():
+    """Run the many small GMM fits and scorings on one BLAS thread; more threads only contend."""
+    with _BLAS_LOCK, threadpool_limits(limits=1):
+        yield
+
 
 def _gmm(x: np.ndarray, num_components: tuple[int, ...], random_state: int | None):
     """Fit one full-covariance GMM per candidate component count; keep the best BIC."""
@@ -1701,12 +1715,12 @@ def sample_divergence(
     embedding: npt.ArrayLike,
     sample_ids: npt.ArrayLike,
     samples: list | None = None,
-    dens: Literal["GMM", "KNN"] = "GMM",
+    density_estimator: Literal["knn", "gmm"] = "knn",
     dist_metric: Literal["KL", "JS"] = "KL",
-    r: int = 10000,
+    n_draws: int = 10000,
     num_components: tuple[int, ...] = (5, 10, 15, 20),
     k: int = 50,
-    random_state: int | None = None,
+    random_state: int | None = 0,
     gmm_model: Literal["full"] = "full",
 ) -> tuple[np.ndarray, list]:
     """Symmetric divergence between the cell distributions of every pair of samples.
@@ -1719,19 +1733,19 @@ def sample_divergence(
         ``(n_cell,)`` sample label of each cell.
     samples
         Sample order of the output. Defaults to the sorted unique labels.
-    dens
-        ``"GMM"`` fits a Gaussian mixture per sample; ``"KNN"`` uses k-nearest-neighbour
+    density_estimator
+        ``"gmm"`` fits a Gaussian mixture per sample; ``"knn"`` uses k-nearest-neighbour
         estimators with no density fit.
     dist_metric
         ``"KL"``: ``KL(p||q) + KL(q||p)``. ``"JS"``: Jensen-Shannon divergence. The
         plug-in JS estimators can fall below zero for close samples; such values are set
         to 0 with a warning that gives their count.
-    r
+    n_draws
         Monte Carlo draws per sample pair and direction (GMM only).
     num_components
         Candidate component counts for the GMM, chosen by BIC; capped at ``n_cell - 1``.
     k
-        Neighbour rank for ``dens="KNN"``. Samples with ``k`` or fewer cells get NaN.
+        Neighbour rank for ``density_estimator="knn"``. Samples with ``k`` or fewer cells get NaN.
     gmm_model
         Covariance model of the GMM. ``"full"`` (default): scikit-learn full covariances (mclust
         ``VVV``). Keeps per-pair draws and hard-classification proportions.
@@ -1745,8 +1759,8 @@ def sample_divergence(
     -------
     ``(n_sample, n_sample)`` divergence matrix with a zero diagonal, and the sample order.
     """
-    if dens not in ("GMM", "KNN"):
-        raise ValueError(f"dens must be 'GMM' or 'KNN', not {dens!r}.")
+    if density_estimator not in ("gmm", "knn"):
+        raise ValueError(f"density_estimator must be 'gmm' or 'knn', not {density_estimator!r}.")
     if dist_metric not in ("KL", "JS"):
         raise ValueError(f"dist_metric must be 'KL' or 'JS', not {dist_metric!r}.")
     if gmm_model != "full":
@@ -1766,56 +1780,59 @@ def sample_divergence(
         )
     seed = random_state if random_state is not None else settings.seed
 
-    usable = {s: g.shape[0] > (k if dens == "KNN" else 1) for s, g in groups.items()}
+    usable = {s: g.shape[0] > (k if density_estimator == "knn" else 1) for s, g in groups.items()}
     dropped = [s for s, ok in usable.items() if not ok]
     if dropped:
         warnings.warn(
-            f"Samples with too few cells for dens={dens!r} get NaN divergences: {dropped}.",
+            f"Samples with too few cells for density_estimator={density_estimator!r} get NaN divergences: {dropped}.",
             UserWarning,
             stacklevel=2,
         )
 
-    if dens == "GMM":
-        # Rank in the sorted labels, not the position in ``samples``, keys every random stream.
-        rank = {s: i for i, s in enumerate(sorted(set(ids.tolist())))}
-        models = {
-            s: _gmm(groups[s], num_components, None if seed is None else seed + rank[s]) for s in samples if usable[s]
-        }
-        root = np.random.SeedSequence(seed)
+    with _single_blas_thread() if density_estimator == "gmm" else nullcontext():
+        if density_estimator == "gmm":
+            # Rank in the sorted labels, not the position in ``samples``, keys every random stream.
+            rank = {s: i for i, s in enumerate(sorted(set(ids.tolist())))}
+            models = {
+                s: _gmm(groups[s], num_components, None if seed is None else seed + rank[s])
+                for s in samples
+                if usable[s]
+            }
+            root = np.random.SeedSequence(seed)
 
-    n = len(samples)
-    out = np.full((n, n), np.nan)
-    for i, s in enumerate(samples):
-        if not usable[s]:
-            continue
-        out[i, i] = 0.0
-        for j in range(i):
-            t = samples[j]
-            if not usable[t]:
+        n = len(samples)
+        out = np.full((n, n), np.nan)
+        for i, s in enumerate(samples):
+            if not usable[s]:
                 continue
-            if dens == "GMM":
-                lo, hi = sorted((rank[s], rank[t]))
-                # Fresh draws from each sample of the pair, one stream per direction.
-                rng_s, rng_t = (
-                    np.random.default_rng(
-                        np.random.SeedSequence(root.entropy, spawn_key=(lo, hi, int(rank[u] > rank[v])))
+            out[i, i] = 0.0
+            for j in range(i):
+                t = samples[j]
+                if not usable[t]:
+                    continue
+                if density_estimator == "gmm":
+                    lo, hi = sorted((rank[s], rank[t]))
+                    # Fresh draws from each sample of the pair, one stream per direction.
+                    rng_s, rng_t = (
+                        np.random.default_rng(
+                            np.random.SeedSequence(root.entropy, spawn_key=(lo, hi, int(rank[u] > rank[v])))
+                        )
+                        for u, v in ((s, t), (t, s))
                     )
-                    for u, v in ((s, t), (t, s))
-                )
-                x_s, x_t = _sample_gmm(models[s], r, rng_s), _sample_gmm(models[t], r, rng_t)
-                s_in_s, s_in_t = models[s].score_samples(x_s), models[t].score_samples(x_s)
-                t_in_t, t_in_s = models[t].score_samples(x_t), models[s].score_samples(x_t)
-            if dens == "GMM" and dist_metric == "KL":
-                value = (s_in_s - s_in_t).mean() + (t_in_t - t_in_s).mean()
-            elif dens == "GMM":
-                mix_s = np.logaddexp(s_in_s, s_in_t) - np.log(2)
-                mix_t = np.logaddexp(t_in_t, t_in_s) - np.log(2)
-                value = (s_in_s - mix_s).mean() / 2 + (t_in_t - mix_t).mean() / 2
-            elif dist_metric == "KL":
-                value = _knn_kl(groups[s], groups[t], k) + _knn_kl(groups[t], groups[s], k)
-            else:
-                value = _knn_js(groups[s], groups[t], k)
-            out[i, j] = out[j, i] = value
+                    x_s, x_t = _sample_gmm(models[s], n_draws, rng_s), _sample_gmm(models[t], n_draws, rng_t)
+                    s_in_s, s_in_t = models[s].score_samples(x_s), models[t].score_samples(x_s)
+                    t_in_t, t_in_s = models[t].score_samples(x_t), models[s].score_samples(x_t)
+                if density_estimator == "gmm" and dist_metric == "KL":
+                    value = (s_in_s - s_in_t).mean() + (t_in_t - t_in_s).mean()
+                elif density_estimator == "gmm":
+                    mix_s = np.logaddexp(s_in_s, s_in_t) - np.log(2)
+                    mix_t = np.logaddexp(t_in_t, t_in_s) - np.log(2)
+                    value = (s_in_s - mix_s).mean() / 2 + (t_in_t - mix_t).mean() / 2
+                elif dist_metric == "KL":
+                    value = _knn_kl(groups[s], groups[t], k) + _knn_kl(groups[t], groups[s], k)
+                else:
+                    value = _knn_js(groups[s], groups[t], k)
+                out[i, j] = out[j, i] = value
     if dist_metric == "JS":
         negative = out < 0
         if negative.any():

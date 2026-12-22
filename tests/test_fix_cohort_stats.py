@@ -47,22 +47,22 @@ def test_da_test_sample_subset_scores_only_the_subset_cells(fitted):
     model, adata = fitted
     subset = ["S_0", "S_1", "S_2", "S_4", "S_5", "S_6"]
     result = model.differential_abundance_test(
-        "condition", "cell_type", knn_k=10, min_samples_per_group=3, sample_subset=subset
+        "condition", "cell_type", k=10, min_samples_per_group=3, sample_subset=subset
     )
     in_subset = adata.obs["sample"].isin(subset)
     expected = adata.obs.loc[in_subset, "cell_type"].astype(str).value_counts()
     assert result["n_cells"].to_dict() == expected.to_dict()
 
 
-# get_sample_embedding(stability_n_boot=) ---------------------------------------------
+# get_sample_embedding(n_bootstrap=) ---------------------------------------------
 
 
 def test_stability_bootstrap_uses_the_cells_behind_the_divergence(fitted):
     model, adata = fitted
     idx = np.flatnonzero(adata.obs["cell_type"].to_numpy() == "T_cell")
-    div = model.get_sample_divergence(adata, indices=idx, dens="KNN", k=5)
-    via_divergence = model.get_sample_embedding(div, stability_n_boot=3)
-    via_kwargs = model.get_sample_embedding(adata=adata, indices=idx, dens="KNN", k=5, stability_n_boot=3)
+    div = model.get_sample_divergence(adata, indices=idx, density_estimator="knn", k=5)
+    via_divergence = model.get_sample_embedding(div, n_bootstrap=3)
+    via_kwargs = model.get_sample_embedding(adata=adata, indices=idx, density_estimator="knn", k=5, n_bootstrap=3)
     stab_d = via_divergence.attrs["procrustes_stability"]
     stab_k = via_kwargs.attrs["procrustes_stability"]
     assert stab_d["procrustes_correlation_mean"] == stab_k["procrustes_correlation_mean"]
@@ -71,10 +71,10 @@ def test_stability_bootstrap_uses_the_cells_behind_the_divergence(fitted):
 
 def test_stability_bootstrap_applies_max_cells_per_sample(fitted):
     model, adata = fitted
-    div = model.get_sample_divergence(adata, dens="KNN", k=5, max_cells_per_sample=30, random_state=3)
+    div = model.get_sample_divergence(adata, density_estimator="knn", k=5, max_cells_per_sample=30, random_state=3)
     cells = np.asarray(div.attrs["cell_names"])
     assert cells.size == 8 * 30
-    emb = model.get_sample_embedding(div, stability_n_boot=3)
+    emb = model.get_sample_embedding(div, n_bootstrap=3)
     pos = adata.obs_names.get_indexer(cells)
     z = model.get_latent_representation(adata, indices=pos, give_mean=True, give_z=True)
     expected = procrustes_mds_stability(
@@ -83,11 +83,11 @@ def test_stability_bootstrap_applies_max_cells_per_sample(fitted):
         samples=list(emb.index),
         base_coords=emb[["MDS1", "MDS2"]].to_numpy(),
         n_boot=3,
-        dens="KNN",
+        density_estimator="knn",
         dist_metric="KL",
         k=5,
         random_state=0,
-        r=int(div.attrs["r"]),
+        n_draws=int(div.attrs["n_draws"]),
         num_components=div.attrs["num_components"],
         gmm_model="full",
     )
@@ -96,16 +96,16 @@ def test_stability_bootstrap_applies_max_cells_per_sample(fitted):
 
 def test_stability_bootstrap_refuses_a_divergence_without_its_cells(fitted):
     model, adata = fitted
-    div = model.get_sample_divergence(adata, dens="KNN", k=5)
+    div = model.get_sample_divergence(adata, density_estimator="knn", k=5)
     div.attrs.pop("cell_names")
     with pytest.raises(ValueError, match="cell_names"):
-        model.get_sample_embedding(div, stability_n_boot=3)
+        model.get_sample_embedding(div, n_bootstrap=3)
 
 
 def test_embedding_with_no_usable_sample_raises_a_clear_error(fitted):
     model, adata = fitted
     with pytest.raises(ValueError, match="No sample is left"):
-        model.get_sample_embedding(adata=adata, dens="KNN", k=5, min_cells=10_000)
+        model.get_sample_embedding(adata=adata, density_estimator="knn", k=5, min_cells=10_000)
 
 
 # check_design / validate_sample_metadata -----------------------------------------
@@ -138,7 +138,7 @@ def test_negative_knn_js_divergences_are_clipped_with_a_warning(monkeypatch):
     ids = np.repeat(["a", "b", "c"], 20)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        values, _ = sample_divergence(x, ids, dens="KNN", dist_metric="JS", k=5)
+        values, _ = sample_divergence(x, ids, density_estimator="knn", dist_metric="JS", k=5)
     np.testing.assert_array_equal(values, np.zeros((3, 3)))
     assert any("3 sample pairs have a negative Jensen-Shannon" in str(w.message) for w in caught)
 
@@ -185,7 +185,7 @@ def test_gaussian_kl_with_a_singular_covariance_is_nan_not_zero():
 
 def test_empty_pseudobulk_group_keeps_the_sample_covariate_columns(fitted):
     model, _ = fitted
-    pb = model.export_pseudobulk(groupby="cell_type", min_cells=25)
+    pb = model.export_pseudobulk(cell_type_key="cell_type", min_cells=25)
     for obj in pb.values():
         assert obj.n_obs == 0
         assert {"condition", "batch"} <= set(obj.obs.columns)
@@ -197,7 +197,7 @@ def test_pseudobulk_obs_columns_do_not_overwrite_computed_columns(fitted):
     other.obs["n_cells"] = 999
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        pb = model.export_pseudobulk(other, groupby="cell_type", min_cells=5)
+        pb = model.export_pseudobulk(other, cell_type_key="cell_type", min_cells=5)
     assert (pb["T_cell"].obs["n_cells"] == 20).all()
     assert any("'n_cells'" in str(w.message) for w in caught)
 
@@ -229,7 +229,7 @@ def test_aggregated_posterior_keeps_the_requested_cells(fitted):
 
 def test_sample_group_test_refuses_divergence_arguments_with_a_divergence(fitted):
     model, adata = fitted
-    div = model.get_sample_divergence(adata, dens="KNN", k=5)
+    div = model.get_sample_divergence(adata, density_estimator="knn", k=5)
     with pytest.raises(ValueError, match="n_permutation"):
         model.sample_group_test("condition", divergence=div, n_permutation=5, min_samples_per_group=4)
 
@@ -260,5 +260,5 @@ def test_local_sample_distances_reads_groupby_from_mudata_modalities():
     model.train(max_epochs=1, accelerator="cpu", batch_size=128)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        out = model.get_local_sample_distances(mdata, groupby="cell_type", keep_cell=False)
+        out = model.get_local_sample_distances(mdata, cell_type_key="cell_type", keep_cell=False)
     assert out["cell_type_distances"].shape == (3, 8, 8)

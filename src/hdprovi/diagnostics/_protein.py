@@ -64,6 +64,22 @@ def _raw_protein_frame(model: HDProVI, adata: Any, *, row_index: pd.Index | None
     return df
 
 
+def _measured_native(model: HDProVI, target: Any, native_df: pd.DataFrame) -> np.ndarray:
+    """Native counts as an array, ``NaN`` where the cell's sample never measured the protein.
+
+    A caller-supplied ``decomp`` may have been built with ``impute_unmeasured=True``.
+    """
+    nat = native_df.to_numpy(dtype=np.float64)
+    rows = target.obs_names.get_indexer_for(native_df.index)
+    available = model._protein_available(target, rows)
+    if available is None:
+        return nat
+    manager = model.get_anndata_manager(target, required=True)
+    names = [str(n) for n in manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names]
+    cols = [names.index(str(p)) for p in native_df.columns]
+    return np.where(available[:, cols], nat, np.nan)
+
+
 def _raw_rna_column(model: HDProVI, adata: Any, gene: str, *, row_index: pd.Index | None = None) -> np.ndarray:
     target = model._validate_anndata(adata)
     manager = model.get_anndata_manager(target, required=True)
@@ -90,7 +106,7 @@ def check_protein_collapse(
     *,
     decomp: Mapping[str, pd.DataFrame] | None = None,
     thresholds: DiagnosticThresholds | None = None,
-    n_samples: int = 10,
+    n_draws: int = 10,
     batch_size: int = 256,
 ) -> DiagnosticReport:
     """Detect switched-off or low-signal proteins across measured cells.
@@ -114,7 +130,7 @@ def check_protein_collapse(
     target = model._validate_anndata(adata)
     if decomp is None:
         decomp = model.get_protein_noise_decomposition(
-            target, n_samples=n_samples, batch_size=batch_size, mask_unmeasured=True
+            target, n_draws=n_draws, batch_size=batch_size, impute_unmeasured=False
         )
 
     native_df = decomp["native"]
@@ -187,9 +203,12 @@ def check_protein_collapse(
         # 99.5th-percentile posterior positivity clearly separates foreground cells.
         is_rare_marker = np.isfinite(p995_pos) and p995_pos >= thr.rare_marker_fg_p995
         low_p95 = (p95_fg < thr.switched_off_fg_p95) and not is_rare_marker
-        if mean_raw >= thr.min_raw_mean_for_collapse and (low_p95 or low_native):
+        # The exemption covers both rules: a population under 5% of cells has a low mean native
+        # share by construction, so a rare marker with low native share is a WARN, not a FAIL.
+        low_native_fail = low_native and not is_rare_marker
+        if mean_raw >= thr.min_raw_mean_for_collapse and (low_p95 or low_native_fail):
             status = "FAIL"
-            if low_native:
+            if low_native_fail:
                 value, threshold = native_fraction, thr.switched_off_native_fraction
                 reason = f"native_fraction={native_fraction:.3f} < {thr.switched_off_native_fraction:.3g}"
             else:
@@ -225,7 +244,13 @@ def check_protein_collapse(
                     threshold=float(thr.low_signal_native_fraction),
                     message=(
                         f"Protein {prot!r} has low native share "
-                        f"(native_fraction={native_fraction:.3f} < {thr.low_signal_native_fraction:.2f})."
+                        f"(native_fraction={native_fraction:.3f} < {thr.low_signal_native_fraction:.2f})"
+                        + (
+                            f"; its 99.5th-percentile positivity {p995_pos:.2f} marks a rare positive population, "
+                            "so it is not flagged as switched off."
+                            if is_rare_marker and low_native
+                            else "."
+                        )
                     ),
                 )
             )
@@ -270,7 +295,7 @@ def check_ambient_isotype_calibration(
     *,
     decomp: Mapping[str, pd.DataFrame] | None = None,
     thresholds: DiagnosticThresholds | None = None,
-    n_samples: int = 10,
+    n_draws: int = 10,
     batch_size: int = 256,
 ) -> DiagnosticReport:
     """Audit isotype control leakage and ambient calibration drift."""
@@ -282,7 +307,7 @@ def check_ambient_isotype_calibration(
 
     if decomp is None:
         decomp = model.get_protein_noise_decomposition(
-            target, n_samples=n_samples, batch_size=batch_size, mask_unmeasured=True
+            target, n_draws=n_draws, batch_size=batch_size, impute_unmeasured=False
         )
 
     raw_df = _raw_protein_frame(model, target, row_index=decomp["ambient"].index)
@@ -292,10 +317,10 @@ def check_ambient_isotype_calibration(
     isotypes = list(getattr(model, "isotype_names", None) or [])
     if mode == "ambient_isotype" and isotypes:
         full_decomp = model._protein_decomposition(
-            target, None, n_samples, batch_size, drop_isotypes=False, mask_unmeasured=True
+            target, None, n_draws, batch_size, drop_isotypes=False, impute_unmeasured=False
         )
         full_raw_df = _raw_protein_frame(model, target, row_index=full_decomp["native"].index)
-        max_iso_native = 0.0
+        max_iso_native = float("nan")
         for iso in isotypes:
             try:
                 iso_col = _lookup_col(full_decomp["native"], iso)
@@ -310,7 +335,7 @@ def check_ambient_isotype_calibration(
             iso_raw_mean = float(
                 np.mean(full_raw_df[_lookup_col(full_raw_df, iso_col)].to_numpy(dtype=np.float64)[valid])
             )
-            max_iso_native = max(max_iso_native, iso_nat_mean)
+            max_iso_native = float(np.fmax(max_iso_native, iso_nat_mean))
             if iso_nat_mean > thr.isotype_native_leak_tol:
                 flags.append(
                     DiagnosticFlag(
@@ -398,7 +423,7 @@ def check_ambient_isotype_calibration(
             }
         )
 
-    metrics["median_ambient_fraction"] = float(np.median(amb_fracs)) if amb_fracs else 0.0
+    metrics["median_ambient_fraction"] = float(np.median(amb_fracs)) if amb_fracs else float("nan")
     table = pd.DataFrame(rows).set_index("feature") if rows else pd.DataFrame()
     return DiagnosticReport(
         flags=flags,
@@ -416,7 +441,7 @@ def check_rna_protein_concordance(
     decomp: Mapping[str, pd.DataFrame] | None = None,
     component: str = "native",
     thresholds: DiagnosticThresholds | None = None,
-    n_samples: int = 10,
+    n_draws: int = 10,
     batch_size: int = 256,
 ) -> DiagnosticReport:
     """Compare raw vs denoised native protein correlation with cognate RNA markers."""
@@ -426,7 +451,7 @@ def check_rna_protein_concordance(
     target = model._validate_anndata(adata)
     if decomp is None:
         decomp = model.get_protein_noise_decomposition(
-            target, n_samples=n_samples, batch_size=batch_size, mask_unmeasured=True
+            target, n_draws=n_draws, batch_size=batch_size, impute_unmeasured=False
         )
 
     native_df = (
@@ -526,8 +551,9 @@ def _sample_labels_for_obs(model: HDProVI, target: Any, *, row_index: pd.Index |
 
 def _positive_probability_matrix(decomp: Mapping[str, pd.DataFrame]) -> np.ndarray:
     """Return posterior positivity probability array, falling back to foreground prob on flat proteins."""
-    pos = decomp["positive_probability"].to_numpy(dtype=np.float64)
-    fg = decomp["foreground_probability"].to_numpy(dtype=np.float64)
+    prots = list(decomp["native"].columns)
+    pos = decomp["positive_probability"][prots].to_numpy(dtype=np.float64)
+    fg = decomp["foreground_probability"][prots].to_numpy(dtype=np.float64)
     nat = decomp["native"].to_numpy(dtype=np.float64)
     measured = np.isfinite(nat)
     return np.where(measured, np.where(np.isfinite(pos), pos, fg), np.nan)
@@ -585,7 +611,7 @@ def protein_cell_diff(
     raw_min_count: float = 1.0,
     inplace: bool = False,
     key_prefix: str = "hdprovi_",
-    n_samples: int = 10,
+    n_draws: int = 10,
     batch_size: int = 256,
 ) -> pd.DataFrame:
     """Compute per-cell pre/post decontamination count and feature diffs.
@@ -610,7 +636,7 @@ def protein_cell_diff(
         If ``True``, also write columns prefixed by ``key_prefix`` into ``adata.obs``.
     key_prefix
         Prefix applied to column names when ``inplace=True`` (default ``"hdprovi_"``).
-    n_samples
+    n_draws
         Posterior MC draws if ``decomp`` is not supplied.
     batch_size
         Minibatch size if ``decomp`` is not supplied.
@@ -629,7 +655,7 @@ def protein_cell_diff(
     _validate_gate_args(threshold, min_native_counts, min_fold_over_background)
     if decomp is None:
         decomp = model.get_protein_noise_decomposition(
-            target, n_samples=n_samples, batch_size=batch_size, mask_unmeasured=True
+            target, n_draws=n_draws, batch_size=batch_size, impute_unmeasured=False
         )
 
     native_df = decomp["native"]
@@ -638,7 +664,7 @@ def protein_cell_diff(
     raw_df = raw_full[[_lookup_col(raw_full, p) for p in prots]]
 
     raw = raw_df.to_numpy(dtype=np.float64)
-    nat = native_df.to_numpy(dtype=np.float64)
+    nat = _measured_native(model, target, native_df)
     amb = decomp["ambient"][prots].to_numpy(dtype=np.float64)
     nsp = decomp["nonspecific"][prots].to_numpy(dtype=np.float64)
     obs = decomp["observed"][prots].to_numpy(dtype=np.float64)
@@ -767,12 +793,12 @@ def protein_feature_diff(
     adata: AnnData | Any | None = None,
     *,
     decomp: Mapping[str, pd.DataFrame] | None = None,
-    groupby: str | None = None,
+    group_key: str | None = None,
     threshold: float = 0.5,
     min_native_counts: float = 0.0,
     min_fold_over_background: float | None = None,
     raw_min_count: float = 1.0,
-    n_samples: int = 10,
+    n_draws: int = 10,
     batch_size: int = 256,
 ) -> pd.DataFrame:
     """Compute per-protein summed count diffs before vs. after HDProVI denoising.
@@ -790,7 +816,7 @@ def protein_feature_diff(
         Optional AnnData or MuData (defaults to ``model.adata``).
     decomp
         Optional pre-computed output from :meth:`~hdprovi.HDProVI.get_protein_noise_decomposition`.
-    groupby
+    group_key
         Optional ``obs`` column name (or ``model.sample_key``) to stratify feature
         diffs by group (e.g., sample or cell type). When ``None``, summarizes
         cohort-wide indexed by protein name.
@@ -798,7 +824,7 @@ def protein_feature_diff(
         Posterior positivity threshold for denoised cell-level detection counts.
     raw_min_count
         Minimum raw ADT count for pre-denoising detection counts.
-    n_samples
+    n_draws
         Posterior MC draws if ``decomp`` is not supplied.
     batch_size
         Minibatch size if ``decomp`` is not supplied.
@@ -810,20 +836,20 @@ def protein_feature_diff(
         ``native_sum``, ``ambient_sum``, ``nonspecific_sum``, ``observed_sum``,
         ``count_diff``, ``pct_diff``, ``ambient_pct``, ``nonspecific_pct``,
         ``n_cells_raw_pos``, ``n_cells_denoised_pos``, ``pct_cells_diff`` (plus
-        ``group`` and ``protein`` columns when ``groupby`` is provided).
+        ``group`` and ``protein`` columns when ``group_key`` is provided).
     """
     target = model._validate_anndata(adata)
     _validate_gate_args(threshold, min_native_counts, min_fold_over_background)
     if decomp is None:
         decomp = model.get_protein_noise_decomposition(
-            target, n_samples=n_samples, batch_size=batch_size, mask_unmeasured=True
+            target, n_draws=n_draws, batch_size=batch_size, impute_unmeasured=False
         )
 
     native_df = decomp["native"]
     prots = list(native_df.columns)
     raw_full = _raw_protein_frame(model, target, row_index=native_df.index)
     raw_df = raw_full[[_lookup_col(raw_full, p) for p in prots]]
-    nat_arr = native_df.to_numpy(dtype=np.float64)
+    nat_arr = _measured_native(model, target, native_df)
     pos_passed_mat = _compound_positive_mask(
         decomp,
         prots,
@@ -902,24 +928,24 @@ def protein_feature_diff(
             out_rows.append(rec)
         return out_rows
 
-    if groupby is None:
+    if group_key is None:
         all_rows = _summarize_slice(np.ones(len(native_df), dtype=bool), None)
         df = pd.DataFrame(all_rows).set_index("protein") if all_rows else pd.DataFrame()
         if len(df):
             df = df.sort_values("pct_diff", ascending=False, na_position="last")
         return df
 
-    if groupby == model.sample_key:
+    if group_key == model.sample_key:
         group_vals = _sample_labels_for_obs(model, target, row_index=native_df.index)
     else:
         obs_df = model._get_obs_df(target)
         if not obs_df.index.equals(native_df.index):
             obs_df = obs_df.loc[native_df.index]
-        if groupby not in obs_df.columns:
-            raise KeyError(f"groupby={groupby!r} not found in metadata columns.")
-        if obs_df[groupby].isna().any():
-            raise ValueError(f"groupby={groupby!r} contains missing values.")
-        group_vals = obs_df[groupby].astype(str).to_numpy()
+        if group_key not in obs_df.columns:
+            raise KeyError(f"group_key={group_key!r} not found in metadata columns.")
+        if obs_df[group_key].isna().any():
+            raise ValueError(f"group_key={group_key!r} contains missing values.")
+        group_vals = obs_df[group_key].astype(str).to_numpy()
 
     strat_rows: list[dict[str, Any]] = []
     for g in pd.unique(group_vals):

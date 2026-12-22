@@ -87,7 +87,7 @@ def _v2_like(library_size):
     return xr.Dataset(
         {"rna_rate": (("draw", "cell_name"), data)},
         coords={"draw": np.arange(3), "cell_name": ["a", "b"]},
-        attrs={"protein_noise_model": "totalvi", "library_size": library_size, "batch_idx": 0},
+        attrs={"protein_noise_model": "totalvi", "library_size": library_size, "transform_batch": 0},
     )
 
 
@@ -98,7 +98,7 @@ def test_seed_combiner_refuses_results_drawn_with_other_library_size():
 
 def test_sample_counterfactual_expression_records_random_state(fit):
     out = fit["model"].sample_counterfactual_expression(
-        fit["adata"], indices=np.arange(5), target_samples=["S_0"], n_samples=2, random_state=7
+        fit["adata"], indices=np.arange(5), target_samples=["S_0"], n_draws=2, random_state=7
     )
     assert out.attrs["random_state"] == 7
 
@@ -203,8 +203,8 @@ def test_permutation_calibration_is_opt_in_and_leaves_default_columns_unchanged(
         frame = calibrated[modality]
         p = frame["permutation_pvalue"].dropna()
         assert ((p > 0) & (p <= 1)).all()
-        # 4 vs 4 donors: all C(8, 4) = 70 splits fit in 100 permutations, so they are enumerated.
-        assert frame.attrs["n_permutations"] == 70
+        # 4 vs 4 donors: C(8, 4) = 70 splits, 35 after dropping mirror images, fit in 100 permutations.
+        assert frame.attrs["n_permutations"] == 35
         assert frame.attrs["permutation_scheme"] == "every distinct donor split"
         assert "not error control" in frame.attrs["expected_fdr_meaning"]
     assert "permutation_pvalue" not in plain["rna"].columns
@@ -283,7 +283,7 @@ def test_backed_requests_come_back_in_request_order(fit, tmp_path):
     backed = ad.read_h5ad(path, backed="r")
     request = np.array([400, 3, 250, 3, 77, 401, 120, 9])
 
-    kw = {"target_samples": ["S_0", "S_5"], "n_samples": 2, "batch_size": 512, "random_state": 3}
+    kw = {"target_samples": ["S_0", "S_5"], "n_draws": 2, "batch_size": 512, "random_state": 3}
     got = model.sample_counterfactual_expression(backed, indices=request, **kw)
     # Backed rows load once, ascending, so the noise follows the sorted unique request.
     ref = model.sample_counterfactual_expression(adata, indices=np.unique(request), **kw)
@@ -292,13 +292,13 @@ def test_backed_requests_come_back_in_request_order(fit, tmp_path):
         got["protein_native"].values, ref["protein_native"].sel(cell_name=got.cell_name.values).values, rtol=1e-5
     )
 
-    dist_kw = {"groupby": "cell_type", "batch_size": 3}
+    dist_kw = {"cell_type_key": "cell_type", "batch_size": 3}
     d_backed = model.get_local_sample_distances(backed, indices=request, space="protein_native", **dist_kw)
     d_memory = model.get_local_sample_distances(adata, indices=request, space="protein_native", **dist_kw)
     for name in d_memory.data_vars:
         np.testing.assert_allclose(d_backed[name].values, d_memory[name].values, rtol=1e-4, atol=1e-5)
 
-    eff_kw = {"sample_cov_keys": ["age"], "include_features": True, "groupby": "cell_type"}
+    eff_kw = {"sample_cov_keys": ["age"], "include_features": True, "cell_type_key": "cell_type"}
     e_backed = model.get_sample_covariate_effects(backed, indices=request, **eff_kw)
     e_memory = model.get_sample_covariate_effects(adata, indices=request, **eff_kw)
     for name in ("beta", "rna_log2_beta"):
@@ -307,9 +307,9 @@ def test_backed_requests_come_back_in_request_order(fit, tmp_path):
     import torch
 
     torch.manual_seed(0)
-    bg_backed = model.get_protein_background_mean(backed, indices=request, n_samples=2)
+    bg_backed = model.get_protein_background_mean(backed, indices=request, n_draws=2)
     torch.manual_seed(0)
-    bg_memory = model.get_protein_background_mean(adata, indices=np.unique(request), n_samples=2)
+    bg_memory = model.get_protein_background_mean(adata, indices=np.unique(request), n_draws=2)
     np.testing.assert_allclose(bg_backed, bg_memory[np.searchsorted(np.unique(request), request)], rtol=1e-5)
 
 
@@ -318,8 +318,8 @@ def test_backed_requests_come_back_in_request_order(fit, tmp_path):
 
 def test_getters_name_bad_arguments(fit):
     model, adata = fit["model"], fit["adata"]
-    with pytest.raises(ValueError, match="n_samples"):
-        model.get_protein_background_mean(adata, indices=np.arange(3), n_samples=0)
+    with pytest.raises(ValueError, match="n_draws"):
+        model.get_protein_background_mean(adata, indices=np.arange(3), n_draws=0)
     with pytest.raises(ValueError, match="correlation_type"):
         model.get_feature_correlation_matrix(adata, indices=np.arange(3), correlation_type="Pearson")
 
@@ -335,8 +335,8 @@ def test_library_size_must_be_finite_and_positive(fit, library_size):
 
 def test_de_refuses_ignored_or_misspelled_selections(fit):
     model, adata = fit["model"], fit["adata"]
-    with pytest.raises(ValueError, match="cell_subset_key"):
-        _de(model, adata, cell_subset="T_cell")
+    with pytest.raises(ValueError, match="cell_type_key"):
+        _de(model, adata, cell_type="T_cell")
     with pytest.raises(TypeError, match="bare string"):
         _de(model, adata, exclude_switched_off=True, switched_off_proteins="P_8")
     with pytest.raises(ValueError, match="NOPE"):
@@ -400,13 +400,13 @@ def test_group_c_cell_keyed_counterfactual_draws_empty_indices_and_kl_gated_lr(f
 
     # 1. Batch-size and subset-order invariance of cell-keyed Philox draws
     ds_full = model.sample_counterfactual_expression(
-        adata, indices=np.arange(10), target_samples=["S_0", "S_2"], n_samples=3, batch_size=64, random_state=42
+        adata, indices=np.arange(10), target_samples=["S_0", "S_2"], n_draws=3, batch_size=64, random_state=42
     )
     ds_small_bs = model.sample_counterfactual_expression(
-        adata, indices=np.arange(10), target_samples=["S_0", "S_2"], n_samples=3, batch_size=3, random_state=42
+        adata, indices=np.arange(10), target_samples=["S_0", "S_2"], n_draws=3, batch_size=3, random_state=42
     )
     ds_reordered = model.sample_counterfactual_expression(
-        adata, indices=[7, 1, 4], target_samples=["S_0", "S_2"], n_samples=3, batch_size=2, random_state=42
+        adata, indices=[7, 1, 4], target_samples=["S_0", "S_2"], n_draws=3, batch_size=2, random_state=42
     )
     np.testing.assert_allclose(ds_full["rna_rate"].values, ds_small_bs["rna_rate"].values, rtol=1e-5, atol=1e-5)
     np.testing.assert_allclose(
@@ -424,9 +424,9 @@ def test_group_c_cell_keyed_counterfactual_draws_empty_indices_and_kl_gated_lr(f
     empty_mask = np.zeros(adata.n_obs, dtype=bool)
     for fn in (
         lambda idx: model.get_latent_representation(adata, indices=idx),
-        lambda idx: model.get_protein_noise_decomposition(adata, indices=idx, n_samples=2),
-        lambda idx: model.gate_proteins(adata, indices=idx, n_samples=2),
-        lambda idx: model.sample_counterfactual_expression(adata, indices=idx, n_samples=2),
+        lambda idx: model.get_protein_noise_decomposition(adata, indices=idx, n_draws=2),
+        lambda idx: model.gate_proteins(adata, indices=idx, n_draws=2),
+        lambda idx: model.sample_counterfactual_expression(adata, indices=idx, n_draws=2),
     ):
         for bad_idx in ([], empty_mask):
             with pytest.raises(ValueError, match="indices selects no cells"):
@@ -450,3 +450,31 @@ def test_group_c_cell_keyed_counterfactual_draws_empty_indices_and_kl_gated_lr(f
     )
     opt = m_lr.trainer.optimizers[0]
     assert opt.param_groups[0]["lr"] == pytest.approx(2e-3)
+
+
+def test_rare_marker_with_low_native_share_is_warn_not_fail(fit):
+    """Review finding A2: the rare-marker exemption covers the native-fraction rule too."""
+    model, adata = fit["model"], fit["adata"]
+    raw = adata.obsm["protein"][["P_0"]].astype(float)
+    positive = np.arange(adata.n_obs) % 100 == 0  # 1% of cells carry the marker
+    native = raw.where(positive[:, None], 0.0)
+    decomp = {
+        "native": native,
+        "ambient": raw - native,
+        "nonspecific": raw * 0.0,
+        "observed": raw.copy(),
+        "foreground_probability": pd.DataFrame({"P_0": np.where(positive, 0.99, 0.01)}, index=adata.obs_names),
+        "positive_probability": pd.DataFrame({"P_0": np.where(positive, 0.99, 0.01)}, index=adata.obs_names),
+    }
+    rep = check_protein_collapse(model, adata, decomp=decomp)
+    row = rep.tables["protein_collapse"].loc["P_0"]
+    assert row["native_fraction"] < rep.thresholds.switched_off_native_fraction  # the rule that used to FAIL
+    assert row["status"] == "WARN"
+    assert "P_0" not in rep.switched_off_proteins
+    flag = next(f for f in rep.flags if f.target == "P_0")
+    assert flag.code == "PROTEIN_LOW_SIGNAL" and "rare positive population" in flag.message
+
+    # The same low native share with no positive population still fails.
+    flat = {**decomp, "foreground_probability": decomp["foreground_probability"] * 0 + 0.01}
+    flat["positive_probability"] = flat["foreground_probability"]
+    assert "P_0" in check_protein_collapse(model, adata, decomp=flat).switched_off_proteins

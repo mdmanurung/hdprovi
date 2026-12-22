@@ -100,7 +100,7 @@ def test_unknown_isotype_name_fails(sim):
 def test_opt_in_modes_train_and_decompose(sim, kwargs):
     model, adata = _model(sim, **kwargs)
     model.train(max_epochs=2, accelerator="cpu", batch_size=128)
-    comp = model.get_protein_noise_decomposition(n_samples=3)
+    comp = model.get_protein_noise_decomposition(n_draws=3)
     for key in ("native", "ambient", "nonspecific", "observed"):
         assert np.isfinite(comp[key].values).all()
         assert (comp[key].values >= 0).all()
@@ -319,7 +319,7 @@ def test_decomposition_drops_isotypes_with_integer_protein_names(sim):
         isotype_names=iso,
     )
     model.is_trained_ = True
-    out = model.get_protein_noise_decomposition(indices=np.arange(8), n_samples=2)
+    out = model.get_protein_noise_decomposition(indices=np.arange(8), n_draws=2)
     for frame in out.values():
         assert not set(map(str, frame.columns)) & set(iso)
         assert frame.shape[1] == len(old) - len(iso)
@@ -457,7 +457,7 @@ def test_ambient_profile_strict_no_silent_broadcast_and_hashed_lanes(synthetic_m
     assert model.module.ambient_indexing == "sample"
     assert model.module.sample_ambient_rates.shape == (8, len(adt_features))
     model.train(max_epochs=2, accelerator="cpu", batch_size=64)
-    comp = model.get_protein_noise_decomposition(n_samples=2)
+    comp = model.get_protein_noise_decomposition(n_draws=2)
     assert np.isfinite(comp["native"].to_numpy()).all()
     assert np.isfinite(comp["native_posterior"].to_numpy()).all()
     assert (comp["native_posterior"].to_numpy() >= 0).all()
@@ -502,8 +502,8 @@ def test_ambient_isotype_nonnegative_and_isotype_reg(synthetic_multidonor_citese
     model.train(max_epochs=2, accelerator="cpu", batch_size=64)
     assert (model.module._effective_nuisance_lambda() > 0).all()
 
-    comp = model.get_protein_noise_decomposition(n_samples=2)
-    comp_sf = model.get_protein_noise_decomposition(n_samples=2, size_factor="total_adt")
+    comp = model.get_protein_noise_decomposition(n_draws=2)
+    comp_sf = model.get_protein_noise_decomposition(n_draws=2, size_factor="total_adt")
     assert set(comp.keys()) >= {
         "native",
         "native_posterior",

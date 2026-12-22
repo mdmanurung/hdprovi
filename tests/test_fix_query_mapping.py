@@ -326,7 +326,7 @@ def test_prepared_mudata_uses_reference_modality_names_and_obs_placement():
         modalities={"rna_layer": "rna", "protein_layer": "prot", "sample_key": "rna", "batch_key": "rna"},
     )
     ref = _fit(_model(mdata))
-    distances = ref.get_local_sample_distances(groupby="ct", keep_cell=False)
+    distances = ref.get_local_sample_distances(cell_type_key="ct", keep_cell=False)
     assert distances is not None
 
     q_ad = _data(["Q0", "Q1"], ["b0", "b1"], tag="q", seed=1)

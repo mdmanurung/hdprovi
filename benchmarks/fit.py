@@ -100,7 +100,7 @@ def z_donor_slope(model, truth):
     cells = np.flatnonzero((obs["cell_type"] == truth["donor_program_cell_type"]).to_numpy())
     donors = list(truth["donor_levels"].index)
     # z of every cell under every donor: (cell, donor, latent)
-    reps = model.get_local_sample_representation(indices=cells, use_mean=True)
+    reps = model.get_local_sample_representation(indices=cells, give_mean=True)
     reps = reps.sel(sample=donors).to_numpy()
     # each cell keeps its own capture, in the codes the model was trained on
     batch = model.adata_manager.get_from_registry(REGISTRY_KEYS.BATCH_KEY)[cells]
@@ -215,7 +215,7 @@ def main():
         )
         native.to_parquet(out / "native.parquet")
     elif arm != "scvi":
-        native = model.get_protein_noise_decomposition(n_samples=N_DRAWS)["native"]
+        native = model.get_protein_noise_decomposition(n_draws=N_DRAWS)["native"]
         native.to_parquet(out / "native.parquet")
 
     if arm in BASELINES:

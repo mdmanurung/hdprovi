@@ -26,6 +26,7 @@ from .diagnostics import (
 )
 from .model._cohort_v2 import decompose_sample_divergence, sample_group_test
 from .model._hdprovi import HDProVI
+from .model._protein_intervals import calibrate_protein_intervals, protein_native_intervals
 from .module._hdprovae import HDProVAE
 from .preprocessing import AmbientProfile, LaneAmbientInput, estimate_adt_ambient, estimate_adt_ambient_per_sample
 
@@ -49,6 +50,7 @@ __all__ = [
     "LaneAmbientInput",
     "MaskConfigurationError",
     "audit_sample_effects",
+    "calibrate_protein_intervals",
     "check_design",
     "combine_hdprovi_seed_results",
     "decompose_sample_divergence",
@@ -59,6 +61,7 @@ __all__ = [
     "plot_diagnostic_report",
     "protein_cell_diff",
     "protein_feature_diff",
+    "protein_native_intervals",
     "run_autotune",
     "run_diagnostics",
     "sample_group_test",

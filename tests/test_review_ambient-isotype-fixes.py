@@ -46,7 +46,7 @@ def _unmeasured(sim, columns):
 
 def test_correlation_masks_isotypes_in_ambient_isotype(sim):
     model = _model(sim, protein_noise_model="ambient_isotype", isotype_names=ISOTYPES)
-    corr = model.get_feature_correlation_matrix(n_samples=2)
+    corr = model.get_feature_correlation_matrix(n_draws=2)
     assert corr.loc[ISOTYPES].isna().all().all()
     assert corr[ISOTYPES].isna().all().all()
     targets = [n for n in corr.index if n not in ISOTYPES]
@@ -55,7 +55,7 @@ def test_correlation_masks_isotypes_in_ambient_isotype(sim):
 
 def test_correlation_keeps_isotypes_in_ambient_mode(sim):
     model = _model(sim, protein_noise_model="ambient", isotype_names=ISOTYPES)
-    corr = model.get_feature_correlation_matrix(n_samples=2)
+    corr = model.get_feature_correlation_matrix(n_draws=2)
     assert corr.loc[ISOTYPES, ISOTYPES].notna().all().all()
 
 

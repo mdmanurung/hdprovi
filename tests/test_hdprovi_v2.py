@@ -1522,28 +1522,13 @@ def test_counterfactual_expression_posterior_common_noise_and_subsetting():
         )
 
 
-def test_public_counterfactual_streaming_export_is_quarantined(tmp_path, monkeypatch):
-    """Public Zarr arguments refuse before inference or filesystem mutation."""
+def test_public_counterfactual_methods_have_no_zarr_arguments():
+    """The public methods take no Zarr arguments; a stray one is a TypeError."""
     model, _ = _make_v2_model()
-
-    def forbidden(*args, **kwargs):
-        raise AssertionError("quarantine must run before counterfactual inference")
-
-    monkeypatch.setattr("hdprovi.model._hdprovi._get_counterfactual_latent", forbidden)
-    monkeypatch.setattr(
-        "hdprovi.model._hdprovi._get_counterfactual_expression",
-        forbidden,
-    )
-    latent_path = tmp_path / "latent.zarr"
-    expression_path = tmp_path / "expression.zarr"
-    with pytest.raises(NotImplementedError, match="quarantined"):
-        model.get_counterfactual_latent(indices=[0], zarr_path=latent_path)
-    with pytest.raises(NotImplementedError, match="quarantined"):
-        model.get_counterfactual_expression(indices=[0], zarr_path=expression_path)
-    with pytest.raises(NotImplementedError, match="quarantined"):
-        model.get_counterfactual_latent(indices=[0], zarr_chunks={"cell_name": 1})
-    assert not latent_path.exists()
-    assert not expression_path.exists()
+    with pytest.raises(TypeError, match="zarr_path"):
+        model.get_counterfactual_latent(indices=[0], zarr_path="latent.zarr")
+    with pytest.raises(TypeError, match="zarr_path"):
+        model.get_counterfactual_expression(indices=[0], zarr_path="expression.zarr")
 
 
 def test_private_counterfactual_zarr_export_is_quarantined(tmp_path):
@@ -1786,7 +1771,7 @@ def test_centered_local_representation_routes_through_full_universe():
         adata=adata,
         indices=indices,
         batch_size=2,
-    )
+    )["cell"]
     expected_distances = np.sqrt(
         np.square(local.to_numpy()[:, :, None, :] - local.to_numpy()[:, None, :, :]).sum(axis=-1)
     )

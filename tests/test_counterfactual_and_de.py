@@ -103,7 +103,7 @@ def test_ambient_clean_counterfactual_decode_and_sampling(trained_multidonor_mod
         adata,
         indices=np.arange(10),
         target_samples=["S_0", "S_4"],
-        n_samples=4,
+        n_draws=4,
         random_state=7,
     )
     assert ds["rna_rate"].shape == (4, 10, 2, adata.n_vars)
@@ -111,7 +111,7 @@ def test_ambient_clean_counterfactual_decode_and_sampling(trained_multidonor_mod
     assert ds.attrs["ambient_clean"] is True
 
     with pytest.raises(MemoryError, match="max_gb"):
-        model.sample_counterfactual_expression(adata, n_samples=5, max_gb=1e-6)
+        model.sample_counterfactual_expression(adata, n_draws=5, max_gb=1e-6)
 
 
 def test_local_sample_distances_spaces_and_shift_attribution(trained_multidonor_model):
@@ -123,7 +123,7 @@ def test_local_sample_distances_spaces_and_shift_attribution(trained_multidonor_
         ds = model.get_local_sample_distances(
             adata,
             indices=np.arange(60),
-            groupby="cell_type",
+            cell_type_key="cell_type",
             keep_cell=True,
             space=space,
         )
@@ -143,7 +143,7 @@ def test_local_sample_distances_spaces_and_shift_attribution(trained_multidonor_
         marker_pairs={"P_7": "G_13", "P_0": "G_0"},
         discordance_lfc_threshold=0.5,
     )
-    assert set(attr.keys()) == {"summary", "rna_lfc", "protein_lfc", "pair_table"}
+    assert set(attr.keys()) == {"summary", "rna", "protein", "pair_table"}
     pair_t = attr["pair_table"].set_index(["group", "protein"])
     pt_row = pair_t.loc[("T_cell", "P_7")]
     assert pt_row["protein_lfc"] > 0.75
@@ -166,7 +166,7 @@ def test_sample_covariate_effects_ridge_ols(trained_multidonor_model):
         sample_cov_keys=["condition", "age"],
         ridge_alpha=1e-2,
         include_features=True,
-        groupby="cell_type",
+        cell_type_key="cell_type",
     )
     assert "beta" in eff.data_vars
     assert "effect_size" in eff.data_vars
@@ -192,8 +192,8 @@ def test_donor_bootstrapped_de_recovers_planted_and_rejects_ambient_confounders(
         group1="treated",
         group2="control",
         group_key="condition",
-        cell_subset_key="cell_type",
-        cell_subset="T_cell",
+        cell_type_key="cell_type",
+        cell_type="T_cell",
         n_bootstrap=400,
         delta=0.75,
         fdr_target=0.05,
@@ -234,8 +234,8 @@ def test_donor_bootstrapped_de_recovers_planted_and_rejects_ambient_confounders(
         adata,
         group1=["S_0", "S_1", "S_4", "S_5"],
         group2=["S_2", "S_3", "S_6", "S_7"],
-        cell_subset_key="cell_type",
-        cell_subset="T_cell",
+        cell_type_key="cell_type",
+        cell_type="T_cell",
         n_bootstrap=400,
         delta=0.5,
         fdr_target=0.05,
@@ -251,7 +251,7 @@ def test_export_pseudobulk_conservation_and_mudata_option(trained_multidonor_mod
     model = trained_multidonor_model["model"]
     adata = trained_multidonor_model["adata"]
 
-    pb = model.export_pseudobulk(adata, groupby="cell_type", min_cells=10, n_samples=5)
+    pb = model.export_pseudobulk(adata, cell_type_key="cell_type", min_cells=10, n_draws=5)
     assert set(pb.keys()) == {"T_cell", "B_cell", "Monocyte"}
 
     t_pb = pb["T_cell"]
@@ -280,13 +280,13 @@ def test_export_pseudobulk_conservation_and_mudata_option(trained_multidonor_mod
     assert nat_ratio_p2 < raw_ratio_p2
 
     # High min_cells drops samples and records them in uns["dropped_samples"]
-    pb_strict = model.export_pseudobulk(adata, groupby="cell_type", min_cells=25, n_samples=3)
+    pb_strict = model.export_pseudobulk(adata, cell_type_key="cell_type", min_cells=25, n_draws=3)
     assert len(pb_strict["T_cell"].uns["dropped_samples"]) == 8
 
     # Optional MuData output
-    pb_md = model.export_pseudobulk(adata, groupby="cell_type", min_cells=10, n_samples=3, as_mudata=True)
-    assert "rna" in pb_md["T_cell"].mod and "prot" in pb_md["T_cell"].mod
-    assert "native" in pb_md["T_cell"].mod["prot"].layers
+    pb_md = model.export_pseudobulk(adata, cell_type_key="cell_type", min_cells=10, n_draws=3, as_mudata=True)
+    assert "rna" in pb_md["T_cell"].mod and "protein" in pb_md["T_cell"].mod
+    assert "native" in pb_md["T_cell"].mod["protein"].layers
     assert isinstance(pb["T_cell"].obsm["protein_gated"], pd.DataFrame)
 
 
@@ -363,7 +363,7 @@ def test_audit_regressions_counterfactual_covariates_masking_and_pseudobulk(synt
 
     # All counterfactual / shift / covariate / DE / distance methods run cleanly with registered covariates
     cf = model.sample_counterfactual_expression(
-        adata, indices=np.arange(20), target_samples=["S_0", "S_6", "S_7"], n_samples=2
+        adata, indices=np.arange(20), target_samples=["S_0", "S_6", "S_7"], n_draws=2
     )
     # Unmeasured S_7 proteins & S_6 P_0 are NaN by default (impute_unmeasured=False); measured target proteins on S_0 are finite
     target_prots = [p for p in prots if p not in iso]
@@ -372,7 +372,7 @@ def test_audit_regressions_counterfactual_covariates_masking_and_pseudobulk(synt
     assert np.isfinite(cf["protein_native"].sel(target_sample="S_0", protein=target_prots).values).all()
 
     dists = model.get_local_sample_distances(
-        adata, indices=np.arange(20), space="protein_native", groupby="cell_type", keep_cell=False
+        adata, indices=np.arange(20), space="protein_native", cell_type_key="cell_type", keep_cell=False
     )
     d_ct = dists["cell_type_distances"]
     assert np.isfinite(d_ct.sel(sample_x="S_0", sample_y="S_1").values).all()
@@ -383,14 +383,14 @@ def test_audit_regressions_counterfactual_covariates_masking_and_pseudobulk(synt
         adata,
         indices=np.arange(20),
         space="protein_native",
-        groupby="cell_type",
+        cell_type_key="cell_type",
         keep_cell=False,
         impute_unmeasured=True,
     )
     assert np.isfinite(dists_imp["cell_type_distances"].sel(sample_x="S_0", sample_y="S_7").values).all()
 
     shifts = model.attribute_sample_shifts(adata, group1="treated", group2="control", group_key="condition")
-    assert np.isfinite(shifts["rna_lfc"].to_numpy()).all()
+    assert np.isfinite(shifts["rna"].to_numpy()).all()
 
     cov_ds = model.get_sample_covariate_effects(adata, sample_cov_keys="condition", include_features=True)
     assert np.isfinite(cov_ds["rna_log2_beta"].values).all()
@@ -398,7 +398,7 @@ def test_audit_regressions_counterfactual_covariates_masking_and_pseudobulk(synt
 
     # MRVI-style use_mean alias on get_latent_representation and update_sample_info()
     u_gm = model.get_latent_representation(adata, give_mean=True, give_z=False)
-    u_um = model.get_latent_representation(adata, use_mean=True, give_z=False)
+    u_um = model.get_latent_representation(adata, give_mean=True, give_z=False)
     np.testing.assert_allclose(u_um, u_gm, rtol=0.0, atol=0.0)
     info_refreshed = model.update_sample_info(adata)
     assert list(info_refreshed[model.sample_key].astype(str)) == [str(s) for s in model.sample_order]
@@ -413,7 +413,7 @@ def test_audit_regressions_counterfactual_covariates_masking_and_pseudobulk(synt
     # export_pseudobulk: unregistered copied adata, RNA-only NaN log_c, and int64/float64 precision > 2^24
     copied = adata.copy()
     copied.uns.pop("_scvi_uuid", None)
-    pb = model.export_pseudobulk(copied, groupby="cell_type", min_cells=5, n_samples=2)
+    pb = model.export_pseudobulk(copied, cell_type_key="cell_type", min_cells=5, n_draws=2)
     t_pb = pb["T_cell"]
     if "S_7" in t_pb.obs_names:
         assert np.isnan(t_pb.obs.loc["S_7", "mean_log_ambient_burden"])
@@ -422,10 +422,52 @@ def test_audit_regressions_counterfactual_covariates_masking_and_pseudobulk(synt
     big_x = np.asarray(big_ad.layers["counts"], dtype=np.float64)
     big_x[0, 0] = 20_000_001.0
     big_ad.layers["counts"] = sparse.csr_matrix(big_x)
-    pb_big = model.export_pseudobulk(big_ad, groupby="cell_type", min_cells=5, n_samples=2)
+    pb_big = model.export_pseudobulk(big_ad, cell_type_key="cell_type", min_cells=5, n_draws=2)
     ct0 = str(big_ad.obs["cell_type"].iloc[0])
     s0 = str(big_ad.obs["sample"].iloc[0])
     expected_s0_g0 = float(
         big_x[(big_ad.obs["cell_type"].astype(str) == ct0) & (big_ad.obs["sample"].astype(str) == s0), 0].sum()
     )
     assert float(pb_big[ct0].layers["counts"][pb_big[ct0].obs_names.get_loc(s0), 0]) == expected_s0_g0
+
+
+def test_harmonized_api_arguments(trained_multidonor_model):
+    """transform_batch takes a code or a category name; drop_isotypes keeps controls; distances are a Dataset."""
+    model = trained_multidonor_model["model"]
+    adata = trained_multidonor_model["adata"]
+    names = list(model.adata_manager.get_state_registry("batch").categorical_mapping)
+    kw = {"indices": np.arange(6), "target_samples": ["S_0", "S_1"], "n_draws": 2, "random_state": 0}
+    by_code = model.sample_counterfactual_expression(adata, transform_batch=1, **kw)
+    by_name = model.sample_counterfactual_expression(adata, transform_batch=names[1], **kw)
+    np.testing.assert_array_equal(by_code["rna_rate"].values, by_name["rna_rate"].values)
+    assert by_code.attrs["transform_batch"] == 1
+    with pytest.raises(ValueError, match="transform_batch"):
+        model.sample_counterfactual_expression(adata, transform_batch="no such batch", **kw)
+
+    iso = trained_multidonor_model["isotype_names"]
+    default = model.get_protein_noise_decomposition(adata, indices=np.arange(6), n_draws=2)
+    full = model.get_protein_noise_decomposition(adata, indices=np.arange(6), n_draws=2, drop_isotypes=False)
+    assert not set(iso) & set(default["native"].columns)
+    assert set(iso) <= set(full["native"].columns)
+
+    dists = model.get_local_sample_distances(adata, indices=np.arange(6))
+    assert list(dists.data_vars) == ["cell"]
+
+
+def test_donor_key_registered_in_setup_is_the_default(trained_multidonor_model):
+    """A donor_key given to setup_anndata is used by the sample-level tests when none is passed."""
+    adata = trained_multidonor_model["adata"].copy()
+    adata.obs["donor"] = adata.obs["sample"].astype(str)
+    HDProVI.setup_anndata(
+        adata,
+        layer="counts",
+        protein_expression_obsm_key="protein",
+        sample_key="sample",
+        batch_key="batch",
+        donor_key="donor",
+    )
+    model = HDProVI(adata, sample_key="sample", protein_noise_model="totalvi")
+    assert model._resolve_donor_key(None) == "donor"
+    assert model._resolve_donor_key("other") == "other"
+    with pytest.raises(KeyError, match="donor_key"):
+        HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="sample", donor_key="missing")

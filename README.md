@@ -50,9 +50,9 @@ model.train()
 
 # 4. Extract cell-state latents, denoised native protein counts, and diagnostics
 u = model.get_latent_representation()
-decomp = model.get_protein_noise_decomposition(n_samples=10)
+decomp = model.get_protein_noise_decomposition(n_draws=10)
 native_post, pos_prob = decomp["native_posterior"], decomp["positive_probability"]
-report = model.run_diagnostics(adata, cell_type_key="cell_type", marker_pairs={"CD3_PROT": "CD3D"})
+report = model.run_diagnostics(adata, marker_pairs={"CD3_PROT": "CD3D"})
 ```
 
 ## Documentation

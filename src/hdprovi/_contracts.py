@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 import warnings
 from typing import TYPE_CHECKING
 
@@ -305,6 +306,28 @@ def authoritative_protein_names(
             "columns or protein_names_uns_key; equal width is insufficient."
         )
     return None
+
+
+def warn_if_samples_share_donors(obs: pd.DataFrame, *, sample_key: str, samples: Sequence[Any]) -> None:
+    """Warn when a donor-like ``obs`` column shows repeated donors but no ``donor_key`` was given."""
+    subset = obs.loc[obs[sample_key].astype(str).isin({str(s) for s in samples})]
+    n_samples = subset[sample_key].nunique()
+    for column in obs.columns:
+        words = set(re.split(r"[^a-z]+", str(column).lower()))
+        if column == sample_key or not words & {"donor", "patient", "subject", "individual", "participant"}:
+            continue
+        per_sample = subset.groupby(sample_key, observed=True)[column].nunique()
+        n_donors = subset[column].nunique()
+        # one donor per sample, fewer donors than samples, and more than a two-level flag such as "patient"
+        if bool((per_sample == 1).all()) and 2 < n_donors < n_samples:
+            warnings.warn(
+                f"obs[{column!r}] has {n_donors} values over {n_samples} samples, so some donors may have several "
+                f"samples. The permutations treat every sample as an independent donor. Pass donor_key={column!r} "
+                "if this column names the donors.",
+                UserWarning,
+                stacklevel=3,
+            )
+            return
 
 
 def validate_sample_metadata(

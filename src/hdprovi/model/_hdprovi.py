@@ -153,6 +153,9 @@ _LOADING_V2_AMBIENT: ContextVar[AmbientProfile | None] = ContextVar("hdprovi_loa
 DEFAULT_QZ_KWARGS: dict = {"stop_gradients_mlp": True, "dropout_rate": 0.03}
 DEFAULT_QU_KWARGS: dict = {"n_layers": 2}
 DEFAULT_PLAN_KWARGS: dict = {"eps": 1e-8, "weight_decay": 1e-8}
+# The schedule every published benchmark fit used (experiments/figures/common/runners.py).
+DEFAULT_MAX_EPOCHS = 150
+DEFAULT_KL_WARMUP_EPOCHS = 100
 
 
 @contextmanager
@@ -164,6 +167,17 @@ def _eval_mode(module):
         yield
     finally:
         module.train(was_training)
+
+
+def _reference_schedule(
+    max_epochs: int | None, n_epochs_kl_warmup: int | None, n_steps_kl_warmup: int | None
+) -> tuple[int, int | None]:
+    """Fill in the benchmarked epochs and KL warm-up where the caller gave none."""
+    epochs = DEFAULT_MAX_EPOCHS if max_epochs is None else int(max_epochs)
+    if n_epochs_kl_warmup is None and n_steps_kl_warmup is None:
+        # None for a one-epoch fit: the plan reads a warm-up of 0 epochs as "use steps".
+        n_epochs_kl_warmup = min(DEFAULT_KL_WARMUP_EPOCHS, 2 * epochs // 3) or None
+    return epochs, n_epochs_kl_warmup
 
 
 def _check_numeric_obs(obs: pd.DataFrame, size_factor_key: str | None, continuous_keys: Sequence[str] | None) -> None:
@@ -406,7 +420,17 @@ class HDProVI(TOTALVI):
         ``protein_noise_model="ambient_isotype"``; their outputs are ``NaN`` or dropped
         (see the user guide).
     ambient_burden_prior
-        ``(loc, scale)`` of the normal prior on the log free-ambient burden ``log c``.
+        ``(loc, scale)`` of the normal prior on the log free-ambient burden ``log c``. ``None``
+        (default) uses ``(0.0, 2.0)``. A narrow prior such as ``(0.0, 0.25)`` with ``droplet_counts``
+        and ``ambient_efficiency="observed"`` stops ambient drifting into native protein on long
+        fits of a simulated cohort, but it removed no background on dissociated tumour data and
+        weakened a real donor RNA effect, so it is opt-in (see the known limits in the changelog).
+    ambient_efficiency
+        How the learned per-batch protein efficiency acts on the ambient term. ``"scaled"`` (default)
+        multiplies ambient by the efficiency; there the efficiency and the burden can trade off and
+        native protein can absorb ambient with long training. ``"observed"`` (opt-in) keeps ambient in
+        observed counts, the scale of the empty-droplet anchor, so the efficiency rescales only the
+        cell-bound terms. Checkpoints saved without this option load as ``"scaled"``.
     n_nuisance
         Dimension of the per-cell nonspecific-binding latent in
         ``protein_noise_model="ambient_isotype"``.
@@ -439,6 +463,8 @@ class HDProVI(TOTALVI):
     """
 
     _module_cls = HDProVAE
+    #: Counterfactual methods raise for target donors with no training cells. Set to ``True`` to compute counterfactuals for target donors that had no training cells.
+    allow_untrained_samples: bool = False
     _training_plan_cls = HDProVITrainingPlan
     _data_splitter_cls = DataSplitter
 
@@ -479,11 +505,12 @@ class HDProVI(TOTALVI):
         protein_background_source: Literal["z", "z_base"] = "z",
         ambient_profile: AmbientProfile | None = None,
         isotype_names: list[str] | None = None,
-        ambient_burden_prior: tuple[float, float] = (0.0, 2.0),
+        ambient_burden_prior: tuple[float, float] | None = None,
         n_nuisance: int = 1,
         background_mixing_reg: float = 1e-3,
         nonspecific_nonnegative: bool = False,
         nonspecific_isotype_reg: float = 0.0,
+        ambient_efficiency: Literal["observed", "scaled"] | None = None,
         protein_dropout_rate: float = 0.15,
         measured_proteins_by_sample: Mapping[Any, Sequence[str]] | None = None,
         **model_kwargs,
@@ -681,6 +708,8 @@ class HDProVI(TOTALVI):
             freeze_prior_after_init=False,
         )
 
+        # None means "scaled", for new fits and for checkpoints saved before this option existed.
+        resolved_ambient_efficiency = ambient_efficiency or "scaled"
         self._configure_protein_noise(
             protein_noise_model=protein_noise_model,
             protein_background_source=protein_background_source,
@@ -691,6 +720,7 @@ class HDProVI(TOTALVI):
             background_mixing_reg=background_mixing_reg,
             nonspecific_nonnegative=nonspecific_nonnegative,
             nonspecific_isotype_reg=nonspecific_isotype_reg,
+            ambient_efficiency=resolved_ambient_efficiency,
             sample_key=sample_key,
             sample_protein_mask=resolved_sample_mask,
         )
@@ -749,6 +779,14 @@ class HDProVI(TOTALVI):
         self.init_params_ = self._get_init_params(locals())
         self.init_params_["non_kwargs"].update(
             {
+                "ambient_efficiency": resolved_ambient_efficiency,
+                # Save the prior resolved from the anchor: on load the profile is attached after
+                # construction, so None would resolve without the anchor.
+                "ambient_burden_prior": (
+                    (self.module.ambient_burden_prior_loc, self.module.ambient_burden_prior_scale)
+                    if hasattr(self.module, "ambient_burden_prior_scale")
+                    else ambient_burden_prior
+                ),
                 "u_prior": resolved_u_prior,
                 "u_prior_mixture": None,
                 "u_prior_supervision": resolved_supervision,
@@ -922,6 +960,12 @@ class HDProVI(TOTALVI):
         self.vamp_training_indices_sha256_ = digest
         self.vamp_initialization_seed_ = self.u_prior_init_seed
         self._refresh_model_summary()
+
+    def _resolve_donor_key(self, donor_key: str | None) -> str | None:
+        """``donor_key`` as passed, else the one registered in ``setup_anndata``/``setup_mudata``."""
+        if donor_key is not None:
+            return donor_key
+        return self.adata_manager.registry.get("setup_args", {}).get("donor_key")
 
     def update_sample_info(self, adata: AnnData | MuData | None = None) -> pd.DataFrame:
         """Refresh ``self.sample_info`` from ``adata`` in canonical ``sample_order`` (MrVI convention)."""
@@ -1118,6 +1162,7 @@ class HDProVI(TOTALVI):
         categorical_covariate_keys: list[str] | None = None,
         continuous_covariate_keys: list[str] | None = None,
         modalities: dict[str, str] | None = None,
+        donor_key: str | None = None,
         **kwargs,
     ) -> None:
         """Register a :class:`~mudata.MuData` object for HDProVI training.
@@ -1140,6 +1185,8 @@ class HDProVI(TOTALVI):
             Optional cell metadata columns.
         categorical_covariate_keys, continuous_covariate_keys
             Optional lists of technical covariate columns.
+        donor_key
+            Optional donor column, used as the default ``donor_key`` of the sample-level tests.
         modalities
             Mapping containing at least ``{"rna_layer": <rna_mod>, "protein_layer": <prot_mod>}``,
             and optionally modality names for ``sample_key``, ``batch_key``, ``labels_key``, etc.
@@ -1242,6 +1289,7 @@ class HDProVI(TOTALVI):
             continuous_covariate_keys=continuous_covariate_keys,
             panel_key=panel_key,
             modalities=modalities,
+            donor_key=donor_key,
         )
         mod_attr = cls._create_modalities_attr_dict(modalities, setup_method_args)
 
@@ -1723,8 +1771,15 @@ class HDProVI(TOTALVI):
         Adam ``eps=1e-8`` and ``weight_decay=1e-8`` follow released MrVI (TOTALVI: 0.01
         and 1e-6); set them through ``plan_kwargs`` (keys you pass there win). ``lr=2e-3``
         and no plateau schedule also follow MrVI (TOTALVI: ``lr=4e-3`` with a schedule);
-        both are arguments of this method and overwrite the same keys in ``plan_kwargs``. KL warm-up,
-        early stopping, batch size and clipping keep their TOTALVI defaults.
+        both are arguments of this method and overwrite the same keys in ``plan_kwargs``.
+        Early stopping, batch size and clipping keep their TOTALVI defaults.
+
+        ``max_epochs=None`` trains 150 epochs with a KL warm-up of 100 epochs, the schedule
+        the package was benchmarked with (5,000 to 122,192 cells). With another
+        ``max_epochs`` the warm-up takes two thirds of it, at most 100 epochs. Pass
+        ``n_epochs_kl_warmup`` or ``n_steps_kl_warmup`` to set it yourself. Query models
+        keep the scvi-tools schedule (epochs from the number of cells, warm-up over
+        ``0.75 * n_obs`` steps).
 
         Early stopping monitors ``elbo_validation`` (the scvi-tools default), which is
         cell-weighted: its reconstruction and KL terms are plain per-cell sums. With
@@ -1760,6 +1815,9 @@ class HDProVI(TOTALVI):
                     UserWarning,
                     stacklevel=2,
                 )
+
+        if not getattr(self, "_is_query_model", False):
+            max_epochs, n_epochs_kl_warmup = _reference_schedule(max_epochs, n_epochs_kl_warmup, n_steps_kl_warmup)
 
         self._warn_inherited_training_schedule(
             max_epochs=max_epochs,
@@ -2017,6 +2075,7 @@ class HDProVI(TOTALVI):
         size_factor_key: str | None = None,
         categorical_covariate_keys: list[str] | None = None,
         continuous_covariate_keys: list[str] | None = None,
+        donor_key: str | None = None,
         **kwargs,
     ):
         """%(summary)s.
@@ -2038,6 +2097,10 @@ class HDProVI(TOTALVI):
         %(param_batch_key)s
         panel_key
             Key in ``adata.obs`` for the panel used to measure proteins.
+        donor_key
+            Optional key in ``adata.obs`` of the donor behind each sample. Sample-level tests
+            (:meth:`differential_abundance_test`, :meth:`sample_group_test`) use it as their
+            ``donor_key`` when none is passed.
         %(param_layer)s
         %(param_size_factor_key)s
         %(param_cat_cov_keys)s
@@ -2062,6 +2125,8 @@ class HDProVI(TOTALVI):
             require_strings=False,
         )
         _check_numeric_obs(adata.obs, size_factor_key, continuous_covariate_keys)
+        if donor_key is not None and donor_key not in adata.obs:
+            raise KeyError(f"donor_key={donor_key!r} is not a column of adata.obs.")
         # Add integer index column required by compute_local_statistics
         adata.obs["_indices"] = np.arange(adata.n_obs).astype(int)
 
@@ -2219,6 +2284,7 @@ class HDProVI(TOTALVI):
         nonspecific_nonnegative=False,
         nonspecific_isotype_reg=0.0,
         *,
+        ambient_efficiency="scaled",
         sample_key: str | None = None,
         sample_protein_mask: np.ndarray | None = None,
     ) -> None:
@@ -2405,16 +2471,19 @@ class HDProVI(TOTALVI):
                     b_scales[b_i] = float(np.log(max(mean_emp, 1e-3)))
                 batch_ambient_log_scale = b_scales
         self._ambient_profile = profile
+        # A narrow prior is opt-in: it stopped drift on a simulated cohort but cost real signal
+        burden_prior = ambient_burden_prior if ambient_burden_prior is not None else (0.0, 2.0)
         self.module.configure_protein_noise(
             protein_noise_model=protein_noise_model,
             protein_background_source=protein_background_source,
             ambient_profile=None if profile is None else profile.profile,
             isotype_mask=isotype_mask,
-            ambient_burden_prior=tuple(ambient_burden_prior),
+            ambient_burden_prior=tuple(burden_prior),
             n_nuisance=n_nuisance,
             background_mixing_reg=background_mixing_reg,
             nonspecific_nonnegative=nonspecific_nonnegative,
             nonspecific_isotype_reg=nonspecific_isotype_reg,
+            ambient_efficiency=ambient_efficiency,
             sample_ambient_rates=sample_ambient_rates,
             sample_ambient_log_scale=sample_ambient_log_scale,
             batch_ambient_log_scale=batch_ambient_log_scale,
@@ -2511,35 +2580,77 @@ class HDProVI(TOTALVI):
         self,
         adata: AnnData | MuData | None = None,
         indices: npt.ArrayLike | None = None,
-        n_samples: int = 25,
+        n_draws: int = 25,
         batch_size: int = 256,
         *,
         size_factor: Literal[None, "total_adt"] = None,
-        mask_unmeasured: bool = True,
+        impute_unmeasured: bool = False,
+        drop_isotypes: bool = True,
+        quantiles: Sequence[float] | None = None,
+        random_state: int = 0,
     ) -> dict[str, pd.DataFrame]:
         """Expected protein components on the raw count scale plus Bayes posterior positivity.
 
         Returns DataFrames ``native``, ``ambient``, ``nonspecific``, ``observed``,
         ``foreground_probability``, and ``positive_probability`` (cells x proteins), each
-        averaged over ``n_samples`` posterior draws. ``positive_probability`` is the exact
+        averaged over ``n_draws`` posterior draws. ``positive_probability`` is the exact
         Bayes posterior responsibility ``P(fg | y, z, c, h)`` given observed counts ``y``.
-        Isotype controls are dropped from the protein columns. Unmeasured proteins are
-        ``NaN`` when ``mask_unmeasured=True`` (and ``positive_probability`` is always
+        Isotype controls are dropped from the protein columns unless ``drop_isotypes=False``. Unmeasured proteins are
+        ``NaN`` when ``impute_unmeasured=False`` (and ``positive_probability`` is always
         ``NaN`` on unmeasured or flat proteins).
+
+        With ``quantiles`` (levels in (0, 1)), the result also holds ``native_count_q<level>``:
+        quantiles of per-cell native counts drawn by splitting the observed count, from this
+        fit only (see :func:`hdprovi.protein_native_intervals`, which pools training seeds).
+        One fit's interval is much narrower than the error of the native/ambient split, so use
+        several seeds and :func:`hdprovi.calibrate_protein_intervals` before reading it as an
+        uncertainty. Use ``n_draws >= 100`` for 95% intervals. ``random_state`` seeds the draws
+        of the intervals only.
         """
         self._check_if_trained(warn=False)
-        if isinstance(n_samples, bool) or not isinstance(n_samples, (int, np.integer)) or n_samples < 1:
-            raise ValueError(f"n_samples must be an integer >= 1; got {n_samples!r}.")
+        if isinstance(n_draws, bool) or not isinstance(n_draws, (int, np.integer)) or n_draws < 1:
+            raise ValueError(f"n_draws must be an integer >= 1; got {n_draws!r}.")
         if size_factor not in (None, "total_adt"):
             raise ValueError(f"size_factor must be None or 'total_adt'; got {size_factor!r}.")
-        return self._protein_decomposition(
+        if quantiles is not None:
+            from ._protein_intervals import MIN_INTERVAL_DRAWS
+
+            if n_draws < MIN_INTERVAL_DRAWS:
+                warnings.warn(
+                    f"n_draws={n_draws} gives noisy interval tails; use n_draws >= {MIN_INTERVAL_DRAWS} for 95% intervals.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+        result = self._protein_decomposition(
             adata,
             indices,
-            n_samples,
+            n_draws,
             batch_size,
             size_factor=size_factor,
-            mask_unmeasured=mask_unmeasured,
+            impute_unmeasured=impute_unmeasured,
+            drop_isotypes=drop_isotypes,
         )
+        if quantiles is not None:
+            from ._protein_intervals import protein_native_intervals
+
+            intervals = protein_native_intervals(
+                self,
+                adata,
+                indices,
+                quantiles=quantiles,
+                n_draws=n_draws,
+                batch_size=batch_size,
+                drop_isotypes=drop_isotypes,
+                random_state=random_state,
+            )
+            factor = None
+            if size_factor == "total_adt":
+                adata_v = self._validate_anndata(adata)
+                factor = self._protein_size_factor(adata_v)[_as_indices(adata_v, indices)]
+            for key, frame in intervals.items():
+                if key.startswith("q"):
+                    result[f"native_count_{key}"] = frame if factor is None else frame.div(factor, axis=0)
+        return result
 
     @torch.inference_mode()
     def gate_proteins(
@@ -2550,7 +2661,7 @@ class HDProVI(TOTALVI):
         threshold: float = 0.5,
         min_native_counts: float = 0.0,
         min_fold_over_background: float | None = None,
-        n_samples: int = 25,
+        n_draws: int = 25,
         batch_size: int = 256,
     ) -> pd.DataFrame:
         """Call binary protein positivity from Bayes posterior ``positive_probability >= threshold``.
@@ -2576,7 +2687,7 @@ class HDProVI(TOTALVI):
         decomp = self.get_protein_noise_decomposition(
             adata=adata,
             indices=indices,
-            n_samples=n_samples,
+            n_draws=n_draws,
             batch_size=batch_size,
         )
         pos_prob = decomp["positive_probability"]
@@ -2607,7 +2718,7 @@ class HDProVI(TOTALVI):
         marker_pairs: Mapping[str, str] | None = None,
         seed_results: Mapping[Any, Any] | Sequence[Any] | None = None,
         thresholds: Any | None = None,
-        n_samples: int = 10,
+        n_draws: int = 10,
         batch_size: int = 256,
         include_ppc: bool = True,
     ) -> DiagnosticReport:
@@ -2622,7 +2733,7 @@ class HDProVI(TOTALVI):
             marker_pairs=marker_pairs,
             seed_results=seed_results,
             thresholds=thresholds,
-            n_samples=n_samples,
+            n_draws=n_draws,
             batch_size=batch_size,
             include_ppc=include_ppc,
         )
@@ -2637,7 +2748,7 @@ class HDProVI(TOTALVI):
         raw_min_count: float = 1.0,
         inplace: bool = True,
         key_prefix: str = "hdprovi_",
-        n_samples: int = 10,
+        n_draws: int = 10,
         batch_size: int = 256,
     ) -> pd.DataFrame:
         """Compute per-cell pre/post decontamination diffs and optionally store them in ``adata.obs``.
@@ -2657,7 +2768,7 @@ class HDProVI(TOTALVI):
             raw_min_count=raw_min_count,
             inplace=inplace,
             key_prefix=key_prefix,
-            n_samples=n_samples,
+            n_draws=n_draws,
             batch_size=batch_size,
         )
 
@@ -2665,12 +2776,12 @@ class HDProVI(TOTALVI):
         self,
         adata: AnnData | MuData | None = None,
         *,
-        groupby: str | None = None,
+        group_key: str | None = None,
         threshold: float = 0.5,
         min_native_counts: float = 0.0,
         min_fold_over_background: float | None = None,
         raw_min_count: float = 1.0,
-        n_samples: int = 10,
+        n_draws: int = 10,
         batch_size: int = 256,
     ) -> dict[str, pd.DataFrame]:
         """Return pre/post decontamination diff tables at cell, sample, and feature levels.
@@ -2683,7 +2794,7 @@ class HDProVI(TOTALVI):
         self._check_if_trained(warn=False)
         target = self.adata if adata is None else adata
         decomp = self.get_protein_noise_decomposition(
-            target, n_samples=n_samples, batch_size=batch_size, mask_unmeasured=True
+            target, n_draws=n_draws, batch_size=batch_size, impute_unmeasured=False
         )
         cell_df = protein_cell_diff(
             self,
@@ -2694,19 +2805,19 @@ class HDProVI(TOTALVI):
             min_fold_over_background=min_fold_over_background,
             raw_min_count=raw_min_count,
             inplace=False,
-            n_samples=n_samples,
+            n_draws=n_draws,
             batch_size=batch_size,
         )
         feat_df = protein_feature_diff(
             self,
             target,
             decomp=decomp,
-            groupby=groupby,
+            group_key=group_key,
             threshold=threshold,
             min_native_counts=min_native_counts,
             min_fold_over_background=min_fold_over_background,
             raw_min_count=raw_min_count,
-            n_samples=n_samples,
+            n_draws=n_draws,
             batch_size=batch_size,
         )
         sample_df = summarize_cell_diff_by_sample(self, cell_df, target)
@@ -2721,11 +2832,11 @@ class HDProVI(TOTALVI):
         self,
         adata,
         indices,
-        n_samples,
+        n_draws,
         batch_size,
         drop_isotypes=True,
         size_factor=None,
-        mask_unmeasured=True,
+        impute_unmeasured=False,
     ) -> dict[str, pd.DataFrame]:
         """Body of :meth:`get_protein_noise_decomposition`, without the trained-model check."""
         adata = self._validate_anndata(adata)
@@ -2742,7 +2853,7 @@ class HDProVI(TOTALVI):
         chunks: dict[str, list] = {}
         with _eval_mode(self.module):
             for tensors in loader:
-                out = self.module.protein_components(tensors, n_samples=n_samples)
+                out = self.module.protein_components(tensors, n_samples=n_draws)
                 for key, value in out.items():
                     chunks.setdefault(key, []).append(value.cpu().numpy())
         index = adata.obs_names[indices]
@@ -2752,7 +2863,7 @@ class HDProVI(TOTALVI):
             values = np.concatenate(parts)
             if inverse is not None:
                 values = values[inverse]
-            if available is not None and (mask_unmeasured or key in ("positive_probability", "native_posterior")):
+            if available is not None and (not impute_unmeasured or key in ("positive_probability", "native_posterior")):
                 values = np.where(available, values, np.nan)
             result[key] = pd.DataFrame(values[:, keep], index=index, columns=names[keep])
         if size_factor == "total_adt":
@@ -2837,9 +2948,9 @@ class HDProVI(TOTALVI):
         omit_original_sample: bool = True,
         donor_key: str | None = None,
         batch_size: int = 128,
-        n_mc_samples: int = 1,
+        n_draws: int = 1,
         density_estimator: Literal["posterior", "knn"] = "posterior",
-        knn_k: int = 50,
+        k: int = 50,
         max_components_per_sample: int | None = 2000,
     ) -> xr.Dataset:
         """Compute descriptive MrVI-style abundance scores over ``u``.
@@ -2869,7 +2980,7 @@ class HDProVI(TOTALVI):
             centered scores.
         batch_size
             Dataloader batch size.
-        n_mc_samples
+        n_draws
             MC draws from ``q(u|x)``; ``> 1`` scores ``log E_q[p(u)]``, a smoothed
             alternative to the plug-in ``log p(E[u])``, not a bias correction.
             Outputs from ``1`` and ``> 1`` sit on different scales; do not mix them.
@@ -2880,7 +2991,7 @@ class HDProVI(TOTALVI):
             (neighbour-count density ratio in ``u``). ``"knn"`` is an opt-in
             calibration for the noise of per-cell posterior scales; see :func:`~hdprovi._stats.differential_abundance` for how each
             maps onto ``log_probs`` and the covariate outputs.
-        knn_k
+        k
             Neighbours per query cell for ``"knn"``.
 
         Notes
@@ -2917,10 +3028,10 @@ class HDProVI(TOTALVI):
             omit_original_sample=omit_original_sample,
             donor_key=donor_key,
             batch_size=batch_size,
-            n_mc_samples=n_mc_samples,
+            n_draws=n_draws,
             validated_sample_order=selected_samples,
             density_estimator=density_estimator,
-            knn_k=knn_k,
+            k=k,
             max_components_per_sample=max_components_per_sample,
         )
         if density_estimator != "posterior":
@@ -2936,12 +3047,12 @@ class HDProVI(TOTALVI):
 
     def differential_abundance_test(
         self,
-        sample_cov_key: str,
-        groupby: str,
+        group_key: str,
+        cell_type_key: str,
         adata: AnnData | MuData | None = None,
         *,
         density_estimator: Literal["knn"] = "knn",
-        knn_k: int = 50,
+        k: int = 50,
         sample_subset: list[str] | None = None,
         batch_size: int = 128,
         min_samples_per_group: int = 8,
@@ -2949,13 +3060,13 @@ class HDProVI(TOTALVI):
         n_permutations: int = 9999,
         donor_key: str | None = None,
         strata_key: str | None = None,
-        random_state: int | None = None,
+        random_state: int | None = 0,
     ) -> pd.DataFrame:
         """Donor-level permutation test of differential abundance per cell group.
 
         The per-cell score is the log-enrichment of one level of the two-level sample
-        covariate ``sample_cov_key`` against the other, as in :meth:`differential_abundance`.
-        The statistic of each cell group in ``groupby`` (for example cell-type labels) is the
+        covariate ``group_key`` against the other, as in :meth:`differential_abundance`.
+        The statistic of each cell group in ``cell_type_key`` (for example cell-type labels) is the
         mean score over its cells. Sample labels are permuted, never cells: every split when
         there are at most ``max_exact`` (an exact test), else ``n_permutations`` random splits
         with ``p = (1 + b) / (1 + n)``. The test is two-sided, and ``padj`` is
@@ -2963,16 +3074,16 @@ class HDProVI(TOTALVI):
 
         Parameters
         ----------
-        sample_cov_key
+        group_key
             Sample-level ``adata.obs`` column with exactly two levels.
-        groupby
+        cell_type_key
             Cell-level ``adata.obs`` column defining the cell groups tested.
         adata
             AnnData object. Defaults to the object used to initialise the model.
         density_estimator
             ``"knn"``. ``"posterior"`` is refused: under an
             equal-population null it puts most cells beyond a twofold density ratio.
-        knn_k
+        k
             As in :meth:`differential_abundance`.
         sample_subset
             Restrict to these samples: they are the only reference samples, and only
@@ -2985,21 +3096,32 @@ class HDProVI(TOTALVI):
             Enumerate every split when there are at most this many.
         n_permutations
             Random splits otherwise.
+        donor_key
+            Column in ``adata.obs`` of the donor behind each sample; ``None`` uses the
+            ``donor_key`` given to ``setup_anndata``. With donors that each have one level of
+            ``group_key``, whole donors are permuted between levels (between-donor design). With
+            donors that each have both levels (paired longitudinal design), the statistic of a
+            cell group is the mean over donors of the donor's log-ratio, ``log p(level_a)`` minus
+            ``log p(level_b)`` of the density of that group's cells, and the null flips the sign of
+            each donor's log-ratio. Mixed designs raise an error.
+        strata_key
+            Column in ``adata.obs``, constant within each sample, inside which labels are permuted.
         random_state
-            Seed of the random splits. ``None`` uses :attr:`scvi.settings.seed`.
+            Seed of the random splits (default 0). ``None`` uses :attr:`scvi.settings.seed`.
 
         Returns
         -------
         :class:`~pandas.DataFrame` indexed by cell group, with ``statistic``, ``n_cells``,
-        ``pvalue``, ``padj`` and the design (levels, samples per level, number of splits,
-        ``exact``).
+        ``pvalue``, ``padj`` and the design (``group_a`` and ``group_b`` are the two levels of
+        ``group_key``, samples per level, number of splits, ``exact``).
         """
         self._check_if_trained(warn=False)
+        donor_key = self._resolve_donor_key(donor_key)
         adata = self._validate_anndata(adata)
         obs_df = self._get_obs_df(adata)
-        if groupby not in obs_df:
-            raise KeyError(f"groupby column {groupby!r} is not in adata.obs.")
-        cov_keys = [sample_cov_key, *([strata_key] if strata_key is not None else [])]
+        if cell_type_key not in obs_df:
+            raise KeyError(f"cell_type_key column {cell_type_key!r} is not in adata.obs.")
+        cov_keys = [group_key, *([strata_key] if strata_key is not None else [])]
         selected_samples, _ = validate_sample_metadata(
             obs_df,
             sample_key=self.sample_key,
@@ -3012,11 +3134,11 @@ class HDProVI(TOTALVI):
             self,
             adata=adata,
             sample_key=self.sample_key,
-            sample_cov_key=sample_cov_key,
-            groupby=groupby,
+            group_key=group_key,
+            cell_type_key=cell_type_key,
             validated_sample_order=selected_samples,
             density_estimator=density_estimator,
-            knn_k=knn_k,
+            k=k,
             batch_size=batch_size,
             min_samples_per_group=min_samples_per_group,
             max_exact=max_exact,
@@ -3035,7 +3157,7 @@ class HDProVI(TOTALVI):
         quantile_threshold: float = 0.05,
         admissibility_threshold: float = 0.0,
         batch_size: int = 256,
-        random_state: int | None = None,
+        random_state: int | None = 0,
         *,
         threshold_mode: Literal["global", "per_sample"] = "global",
         require_matched_modality: bool = False,
@@ -3101,14 +3223,11 @@ class HDProVI(TOTALVI):
         batch_size=256,
         target_chunk_size=None,
         random_state=0,
-        zarr_path=None,
-        zarr_chunks=None,
-        allow_untrained_samples: bool = False,
     ) -> xr.Dataset:
         """Return centered latent transformations for registered samples.
 
         A target donor with no training cells raises a ``ValueError`` unless
-        ``allow_untrained_samples=True``; its outputs are not backed by training data.
+        ``model.allow_untrained_samples = True``; its outputs are not backed by training data.
 
         The returned dataset contains raw posterior draws for ``u``, ``z_base``,
         ``eps_raw``, ``eps_centered``, and ``z``, plus separate support and
@@ -3121,15 +3240,9 @@ class HDProVI(TOTALVI):
         uses the full registered sample universe, even when ``target_samples``
         requests a subset. Targets cannot extrapolate to unregistered samples,
         and outputs are model transformations rather than causal interventions.
-        Public streaming/Zarr export is quarantined. Requests estimated above
-        512 MiB must be reduced through explicit subsetting.
+        Requests estimated above 512 MiB raise; subset cells, targets or
+        features to stay below it.
         """
-        if zarr_path is not None or zarr_chunks is not None:
-            raise NotImplementedError(
-                "Public streaming/Zarr export is quarantined for HDProVI. "
-                "Use bounded in-memory requests with explicit cell, target, and "
-                "feature subsetting."
-            )
         return _get_counterfactual_latent(
             self,
             adata=adata,
@@ -3146,7 +3259,6 @@ class HDProVI(TOTALVI):
             random_state=random_state,
             zarr_path=None,
             zarr_chunks=None,
-            allow_untrained_samples=allow_untrained_samples,
         )
 
     def get_counterfactual_expression(
@@ -3171,9 +3283,6 @@ class HDProVI(TOTALVI):
         target_chunk_size=None,
         feature_chunk_size=None,
         random_state=0,
-        zarr_path=None,
-        zarr_chunks=None,
-        allow_untrained_samples: bool = False,
     ) -> xr.Dataset:
         """Return deterministic RNA and protein expectations by registered sample (v1 policy/Zarr API).
 
@@ -3181,7 +3290,7 @@ class HDProVI(TOTALVI):
         or ``ambient`` noise models, prefer :meth:`sample_counterfactual_expression`.
 
         A target donor with no training cells raises a ``ValueError`` unless
-        ``allow_untrained_samples=True``; its outputs are not backed by training data.
+        ``model.allow_untrained_samples = True``; its outputs are not backed by training data.
 
         ``batch_policy``, ``panel_policy``, and ``library_policy`` make the
         decoder context explicit. ``observed`` holds the factual context fixed;
@@ -3198,15 +3307,9 @@ class HDProVI(TOTALVI):
         -----
         This method requires ``hierarchy_mode="centered_v2"`` and is limited to
         registered target samples. It returns non-causal model transformations.
-        Public streaming/Zarr export is quarantined. Requests estimated above
-        512 MiB must be reduced through explicit subsetting.
+        Requests estimated above 512 MiB raise; subset cells, targets or
+        features to stay below it.
         """
-        if zarr_path is not None or zarr_chunks is not None:
-            raise NotImplementedError(
-                "Public streaming/Zarr export is quarantined for HDProVI. "
-                "Use bounded in-memory requests with explicit cell, target, and "
-                "feature subsetting."
-            )
         return _get_counterfactual_expression(
             self,
             adata=adata,
@@ -3230,7 +3333,6 @@ class HDProVI(TOTALVI):
             random_state=random_state,
             zarr_path=None,
             zarr_chunks=None,
-            allow_untrained_samples=allow_untrained_samples,
         )
 
     def local_sample_enrichment(
@@ -3251,12 +3353,11 @@ class HDProVI(TOTALVI):
         batch_size=256,
         reference_chunk_size=None,
         random_state=0,
-        allow_untrained_samples: bool = False,
     ) -> xr.Dataset:
         """Return descriptive local densities over registered samples.
 
         A target donor with no training cells raises a ``ValueError`` unless
-        ``allow_untrained_samples=True``; its outputs are not backed by training data.
+        ``model.allow_untrained_samples = True``; its outputs are not backed by training data.
 
         Each target density is an equal-component mixture of reference
         posteriors over ``u``. A query cell is removed only from its factual
@@ -3290,7 +3391,6 @@ class HDProVI(TOTALVI):
             batch_size=batch_size,
             reference_chunk_size=reference_chunk_size,
             random_state=random_state,
-            allow_untrained_samples=allow_untrained_samples,
         )
 
     def sample_counterfactual_expression(
@@ -3299,14 +3399,13 @@ class HDProVI(TOTALVI):
         *,
         indices: npt.ArrayLike | None = None,
         target_samples: Sequence[Any] | None = None,
-        n_samples: int = 10,
+        n_draws: int = 10,
         library_size: float = 1e4,
-        batch_idx: int = 0,
+        transform_batch: int | str = 0,
         batch_size: int = 256,
         max_gb: float = 2.0,
         random_state: int = 0,
         impute_unmeasured: bool = False,
-        allow_untrained_samples: bool = False,
     ) -> xr.Dataset:
         """Draw MC ambient-clean counterfactual RNA and native protein predictions (v2 primary API).
 
@@ -3320,14 +3419,13 @@ class HDProVI(TOTALVI):
             adata=adata,
             indices=indices,
             target_samples=target_samples,
-            n_samples=n_samples,
+            n_draws=n_draws,
             library_size=library_size,
-            batch_idx=batch_idx,
+            transform_batch=transform_batch,
             batch_size=batch_size,
             max_gb=max_gb,
             random_state=random_state,
             impute_unmeasured=impute_unmeasured,
-            allow_untrained_samples=allow_untrained_samples,
         )
 
     def attribute_sample_shifts(
@@ -3342,12 +3440,11 @@ class HDProVI(TOTALVI):
         indices: npt.ArrayLike | None = None,
         batch_size: int = 256,
         library_size: float = 1e4,
-        batch_idx: int = 0,
+        transform_batch: int | str = 0,
         pseudocount: float | None = None,
         protein_pseudocount: float = 0.5,
         discordance_lfc_threshold: float = 0.5,
         impute_unmeasured: bool = False,
-        allow_untrained_samples: bool = False,
     ) -> dict[str, Any]:
         """Decompose group1-vs-group2 counterfactual shifts into RNA vs native protein."""
         return _attribute_sample_shifts(
@@ -3361,12 +3458,11 @@ class HDProVI(TOTALVI):
             indices=indices,
             batch_size=batch_size,
             library_size=library_size,
-            batch_idx=batch_idx,
+            transform_batch=transform_batch,
             pseudocount=pseudocount,
             protein_pseudocount=protein_pseudocount,
             discordance_lfc_threshold=discordance_lfc_threshold,
             impute_unmeasured=impute_unmeasured,
-            allow_untrained_samples=allow_untrained_samples,
         )
 
     def get_sample_covariate_effects(
@@ -3378,14 +3474,13 @@ class HDProVI(TOTALVI):
         indices: npt.ArrayLike | None = None,
         ridge_alpha: float = 1e-2,
         include_features: bool = False,
-        groupby: str | None = None,
+        cell_type_key: str | None = None,
         batch_size: int = 256,
         library_size: float = 1e4,
-        batch_idx: int = 0,
+        transform_batch: int | str = 0,
         pseudocount: float | None = None,
         protein_pseudocount: float = 0.5,
         impute_unmeasured: bool = False,
-        allow_untrained_samples: bool = False,
     ) -> xr.Dataset:
         """Closed-form ridge OLS (unpenalized intercept) of sample covariates onto ``eps`` and features."""
         return _get_sample_covariate_effects(
@@ -3396,37 +3491,36 @@ class HDProVI(TOTALVI):
             indices=indices,
             ridge_alpha=ridge_alpha,
             include_features=include_features,
-            groupby=groupby,
+            cell_type_key=cell_type_key,
             batch_size=batch_size,
             library_size=library_size,
-            batch_idx=batch_idx,
+            transform_batch=transform_batch,
             pseudocount=pseudocount,
             protein_pseudocount=protein_pseudocount,
             impute_unmeasured=impute_unmeasured,
-            allow_untrained_samples=allow_untrained_samples,
         )
 
     def export_pseudobulk(
         self,
         adata: AnnData | MuData | None = None,
         *,
-        groupby: str,
+        cell_type_key: str,
         sample_key: str | None = None,
         min_cells: int = 10,
         protein_gate_threshold: float = 0.5,
-        n_samples: int = 10,
+        n_draws: int = 10,
         batch_size: int = 256,
         as_mudata: bool = False,
     ) -> dict[str, Any]:
-        """Export noise-aware sample-level pseudobulk objects per ``groupby`` level."""
+        """Export noise-aware sample-level pseudobulk objects per ``cell_type_key`` level."""
         return _export_pseudobulk(
             self,
             adata=adata,
-            groupby=groupby,
+            cell_type_key=cell_type_key,
             sample_key=sample_key,
             min_cells=min_cells,
             protein_gate_threshold=protein_gate_threshold,
-            n_samples=n_samples,
+            n_draws=n_draws,
             batch_size=batch_size,
             as_mudata=as_mudata,
         )
@@ -3438,8 +3532,8 @@ class HDProVI(TOTALVI):
         group1: str | Sequence[Any] | None = None,
         group2: str | Sequence[Any] | None = None,
         group_key: str | None = None,
-        cell_subset_key: str | None = None,
-        cell_subset: str | Sequence[str] | None = None,
+        cell_type_key: str | None = None,
+        cell_type: str | Sequence[str] | None = None,
         indices: npt.ArrayLike | None = None,
         n_bootstrap: int = 500,
         delta: float = 0.5,
@@ -3448,14 +3542,13 @@ class HDProVI(TOTALVI):
         switched_off_proteins: Sequence[str] | None = None,
         batch_size: int = 256,
         library_size: float = 1e4,
-        batch_idx: int = 0,
+        transform_batch: int | str = 0,
         pseudocount: float | None = None,
         protein_pseudocount: float = 0.5,
         min_group_mean: float = 0.0,
         random_state: int = 0,
         use_vmap: bool = False,
         impute_unmeasured: bool = False,
-        allow_untrained_samples: bool = False,
         n_permutations: int = 0,
     ) -> dict[str, pd.DataFrame]:
         """Exploratory donor-bootstrapped counterfactual DE for RNA and native protein.
@@ -3488,8 +3581,8 @@ class HDProVI(TOTALVI):
             group1=group1,
             group2=group2,
             group_key=group_key,
-            cell_subset_key=cell_subset_key,
-            cell_subset=cell_subset,
+            cell_type_key=cell_type_key,
+            cell_type=cell_type,
             indices=indices,
             n_bootstrap=n_bootstrap,
             delta=delta,
@@ -3498,13 +3591,12 @@ class HDProVI(TOTALVI):
             switched_off_proteins=switched_off_proteins,
             batch_size=batch_size,
             library_size=library_size,
-            batch_idx=batch_idx,
+            transform_batch=transform_batch,
             pseudocount=pseudocount,
             protein_pseudocount=protein_pseudocount,
             min_group_mean=min_group_mean,
             random_state=random_state,
             impute_unmeasured=impute_unmeasured,
-            allow_untrained_samples=allow_untrained_samples,
             n_permutations=n_permutations,
         )
 
@@ -3635,7 +3727,7 @@ class HDProVI(TOTALVI):
         gene_list=None,
         protein_list=None,
         library_size=1,
-        mask_unmeasured: bool = True,
+        impute_unmeasured: bool = False,
         **kwargs,
     ):
         """TOTALVI ``get_normalized_expression`` with the library scaling applied once.
@@ -3652,7 +3744,7 @@ class HDProVI(TOTALVI):
 
         With ``protein_noise_model`` ``"ambient"`` or ``"ambient_isotype"`` the protein
         output is the ``native`` component of :meth:`get_protein_noise_decomposition` (raw
-        count scale, mean over ``n_samples`` draws) unless ``include_protein_background=True``,
+        count scale, mean over ``n_samples`` draws, an scvi-tools argument) unless ``include_protein_background=True``,
         which returns the count-scale total ``native + ambient + nonspecific`` (the ``observed``
         component, batch efficiency included). Both paths come from the decomposition, which does
         not support ``transform_batch``, ``scale_protein``, ``sample_protein_mixing`` or
@@ -3695,7 +3787,7 @@ class HDProVI(TOTALVI):
                 kwargs.get("n_samples", 1),
                 kwargs.get("batch_size") or 256,
                 component,
-                mask_unmeasured=mask_unmeasured,
+                impute_unmeasured=impute_unmeasured,
             )
         loader_indices, inverse = _loader_order(resolved, indices)
         request = dict(
@@ -3740,22 +3832,22 @@ class HDProVI(TOTALVI):
         if native_protein is not None:
             protein = native_protein.to_numpy() if kwargs.get("return_numpy") else native_protein
         protein = self._isotype_nan(protein, protein_list)
-        if mask_unmeasured:
+        if not impute_unmeasured:
             protein = self._unavailable_nan(protein, resolved, indices, protein_list)
         return rna, protein
 
     def _native_protein(
-        self, adata, indices, protein_list, n_samples, batch_size, component="native", *, mask_unmeasured: bool = True
+        self, adata, indices, protein_list, n_draws, batch_size, component="native", *, impute_unmeasured: bool = False
     ):
         """One decomposition component (``native``, or ``observed`` = native + ambient + nonspecific) as a frame."""
         # Isotype columns stay; `_isotype_nan` blanks them in "ambient_isotype" mode only.
         native = self._protein_decomposition(
             adata,
             indices,
-            n_samples,
+            n_draws,
             batch_size,
             drop_isotypes=False,
-            mask_unmeasured=mask_unmeasured,
+            impute_unmeasured=impute_unmeasured,
         )[component]
         names = np.asarray(self.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names)
         if protein_list is not None:
@@ -3828,8 +3920,8 @@ class HDProVI(TOTALVI):
         return self._in_request_order(super().get_latent_library_size, adata, indices, **kwargs)
 
     @torch.inference_mode()
-    def get_protein_background_mean(self, adata=None, indices=None, batch_size=None, n_samples: int = 25):
-        """Protein background rate of each cell, averaged over ``n_samples`` posterior draws.
+    def get_protein_background_mean(self, adata=None, indices=None, batch_size=None, n_draws: int = 25):
+        """Protein background rate of each cell, averaged over ``n_draws`` posterior draws.
 
         The inherited method returns the rate of a single draw.
 
@@ -3841,7 +3933,7 @@ class HDProVI(TOTALVI):
             Cells to use, as positions in ``adata``. ``None`` uses all cells.
         batch_size
             Minibatch size. ``None`` uses the scvi-tools default.
-        n_samples
+        n_draws
             Number of posterior draws to average.
 
         Returns
@@ -3850,8 +3942,8 @@ class HDProVI(TOTALVI):
             Background rate of each cell and protein, shape ``(n_cells, n_proteins)``, in
             request order (also on backed AnnData).
         """
-        if isinstance(n_samples, bool) or not isinstance(n_samples, (int, np.integer)) or n_samples < 1:
-            raise ValueError(f"n_samples must be a positive integer; got {n_samples!r}.")
+        if isinstance(n_draws, bool) or not isinstance(n_draws, (int, np.integer)) or n_draws < 1:
+            raise ValueError(f"n_draws must be a positive integer; got {n_draws!r}.")
         adata = self._validate_anndata(adata)
         loader_indices, inverse = _loader_order(adata, indices)
         loader = self._make_data_loader(adata=adata, indices=loader_indices, batch_size=batch_size)
@@ -3859,10 +3951,10 @@ class HDProVI(TOTALVI):
         with _eval_mode(self.module):
             for tensors in loader:
                 total = 0
-                for _ in range(n_samples):
+                for _ in range(n_draws):
                     _, generative_outputs = self.module.forward(tensors, compute_loss=False)
                     total = total + generative_outputs["py_"]["rate_back"]
-                means.append((total / n_samples).cpu().numpy())
+                means.append((total / n_draws).cpu().numpy())
         means = np.concatenate(means)
         return means if inverse is None else means[inverse]
 
@@ -3924,13 +4016,14 @@ class HDProVI(TOTALVI):
         self,
         adata=None,
         indices=None,
-        n_samples: int = 10,
+        n_draws: int = 10,
         batch_size: int = 64,
-        rna_size_factor: int = 1000,
+        library_size: int = 1000,
         transform_batch=None,
         correlation_type: Literal["spearman", "pearson"] = "spearman",
         log_transform: bool = False,
         silent: bool = True,
+        max_gb: float | None = 4.0,
     ):
         """TOTALVI ``get_feature_correlation_matrix`` that samples from ``adata``.
 
@@ -3938,7 +4031,9 @@ class HDProVI(TOTALVI):
         ``adata`` but calls ``_get_denoised_samples`` without it, so correlations always
         came from the training data. This copy passes ``adata`` through. With
         ``protein_noise_model="ambient_isotype"`` the isotype rows and columns are ``NaN``,
-        because a control's mixing gate is not identified. See
+        because a control's mixing gate is not identified. The working memory grows with
+        cells x ``n_draws`` x features; a call estimated above ``max_gb`` GiB raises before it
+        allocates (``None`` turns the check off). See
         :meth:`scvi.model.TOTALVI.get_feature_correlation_matrix`.
         """
         from collections.abc import Iterable
@@ -3961,21 +4056,30 @@ class HDProVI(TOTALVI):
 
         # Backed AnnData rejects repeated indices; load each cell once and expand back.
         loader_indices, inverse = _loader_order(adata, indices)
+        n_cells = self._n_selected_cells(adata, indices)
+        n_features = self.summary_stats.n_vars + self.summary_stats.n_proteins
+        # Bytes per draw: the draws (4), their float64 copy (8) and, for Spearman, the ranks (8).
+        self._check_output_size(
+            float(n_cells) * n_draws * n_features * (20 if correlation_type == "spearman" else 12),
+            max_gb,
+            "The feature correlation matrix",
+            "Pass a random subset of cells as indices, or a smaller n_draws.",
+        )
         corr_mats = []
         for b in track(transform_batch, disable=silent):
             with _eval_mode(self.module):
                 denoised_data = self._get_denoised_samples(
                     adata=adata,
-                    n_samples=n_samples,
+                    n_samples=n_draws,
                     batch_size=batch_size,
-                    rna_size_factor=rna_size_factor,
+                    rna_size_factor=library_size,
                     transform_batch=b,
                     indices=loader_indices,
                 )
             if inverse is not None:
                 denoised_data = denoised_data[inverse]
             # Stack the posterior samples as extra rows: (cells * samples, features).
-            flattened = np.concatenate([denoised_data[:, :, i] for i in range(n_samples)], axis=0).astype(np.float64)
+            flattened = np.concatenate([denoised_data[:, :, i] for i in range(n_draws)], axis=0).astype(np.float64)
             if log_transform is True:
                 # Upstream reads self.n_genes, which neither TOTALVI nor HDProVI defines.
                 n_genes = self.summary_stats.n_vars
@@ -4008,8 +4112,6 @@ class HDProVI(TOTALVI):
         give_mean: bool = True,
         batch_size: int | None = None,
         give_z: bool = False,
-        *,
-        use_mean: bool | None = None,
         **kwargs,
     ) -> npt.NDArray:
         """Compute the latent representation of the data.
@@ -4053,8 +4155,6 @@ class HDProVI(TOTALVI):
                 f"arguments {sorted(kwargs)}; mc_samples, return_dist and dataloader "
                 "from the base class are not implemented."
             )
-        if use_mean is not None:
-            give_mean = bool(use_mean)
         self._check_if_trained(warn=False)
         adata = self._validate_anndata(adata)
         loader_indices, inverse = _loader_order(adata, indices)
@@ -4112,7 +4212,7 @@ class HDProVI(TOTALVI):
         adata: AnnData,
         indices: npt.ArrayLike | None,
         batch_size: int,
-        use_mean: bool = True,
+        give_mean: bool = True,
     ):
         """Yield ``(reps, cell_positions)`` per minibatch of counterfactual ``z``.
 
@@ -4127,7 +4227,7 @@ class HDProVI(TOTALVI):
 
         ``reps`` has shape ``(n_cells_in_minibatch, n_sample, n_latent)`` and
         ``cell_positions`` holds the row positions of those cells in ``adata``.
-        ``use_mean=True`` uses ``qz.loc`` (posterior mean of the encoder) as ``u``;
+        ``give_mean=True`` uses ``qz.loc`` (posterior mean of the encoder) as ``u``;
         otherwise the sampled ``u`` from inference.
         """
         scdl = self._make_data_loader(adata=adata, indices=indices, batch_size=batch_size)
@@ -4145,7 +4245,7 @@ class HDProVI(TOTALVI):
                     base_out = self.module.inference(**inf_inputs)
 
                     # u: sample-conditioned base (conditioned on real donor)
-                    if use_mean:
+                    if give_mean:
                         u = base_out["qz"].loc  # posterior mean of qu: (batch, n_latent)
                     else:
                         u = base_out["u"]  # reparameterised sample from qu
@@ -4166,7 +4266,7 @@ class HDProVI(TOTALVI):
                                 dtype=torch.long,
                                 device=dev,
                             )
-                            z_base, eps, _ = self.module.qz(u, cf_sample, deterministic=use_mean)
+                            z_base, eps, _ = self.module.qz(u, cf_sample, deterministic=give_mean)
                             cf_zs.append((z_base + eps).detach().cpu())
 
                         batch_reps = torch.stack(cf_zs, dim=0).permute(1, 0, 2).numpy()
@@ -4194,7 +4294,7 @@ class HDProVI(TOTALVI):
         adata: AnnData,
         indices: npt.ArrayLike | None,
         batch_size: int,
-        use_mean: bool = True,
+        give_mean: bool = True,
     ) -> tuple[npt.NDArray, list[str]]:
         """Counterfactual ``z`` for every cell x donor combination.
 
@@ -4207,7 +4307,7 @@ class HDProVI(TOTALVI):
         all_reps = []
         all_positions = []
         for batch_reps, cell_positions in self._iter_cf_representations(
-            adata, loader_indices, batch_size, use_mean=use_mean
+            adata, loader_indices, batch_size, give_mean=give_mean
         ):
             all_positions.append(cell_positions)
             all_reps.append(batch_reps)
@@ -4460,11 +4560,10 @@ class HDProVI(TOTALVI):
         adata: AnnData | MuData | None = None,
         indices: npt.ArrayLike | None = None,
         batch_size: int = 256,
-        use_mean: bool = True,
+        give_mean: bool = True,
         max_gb: float | None = 4.0,
         *,
         admissibility: xr.DataArray | None = None,
-        allow_untrained_samples: bool = False,
     ) -> xr.DataArray:
         """Compute the local per-donor latent representation.
 
@@ -4479,29 +4578,25 @@ class HDProVI(TOTALVI):
             Indices of observations to use.
         batch_size
             Minibatch size.
-        use_mean
+        give_mean
             If ``True``, uses the posterior mean of the encoder as ``u``.
         max_gb
             Raise before encoding when the output would exceed this many GiB
             (``n_cell * n_sample * n_latent`` float32). ``None`` disables the check.
             Pass fewer ``indices`` or use :meth:`get_local_sample_distances` with
-            ``groupby`` to stay under it.
+            ``cell_type_key`` to stay under it.
         admissibility
             Optional boolean ``(cell_name, sample)`` support mask, for example
             ``get_outlier_cell_sample_pairs()["is_admissible"]``. A cell's
             representation for a sample it has no support in is set to NaN. ``None``
             (default) masks nothing, as upstream MrVI.
 
-        allow_untrained_samples
-            Donors with no training cells raise a ``ValueError`` by default, because their
-            representations are not backed by training data. ``True`` computes them anyway.
-
         Returns
         -------
         :class:`~xarray.DataArray` of shape ``(n_cell, n_sample, n_latent)``.
         """
         self._check_if_trained(warn=False)
-        _refuse_untrained_targets(self, np.arange(len(self.sample_order)), allow_untrained_samples)
+        _refuse_untrained_targets(self, np.arange(len(self.sample_order)))
         adata = self._validate_anndata(adata)
         self._check_output_size(
             4 * self._n_selected_cells(adata, indices) * self.summary_stats.n_sample * self.module.n_latent,
@@ -4510,7 +4605,7 @@ class HDProVI(TOTALVI):
             "Pass fewer indices.",
         )
 
-        reps, cell_names = self._compute_cf_representations(adata, indices, batch_size, use_mean=use_mean)
+        reps, cell_names = self._compute_cf_representations(adata, indices, batch_size, give_mean=give_mean)
         if admissibility is not None:
             reps = reps.copy()
             reps[~self._admissibility_rows(admissibility, cell_names)] = np.nan
@@ -4529,18 +4624,17 @@ class HDProVI(TOTALVI):
         adata: AnnData | MuData | None = None,
         indices: npt.ArrayLike | None = None,
         batch_size: int = 256,
-        use_mean: bool = True,
+        give_mean: bool = True,
         norm: Literal["l2", "l1"] = "l2",
-        groupby: str | list[str] | None = None,
+        cell_type_key: str | list[str] | None = None,
         keep_cell: bool = True,
         max_gb: float | None = 4.0,
         *,
         space: Literal["latent", "rna", "protein_native"] = "latent",
         library_size: float = 1e4,
-        batch_idx: int = 0,
+        transform_batch: int | str = 0,
         admissibility: xr.DataArray | None = None,
         impute_unmeasured: bool = False,
-        allow_untrained_samples: bool = False,
     ) -> xr.DataArray | xr.Dataset:
         """Compute cell-specific pairwise donor distance matrices.
 
@@ -4557,24 +4651,24 @@ class HDProVI(TOTALVI):
             Indices of observations to use.
         batch_size
             Minibatch size.
-        use_mean
+        give_mean
             If ``True``, uses the posterior mean of the encoder as ``u``.
         norm
             ``"l2"`` (Euclidean) or ``"l1"`` (Manhattan).
-        groupby
+        cell_type_key
             One or more columns of ``adata.obs``, as in
             :meth:`scvi.external.MRVI.get_local_sample_distances`. For each column the
             result holds the mean distance matrix over the cells of each group, as
             ``<column>_distances``.
         keep_cell
-            With ``groupby``, also keep the per-cell matrices (variable ``"cell"``).
+            With ``cell_type_key``, also keep the per-cell matrices (variable ``"cell"``).
             ``False`` keeps only the group means, which needs memory for one
             ``(n_sample, n_sample)`` matrix per group. It must be ``True`` without
-            ``groupby``.
+            ``cell_type_key``.
         max_gb
             Raise before encoding when the per-cell output (``n_cell * n_sample^2``
             float32) would exceed this many GiB. ``None`` disables the check. Use
-            ``groupby`` with ``keep_cell=False``, or fewer ``indices``, to stay under it.
+            ``cell_type_key`` with ``keep_cell=False``, or fewer ``indices``, to stay under it.
         admissibility
             Optional boolean ``(cell_name, sample)`` support mask, for example
             ``get_outlier_cell_sample_pairs()["is_admissible"]``. A cell's distance
@@ -4583,18 +4677,14 @@ class HDProVI(TOTALVI):
             ``<column>_n_cells`` variable holds those counts. ``None`` (default) masks
             nothing, as upstream MrVI.
 
-        allow_untrained_samples
-            Donors with no training cells raise a ``ValueError`` by default, because their
-            representations are not backed by training data. ``True`` computes them anyway.
-
         Returns
         -------
         :class:`~xarray.DataArray` of shape ``(n_cell, n_sample, n_sample)`` without
-        ``groupby``. With ``groupby``, an :class:`~xarray.Dataset` with ``"cell"`` (if
+        ``cell_type_key``. With ``cell_type_key``, an :class:`~xarray.Dataset` with ``"cell"`` (if
         ``keep_cell``) and one ``<column>_distances`` variable of shape ``(<column>, sample_x, sample_y)`` per column.
         """
         self._check_if_trained(warn=False)
-        _refuse_untrained_targets(self, np.arange(len(self.sample_order)), allow_untrained_samples)
+        _refuse_untrained_targets(self, np.arange(len(self.sample_order)))
         if space not in ("latent", "rna", "protein_native"):
             raise ValueError(f"Unsupported space {space!r}; choose 'latent', 'rna', or 'protein_native'.")
         if space != "latent":
@@ -4604,29 +4694,29 @@ class HDProVI(TOTALVI):
                 space=space,
                 indices=indices,
                 batch_size=batch_size,
-                use_mean=use_mean,
+                give_mean=give_mean,
                 norm=norm,
-                groupby=groupby,
+                cell_type_key=cell_type_key,
                 keep_cell=keep_cell,
                 admissibility=admissibility,
                 max_gb=max_gb,
                 library_size=library_size,
-                batch_idx=batch_idx,
+                transform_batch=transform_batch,
                 impute_unmeasured=impute_unmeasured,
             )
         adata = self._validate_anndata(adata)
         if norm not in ("l2", "l1"):
             raise ValueError(f"Unsupported norm '{norm}'. Choose 'l2' or 'l1'.")
         p = 2.0 if norm == "l2" else 1.0
-        group_keys = [groupby] if isinstance(groupby, str) else list(groupby or [])
+        group_keys = [cell_type_key] if isinstance(cell_type_key, str) else list(cell_type_key or [])
         obs_df = self._get_obs_df(adata)  # a MuData column may sit in a modality's obs
         for key in group_keys:
             if key not in obs_df:
-                raise KeyError(f"groupby column {key!r} is not in adata.obs.")
+                raise KeyError(f"cell_type_key column {key!r} is not in adata.obs.")
             if obs_df[key].isna().any():
-                raise ValueError(f"groupby column {key!r} has missing labels; fill or drop them first.")
+                raise ValueError(f"cell_type_key column {key!r} has missing labels; fill or drop them first.")
         if not keep_cell and not group_keys:
-            raise ValueError("keep_cell=False needs groupby; there would be no output.")
+            raise ValueError("keep_cell=False needs cell_type_key; there would be no output.")
 
         n_sample = self.summary_stats.n_sample
         n_cells = self._n_selected_cells(adata, indices)
@@ -4635,7 +4725,7 @@ class HDProVI(TOTALVI):
                 4 * n_cells * n_sample * n_sample,
                 max_gb,
                 "The per-cell distance matrices",
-                "Pass groupby with keep_cell=False for group means, or fewer indices.",
+                "Pass cell_type_key with keep_cell=False for group means, or fewer indices.",
             )
         # Backed AnnData loads each cell once in ascending order; ``inverse`` maps the
         # loaded rows back to the request order, and a repeated cell counts once per
@@ -4649,7 +4739,7 @@ class HDProVI(TOTALVI):
         sums = {key: {} for key in group_keys}  # key -> group -> [sum matrix, n cells]
         start = 0
         for batch_reps, positions in self._iter_cf_representations(
-            adata, loader_indices, batch_size, use_mean=use_mean
+            adata, loader_indices, batch_size, give_mean=give_mean
         ):
             chunk = torch.as_tensor(batch_reps, dtype=torch.float32)
             batch_d = torch.cdist(chunk, chunk, p=p, compute_mode="donot_use_mm_for_euclid_dist").numpy()
@@ -4683,11 +4773,9 @@ class HDProVI(TOTALVI):
         cell_names = adata.obs_names[positions].tolist()
         coords = {"sample_x": self.sample_order, "sample_y": self.sample_order}
         if not group_keys:
-            return xr.DataArray(
-                dists,
-                dims=["cell_name", "sample_x", "sample_y"],
+            return xr.Dataset(
+                {"cell": (["cell_name", "sample_x", "sample_y"], dists)},
                 coords={"cell_name": cell_names, **coords},
-                name="sample_distances",
             )
         data_vars = {}
         if keep_cell:
@@ -4709,12 +4797,12 @@ class HDProVI(TOTALVI):
         self,
         adata: AnnData | MuData | None = None,
         indices: npt.ArrayLike | None = None,
-        dens: Literal["GMM", "KNN"] = "GMM",
+        density_estimator: Literal["knn", "gmm"] = "knn",
         dist_metric: Literal["KL", "JS"] = "KL",
-        r: int = 10000,
+        n_draws: int = 10000,
         num_components: tuple[int, ...] = (5, 10, 15, 20),
         k: int = 50,
-        random_state: int | None = None,
+        random_state: int | None = 0,
         batch_size: int | None = None,
         gmm_model: Literal["full"] = "full",
         min_cells: int | None = None,
@@ -4727,8 +4815,8 @@ class HDProVI(TOTALVI):
         sample-aware latent of :meth:`get_latent_representation`), so the divergence
         reflects both cell-state composition and within-state sample shifts. This ports
         GloScope (Wang et al., Genome Biol 2024, doi:10.1186/s13059-024-03398-1); parity was
-        checked against GloScope 1.4.0 and 2.0.1. ``dens="KNN"`` is the estimator with exact R
-        parity (verified on Mule to 1e-13). ``dens="GMM"`` does not match R GloScope. The
+        checked against GloScope 1.4.0 and 2.0.1. ``density_estimator="knn"`` is the estimator with exact R
+        parity (verified on Mule to 1e-13). ``density_estimator="gmm"`` does not match R GloScope. The
         mixture (``gmm_model="full"``) is scikit-learn ``GaussianMixture`` with full covariance
         (mclust ``VVV`` with k-means initialisation, not GloScope's ``VVE``). As in R, the Monte Carlo component
         counts follow the hard-classification shares of the sample's cells, and fresh draws
@@ -4740,18 +4828,19 @@ class HDProVI(TOTALVI):
             AnnData object. Defaults to the object used to initialise the model.
         indices
             Indices of observations to use.
-        dens
-            ``"GMM"`` (GloScope default) fits a full-covariance Gaussian mixture per
-            sample. ``"KNN"`` uses k-nearest-neighbour estimators with no density fit.
+        density_estimator
+            ``"gmm"`` (R GloScope ``dens="GMM"``, its default) fits a full-covariance Gaussian
+            mixture per sample. ``"knn"`` (R ``dens="KNN"``) uses k-nearest-neighbour
+            estimators with no density fit.
         dist_metric
             ``"KL"`` (GloScope default): ``KL(p||q) + KL(q||p)``. ``"JS"``:
             Jensen-Shannon divergence.
-        r
+        n_draws
             Monte Carlo draws per sample pair and direction (GMM only). GloScope default.
         num_components
             Candidate GMM component counts, chosen by BIC. GloScope default.
         k
-            Neighbour rank for ``dens="KNN"``. GloScope default. Samples with ``k`` or
+            Neighbour rank for ``density_estimator="knn"``. GloScope default. Samples with ``k`` or
             fewer cells get NaN.
         random_state
             Seed of the GMM fits and Monte Carlo draws. ``None`` uses
@@ -4765,7 +4854,7 @@ class HDProVI(TOTALVI):
         min_cells
             Leave out samples with fewer cells than this, with a warning that names them. ``None``
             (default) keeps every sample; ``MIN_CELLS`` (500) is the size below which GloScope
-            warns. With ``dens="KNN"`` a sample needs more than ``k`` cells whatever this is set to;
+            warns. With ``density_estimator="knn"`` a sample needs more than ``k`` cells whatever this is set to;
             a smaller one gets NaN.
         max_cells_per_sample
             Draw this many cells at random, without replacement, from every sample that has more.
@@ -4833,9 +4922,9 @@ class HDProVI(TOTALVI):
             z,
             sample_ids,
             samples=samples,
-            dens=dens,
+            density_estimator=density_estimator,
             dist_metric=dist_metric,
-            r=r,
+            n_draws=n_draws,
             num_components=num_components,
             k=k,
             random_state=random_state,
@@ -4851,11 +4940,11 @@ class HDProVI(TOTALVI):
             },
             name="sample_divergence",
             attrs={
-                "dens": dens,
+                "density_estimator": density_estimator,
                 "dist_metric": dist_metric,
                 "latent": latent,
                 "k": int(k),
-                "r": int(r),
+                "n_draws": int(n_draws),
                 "num_components": list(num_components),
                 "gmm_model": gmm_model,
                 "max_cells_per_sample": max_cells_per_sample,
@@ -4870,7 +4959,7 @@ class HDProVI(TOTALVI):
         divergence: xr.DataArray | None = None,
         n_components: int = 2,
         *,
-        stability_n_boot: int | None = None,
+        n_bootstrap: int | None = None,
         **kwargs,
     ) -> pd.DataFrame:
         """Sample-level embedding: classical MDS of the GloScope divergence matrix.
@@ -4881,7 +4970,7 @@ class HDProVI(TOTALVI):
             Output of :meth:`get_sample_divergence`. ``None`` computes it with ``kwargs``.
         n_components
             Number of MDS axes.
-        stability_n_boot
+        n_bootstrap
             Number of cell-resampling bootstraps for
             :func:`~hdprovi.model.procrustes_mds_stability`. Each one resamples the cells
             the divergence was computed on (``attrs["cell_indices"]``, after ``indices``,
@@ -4898,7 +4987,7 @@ class HDProVI(TOTALVI):
         ``eigenvalues_all``, ``variance_share`` (each kept axis over the sum of the positive
         eigenvalues, so it is the share of the whole configuration, not of the kept axes),
         ``negative_share`` (negative eigenvalues over the positive sum; the divergence is not a
-        metric, so it can be above zero) and ``dropped``. With ``stability_n_boot``, also
+        metric, so it can be above zero) and ``dropped``. With ``n_bootstrap``, also
         ``attrs["procrustes_stability"]`` and a ``displacement_sd`` column. ``displacement_sd``
         is in the unit-Frobenius-norm scale of :func:`scipy.spatial.procrustes`, not in the
         units of the ``MDS`` columns; compare it between samples of one embedding only.
@@ -4922,7 +5011,7 @@ class HDProVI(TOTALVI):
         if divergence.sizes["sample_x"] == 0:
             raise ValueError(
                 f"No sample is left for the embedding; left out: {dropped}. Lower min_cells, "
-                "or lower k for dens='KNN', so that samples keep enough cells."
+                "or lower k for density_estimator='knn', so that samples keep enough cells."
             )
         coords, eigval, eigval_all = classical_mds(divergence.values, n_components)
         positive = eigval_all[eigval_all > 0].sum()
@@ -4938,15 +5027,15 @@ class HDProVI(TOTALVI):
         frame.attrs["dropped"] = dropped
         if "n_cells" in divergence.coords:
             frame["n_cells"] = divergence["n_cells"].values
-        if stability_n_boot is not None:
+        if n_bootstrap is not None:
             adata_stab = self._validate_anndata(kwargs.get("adata"))
             cell_idx = divergence.attrs.get("cell_indices")
             cell_names = divergence.attrs.get("cell_names")
             if cell_idx is None or cell_names is None:
                 raise ValueError(
-                    "stability_n_boot needs the cells behind the divergence, recorded in its attrs "
+                    "n_bootstrap needs the cells behind the divergence, recorded in its attrs "
                     "'cell_indices' and 'cell_names' by get_sample_divergence(). Recompute the divergence, "
-                    "or call get_sample_embedding(stability_n_boot=..., **get_sample_divergence_arguments)."
+                    "or call get_sample_embedding(n_bootstrap=..., **get_sample_divergence_arguments)."
                 )
             cell_idx = np.asarray(cell_idx, dtype=np.int64)
             if cell_idx.size and (
@@ -4955,7 +5044,7 @@ class HDProVI(TOTALVI):
             ):
                 raise ValueError(
                     "The divergence was computed on another AnnData than the model's. Call "
-                    "get_sample_embedding(adata=..., stability_n_boot=..., **get_sample_divergence_arguments)."
+                    "get_sample_embedding(adata=..., n_bootstrap=..., **get_sample_divergence_arguments)."
                 )
             latent_kind = divergence.attrs.get("latent", kwargs.get("latent", "z"))
             emb = self.get_latent_representation(
@@ -4967,7 +5056,7 @@ class HDProVI(TOTALVI):
             )
             sids = self._get_obs_df(adata_stab)[self.sample_key].to_numpy()[cell_idx]
             stab_div_kwargs = {
-                "r": int(divergence.attrs.get("r", kwargs.get("r", 10000))),
+                "n_draws": int(divergence.attrs.get("n_draws", kwargs.get("n_draws", 10000))),
                 "num_components": divergence.attrs.get(
                     "num_components", kwargs.get("num_components", list(range(1, 10)))
                 ),
@@ -4978,9 +5067,9 @@ class HDProVI(TOTALVI):
                 sids,
                 samples=list(frame.index),
                 base_coords=coords,
-                n_boot=int(stability_n_boot),
+                n_boot=int(n_bootstrap),
                 n_components=coords.shape[1],
-                dens=divergence.attrs.get("dens", kwargs.get("dens", "KNN")),
+                density_estimator=divergence.attrs.get("density_estimator", kwargs.get("density_estimator", "knn")),
                 dist_metric=divergence.attrs.get("dist_metric", kwargs.get("dist_metric", "KL")),
                 k=int(divergence.attrs.get("k", kwargs.get("k", 50))),
                 random_state=int(kwargs.get("random_state") or 0),
@@ -5010,13 +5099,15 @@ class HDProVI(TOTALVI):
 
         ``**divergence_kwargs`` go to :meth:`get_sample_divergence` when ``divergence`` is
         ``None``; with a ``divergence`` they raise a ``ValueError``, so a misspelled design
-        argument is never dropped silently.
+        argument is never dropped silently. ``donor_key=None`` uses the ``donor_key`` registered
+        in ``setup_anndata``.
         """
         if divergence is not None and divergence_kwargs:
             raise ValueError(
                 f"Unknown or unused arguments with divergence=: {sorted(divergence_kwargs)}. "
                 "Check the spelling of design arguments, or drop divergence= to compute it with them."
             )
+        donor_key = self._resolve_donor_key(donor_key)
         target = self._validate_anndata(adata)
         if divergence is None:
             divergence = self.get_sample_divergence(adata=target, **divergence_kwargs)
@@ -5097,7 +5188,7 @@ class HDProVI(TOTALVI):
         latent: Literal["z", "u"] = "z",
         k: int = 20,
         n_splits: int = 5,
-        dens: Literal["KNN", "GMM"] = "KNN",
+        density_estimator: Literal["knn", "gmm"] = "knn",
         dist_metric: Literal["KL", "JS"] = "KL",
         random_state: int = 0,
         batch_size: int | None = None,
@@ -5122,7 +5213,7 @@ class HDProVI(TOTALVI):
             samples=present,
             k=k,
             n_splits=n_splits,
-            dens=dens,
+            density_estimator=density_estimator,
             dist_metric=dist_metric,
             random_state=random_state,
         )

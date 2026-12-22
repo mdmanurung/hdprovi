@@ -131,7 +131,7 @@ def test_arches_citeseq_query_preserves_reference_weights_and_both_sample_tables
     # Finite latent u, finite imputed unmeasured native proteins, and OOD diagnostics
     u_q = q_model.get_latent_representation(prepared, give_z=False)
     assert np.isfinite(u_q).all()
-    decomp_imp = q_model.get_protein_noise_decomposition(prepared, n_samples=3, mask_unmeasured=False)
+    decomp_imp = q_model.get_protein_noise_decomposition(prepared, n_draws=3, impute_unmeasured=True)
     assert np.isfinite(decomp_imp["native"].to_numpy()).all()
     ood = q_model.get_query_ood_diagnostics(prepared)
     assert {"knn_distance_to_ref", "ref_threshold", "is_ood"} <= set(ood.columns)
@@ -160,9 +160,9 @@ def test_arches_rna_only_query_needs_no_ambient_profile_and_imputes_proteins(syn
 
     u_q = q_model.get_latent_representation(prepared, give_z=False)
     assert np.isfinite(u_q).all()
-    decomp_masked = q_model.get_protein_noise_decomposition(prepared, n_samples=3, mask_unmeasured=True)
+    decomp_masked = q_model.get_protein_noise_decomposition(prepared, n_draws=3, impute_unmeasured=False)
     assert decomp_masked["native"].isna().all().all()
-    decomp_imputed = q_model.get_protein_noise_decomposition(prepared, n_samples=3, mask_unmeasured=False)
+    decomp_imputed = q_model.get_protein_noise_decomposition(prepared, n_draws=3, impute_unmeasured=True)
     assert np.isfinite(decomp_imputed["native"].to_numpy()).all()
 
     ood = q_model.get_query_ood_diagnostics(prepared)
@@ -278,7 +278,7 @@ def test_audit_regressions_arches_save_reload_vamp_pz_scale_and_mudata(synthetic
 
     # get_local_sample_distances works on trained query model without untrained-target failure
     dists = q_m.get_local_sample_distances(q_m.adata, indices=np.arange(10), keep_cell=True)
-    assert np.isfinite(dists.values).all()
+    assert np.isfinite(dists["cell"].values).all()
 
     # Save and reload trained ambient_isotype query model cleanly (no ambient_profile shape mismatch)
     q_dir = tmp_path / "query_saved"

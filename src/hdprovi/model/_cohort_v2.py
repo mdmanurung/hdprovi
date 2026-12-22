@@ -13,10 +13,13 @@ import xarray as xr
 from scipy.spatial import procrustes
 from scipy.stats import false_discovery_control, spearmanr
 
-from hdprovi._contracts import check_design, validate_sample_metadata
+from hdprovi._contracts import check_design, validate_sample_metadata, warn_if_samples_share_donors
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+# Largest ratio of median cells per sample between groups at which the null held (300 vs 450 cells, 4 of 100).
+MAX_GROUP_CELL_RATIO = 1.5
 
 
 def _multiset_permutations(counts: list[int], levels: list[Any], dtype: Any) -> list[np.ndarray]:
@@ -421,6 +424,23 @@ def sample_group_test(
         exceed_disp = sum(_permdisp_f(pcoa_res, p) >= f_disp_obs - 1e-12 for p in perms)
         p_disp = exceed_disp / len(perms) if exact else (1 + exceed_disp) / (1 + len(perms))
 
+    if donor_key is None:
+        warn_if_samples_share_donors(obs_str, sample_key=sample_key, samples=sample_names)
+
+    # kNN divergences shift with the number of cells, so a group that differs in cells looks different. Same
+    # distribution, 8 vs 8 samples: 4% of nulls rejected at 300 vs 450 cells, 55-58% at 100 vs 1000.
+    if n_cells_vec is not None:
+        medians = [float(np.median(n_cells_vec[labels == lv])) for lv in np.unique(labels)]
+        cell_ratio = max(medians) / max(min(medians), 1.0)
+        if cell_ratio > MAX_GROUP_CELL_RATIO:
+            warnings.warn(
+                f"Median cells per sample differ {cell_ratio:.1f}-fold between groups of {group_key!r}. Sample "
+                "divergences depend on cell number, so the PERMANOVA p-value can be too small. Recompute the "
+                "divergence with max_cells_per_sample set to the size of the smallest sample.",
+                UserWarning,
+                stacklevel=2,
+            )
+
     # Pairwise BH contrasts when > 2 levels
     levels = sorted(set(labels.tolist()))
     pair_rows: list[dict[str, Any]] = []
@@ -508,7 +528,7 @@ def procrustes_mds_stability(
     base_coords: np.ndarray,
     n_boot: int = 20,
     n_components: int = 2,
-    dens: Literal["GMM", "KNN"] = "KNN",
+    density_estimator: Literal["knn", "gmm"] = "knn",
     dist_metric: Literal["KL", "JS"] = "KL",
     k: int = 50,
     random_state: int = 0,
@@ -525,7 +545,7 @@ def procrustes_mds_stability(
     from ._cohort import classical_mds, sample_divergence
 
     if n_boot < 2:
-        raise ValueError("stability_n_boot must be >= 2.")
+        raise ValueError("n_bootstrap must be >= 2.")
     rng = np.random.default_rng(random_state)
     emb = np.asarray(embedding, dtype=np.float64)
     sids = np.asarray(sample_ids)
@@ -538,7 +558,7 @@ def procrustes_mds_stability(
     aligned_boots: list[np.ndarray] = []
 
     for b in range(n_boot):
-        if dens == "KNN":
+        if density_estimator == "knn":
             # Subsample without replacement for k-NN so duplicate points never create zero-distance log(0) = -inf
             sub_parts: list[np.ndarray] = []
             for s in samples:
@@ -555,7 +575,7 @@ def procrustes_mds_stability(
             emb[boot_idx],
             sids[boot_idx],
             samples=samples,
-            dens=dens,
+            density_estimator=density_estimator,
             dist_metric=dist_metric,
             k=k,
             random_state=random_state + 1000 + b,
@@ -766,7 +786,7 @@ def audit_sample_effects(
     samples: Sequence[Any] | None = None,
     k: int = 20,
     n_splits: int = 5,
-    dens: Literal["KNN", "GMM"] = "KNN",
+    density_estimator: Literal["knn", "gmm"] = "knn",
     dist_metric: Literal["KL", "JS"] = "KL",
     random_state: int = 0,
 ) -> dict[str, Any]:
@@ -810,7 +830,7 @@ def audit_sample_effects(
                 sub_emb,
                 sub_ids,
                 samples=["A", "B"],
-                dens=dens,
+                density_estimator=density_estimator,
                 dist_metric=dist_metric,
                 k=k_eff,
                 random_state=random_state + 100 * sp,
@@ -826,7 +846,7 @@ def audit_sample_effects(
                 np.vstack(half_a_embs),
                 np.asarray(half_a_ids, dtype=object),
                 samples=active_samples,
-                dens=dens,
+                density_estimator=density_estimator,
                 dist_metric=dist_metric,
                 k=k_eff,
                 random_state=random_state + 100 * sp + 1,

@@ -24,6 +24,10 @@ if TYPE_CHECKING:
 
     from hdprovi.model._hdprovi import HDProVI
 
+# Below this many donors in the smaller group the bootstrap DE warns: false calls were 44-52% at 4 per group
+# and 0% at 8 in one simulation (ed5_de_power_fdr.tsv). It equals min_samples_per_group of the cohort tests.
+MIN_DONORS_BOOTSTRAP_DE = 8
+
 
 def _resolve_cell_indices(adata: Any, indices: Any | None) -> np.ndarray:
     n_obs = int(adata.n_obs)
@@ -96,12 +100,18 @@ def _resolve_target_indices(model: HDProVI, target_samples: Sequence[Any] | None
     return np.asarray([name_to_idx[s] for s in resolved_names], dtype=np.int64), resolved_names
 
 
-def _validate_batch_idx(model: HDProVI, batch_idx: int) -> int:
-    b = int(batch_idx)
+def _validate_batch_idx(model: HDProVI, transform_batch: int | str) -> int:
+    """Batch code of ``transform_batch``: an integer is a code, anything else a category name."""
     n_batch = int(model.module.n_batch)
-    if b < 0 or b >= n_batch:
-        raise ValueError(f"batch_idx={b} out of bounds for n_batch={n_batch}.")
-    return b
+    if isinstance(transform_batch, (int, np.integer)):
+        b = int(transform_batch)
+        if b < 0 or b >= n_batch:
+            raise ValueError(f"transform_batch={b} out of bounds for n_batch={n_batch}.")
+        return b
+    names = list(model.adata_manager.get_state_registry(REGISTRY_KEYS.BATCH_KEY).categorical_mapping)
+    if transform_batch not in names:
+        raise ValueError(f"transform_batch={transform_batch!r} is not one of the batch categories {names}.")
+    return names.index(transform_batch)
 
 
 def _resolve_donor_groups(
@@ -268,15 +278,14 @@ def sample_counterfactual_expression(
     *,
     indices: Any | None = None,
     target_samples: Sequence[Any] | None = None,
-    n_samples: int = 10,
+    n_draws: int = 10,
     library_size: float = 1e4,
-    batch_idx: int = 0,
+    transform_batch: int | str = 0,
     batch_size: int = 256,
     target_chunk_size: int = 32,
     max_gb: float = 2.0,
     random_state: int = 0,
     impute_unmeasured: bool = False,
-    allow_untrained_samples: bool = False,
 ) -> xr.Dataset:
     """Draw MC ambient-clean counterfactual RNA and native protein predictions.
 
@@ -288,16 +297,16 @@ def sample_counterfactual_expression(
     ``random_state`` is stored in the attrs.
     """
     model._check_if_trained(warn=False)
-    if n_samples < 1:
-        raise ValueError("n_samples must be >= 1.")
+    if n_draws < 1:
+        raise ValueError("n_draws must be >= 1.")
     _validate_random_state(random_state)
     _check_library_size(library_size)
-    batch_idx = _validate_batch_idx(model, batch_idx)
+    batch_idx = _validate_batch_idx(model, transform_batch)
 
     target = model._validate_anndata(adata)
     cell_idx = _resolve_cell_indices(target, indices)
     target_idx, target_names = _resolve_target_indices(model, target_samples)
-    _refuse_untrained_targets(model, target_idx, allow_untrained_samples)
+    _refuse_untrained_targets(model, target_idx)
     gene_names = _gene_names(model)
     prot_names = [str(n) for n in model.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names]
 
@@ -306,19 +315,19 @@ def sample_counterfactual_expression(
     n_genes = len(gene_names)
     n_prots = len(prot_names)
 
-    est_bytes = n_samples * n_cells * n_targets * (n_genes + 2 * n_prots) * 4
+    est_bytes = n_draws * n_cells * n_targets * (n_genes + 2 * n_prots) * 4
     limit_bytes = int(max_gb * (1024**3))
     if est_bytes > limit_bytes:
         raise MemoryError(
             f"sample_counterfactual_expression would allocate ~{est_bytes / (1024**3):.2f} GiB "
-            f"(limit max_gb={max_gb:.2f} GiB). Reduce indices, target_samples, or n_samples."
+            f"(limit max_gb={max_gb:.2f} GiB). Reduce indices, target_samples, or n_draws."
         )
 
     loader_idx, inverse, _ = _loader_rows(target, cell_idx)
     n_loaded = int(loader_idx.size)
-    rna_out = np.empty((n_samples, n_loaded, n_targets, n_genes), dtype=np.float32)
-    prot_out = np.empty((n_samples, n_loaded, n_targets, n_prots), dtype=np.float32)
-    fg_out = np.empty((n_samples, n_loaded, n_targets, n_prots), dtype=np.float32)
+    rna_out = np.empty((n_draws, n_loaded, n_targets, n_genes), dtype=np.float32)
+    prot_out = np.empty((n_draws, n_loaded, n_targets, n_prots), dtype=np.float32)
+    fg_out = np.empty((n_draws, n_loaded, n_targets, n_prots), dtype=np.float32)
 
     sp_mask = _sample_protein_mask_np(model)
     target_mask_2d = sp_mask[target_idx] if (sp_mask is not None and not impute_unmeasured) else None
@@ -344,7 +353,7 @@ def sample_counterfactual_expression(
             eps_np = _counter_normal_noise(
                 seed=int(random_state),
                 cell_names=loaded_keys[cursor : cursor + bsz],
-                n_draws=n_samples,
+                n_draws=n_draws,
                 n_latent=int(qu.loc.shape[-1]),
             )
             eps_noise = torch.as_tensor(eps_np, dtype=qu.loc.dtype, device=device)
@@ -389,7 +398,7 @@ def sample_counterfactual_expression(
             "protein_foreground_probability": (("draw", "cell_name", "target_sample", "protein"), fg_out),
         },
         coords={
-            "draw": np.arange(n_samples),
+            "draw": np.arange(n_draws),
             "cell_name": cell_names,
             "target_sample": target_names,
             "gene": gene_names,
@@ -398,7 +407,7 @@ def sample_counterfactual_expression(
         attrs={
             "protein_noise_model": getattr(model.module, "protein_noise_model", "totalvi"),
             "library_size": float(library_size),
-            "batch_idx": int(batch_idx),
+            "transform_batch": int(batch_idx),
             "ambient_clean": True,
             "impute_unmeasured": bool(impute_unmeasured),
             "random_state": int(random_state),
@@ -435,14 +444,14 @@ def local_sample_distances_in_feature_space(
     space: Literal["rna", "protein_native"] = "protein_native",
     indices: Any | None = None,
     batch_size: int = 256,
-    use_mean: bool = True,
+    give_mean: bool = True,
     norm: Literal["l2", "l1"] = "l2",
-    groupby: str | list[str] | None = None,
+    cell_type_key: str | list[str] | None = None,
     keep_cell: bool = True,
     admissibility: Any | None = None,
     max_gb: float | None = 4.0,
     library_size: float = 1e4,
-    batch_idx: int = 0,
+    transform_batch: int | str = 0,
     target_chunk_size: int = 32,
     impute_unmeasured: bool = False,
 ) -> xr.DataArray | xr.Dataset:
@@ -451,23 +460,23 @@ def local_sample_distances_in_feature_space(
         raise ValueError(f"space must be 'rna' or 'protein_native'; got {space!r}.")
     if norm not in {"l2", "l1"}:
         raise ValueError(f"Unsupported norm {norm!r}; choose 'l2' or 'l1'.")
-    batch_idx = _validate_batch_idx(model, batch_idx)
+    batch_idx = _validate_batch_idx(model, transform_batch)
 
     target = model._validate_anndata(adata)
     cell_idx = _resolve_cell_indices(target, indices)
     n_cells = int(cell_idx.size)
     sample_names = [str(s) for s in model.sample_order]
     n_samples = len(sample_names)
-    group_keys = [groupby] if isinstance(groupby, str) else list(groupby or [])
+    group_keys = [cell_type_key] if isinstance(cell_type_key, str) else list(cell_type_key or [])
     if not keep_cell and not group_keys:
-        raise ValueError("keep_cell=False needs groupby; there would be no output.")
+        raise ValueError("keep_cell=False needs cell_type_key; there would be no output.")
 
     obs_df = model._get_obs_df(target)
     for key in group_keys:
         if key not in obs_df.columns:
-            raise KeyError(f"groupby column {key!r} is not in obs.")
+            raise KeyError(f"cell_type_key column {key!r} is not in obs.")
         if obs_df[key].isna().any():
-            raise ValueError(f"groupby column {key!r} contains missing labels.")
+            raise ValueError(f"cell_type_key column {key!r} contains missing labels.")
 
     if keep_cell and max_gb is not None:
         est_bytes = n_cells * n_samples * n_samples * 4
@@ -519,9 +528,9 @@ def local_sample_distances_in_feature_space(
         for tensors in loader:
             tensors = {k: v.to(model.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()}
             inf_out = model.module.inference(**model.module._get_inference_input(tensors))
-            u = inf_out["qu"].loc if use_mean else inf_out["u"]
+            u = inf_out["qu"].loc if give_mean else inf_out["u"]
             bsz = int(u.shape[0])
-            z_cf = model.module.compute_counterfactual_z(u, targets_t, deterministic=use_mean)  # (B, S, z_dim)
+            z_cf = model.module.compute_counterfactual_z(u, targets_t, deterministic=give_mean)  # (B, S, z_dim)
             dec = _decode_z_cf_chunked(
                 model,
                 z_cf,
@@ -576,11 +585,9 @@ def local_sample_distances_in_feature_space(
 
     if not group_keys:
         assert per_cell is not None
-        return xr.DataArray(
-            per_cell,
-            dims=("cell_name", "sample_x", "sample_y"),
+        return xr.Dataset(
+            {"cell": (("cell_name", "sample_x", "sample_y"), per_cell)},
             coords={"cell_name": cell_names, "sample_x": sample_names, "sample_y": sample_names},
-            name=f"local_sample_distances_{space}",
             attrs={"space": space, "norm": norm},
         )
 
@@ -709,21 +716,21 @@ def attribute_sample_shifts(
     indices: Any | None = None,
     batch_size: int = 256,
     library_size: float = 1e4,
-    batch_idx: int = 0,
+    transform_batch: int | str = 0,
     pseudocount: float | None = None,
     protein_pseudocount: float = 0.5,
     discordance_lfc_threshold: float = 0.5,
     impute_unmeasured: bool = False,
-    allow_untrained_samples: bool = False,
 ) -> dict[str, Any]:
     """Decompose group1-vs-group2 counterfactual shifts into RNA vs ambient-clean native protein.
 
     Returns a dictionary containing:
 
-    - ``summary``: per-cell-type (or global) DataFrame of RNA vs native-protein shift L2 norms
+    - ``summary``: per-cell-type (or global) DataFrame of RNA vs native-protein shift RMS (root mean square of the
+      log2 fold changes over features)
       and ``protein_shift_fraction``.
-    - ``rna_lfc``: DataFrame ``(cell_type, gene)`` of log2 fold changes (group1 / group2).
-    - ``protein_lfc``: DataFrame ``(cell_type, protein)`` of ambient-clean native log2 fold changes
+    - ``rna``: DataFrame ``(cell_type, gene)`` of log2 fold changes (group1 / group2).
+    - ``protein``: DataFrame ``(cell_type, protein)`` of ambient-clean native log2 fold changes
       (``NaN`` where either group lacks measured donors unless ``impute_unmeasured=True``).
     - ``pair_table``: DataFrame of cognate ``(protein, gene)`` discordance and
       ``is_post_transcriptional`` calls (when ``marker_pairs`` is supplied).
@@ -733,7 +740,7 @@ def attribute_sample_shifts(
     pseudocount = 0.5 * (float(library_size) / 1e4) if pseudocount is None else float(pseudocount)
     if pseudocount <= 0 or protein_pseudocount <= 0:
         raise ValueError("pseudocount and protein_pseudocount must be positive.")
-    batch_idx = _validate_batch_idx(model, batch_idx)
+    batch_idx = _validate_batch_idx(model, transform_batch)
 
     target = model._validate_anndata(adata)
     cell_idx = _resolve_cell_indices(target, indices)
@@ -743,7 +750,7 @@ def attribute_sample_shifts(
         model, target, group1=group1, group2=group2, group_key=group_key
     )
     all_targets = np.concatenate([g1_idx, g2_idx])
-    _refuse_untrained_targets(model, all_targets, allow_untrained_samples)
+    _refuse_untrained_targets(model, all_targets)
     n1 = int(g1_idx.size)
 
     group_labels: np.ndarray | None = None
@@ -849,8 +856,8 @@ def attribute_sample_shifts(
 
     return {
         "summary": summary_df,
-        "rna_lfc": rna_lfc_df,
-        "protein_lfc": prot_lfc_df,
+        "rna": rna_lfc_df,
+        "protein": prot_lfc_df,
         "pair_table": pair_df,
     }
 
@@ -912,20 +919,19 @@ def get_sample_covariate_effects(
     indices: Any | None = None,
     ridge_alpha: float = 1e-2,
     include_features: bool = False,
-    groupby: str | None = None,
+    cell_type_key: str | None = None,
     batch_size: int = 256,
     library_size: float = 1e4,
-    batch_idx: int = 0,
+    transform_batch: int | str = 0,
     pseudocount: float | None = None,
     protein_pseudocount: float = 0.5,
     impute_unmeasured: bool = False,
-    allow_untrained_samples: bool = False,
 ) -> xr.Dataset:
     """Closed-form ridge OLS (unpenalized intercept) of sample covariates onto ``eps`` and features.
 
     Streams the linear ridge projection per minibatch onto counterfactual residuals
     ``eps_theta(mu_u(n), s)`` per cell and, when ``include_features=True``, onto
-    ``groupby``-averaged ``log2`` counterfactual RNA and ambient-clean native protein
+    ``cell_type_key``-averaged ``log2`` counterfactual RNA and ambient-clean native protein
     expression (masking unmeasured proteins unless ``impute_unmeasured=True``).
 
     A protein that some samples did not measure is fitted on the measured samples only.
@@ -941,7 +947,7 @@ def get_sample_covariate_effects(
     pseudocount = 0.5 * (float(library_size) / 1e4) if pseudocount is None else float(pseudocount)
     if pseudocount <= 0 or protein_pseudocount <= 0:
         raise ValueError("pseudocount and protein_pseudocount must be positive.")
-    batch_idx = _validate_batch_idx(model, batch_idx)
+    batch_idx = _validate_batch_idx(model, transform_batch)
     cov_list = [sample_cov_keys] if isinstance(sample_cov_keys, str) else list(sample_cov_keys)
     if not cov_list:
         raise ValueError("sample_cov_keys must contain at least one column name.")
@@ -956,7 +962,7 @@ def get_sample_covariate_effects(
         authoritative_order=model.sample_order,
     )
     target_idx, _ = _resolve_target_indices(model, selected_samples)
-    _refuse_untrained_targets(model, target_idx, allow_untrained_samples)
+    _refuse_untrained_targets(model, target_idx)
     design, term_names = _build_covariate_design_matrix(info, cov_list)
     proj = _ridge_projection(design, ridge_alpha)  # (K, S)
     non_intercept_proj = proj[1:]  # (K-1, S)
@@ -1024,12 +1030,12 @@ def get_sample_covariate_effects(
 
     if include_features:
         group_labels = None
-        if groupby is not None:
-            if groupby not in obs_df.columns:
-                raise KeyError(f"groupby={groupby!r} is absent from obs.")
-            g_series = obs_df[groupby].iloc[cell_idx]
+        if cell_type_key is not None:
+            if cell_type_key not in obs_df.columns:
+                raise KeyError(f"cell_type_key={cell_type_key!r} is absent from obs.")
+            g_series = obs_df[cell_type_key].iloc[cell_idx]
             if g_series.isna().any():
-                raise ValueError(f"groupby={groupby!r} contains missing values.")
+                raise ValueError(f"cell_type_key={cell_type_key!r} contains missing values.")
             group_labels = g_series.astype(str).to_numpy()
         rna_means, prot_means, _ = _stream_counterfactual_sample_means(
             model,
@@ -1244,12 +1250,15 @@ def _donor_label_permutations(n1: int, n2: int, n_permutations: int, rng: np.ran
     """Group-1 donor positions for each relabelling, and whether they enumerate every split.
 
     With at most ``n_permutations`` distinct splits all are returned (the observed one first);
-    otherwise ``n_permutations`` random splits are drawn.
+    otherwise ``n_permutations`` random splits are drawn. With equal group sizes a split and
+    its mirror image give the same ``|lfc|``, so only one of the two is listed.
     """
     n = n1 + n2
-    if math.comb(n, n1) <= n_permutations:
+    if math.comb(n, n1) // (2 if n1 == n2 else 1) <= n_permutations:
         observed = tuple(range(n1))
-        splits = [observed] + [c for c in itertools.combinations(range(n), n1) if c != observed]
+        splits = [observed] + [
+            c for c in itertools.combinations(range(n), n1) if c != observed and (n1 != n2 or c[0] == 0)
+        ]
         return [np.asarray(c, dtype=np.int64) for c in splits], True
     return [np.sort(rng.permutation(n)[:n1]) for _ in range(n_permutations)], False
 
@@ -1317,8 +1326,8 @@ def donor_bootstrapped_differential_expression(
     group1: str | Sequence[Any],
     group2: str | Sequence[Any],
     group_key: str | None = None,
-    cell_subset_key: str | None = None,
-    cell_subset: str | Sequence[str] | None = None,
+    cell_type_key: str | None = None,
+    cell_type: str | Sequence[str] | None = None,
     indices: Any | None = None,
     n_bootstrap: int = 500,
     delta: float = 0.5,
@@ -1327,13 +1336,12 @@ def donor_bootstrapped_differential_expression(
     switched_off_proteins: Sequence[str] | None = None,
     batch_size: int = 256,
     library_size: float = 1e4,
-    batch_idx: int = 0,
+    transform_batch: int | str = 0,
     pseudocount: float | None = None,
     protein_pseudocount: float = 0.5,
     min_group_mean: float = 0.0,
     random_state: int = 0,
     impute_unmeasured: bool = False,
-    allow_untrained_samples: bool = False,
     n_permutations: int = 0,
 ) -> dict[str, pd.DataFrame]:
     """Exploratory donor-bootstrapped counterfactual DE for RNA and ambient-clean native protein.
@@ -1345,8 +1353,9 @@ def donor_bootstrapped_differential_expression(
     ``expected_fdr <= fdr_target``. These are bootstrap ranking quantities, not error control:
     each feature has its own prior-free bootstrap, so ``1 - prob_de`` is not a posterior
     probability and nothing corrects for the number of features. Measured on a 20-donor
-    CITE-seq cohort (4,000 genes, package defaults), these calls named at least one gene in
-    64 of 100 random 10-vs-10 donor splits with no real difference. For inference, pass
+    CITE-seq cohort (4,000 genes, ``pseudocount=0.5``), these calls named at least one gene in
+    17 of 100 random 10-vs-10 donor splits with no real difference (9 of 100 sex-balanced; 69
+    of 100 at ``pseudocount=0.01``). For inference, pass
     ``n_permutations`` (below) or test donor pseudobulks from ``export_pseudobulk``.
 
     ``n_permutations > 0`` adds a donor-label permutation calibration of ``prob_de``:
@@ -1355,8 +1364,10 @@ def donor_bootstrapped_differential_expression(
     ``|lfc_mean|``), ``permutation_fdr`` is its Benjamini-Hochberg
     adjustment within the modality, and ``is_de_permutation`` marks
     ``permutation_fdr <= fdr_target``. With at most ``n_permutations`` distinct splits all of
-    them are enumerated; the smallest attainable p-value is then ``1 / C(n1 + n2, n1)``, so
-    small cohorts cannot reach a low FDR (a warning says when). The default ``0`` leaves
+    them are enumerated; the smallest attainable p-value is then ``1 / C(n1 + n2, n1)`` (twice
+    that with equal group sizes, where mirrored splits count once), so small cohorts cannot
+    reach a low FDR. A warning says how many features must share the smallest p-value before
+    any can be called. The default ``0`` leaves
     the output unchanged. Each permutation reruns the bootstrap, so the cost grows linearly.
 
     Switched-off proteins are excluded when ``exclude_switched_off=True``: either the names in
@@ -1365,7 +1376,7 @@ def donor_bootstrapped_differential_expression(
     donors are dropped per protein on partial-panel/RNA-only cohorts (unless ``impute_unmeasured=True``).
 
     Native protein LFCs can carry ambient signal the model attributed to native protein,
-    for example after long training when ambient differs between groups. Compare protein
+    when ambient differs between groups; longer training makes it worse. Compare protein
     calls with :func:`~hdprovi.diagnostics.check_ambient_isotype_calibration` before trusting them.
     """
     model._check_if_trained(warn=False)
@@ -1381,29 +1392,29 @@ def donor_bootstrapped_differential_expression(
     pseudocount = 0.5 * (float(library_size) / 1e4) if pseudocount is None else float(pseudocount)
     if pseudocount <= 0 or protein_pseudocount <= 0:
         raise ValueError("pseudocount and protein_pseudocount must be positive.")
-    batch_idx = _validate_batch_idx(model, batch_idx)
+    batch_idx = _validate_batch_idx(model, transform_batch)
 
     target = model._validate_anndata(adata)
     obs_df = model._get_obs_df(target)
     cell_idx = _resolve_cell_indices(target, indices)
-    if cell_subset is not None and cell_subset_key is None:
-        raise ValueError("cell_subset needs cell_subset_key, the obs column that holds those labels.")
-    if cell_subset_key is not None:
-        if cell_subset is None:
-            raise ValueError("cell_subset must be specified when cell_subset_key is provided.")
-        if cell_subset_key not in obs_df.columns:
-            raise KeyError(f"cell_subset_key={cell_subset_key!r} is absent from obs.")
-        sub_series = obs_df[cell_subset_key].iloc[cell_idx]
+    if cell_type is not None and cell_type_key is None:
+        raise ValueError("cell_type needs cell_type_key, the obs column that holds those labels.")
+    if cell_type_key is not None:
+        if cell_type is None:
+            raise ValueError("cell_type must be specified when cell_type_key is provided.")
+        if cell_type_key not in obs_df.columns:
+            raise KeyError(f"cell_type_key={cell_type_key!r} is absent from obs.")
+        sub_series = obs_df[cell_type_key].iloc[cell_idx]
         if sub_series.isna().any():
-            raise ValueError(f"cell_subset_key={cell_subset_key!r} contains missing values.")
-        if isinstance(cell_subset, (str, bytes, int, float, np.generic)):
-            allowed = {str(cell_subset)}
+            raise ValueError(f"cell_type_key={cell_type_key!r} contains missing values.")
+        if isinstance(cell_type, (str, bytes, int, float, np.generic)):
+            allowed = {str(cell_type)}
         else:
-            allowed = {str(v) for v in cell_subset}
+            allowed = {str(v) for v in cell_type}
         vals = sub_series.astype(str).to_numpy()
         cell_idx = cell_idx[np.isin(vals, list(allowed))]
         if cell_idx.size == 0:
-            raise ValueError(f"No cells match {cell_subset_key}={cell_subset!r}.")
+            raise ValueError(f"No cells match {cell_type_key}={cell_type!r}.")
     elif cell_idx.size == 0:
         raise ValueError("No cells selected for differential_expression().")
 
@@ -1411,8 +1422,17 @@ def donor_bootstrapped_differential_expression(
         model, target, group1=group1, group2=group2, group_key=group_key
     )
     all_targets = np.concatenate([g1_idx, g2_idx])
-    _refuse_untrained_targets(model, all_targets, allow_untrained_samples)
+    _refuse_untrained_targets(model, all_targets)
     n1 = int(g1_idx.size)
+    n_min = min(n1, int(g2_idx.size))
+    if n_min < MIN_DONORS_BOOTSTRAP_DE and n_permutations == 0:
+        warnings.warn(
+            f"The smaller group has {n_min} donors. With fewer than {MIN_DONORS_BOOTSTRAP_DE} per group, many calls "
+            "of this bootstrap can be false (44-52% with 4 per group in a simulation). Use the table as a ranking, "
+            "and test donor pseudobulks from export_pseudobulk() with edgeR, DESeq2 or dreamlet.",
+            UserWarning,
+            stacklevel=3,
+        )
 
     rna_means, prot_means, _ = _stream_counterfactual_sample_means(
         model,
@@ -1447,7 +1467,7 @@ def donor_bootstrapped_differential_expression(
         else:
             from hdprovi.diagnostics import check_protein_collapse
 
-            rep = check_protein_collapse(model, target, n_samples=5, batch_size=batch_size)
+            rep = check_protein_collapse(model, target, n_draws=5, batch_size=batch_size)
             excluded_set = set(rep.switched_off_proteins)
             if excluded_set:
                 warnings.warn(
@@ -1517,11 +1537,21 @@ def donor_bootstrapped_differential_expression(
             tables.append(_sort_de_table(frame))
         rna_df, prot_df = tables
         min_p = 1.0 / n_done if exact else 1.0 / (n_done + 1.0)
-        if min_p > fdr_target:
+        # Benjamini-Hochberg calls k tied features at the smallest p-value only if k >= n_tested * min_p / fdr.
+        limits = []
+        for frame, unit in ((rna_df, "genes"), (prot_df, "proteins")):
+            n_tested = int(frame["permutation_pvalue"].notna().sum())
+            n_needed = math.ceil(n_tested * min_p / fdr_target - 1e-9)
+            if n_needed > n_tested > 0:
+                limits.append(f"none of {n_tested} {unit} can be called")
+            elif n_needed > 1:
+                limits.append(f"at least {n_needed} of {n_tested} {unit} must share it before any is called")
+        if limits:
             warnings.warn(
                 f"The smallest attainable permutation p-value is {min_p:.3g} "
-                f"({n_done} {'distinct donor splits' if exact else 'permutations'}), above fdr_target={fdr_target}; "
-                "no feature can be called. Add donors or permutations.",
+                f"({n_done} {'distinct donor splits' if exact else 'permutations'}). At fdr_target={fdr_target}, "
+                f"{'; '.join(limits)}. Add {'donors' if exact else 'permutations'}, or test donor pseudobulks "
+                "from export_pseudobulk().",
                 UserWarning,
                 stacklevel=3,
             )

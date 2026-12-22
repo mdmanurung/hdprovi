@@ -313,8 +313,12 @@ def test_backed_counterfactual_outputs_match_in_memory(tmp_path, batch_size):
     assert list(rep.cell_name.values) == list(adata.obs_names[BACKED_REQUEST])
     np.testing.assert_allclose(rep.values, ref_rep.values, atol=1e-6)
 
-    dist = model.get_local_sample_distances(backed, indices=BACKED_REQUEST, batch_size=batch_size, groupby="group")
-    ref_dist = model.get_local_sample_distances(adata, indices=BACKED_REQUEST, batch_size=batch_size, groupby="group")
+    dist = model.get_local_sample_distances(
+        backed, indices=BACKED_REQUEST, batch_size=batch_size, cell_type_key="group"
+    )
+    ref_dist = model.get_local_sample_distances(
+        adata, indices=BACKED_REQUEST, batch_size=batch_size, cell_type_key="group"
+    )
     assert list(dist.cell_name.values) == list(adata.obs_names[BACKED_REQUEST])
     np.testing.assert_allclose(dist["cell"].values, ref_dist["cell"].values, atol=1e-6)
     np.testing.assert_allclose(
@@ -323,7 +327,7 @@ def test_backed_counterfactual_outputs_match_in_memory(tmp_path, batch_size):
         atol=1e-6,
     )
 
-    corr = model.get_feature_correlation_matrix(backed, indices=BACKED_REQUEST, n_samples=2, batch_size=batch_size)
+    corr = model.get_feature_correlation_matrix(backed, indices=BACKED_REQUEST, n_draws=2, batch_size=batch_size)
     assert np.isfinite(corr.to_numpy()).sum() > 0
 
 
@@ -500,7 +504,7 @@ def test_feature_correlation_uses_the_supplied_adata():
 
     model._get_denoised_samples = fake_denoised
     got = model.get_feature_correlation_matrix(
-        adata=other, indices=np.arange(1, 6), n_samples=1, correlation_type="pearson"
+        adata=other, indices=np.arange(1, 6), n_draws=1, correlation_type="pearson"
     )
     values = np.random.default_rng(other.n_obs).gamma(2.0, size=(other.n_obs, n_features))
     np.testing.assert_allclose(got.values, np.corrcoef(values[1:6], rowvar=False), atol=1e-12)
@@ -558,7 +562,7 @@ def test_outlier_pairs_need_one_sample_with_two_cells():
 
 
 def test_knn_warns_for_groups_with_expected_count_below_one():
-    """knn_k * n_g / N = 10 * 6 / 406 < 1 for the small group, so a warning names it."""
+    """k * n_g / N = 10 * 6 / 406 < 1 for the small group, so a warning names it."""
     from hdprovi.model._cohort import differential_abundance
     from tests.test_da_density_estimator import StubModel
 
@@ -578,7 +582,7 @@ def test_knn_warns_for_groups_with_expected_count_below_one():
             sample_key="sample",
             sample_cov_keys=["size"],
             density_estimator="knn",
-            knn_k=10,
+            k=10,
             omit_original_sample=False,
         )
 
@@ -1120,7 +1124,7 @@ def test_feature_correlation_log_transform_runs():
     from tests.test_hdprovi_v2 import _make_v2_model
 
     model, adata = _make_v2_model()
-    corr = model.get_feature_correlation_matrix(adata=adata, n_samples=2, log_transform=True)
+    corr = model.get_feature_correlation_matrix(adata=adata, n_draws=2, log_transform=True)
     n_features = model.summary_stats.n_vars + model.summary_stats.n_proteins
     assert corr.shape == (n_features, n_features)
 
@@ -1165,7 +1169,7 @@ def test_local_sample_distances_reject_missing_group_labels():
     adata.obs["group"] = pd.Series(["a", None] * (adata.n_obs // 2), index=adata.obs_names)
     model.is_trained_ = True  # the label check runs before any inference
     with pytest.raises(ValueError, match="missing labels"):
-        model.get_local_sample_distances(adata=adata, groupby="group")
+        model.get_local_sample_distances(adata=adata, cell_type_key="group")
 
 
 def test_seed_combiner_warns_for_entries_nan_in_some_seeds():
@@ -1260,7 +1264,7 @@ def test_admissibility_rows_align_by_name_not_position():
 
 
 def test_knn_is_silent_when_every_expected_count_is_above_one():
-    """knn_k * n_g / N = 70 * 6 / 406 = 1.03 for the small group: no warning."""
+    """k * n_g / N = 70 * 6 / 406 = 1.03 for the small group: no warning."""
     from hdprovi.model._cohort import differential_abundance
     from tests.test_da_density_estimator import StubModel
 
@@ -1280,7 +1284,7 @@ def test_knn_is_silent_when_every_expected_count_is_above_one():
             sample_key="sample",
             sample_cov_keys=["size"],
             density_estimator="knn",
-            knn_k=70,
+            k=70,
             omit_original_sample=False,
         )
     assert not [w for w in caught if "knn group scores" in str(w.message)]

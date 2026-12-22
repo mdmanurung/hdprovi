@@ -59,7 +59,7 @@ def test_local_sample_distances_match_direct_computation(trained_legacy):
     model, adata = trained_legacy
     reps = model.get_local_sample_representation(adata).values
     for norm in ("l2", "l1"):
-        dists = model.get_local_sample_distances(adata, norm=norm, batch_size=7).values
+        dists = model.get_local_sample_distances(adata, norm=norm, batch_size=7)["cell"].values
         delta = reps[:, :, None, :] - reps[:, None, :, :]
         expected = np.sqrt((delta**2).sum(-1)) if norm == "l2" else np.abs(delta).sum(-1)
         np.testing.assert_allclose(dists, expected, rtol=1e-5, atol=1e-5)
@@ -153,7 +153,7 @@ def test_local_outputs_apply_an_admissibility_mask(trained_legacy, monkeypatch):
     expected = np.stack([base, 2 * base])
     expected[1, 1, :] = np.nan
     expected[1, :, 1] = np.nan
-    distances = model.get_local_sample_distances(groupby="one_group", **request)
+    distances = model.get_local_sample_distances(cell_type_key="one_group", **request)
     np.testing.assert_allclose(distances["cell"].values, expected, rtol=1e-6, equal_nan=True)
     grouped = distances["one_group_distances"].sel(one_group="g").values
     # Pair (0, 1): only cell 0 has support, so the mean is 5, not (5 + 10) / 2.
@@ -162,7 +162,7 @@ def test_local_outputs_apply_an_admissibility_mask(trained_legacy, monkeypatch):
     assert distances["one_group_n_cells"].sel(one_group="g").values[0, 1] == 1
 
     # Without a mask nothing changes: no NaN, the plain mean, no count variable.
-    plain = model.get_local_sample_distances(adata=adata, indices=positions, groupby="one_group")
+    plain = model.get_local_sample_distances(adata=adata, indices=positions, cell_type_key="one_group")
     assert plain["one_group_distances"].sel(one_group="g").values[0, 1] == pytest.approx(7.5)
     assert "one_group_n_cells" not in plain
 

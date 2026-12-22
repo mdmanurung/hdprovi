@@ -43,8 +43,8 @@ def _run(obs, samples, **kwargs):
         None,
         adata=adata,
         sample_key="sample",
-        sample_cov_key="cond",
-        groupby="ct",
+        group_key="cond",
+        cell_type_key="ct",
         validated_sample_order=samples,
         density_estimator="knn",
         **kwargs,
@@ -101,8 +101,8 @@ def test_design_checks(monkeypatch):
             None,
             adata=type("A", (), {"obs": obs})(),
             sample_key="sample",
-            sample_cov_key="cond",
-            groupby="ct",
+            group_key="cond",
+            cell_type_key="ct",
             validated_sample_order=samples,
             density_estimator="posterior",
         )
@@ -117,11 +117,9 @@ def test_model_method_runs_end_to_end():
     model = HDProVI(adata, sample_key="sample", n_latent=3, n_latent_u=2)
     model.train(max_epochs=1, accelerator="cpu", batch_size=40)
     # Default density_estimator="knn" works without boilerplate while "posterior" remains rejected
-    result = model.differential_abundance_test("cond", "labels", knn_k=5, min_samples_per_group=2)
+    result = model.differential_abundance_test("cond", "labels", k=5, min_samples_per_group=2)
     assert set(result.index) == set(adata.obs["labels"].astype(str))
     assert result["exact"].all() and (result["n_permutations"] == comb(4, 2)).all()
     assert result["pvalue"].between(0, 1).all()
     with pytest.raises(ValueError, match="'posterior' is not calibrated"):
-        model.differential_abundance_test(
-            "cond", "labels", density_estimator="posterior", knn_k=5, min_samples_per_group=2
-        )
+        model.differential_abundance_test("cond", "labels", density_estimator="posterior", k=5, min_samples_per_group=2)

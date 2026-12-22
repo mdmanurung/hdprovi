@@ -594,15 +594,15 @@ def test_hdprovi_cell_names_follow_row_order_of_reordered_and_subset_adata(adata
     )
     model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT)
     model.train(max_epochs=1, accelerator="cpu", enable_progress_bar=False)
-    full = model.get_local_sample_representation(adata=adata, use_mean=True)
+    full = model.get_local_sample_representation(adata=adata, give_mean=True)
 
     reordered = adata[adata.obs_names[::-1]].copy()
-    rev = model.get_local_sample_representation(adata=reordered, use_mean=True)
+    rev = model.get_local_sample_representation(adata=reordered, give_mean=True)
     assert list(rev.coords["cell_name"].values) == list(reordered.obs_names)
     np.testing.assert_allclose(rev.sel(cell_name=list(adata.obs_names)).values, full.values, rtol=1e-4, atol=1e-5)
 
     subset = adata[adata.obs_names[10:40]].copy()
-    sub = model.get_local_sample_representation(adata=subset, use_mean=True)
+    sub = model.get_local_sample_representation(adata=subset, give_mean=True)
     assert list(sub.coords["cell_name"].values) == list(subset.obs_names)
     np.testing.assert_allclose(sub.values, full.sel(cell_name=list(subset.obs_names)).values, rtol=1e-4, atol=1e-5)
 
@@ -762,10 +762,10 @@ def test_hdprovi_view_input_is_registered_once_and_reused(adata_basic):
     model.train(max_epochs=1, accelerator="cpu", enable_progress_bar=False)
     view = adata[adata.obs_names[:50]]
     assert view.is_view
-    first = model.get_local_sample_representation(adata=view, use_mean=True)
+    first = model.get_local_sample_representation(adata=view, give_mean=True)
     assert not view.is_view
     n_managers = len(model._per_instance_manager_store)
-    second = model.get_local_sample_representation(adata=view, use_mean=True)
+    second = model.get_local_sample_representation(adata=view, give_mean=True)
     assert len(model._per_instance_manager_store) == n_managers
     np.testing.assert_allclose(first.values, second.values)
 
@@ -792,7 +792,7 @@ def test_mean_paths_are_deterministic_when_use_map_is_false(adata_basic):
     np.testing.assert_array_equal(a, b)
     d1 = model.get_local_sample_distances(adata=adata)
     d2 = model.get_local_sample_distances(adata=adata)
-    np.testing.assert_allclose(d1.values, d2.values)
+    np.testing.assert_allclose(d1["cell"].values, d2["cell"].values)
     s1 = model.get_latent_representation(give_mean=False, give_z=True)
     s2 = model.get_latent_representation(give_mean=False, give_z=True)
     assert not np.allclose(s1, s2)
@@ -1399,7 +1399,7 @@ def test_donor_axis_separation_wiring(adata_shifted):
     model = _setup_and_train(adata_shifted, max_epochs=MAX_EPOCHS_FULL)
 
     dists = model.get_local_sample_distances(batch_size=64)  # (n_cell, n_sample, n_sample)
-    dists_np = dists.values
+    dists_np = dists["cell"].values
 
     n_s = dists_np.shape[1]
     off_diag_mask = ~np.eye(n_s, dtype=bool)
@@ -1414,7 +1414,7 @@ def test_donor_axis_separation_wiring(adata_shifted):
         module.qz.embedding.weight.data.zero_()
 
     dists_zeroed = model.get_local_sample_distances(batch_size=64)
-    cross_donor_zeroed = float(dists_zeroed.values[:, off_diag_mask].mean())
+    cross_donor_zeroed = float(dists_zeroed["cell"].values[:, off_diag_mask].mean())
 
     with torch.no_grad():
         module.qz.embedding.weight.data.copy_(orig_weight)
@@ -1857,8 +1857,8 @@ def test_differential_abundance_n_mc_samples_1_is_deterministic(adata_basic):
     model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
     model.is_trained_ = True
 
-    da1 = model.differential_abundance(n_mc_samples=1, batch_size=32)
-    da2 = model.differential_abundance(n_mc_samples=1, batch_size=32)
+    da1 = model.differential_abundance(n_draws=1, batch_size=32)
+    da2 = model.differential_abundance(n_draws=1, batch_size=32)
     np.testing.assert_array_equal(da1["log_probs"].values, da2["log_probs"].values)
 
 
@@ -1874,8 +1874,8 @@ def test_differential_abundance_n_mc_samples_gt1_runs(adata_basic):
     model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
     model.is_trained_ = True
 
-    da_mean = model.differential_abundance(n_mc_samples=1, batch_size=32)
-    da_mc = model.differential_abundance(n_mc_samples=4, batch_size=32)
+    da_mean = model.differential_abundance(n_draws=1, batch_size=32)
+    da_mc = model.differential_abundance(n_draws=4, batch_size=32)
     assert da_mc["log_probs"].shape == da_mean["log_probs"].shape
     assert np.all(np.isfinite(da_mc["log_probs"].values))
 
@@ -1891,8 +1891,8 @@ def test_differential_abundance_n_mc_samples_invalid():
     )
     model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT)
     model.is_trained_ = True
-    with pytest.raises(ValueError, match="n_mc_samples"):
-        model.differential_abundance(n_mc_samples=0, batch_size=32)
+    with pytest.raises(ValueError, match="n_draws"):
+        model.differential_abundance(n_draws=0, batch_size=32)
 
 
 # ---------------------------------------------------------------------------
@@ -2035,7 +2035,7 @@ def test_differential_abundance_trained_model_smoke(adata_basic):
 
     da = model.differential_abundance(
         sample_cov_keys=["condition"],
-        n_mc_samples=2,
+        n_draws=2,
         batch_size=32,
     )
     n_cells = adata.n_obs
@@ -2464,7 +2464,7 @@ def test_known_answer_donor_recovery(donor_recovery_adata, training_seed):
         )
         donors = [f"d{i}" for i in range(8)]
         distances = (
-            model.get_local_sample_distances(indices=np.arange(0, adata.n_obs, 8), use_mean=True)
+            model.get_local_sample_distances(indices=np.arange(0, adata.n_obs, 8), give_mean=True)["cell"]
             .sel(sample_x=donors, sample_y=donors)
             .values.mean(axis=0)
         )

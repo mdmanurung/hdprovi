@@ -75,15 +75,15 @@ def export_pseudobulk(
     model: HDProVI,
     adata: AnnData | Any | None = None,
     *,
-    groupby: str,
+    cell_type_key: str,
     sample_key: str | None = None,
     min_cells: int = 10,
     protein_gate_threshold: float = 0.5,
-    n_samples: int = 10,
+    n_draws: int = 10,
     batch_size: int = 256,
     as_mudata: bool = False,
 ) -> dict[str, Any]:
-    """Export sample-level pseudobulk objects per ``groupby`` level with noise-aware protein summaries.
+    """Export sample-level pseudobulk objects per ``cell_type_key`` level with noise-aware protein summaries.
 
     Parameters
     ----------
@@ -91,7 +91,7 @@ def export_pseudobulk(
         A trained :class:`~hdprovi.HDProVI` instance.
     adata
         Optional AnnData or MuData (defaults to ``model.adata``).
-    groupby
+    cell_type_key
         Cell-level column (for example ``"cell_type"``) defining pseudobulk strata.
     sample_key
         Sample identifier column (defaults to ``model.sample_key``).
@@ -100,7 +100,7 @@ def export_pseudobulk(
         retained. Dropped samples are recorded in ``uns["dropped_samples"]``.
     protein_gate_threshold
         Posterior positivity threshold for ``protein_gated`` positive-cell fractions.
-    n_samples
+    n_draws
         MC draws for :meth:`~hdprovi.HDProVI.get_protein_noise_decomposition`.
     batch_size
         Minibatch size for decomposition and nuisance extraction.
@@ -109,12 +109,12 @@ def export_pseudobulk(
         and ``layers["counts"]``, and protein DataFrames in ``obsm["protein_raw"]``,
         ``obsm["protein_native"]``, ``obsm["protein_native_mean"]``, and
         ``obsm["protein_gated"]``. If ``True``, return ``dict[str, MuData]`` with ``"rna"``
-        and ``"prot"`` modalities.
+        and ``"protein"`` modalities.
 
     Returns
     -------
     dict[str, AnnData | MuData]
-        Mapping from each ``groupby`` level to its pseudobulk object.
+        Mapping from each ``cell_type_key`` level to its pseudobulk object.
     """
     model._check_if_trained(warn=False)
     if min_cells < 1:
@@ -123,12 +123,12 @@ def export_pseudobulk(
     target = model._validate_anndata(adata)
     s_key = model.sample_key if sample_key is None else sample_key
     obs_df = model._get_obs_df(target)
-    if groupby not in obs_df.columns:
-        raise KeyError(f"groupby={groupby!r} is absent from obs.")
+    if cell_type_key not in obs_df.columns:
+        raise KeyError(f"cell_type_key={cell_type_key!r} is absent from obs.")
     if s_key not in obs_df.columns:
         raise KeyError(f"sample_key={s_key!r} is absent from obs.")
-    if obs_df[groupby].isna().any():
-        raise ValueError(f"groupby={groupby!r} contains missing values.")
+    if obs_df[cell_type_key].isna().any():
+        raise ValueError(f"cell_type_key={cell_type_key!r} contains missing values.")
     if obs_df[s_key].isna().any():
         raise ValueError(f"sample_key={s_key!r} contains missing values.")
 
@@ -141,9 +141,9 @@ def export_pseudobulk(
 
     decomp = model.get_protein_noise_decomposition(
         target,
-        n_samples=n_samples,
+        n_draws=n_draws,
         batch_size=batch_size,
-        mask_unmeasured=True,
+        impute_unmeasured=False,
     )
     bio_prot_names = [str(p) for p in decomp["native"].columns]
     bio_col_idx = [prot_all_names.index(p) for p in bio_prot_names]
@@ -157,7 +157,7 @@ def export_pseudobulk(
 
     # Identify sample-constant metadata columns to carry over to pseudobulk .obs
     sample_vals = obs_df[s_key].astype(str).to_numpy()
-    group_vals = obs_df[groupby].astype(str).to_numpy()
+    group_vals = obs_df[cell_type_key].astype(str).to_numpy()
     if sample_key is None or sample_key == model.sample_key:
         sample_order = [str(s) for s in model.sample_order]
     else:
@@ -166,7 +166,7 @@ def export_pseudobulk(
     computed_cols = ["n_cells", "mean_log_ambient_burden", "mean_nonspecific_h", "ambient_fraction"]
     constant_cols: list[str] = []
     for col in obs_df.columns:
-        if col in {s_key, groupby} or str(col).startswith("_"):
+        if col in {s_key, cell_type_key} or str(col).startswith("_"):
             continue
         nunique = obs_df.groupby(s_key, observed=True, dropna=False)[col].nunique(dropna=False)
         if bool((nunique == 1).all()):
@@ -255,7 +255,7 @@ def export_pseudobulk(
 
             row_meta: dict[str, Any] = {
                 s_key: sid,
-                groupby: grp,
+                cell_type_key: grp,
                 "n_cells": n_c,
                 "mean_log_ambient_burden": mean_lc,
                 "mean_nonspecific_h": mean_h,
@@ -278,7 +278,7 @@ def export_pseudobulk(
             p_nat_mean_df = pd.DataFrame(np.vstack(prot_nat_mean_rows), index=pb_obs.index, columns=bio_prot_names)
             p_gated_df = pd.DataFrame(np.vstack(prot_gated_rows), index=pb_obs.index, columns=bio_prot_names)
         else:
-            pb_obs = pd.DataFrame(columns=[s_key, groupby, *computed_cols, *constant_cols])
+            pb_obs = pd.DataFrame(columns=[s_key, cell_type_key, *computed_cols, *constant_cols])
             rna_mat = np.zeros((0, len(gene_names)), dtype=np.int64)
             p_raw_df = pd.DataFrame(columns=bio_prot_names)
             p_nat_df = pd.DataFrame(columns=bio_prot_names)
@@ -296,7 +296,7 @@ def export_pseudobulk(
         pb_rna.obsm["protein_native_mean"] = p_nat_mean_df
         pb_rna.obsm["protein_gated"] = p_gated_df
         pb_rna.uns["dropped_samples"] = dropped_samples
-        pb_rna.uns["groupby"] = groupby
+        pb_rna.uns["cell_type_key"] = cell_type_key
         pb_rna.uns["group"] = grp
         pb_rna.uns["min_cells"] = int(min_cells)
         pb_rna.uns["protein_noise_model"] = getattr(model.module, "protein_noise_model", "totalvi")
@@ -311,7 +311,7 @@ def export_pseudobulk(
             pb_prot.layers["native"] = p_nat_df.to_numpy(dtype=np.float32)
             pb_prot.layers["native_mean"] = p_nat_mean_df.to_numpy(dtype=np.float32)
             pb_prot.layers["gated"] = p_gated_df.to_numpy(dtype=np.float32)
-            mdata_pb = mudata_mod.MuData({"rna": pb_rna, "prot": pb_prot})
+            mdata_pb = mudata_mod.MuData({"rna": pb_rna, "protein": pb_prot})
             mdata_pb.uns["dropped_samples"] = dropped_samples
             out[grp] = mdata_pb
         else:

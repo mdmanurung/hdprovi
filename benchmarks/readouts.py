@@ -40,7 +40,7 @@ def compute(arm: str) -> None:
                 continue
             scvi.settings.seed = int(fit.name[1:])
             model = hdprovi.HDProVI.load(str(fit / "model"), adata=adata.copy())
-            probability = model.get_protein_noise_decomposition(n_samples=N_DRAWS)["foreground_probability"]
+            probability = model.get_protein_noise_decomposition(n_draws=N_DRAWS)["foreground_probability"]
             gated = probability * adata.obsm["protein"].loc[probability.index, probability.columns]
             out.mkdir(parents=True)
             gated.to_parquet(out / "prior_gate.parquet")

@@ -180,14 +180,14 @@ def main() -> None:
     model.train(max_epochs=args.epochs, accelerator=args.accelerator, batch_size=64, n_epochs_kl_warmup=args.epochs)
 
     # 3. Denoise, gate proteins, run executable diagnostics & decontamination diffs
-    calls = model.gate_proteins(mdata, threshold=0.5, n_samples=5)
-    report = model.run_diagnostics(mdata, cell_type_key="cell_type", marker_pairs={"P_0": "G_0"}, n_samples=5)
-    diff = model.get_decontamination_diff(mdata, groupby="sample", n_samples=5)
+    calls = model.gate_proteins(mdata, threshold=0.5, n_draws=5)
+    report = model.run_diagnostics(mdata, cell_type_key="cell_type", marker_pairs={"P_0": "G_0"}, n_draws=5)
+    diff = model.get_decontamination_diff(mdata, group_key="sample", n_draws=5)
     print(f"Gated calls shape: {calls.shape}; Diagnostic flags: {[f.code for f in report.flags]}")
     print("Per-sample decontamination summary:")
     print(diff["sample_summary"].head(4).to_string())
     print("Top decontamination features (overall):")
-    overall_feature_diff = model.get_decontamination_diff(mdata, groupby=None, n_samples=5)["feature_diff"]
+    overall_feature_diff = model.get_decontamination_diff(mdata, group_key=None, n_draws=5)["feature_diff"]
     print(overall_feature_diff.head(4).to_string())
 
     if args.out_dir is not None:
@@ -208,9 +208,9 @@ def main() -> None:
         plt.close(fig2)
 
     # 4. Cohort statistics: DA, divergence, PERMANOVA/PERMDISP, decomposition, null-floor audit
-    da = model.differential_abundance_test("condition", "cell_type", mdata, knn_k=15, min_samples_per_group=4)
-    div = model.get_sample_divergence(mdata, dens="KNN", k=10, latent="z")
-    emb = model.get_sample_embedding(divergence=div, stability_n_boot=5)
+    da = model.differential_abundance_test("condition", "cell_type", mdata, k=15, min_samples_per_group=4)
+    div = model.get_sample_divergence(mdata, density_estimator="knn", k=10, latent="z")
+    emb = model.get_sample_embedding(divergence=div, n_bootstrap=5)
     perm = model.sample_group_test("condition", divergence=div, adata=mdata, batch_key="batch", min_samples_per_group=4)
     decomp_div = model.decompose_sample_divergence("cell_type", adata=mdata)
     audit = model.audit_sample_effects(adata=mdata, k=10, n_splits=2)
@@ -230,18 +230,18 @@ def main() -> None:
         marker_pairs={"P_0": "G_0"},
     )
     cov_eff = model.get_sample_covariate_effects(
-        mdata, sample_cov_keys=["condition"], include_features=True, groupby="cell_type"
+        mdata, sample_cov_keys=["condition"], include_features=True, cell_type_key="cell_type"
     )
     de = model.differential_expression(
         mdata,
         group1="treated",
         group2="control",
         group_key="condition",
-        cell_subset_key="cell_type",
-        cell_subset="T_cell",
+        cell_type_key="cell_type",
+        cell_type="T_cell",
         n_bootstrap=200,
     )
-    pb = model.export_pseudobulk(mdata, groupby="cell_type", min_cells=10, n_samples=5)
+    pb = model.export_pseudobulk(mdata, cell_type_key="cell_type", min_cells=10, n_draws=5)
     print(
         f"Shift summary rows={len(shifts['summary'])} | Covariate effects={list(cov_eff.data_vars)} "
         f"| DE T_cell top protein={de['protein'].index[0]} (lfc={de['protein']['lfc_mean'].iloc[0]:.2f}) "

@@ -80,12 +80,14 @@ def _train_multidonor_model(
 def test_protein_collapse_flags_switched_off_target_only(synthetic_multidonor_citeseq):
     """Collapsing one protein's native share triggers PROTEIN_SWITCHED_OFF (FAIL) on that protein only."""
     model, adata = _train_multidonor_model(synthetic_multidonor_citeseq, noise_model="ambient_isotype", max_epochs=15)
-    decomp = model.get_protein_noise_decomposition(adata, n_samples=5)
+    decomp = model.get_protein_noise_decomposition(adata, n_draws=5)
 
     # Plant severe ambient inflation collapsing P_0 only, while keeping markers healthy
     planted = {k: v.copy() for k, v in decomp.items()}
     planted["native"]["P_0"] = 0.01
     planted["foreground_probability"]["P_0"] = 0.01
+    # a collapsed protein has no positive cells either; otherwise the rare-marker exemption applies
+    planted["positive_probability"]["P_0"] = 0.01
     planted["ambient"]["P_0"] = 50.0
     planted["observed"]["P_0"] = 50.01 + planted["nonspecific"]["P_0"]
     # Keep all other biological proteins clearly healthy
@@ -127,7 +129,7 @@ def test_latent_disentanglement_detects_residual_collapse(synthetic_multidonor_c
 def test_donor_ppc_ranks_5x_donor_protein_perturbation_first(synthetic_multidonor_citeseq):
     """A 5x perturbation on one (donor, protein) ranks #1 in donor PPC residuals."""
     model, adata = _train_multidonor_model(synthetic_multidonor_citeseq, noise_model="ambient_isotype", max_epochs=15)
-    decomp = model.get_protein_noise_decomposition(adata, n_samples=5)
+    decomp = model.get_protein_noise_decomposition(adata, n_draws=5)
 
     # Perturb S_3's observed P_4 counts in adata by 10x after model fitting (using unperturbed model predictions)
     perturbed = adata.copy()
@@ -155,7 +157,7 @@ def test_rna_protein_concordance_and_calibration(synthetic_multidonor_citeseq):
     """Concordance passes on planted marker pairs and flags a scrambled protein."""
     model, adata = _train_multidonor_model(synthetic_multidonor_citeseq, noise_model="ambient_isotype", max_epochs=25)
     marker_pairs = synthetic_multidonor_citeseq["truth"]["marker_pairs"]
-    decomp = model.get_protein_noise_decomposition(adata, n_samples=5)
+    decomp = model.get_protein_noise_decomposition(adata, n_draws=5)
 
     cal = check_ambient_isotype_calibration(model, adata, decomp=decomp)
     assert cal.metrics["max_isotype_native_mean"] < 1e-5
@@ -240,7 +242,7 @@ def test_model_run_diagnostics_across_all_noise_modes(synthetic_multidonor_cites
         adata,
         cell_type_key="cell_type",
         marker_pairs=synthetic_multidonor_citeseq["truth"]["marker_pairs"],
-        n_samples=3,
+        n_draws=3,
     )
     assert isinstance(report, DiagnosticReport)
     assert "protein_collapse" in report.tables
@@ -261,7 +263,7 @@ def test_pre_post_decontamination_diffs_and_plot(synthetic_multidonor_citeseq, s
     model, adata = _train_multidonor_model(synthetic_multidonor_citeseq, noise_model="ambient_isotype", max_epochs=20)
 
     # 1. Cell-level diff (inplace=True writes hdprovi_* columns into adata.obs)
-    cell_df = model.add_decontamination_diff(adata, inplace=True, n_samples=5)
+    cell_df = model.add_decontamination_diff(adata, inplace=True, n_draws=5)
     expected_cols = {
         "n_proteins_measured",
         "raw_adt_total",
@@ -289,13 +291,13 @@ def test_pre_post_decontamination_diffs_and_plot(synthetic_multidonor_citeseq, s
     )
 
     # 2. Cohort-wide and sample-stratified feature diffs via convenience wrapper
-    bundle = model.get_decontamination_diff(adata, groupby="sample", n_samples=5)
+    bundle = model.get_decontamination_diff(adata, group_key="sample", n_draws=5)
     assert {"cell_diff", "feature_diff", "sample_summary"} == set(bundle.keys())
     strat = bundle["feature_diff"]
     assert {"group", "protein", "raw_sum", "native_sum", "count_diff", "pct_diff", "ambient_pct"} <= set(strat.columns)
     assert len(bundle["sample_summary"]) == len(model.sample_order)
 
-    feat_all = protein_feature_diff(model, adata, n_samples=5)
+    feat_all = protein_feature_diff(model, adata, n_draws=5)
     assert feat_all.index.name == "protein"
     # High-ambient P_2/P_3 must have higher estimated ambient share than lineage marker P_4
     assert feat_all.loc["P_2", "ambient_pct"] > feat_all.loc["P_4", "ambient_pct"]
@@ -321,7 +323,7 @@ def test_pre_post_decontamination_diffs_and_plot(synthetic_multidonor_citeseq, s
         n_latent_u=4,
     )
     m_model.train(max_epochs=2, accelerator="cpu", batch_size=64)
-    m_cell = protein_cell_diff(m_model, mdata, n_samples=3)
+    m_cell = protein_cell_diff(m_model, mdata, n_draws=3)
     rna_only_samples = [sid for sid, prots in measured_by_sample.items() if len(prots) == 0]
     assert len(rna_only_samples) > 0
     rna_only_mask = mdata.mod["rna"].obs["sample"].astype(str).isin(rna_only_samples).to_numpy()
@@ -396,14 +398,14 @@ def test_audit_regressions_diagnostics_json_integer_proteins_and_flags(synthetic
         model.module.pz_scale.fill_(-4.0)
     copied = adata.copy()
     copied.uns.pop("_scvi_uuid", None)
-    rep = run_diagnostics(model, copied, cell_type_key="cell_type", n_samples=2, include_ppc=True)
+    rep = run_diagnostics(model, copied, cell_type_key="cell_type", n_draws=2, include_ppc=True)
     assert "PZ_SCALE_CLAMPED" in {f.code for f in rep.flags}
     # Strict JSON (allow_nan=False) must succeed with zero numpy scalar / NaN errors
     payload = json.dumps(rep.to_dict(), allow_nan=False)
     assert isinstance(payload, str) and len(payload) > 0
 
     # Subset decomp alignment in protein_cell_diff(inplace=True)
-    sub_decomp = model.get_protein_noise_decomposition(adata, indices=np.arange(10), n_samples=2)
+    sub_decomp = model.get_protein_noise_decomposition(adata, indices=np.arange(10), n_draws=2)
     cell_diff_sub = protein_cell_diff(model, adata, decomp=sub_decomp, inplace=True, key_prefix="sub_")
     assert len(cell_diff_sub) == 10
     assert adata.obs["sub_raw_adt_total"].notna().sum() == 10
@@ -507,7 +509,7 @@ def test_plot_diagnostic_report_summarize_cell_diff_and_flag(synthetic_multidono
 
     # 2. Direct summarize_cell_diff_by_sample (including RNA-only sample NaN handling)
     model, adata = _train_multidonor_model(synthetic_multidonor_citeseq, noise_model="totalvi", max_epochs=2)
-    cell_diff = protein_cell_diff(model, adata, n_samples=3)
+    cell_diff = protein_cell_diff(model, adata, n_draws=3)
     # Mark S_0 rows as unmeasured to exercise the n_measured_cells == 0 NaN branch
     cell_diff_mod = cell_diff.copy()
     s0_mask = adata.obs["sample"].astype(str).to_numpy() == "S_0"
@@ -525,7 +527,7 @@ def test_plot_diagnostic_report_summarize_cell_diff_and_flag(synthetic_multidono
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    full_rep = model.run_diagnostics(adata, cell_type_key="cell_type", n_samples=3, include_ppc=True)
+    full_rep = model.run_diagnostics(adata, cell_type_key="cell_type", n_draws=3, include_ppc=True)
     # Inject an UNMEASURED status row to cover the gray-bar branch
     collapse_tbl = full_rep.tables["protein_collapse"].copy()
     collapse_tbl.loc[collapse_tbl.index[0], "status"] = "UNMEASURED"
@@ -545,7 +547,7 @@ def test_plot_diagnostic_report_summarize_cell_diff_and_flag(synthetic_multidono
 def test_group_b_posterior_diagnostics_ppc_min_cells_and_outlier_modes(synthetic_multidonor_citeseq):
     """Verify native_posterior concordance/seed stability, PPC min_cells guard, and outlier pair modes."""
     model, adata = _train_multidonor_model(synthetic_multidonor_citeseq, noise_model="ambient_isotype", max_epochs=8)
-    decomp = model.get_protein_noise_decomposition(adata, n_samples=3)
+    decomp = model.get_protein_noise_decomposition(adata, n_draws=3)
 
     # 1. Concordance reports rho_native_posterior and supports component="native_posterior"
     marker_pairs = synthetic_multidonor_citeseq["truth"]["marker_pairs"]
@@ -563,10 +565,10 @@ def test_group_b_posterior_diagnostics_ppc_min_cells_and_outlier_modes(synthetic
     assert stab_rep.metrics["seed_protein_median_spearman"] == pytest.approx(1.0)
 
     cf0 = model.sample_counterfactual_expression(
-        adata, indices=range(8), target_samples=["S_0", "S_1"], n_samples=2, random_state=0
+        adata, indices=range(8), target_samples=["S_0", "S_1"], n_draws=2, random_state=0
     )
     cf1 = model.sample_counterfactual_expression(
-        adata, indices=range(8), target_samples=["S_0", "S_1"], n_samples=2, random_state=1
+        adata, indices=range(8), target_samples=["S_0", "S_1"], n_draws=2, random_state=1
     )
     comb = combine_hdprovi_seed_results({0: cf0, 1: cf1})
     assert "fg_prob_sd" in comb.data_vars

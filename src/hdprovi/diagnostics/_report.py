@@ -213,7 +213,7 @@ def run_diagnostics(
     marker_pairs: Mapping[str, str] | None = None,
     seed_results: Mapping[Any, Any] | Sequence[Any] | None = None,
     thresholds: DiagnosticThresholds | None = None,
-    n_samples: int = 10,
+    n_draws: int = 10,
     batch_size: int = 256,
     include_ppc: bool = True,
 ) -> DiagnosticReport:
@@ -234,7 +234,7 @@ def run_diagnostics(
         for cross-seed stability checks.
     thresholds
         Optional :class:`DiagnosticThresholds` overriding defaults.
-    n_samples
+    n_draws
         Posterior MC draws for protein decomposition and PPC checks.
     batch_size
         Minibatch size for evaluation loaders.
@@ -262,9 +262,9 @@ def run_diagnostics(
     # Compute protein noise decomposition once and share across protein checks
     decomp = model.get_protein_noise_decomposition(
         target,
-        n_samples=n_samples,
+        n_draws=n_draws,
         batch_size=batch_size,
-        mask_unmeasured=True,
+        impute_unmeasured=False,
     )
 
     flags: list[DiagnosticFlag] = []
@@ -276,22 +276,22 @@ def run_diagnostics(
     }
 
     p_collapse = check_protein_collapse(
-        model, target, decomp=decomp, thresholds=thr, n_samples=n_samples, batch_size=batch_size
+        model, target, decomp=decomp, thresholds=thr, n_draws=n_draws, batch_size=batch_size
     )
     flags.extend(p_collapse.flags)
     tables.update(p_collapse.tables)
     metrics.update(p_collapse.metrics)
 
     p_cal = check_ambient_isotype_calibration(
-        model, target, decomp=decomp, thresholds=thr, n_samples=n_samples, batch_size=batch_size
+        model, target, decomp=decomp, thresholds=thr, n_draws=n_draws, batch_size=batch_size
     )
     flags.extend(p_cal.flags)
     tables.update(p_cal.tables)
     metrics.update(p_cal.metrics)
 
     # Pre/post decontamination diff tables (scCustomize-style feature & per-sample summaries)
-    feat_diff = protein_feature_diff(model, target, decomp=decomp, n_samples=n_samples, batch_size=batch_size)
-    cell_diff = protein_cell_diff(model, target, decomp=decomp, n_samples=n_samples, batch_size=batch_size)
+    feat_diff = protein_feature_diff(model, target, decomp=decomp, n_draws=n_draws, batch_size=batch_size)
+    cell_diff = protein_cell_diff(model, target, decomp=decomp, n_draws=n_draws, batch_size=batch_size)
     sample_diff = summarize_cell_diff_by_sample(model, cell_diff, target)
     tables["protein_feature_diff"] = feat_diff
     tables["protein_cell_diff_by_sample"] = sample_diff
@@ -307,7 +307,7 @@ def run_diagnostics(
             marker_pairs=marker_pairs,
             decomp=decomp,
             thresholds=thr,
-            n_samples=n_samples,
+            n_draws=n_draws,
             batch_size=batch_size,
         )
         flags.extend(p_conc.flags)
@@ -331,7 +331,7 @@ def run_diagnostics(
             target,
             group_key=cell_type_key,
             decomp=decomp,
-            n_samples=n_samples,
+            n_draws=n_draws,
             batch_size=batch_size,
             thresholds=thr,
         )

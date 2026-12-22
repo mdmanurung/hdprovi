@@ -160,14 +160,14 @@ def test_hdprovi_cohort_stats_latent_u_vs_z_and_procrustes_stability(synthetic_m
     model = HDProVI(adata, sample_key="sample", protein_noise_model="totalvi", n_latent=6, n_latent_u=4)
     model.train(max_epochs=4, accelerator="cpu", batch_size=64)
 
-    div_z = model.get_sample_divergence(adata, dens="KNN", k=10, latent="z")
-    div_u = model.get_sample_divergence(adata, dens="KNN", k=10, latent="u")
+    div_z = model.get_sample_divergence(adata, density_estimator="knn", k=10, latent="z")
+    div_u = model.get_sample_divergence(adata, density_estimator="knn", k=10, latent="u")
     assert div_z.attrs["latent"] == "z"
     assert div_u.attrs["latent"] == "u"
     assert div_z.shape == (8, 8)
     assert not np.allclose(div_z.values, div_u.values)
 
-    emb_df = model.get_sample_embedding(adata=adata, dens="KNN", k=10, stability_n_boot=4, random_state=0)
+    emb_df = model.get_sample_embedding(adata=adata, density_estimator="knn", k=10, n_bootstrap=4, random_state=0)
     assert "procrustes_stability" in emb_df.attrs
     assert "displacement_sd" in emb_df.columns
     assert 0.0 <= emb_df.attrs["procrustes_stability"]["procrustes_correlation_mean"] <= 1.0
@@ -312,7 +312,7 @@ def test_audit_regressions_cohort_stats_pcoa_permdisp_perms_and_audit():
         samples=["S0", "S1", "S2", "S3"],
         base_coords=rng.normal(0.0, 1.0, size=(4, 2)),
         n_boot=5,
-        dens="KNN",
+        density_estimator="knn",
         k=3,
         dist_metric="JS",
         random_state=0,
@@ -323,7 +323,9 @@ def test_audit_regressions_cohort_stats_pcoa_permdisp_perms_and_audit():
     # 4. audit_sample_effects matched half-sample null yields positive finite SNR near ~1
     lat_null = rng.normal(0.0, 1.0, size=(400, 4))
     s_null = np.repeat(["S0", "S1", "S2", "S3"], 100)
-    aud = audit_sample_effects(lat_null, s_null, k=10, n_splits=3, dens="KNN", dist_metric="KL", random_state=0)
+    aud = audit_sample_effects(
+        lat_null, s_null, k=10, n_splits=3, density_estimator="knn", dist_metric="KL", random_state=0
+    )
     assert aud["within_sample_floor_median"] > 0.0
     assert 0.0 < aud["signal_to_noise_ratio"] < 3.0
 
