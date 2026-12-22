@@ -8,7 +8,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Whole paths that keep the old name (review records, sealed oracle files, benchmark folders).
+# Whole paths that keep the old name (review records, sealed oracle files, benchmark and experiment folders,
+# whose run files hold checkout and data paths).
 ALLOWED_PATHS = [
     "docs/reviews/*",
     "REVIEW.md",
@@ -19,6 +20,7 @@ ALLOWED_PATHS = [
     "tests/test_legacy_checkpoint_load.py",
     "tests/test_no_legacy_name.py",
     "benchmarks/*",
+    "experiments/*",
 ]
 
 # Mixed files: a hit is allowed when its line holds one of these substrings.
