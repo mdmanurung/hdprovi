@@ -1,0 +1,19 @@
+method	n_donors_per_group	pseudocount	tpr_planted_de	empirical_fdp	n_called
+HDProVI pc=0.01	4	0.01	1.0	0.5238095238095238	21
+HDProVI pc=0.1	4	0.1	1.0	0.5	20
+HDProVI pc=0.5	4	0.5	1.0	0.47368421052631576	19
+HDProVI pc=1.0	4	1.0	1.0	0.4444444444444444	18
+edgeR pseudobulk	4		1.0	0.0	10
+PyDESeq2 pseudobulk	4		1.0	0.0	10
+HDProVI pc=0.01	6	0.01	1.0	0.09090909090909091	11
+HDProVI pc=0.1	6	0.1	1.0	0.09090909090909091	11
+HDProVI pc=0.5	6	0.5	1.0	0.0	10
+HDProVI pc=1.0	6	1.0	1.0	0.0	10
+edgeR pseudobulk	6		1.0	0.0	10
+PyDESeq2 pseudobulk	6		1.0	0.0	10
+HDProVI pc=0.01	8	0.01	1.0	0.0	10
+HDProVI pc=0.1	8	0.1	1.0	0.0	10
+HDProVI pc=0.5	8	0.5	1.0	0.0	10
+HDProVI pc=1.0	8	1.0	1.0	0.0	10
+edgeR pseudobulk	8		1.0	0.0	10
+PyDESeq2 pseudobulk	8		1.0	0.0	10

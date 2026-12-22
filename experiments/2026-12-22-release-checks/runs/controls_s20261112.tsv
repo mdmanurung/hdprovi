@@ -1,0 +1,7 @@
+control	value	limit	pass
+unstained counts removed	0.02886301147489423	>= 0.6	False
+XIST, log2 F/M	3.33329988588495	right sign and called	True
+RPS4Y1, log2 F/M	-4.865593518028188	right sign and called	True
+DDX3Y, log2 F/M	-2.04617940963054	right sign and called	True
+genes called for sex	12.0	reported only	True
+sorted T cells double positive (n=8819)	0.008050799410363987	<= 0.02	True

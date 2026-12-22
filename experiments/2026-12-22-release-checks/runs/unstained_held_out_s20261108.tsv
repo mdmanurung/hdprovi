@@ -1,0 +1,2 @@
+seed	arm	n_unstained	n_unstained_trained	epochs	removed_total	removed_median_cell	removed_stained	median_u_distance_to_stained
+20261108	held_out	773	0	150	0.1368043789251545	0.263854568764492	0.16515414860208644	0.546371340751648

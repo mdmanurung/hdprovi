@@ -1,0 +1,26 @@
+n_cells	arm	elapsed_sec	peak_vram_mib	resampled	note
+5000	HDProVI (ambient_isotype)	15.777206022292376	190.7158203125	False	
+5000	totalVI	27.71516258828342	152.767578125	False	
+5000	MrVI	29.85541563294828	131.763671875	False	
+5000	scAR + MrVI	43.43460079282522	131.763671875	False	scAR timed in its own process, pooled ambient profile, 200 epochs
+5000	dsb + MrVI	39.54715592600405	131.763671875	False	dsb timed on 20,000 simulated empty droplets (CPU); VRAM is MrVI only
+15000	HDProVI (ambient_isotype)	26.513442719355226	392.37109375	False	
+15000	totalVI	83.16147991642356	173.35693359375	False	
+15000	MrVI	90.9690827652812	154.62255859375	False	
+15000	scAR + MrVI	123.96519743837416	154.62255859375	False	scAR timed in its own process, pooled ambient profile, 200 epochs
+15000	dsb + MrVI	115.60380395129323	154.62255859375	False	dsb timed on 20,000 simulated empty droplets (CPU); VRAM is MrVI only
+30000	HDProVI (ambient_isotype)	54.5780834145844	660.42724609375	False	
+30000	totalVI	152.45581164769828	230.029296875	False	
+30000	MrVI	151.30496281199157	210.0634765625	False	
+30000	scAR + MrVI	274.0762116815895	210.0634765625	False	scAR timed in its own process, pooled ambient profile, 200 epochs
+30000	dsb + MrVI	201.3241898752749	210.0634765625	False	dsb timed on 20,000 simulated empty droplets (CPU); VRAM is MrVI only
+53201	HDProVI (ambient_isotype)	99.65062338486314	1080.27294921875	False	
+53201	totalVI	259.9452390540391	287.52197265625	False	
+53201	MrVI	267.07173147797585	267.33251953125	False	
+53201	scAR + MrVI	568.1092730741948	267.33251953125	False	scAR timed in its own process, pooled ambient profile, 200 epochs
+53201	dsb + MrVI	353.83390338532627	267.33251953125	False	dsb timed on 20,000 simulated empty droplets (CPU); VRAM is MrVI only
+100000	HDProVI (ambient_isotype)	185.54291742295027	1867.2666015625	True	
+100000	totalVI	484.9623700976372	343.96533203125	True	
+100000	MrVI	499.93738950416446	323.2451171875	True	
+100000	scAR + MrVI	1264.8058729097247	323.2451171875	True	scAR timed in its own process, pooled ambient profile, 200 epochs
+100000	dsb + MrVI	686.6254080273211	323.2451171875	True	dsb timed on 20,000 simulated empty droplets (CPU); VRAM is MrVI only

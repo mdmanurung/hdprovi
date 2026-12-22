@@ -1,0 +1,8 @@
+case	kind	message
+dropped donors	AmbientProfileError	No ambient profile rows for sample keys ['D_6', 'D_7']; available keys: ['D_0', 'D_1', 'D_2', 'D_3', 'D_4', 'D_5'].
+too few cells	warning	The default schedule was tested on data sets above 5000 cells; this one has 360. With few cells some fits miss donor effects. Fit several seeds and compare with train(max_epochs=400, n_steps_kl_warmup=270), which missed fewer in simulations but leaves more background in the native counts.
+batch equals group	check_design	batch_aliased=True
+batch equals group	warning	obs['donor'] has 3 values over 6 samples, so some donors may have several samples. The permutations treat every sample as an independent donor. Pass donor_key='donor' if this column names the donors.
+batch equals group	warning	group_key='disease' is perfectly aliased with batch_key='site'; PERMANOVA cannot separate group effects from batch effects.
+repeated donors	warning	obs['donor'] has 3 values over 6 samples, so some donors may have several samples. The permutations treat every sample as an independent donor. Pass donor_key='donor' if this column names the donors.
+nothing to test	DONOR_PPC_NOT_TESTED	The donor check tested nothing: all 144 sample-protein strata with measured cells have fewer than 1000 of them.
