@@ -74,7 +74,7 @@ model.train(max_epochs=100)
 u = model.get_latent_representation()  # cell state (default)
 z = model.get_latent_representation(give_z=True)  # donor-aware
 # native_posterior weights native signal by exact Bayes P(fg | y, z, c, h); decomp["native"] gives the prior-weighted mean
-native = model.get_protein_noise_decomposition(n_samples=10)["native_posterior"]
+native = model.get_protein_noise_decomposition(n_draws=10)["native_posterior"]
 ```
 
 On this dataset, denoised `native` counts stay high in RNA-positive cells (median ~465 for CD3, ~350 for CD19) and drop near zero in RNA-negative cells (~2 for CD3, 0 for CD19). Run the full script with `python docs/examples/first_fit.py data/`.

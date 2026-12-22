@@ -55,3 +55,35 @@ Each has a test in `tests/test_getters_1_0.py` that failed before the fix.
 ## Outside this package
 
 The empirical plan v3 (in `plans/`) is exploratory and supports no paper claim (PLAN.md section 1). Its gates do not block a software release.
+
+## v2.0.0 (checked 2026-12-20)
+
+Nothing is committed, pushed or tagged yet.
+
+### Yours
+
+- Commit and push the working tree, then open the PR.
+- Set the date in `CHANGELOG.md` (`## 2.0.0 (Unreleased)`) and `date-released` in `CITATION.cff`.
+- Register the PyPI trusted publisher (project `hdprovi`, workflow `release.yaml`, environment `pypi`). The 1.0.0 upload failed for this reason.
+- Tag `v2.0.0`. `docs/installation.md` installs `@v2.0.0` and fails until the tag exists.
+- Zenodo deposit and the DOI line in `CITATION.cff`.
+
+### Checked
+
+| Item | Check | Result |
+| --- | --- | --- |
+| Full test suite | `pytest -q tests` on CPU, live tree | 786 passed, 4 skipped. Clean `HEAD` before the API rename: 781 passed, 7 skipped. |
+| Lint and format | `ruff check src tests benchmarks docs/examples`, `ruff format --check src tests` | clean |
+| Release review blockers 1, 2, 15 | read in code, see `V2_RELEASE_REVIEW.md` | fixed in commits 180b55b, 6f874b7; the converter test now loads the converted folder |
+| Declared dependencies | `scikit-learn`, `tqdm`, `threadpoolctl` added to `pyproject.toml` | declared; imported in `_cohort.py` |
+| Example | `docs/examples/v2_multidonor_workflow.py --epochs 2` | runs (previous fork) |
+| Wheel and sdist | `uv build`, `uvx twine check` on the dirty tree | both PASSED; version reads `1.0.1.dev87+ga7c1b9391` until the tag is cut |
+
+### Still open
+
+| Item | Check that can fail |
+| --- | --- |
+| Strict docs build | `sphinx -W --keep-going`; `scverse_doc` is not installed in the dev environment, so it has not run for 2.0.0 |
+| GPU path | no GPU job in CI; run one `HDProVI.train` on GPU by hand |
+| Stress case: ambient leaking into native protein DE at 400 epochs | rerun after `55b4ed4`; guard test `tests/test_counterfactual_and_de.py` |
+| `uv.lock` | `uv lock` resolved, but the tracked file did not change |

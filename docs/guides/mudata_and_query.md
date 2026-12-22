@@ -63,15 +63,15 @@ model = HDProVI(
 print(model.sample_noise_modes_)
 model.train()
 
-# mask_unmeasured=True (default) returns NaN for unmeasured donor-protein entries;
-# pass mask_unmeasured=False to inspect model-imputed native protein counts.
-decomp_masked = model.get_protein_noise_decomposition(mdata, n_samples=10, mask_unmeasured=True)
-decomp_imputed = model.get_protein_noise_decomposition(mdata, n_samples=10, mask_unmeasured=False)
+# impute_unmeasured=False (default) returns NaN for unmeasured donor-protein entries;
+# pass impute_unmeasured=True to inspect model-imputed native protein counts.
+decomp_masked = model.get_protein_noise_decomposition(mdata, n_draws=10, impute_unmeasured=False)
+decomp_imputed = model.get_protein_noise_decomposition(mdata, n_draws=10, impute_unmeasured=True)
 ```
 
 ## 3. Surgical query mapping & OOD diagnostics
 
-Use surgical query-to-reference mapping (`ArchesMixin`) to project new donors — full CITE-seq, partial antibody panel, or RNA-only — onto a trained HDProVI reference without altering reference weights or reference sample embeddings. Because references train with **modality dropout (`protein_dropout_rate=0.15` default)** on `qu`, RNA-only and CITE-seq queries land on the same `u` manifold with tightly matched OOD distances:
+Use surgical query-to-reference mapping (`ArchesMixin`) to project new donors — full CITE-seq, partial antibody panel, or RNA-only — onto a trained HDProVI reference without altering reference weights or reference sample embeddings. Because references train with **modality dropout (`protein_dropout_rate=0.15` default)** on `qu`, RNA-only and CITE-seq queries land on the same `u` manifold with similar OOD distances (in the run below, `7.2%` vs. `9.7%` `is_ood`; the gap between modalities moved between query refits of one reference):
 
 ```python
 # Use prepare_query_mudata(q_mdata, ref_model, rna_mod="rna", prot_mod="prot") for MuData
@@ -89,7 +89,7 @@ ood = q_model.get_query_ood_diagnostics(prepared)
 :alt: Held-out Mulè PBMC query donors projected onto reference u PCA colored by support_tier on the left, and distance_ratio boxplots comparing CITE-seq vs RNA-only queries on the right.
 :width: 100%
 
-Surgical query mapping of held-out Mulè PBMC donors (`d201`, `d256`) onto an 18-donor reference trained with default modality dropout (`protein_dropout_rate=0.15`). Left: query cells projected into the reference cell-state space `u`, colored by `support_tier` (`in_support`, `moderate_shift`, `severe_ood`). Right: `distance_ratio` (`knn_distance_to_ref / ref_threshold`) distributions for the exact same held-out cells mapped as full CITE-seq (`91.5%` `in_support`, `7.6%` `moderate_shift`, `0.9%` `severe_ood`; `8.5%` total `is_ood`) vs. RNA-only (`89.0%` `in_support`, `9.7%` `moderate_shift`, `1.3%` `severe_ood`; `11.0%` total `is_ood`), closely aligned against the `1.0` (`in_support`) and `1.5` (`severe_ood`) cutoffs.
+Surgical query mapping of held-out Mulè PBMC donors (`d201`, `d256`) onto an 18-donor reference trained with default modality dropout (`protein_dropout_rate=0.15`). Left: query cells projected into the reference cell-state space `u`, colored by `support_tier` (`in_support`, `moderate_shift`, `severe_ood`). Right: `distance_ratio` (`knn_distance_to_ref / ref_threshold`) distributions for the exact same held-out cells mapped as full CITE-seq (`92.8%` `in_support`, `6.2%` `moderate_shift`, `1.0%` `severe_ood`; `7.2%` total `is_ood`) vs. RNA-only (`90.3%` `in_support`, `8.3%` `moderate_shift`, `1.4%` `severe_ood`; `9.7%` total `is_ood`), closely aligned against the `1.0` (`in_support`) and `1.5` (`severe_ood`) cutoffs.
 ```
 
 ## 4. Save, load & migrate legacy checkpoints
@@ -106,6 +106,6 @@ HDProVI.convert_legacy_save("old_v1_dir", "upgraded_v2_dir", overwrite=True)
 
 ## Practical caveats
 
-- **Comparing `is_ood` across modalities**: `is_ood` marks query cells farther from the reference in `u` than 95% of reference cells are from each other, while `distance_ratio` (`knn_distance_to_ref / ref_threshold`) and `support_tier` (`"in_support"`, `"moderate_shift"`, `"severe_ood"`) distinguish mild cross-study protocol shift from true out-of-distribution cells. Even with `protein_dropout_rate=0.15` tightening CITE-seq vs. RNA-only alignment by ~39%, inspect OOD distances within each modality separately.
+- **Comparing `is_ood` across modalities**: `is_ood` marks query cells farther from the reference in `u` than 95% of reference cells are from each other, while `distance_ratio` (`knn_distance_to_ref / ref_threshold`) and `support_tier` (`"in_support"`, `"moderate_shift"`, `"severe_ood"`) distinguish mild cross-study protocol shift from true out-of-distribution cells. Even with `protein_dropout_rate=0.15` shrinking the CITE-seq vs. RNA-only `u` gap (by `35-49%` across two query refits of one reference seed), inspect OOD distances within each modality separately.
 - **Unseen batch, panel, or label values**: Unseen query categories are mapped cleanly to a reference fallback with a warning while preserving the original query values in `obs[col + "_query"]`.
 - **Legacy v1.0 folders**: A folder saved by `1.0.0` lacks `ref_u_posterior.npy`; migrate it with `HDProVI.convert_legacy_save()` or load it with its training data before calling `load_query_data()`.

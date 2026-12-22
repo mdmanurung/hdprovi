@@ -1,6 +1,6 @@
 # How the ambient isotype model works
 
-`protein_noise_model="ambient_isotype"` splits the expected count of each protein into ambient, nonspecific and native parts. It is the default, and it needs an ambient profile and isotype names ([quickstart](quickstart.md)). This page explains how it works and gives its equations. With `native_posterior`, empirical empty-droplet burden anchoring, and optional one-sided isotype shrinkage, it removes `84.4%` (median per-cell, up to `92.5%` with `nonspecific_isotype_reg=0.2`) of unstained control counts and >94% of blind held-out isotype counts on the Mulè PBMC CITE-seq cohort.
+`protein_noise_model="ambient_isotype"` splits the expected count of each protein into ambient, nonspecific and native parts. It is the default, and it needs an ambient profile and isotype names ([quickstart](quickstart.md)). This page explains how it works and gives its equations. With `native_posterior`, empirical empty-droplet burden anchoring, and optional one-sided isotype shrinkage, On the Mulè PBMC CITE-seq cohort, with unstained cells and one isotype held out of training, it removes `75.6%` of unstained control counts (5 seeds, `0.71-0.79`) and `94.7%` of the held-out isotype counts (`experiments/figures/output/tables/fig2_heldout_iso.tsv`).
 
 ````{admonition} Key features
 :class: tip
@@ -86,7 +86,7 @@ $$
 2. **Native signal is the excess of the foreground over the background.** Only $S$ is native. $A$ and $N$ are removed.
 3. **The native signal of a target protein is positive.** Both $e^{\alpha_{cp}} > 0$ and $f_{cp} \ge 1$, so the fit can make $S_{cp}$ small but not zero.
 
-The prior on $\log c$ defaults to `ambient_burden_prior=(0.0, 2.0)` when `droplet_counts` is absent, and centers its mean on $\mu^{\text{emp}}_{b(c)}$ otherwise. The factor $h$ has one dimension by default (`n_nuisance=1`). The efficiency has a log-normal prior with parameters 0 and 1, as in totalVI.
+The prior on $\log c$ defaults to `ambient_burden_prior=(0.0, 2.0)`. With `droplet_counts`, it centers its mean on $\mu^{\text{emp}}_{b(c)}$. The factor $h$ has one dimension by default (`n_nuisance=1`). The efficiency has a log-normal prior with parameters 0 and 1, as in totalVI. By default (`ambient_efficiency="scaled"`) it scales all three terms; `ambient_efficiency="observed"` (opt-in) scales only the nonspecific and native terms, because the empty-droplet anchor is already in observed counts. On long fits (about 400 epochs) native protein can absorb ambient; see the known limits in the changelog.
 
 ## How it is fitted
 
@@ -110,9 +110,23 @@ $$
 - `observed` is their sum, the fitted expected count. It is not the measured count.
 - `foreground_probability` is $1 - \pi_{cp}$, the decoder's prior weight on the foreground.
 - `positive_probability` is the exact Bayes posterior responsibility $P(\text{fg} \mid y_{cp}, z_c, c_c, h_c)$ computed in log-space from the two NB mixture components. Use `model.gate_proteins(threshold=0.5)` (optionally with `min_native_counts` / `min_fold_over_background` effect-size guards) for discrete positivity calls, and `model.get_decontamination_diff()` / `model.run_diagnostics()` to inspect pre- vs. post-denoising count changes.
-- `native_posterior` is the exact Bayes posterior native expectation $e_{bp}\, P(\text{fg} \mid y_{cp}, z_c, c_c, h_c)\, S_{cp}$. Compared to the prior-weighted `native` mean, `native_posterior` sharpens within-lineage dynamic range (raising median positive-lineage Spearman rank agreement to `0.853–0.859` on the Mulè PBMC cohort) with zero flat proteins.
+- `native_posterior` is the exact Bayes posterior native expectation $e_{bp}\, P(\text{fg} \mid y_{cp}, z_c, c_c, h_c)\, S_{cp}$. Compared to the prior-weighted `native` mean, `native_posterior` sharpens within-lineage dynamic range (median positive-lineage Spearman rank agreement `0.84` on the Mulè PBMC cohort, 5 seeds `0.837-0.843`) with zero flat proteins.
 - For cohorts with heavy nonspecific binding, opt-in `nonspecific_nonnegative=True` constrains $\Lambda_p \ge 0$ via softplus and `nonspecific_isotype_reg > 0` (e.g. `0.05`–`0.2`) applies a one-sided upper-bound shrinkage tying target proteins' nonspecific intercepts and loadings to the isotype controls.
-- Isotype columns are omitted from `get_protein_noise_decomposition()` and are `NaN` in `get_protein_foreground_probability()`. Unmeasured proteins on partial-panel or RNA-only donors are `NaN` by default (`mask_unmeasured=True`); pass `mask_unmeasured=False` to read imputed native protein counts.
+- Isotype columns are omitted from `get_protein_noise_decomposition()` and are `NaN` in `get_protein_foreground_probability()`. Unmeasured proteins on partial-panel or RNA-only donors are `NaN` by default (`impute_unmeasured=False`); pass `impute_unmeasured=True` to read imputed native protein counts.
+
+## Uncertainty of the native counts
+
+`hdprovi.protein_native_intervals(models, adata)` gives per-cell quantiles of the native count of each protein. Each draw splits the observed count: the cell is foreground with probability $P(\text{fg} \mid y_{cp}, z_c, c_c, h_c)$, and then the native part is $\text{Binomial}(y_{cp},\, S_{cp} / (A_{cp} + N_{cp} + S_{cp}))$; otherwise it is 0. A native count therefore never exceeds the observed count.
+
+Pass several fits of the same data that differ only in their training seed. Their draws are pooled with equal weight. One fit's interval is far narrower than the error of the native/ambient split. In the pilot, a single fit covered planted native counts in 83% of entries at nominal 95%; 5 pooled seeds covered 89% (`experiments/2026-12-22-protein-uncertainty/pilot/NOTES.md`). Use 100 draws per seed; 25 draws lose 4-9 points of coverage in the tails. `between_seed_share` reports how much of the spread comes from seed disagreement.
+
+Intervals are uncalibrated until checked against cells with known native = 0. `hdprovi.calibrate_protein_intervals(intervals, control_cells)` widens the bounds by the smallest count offset that brings the controls to 95% coverage and labels each protein `calibrated` or `uncalibrated` (control coverage below 0.90). Control cells are unstained cells processed with the stained ones and kept out of training; a boolean cells x proteins table also works, for example for proteins known to be absent.
+
+- On both simulations the offset (1 and 2 counts) carried 95% coverage over to cells with real signal (0.948 on both).
+- A held-out isotype is not a usable control: it was always covered while abundant proteins in the same cells were not.
+- On Mulè unstained cells, 8 of 87 proteins stay uncalibrated, led by CD18 (25% of cells covered) and HLA-ABC (45%). The model gives these abundant proteins native counts in cells without antibody. No interval corrects a bias shared by all seeds; treat their native counts with caution.
+
+`get_protein_noise_decomposition(..., quantiles=(0.025, 0.5, 0.975))` adds `native_count_q<level>` from the one fit.
 
 ## Why unanchored joint VAEs induce false coexpression (and how HDProVI avoids it)
 
@@ -123,7 +137,7 @@ Single-level joint multimodal VAEs such as `totalVI` can induce synthetic double
 3. **Unmodeled per-cell Fc/ambient coupling**: Without empty-droplet `AmbientProfile` anchoring or an isotype-anchored nonspecific factor $h_c$, correlated technical background (e.g., debris or Fc-sticky monocytes) is absorbed into `z`, generating diagonal cross-lineage streaks (`CD19+CD14+`, `CD3+CD14+`).
 4. **Prior-only decoding**: Prior-only $1 - \pi_{cp}(z_c)$ assigns nonzero protein signal whenever a cell's latent neighborhood sits near positive cells, even when observed $y_{cp}$ is at background.
 
-`HDProVI` breaks this chain by (i) additively subtracting empty-droplet ambient $A_{cp}$ and isotype-anchored nonspecific binding $N_{cp}$, (ii) training `qu` with `protein_dropout_rate=0.15`, (iii) conditioning on observed counts via exact Bayes `native_posterior`, and (iv) applying compound effect-size gating (`gate_proteins(..., min_native_counts=3.0, min_fold_over_background=2.0)`), reducing Mulè `CD4+CD8+` (`≥ 3` counts) from `65.8%` in `totalVI` (`69.5%` within T cells) to `1.7%` (`2.2%` within T cells) while preserving true `CD19+CD20+` B-cell coexpression (`11.1%` vs. `11.9%`).
+`HDProVI` breaks this chain by (i) additively subtracting empty-droplet ambient $A_{cp}$ and isotype-anchored nonspecific binding $N_{cp}$, (ii) training `qu` with `protein_dropout_rate=0.15`, (iii) conditioning on observed counts via exact Bayes `native_posterior`, and (iv) applying compound effect-size gating (`gate_proteins(..., min_native_counts=3.0, min_fold_over_background=2.0)`), reducing Mulè `CD4+CD8+` (`≥ 3` counts) from `68.5%` in `totalVI` (`73.9%` within T cells) to `1.3%` (`1.6%` within T cells) while preserving true `CD19+CD20+` B-cell coexpression (`11.0%` vs. `11.7%`).
 
 ## Limits
 

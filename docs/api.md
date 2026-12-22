@@ -14,12 +14,28 @@
     check_design
     combine_hdprovi_seed_results
     summarize_protein_seed_stability
+    protein_native_intervals
+    calibrate_protein_intervals
     run_autotune
     sample_group_test
     decompose_sample_divergence
     audit_sample_effects
     latent_stability
+    AmbientProfile
+    LaneAmbientInput
+    estimate_adt_ambient
+    estimate_adt_ambient_per_sample
+    DiagnosticFlag
+    DiagnosticReport
+    DiagnosticThresholds
+    run_diagnostics
+    protein_cell_diff
+    protein_feature_diff
+    plot_decontamination_diff
+    plot_diagnostic_report
 ```
+
+`hdprovi.__version__` holds the installed version string.
 
 ## Preprocessing
 
@@ -58,6 +74,8 @@
     check_latent_disentanglement
     check_donor_ppc
     check_seed_stability
+    latent_stability
+    audit_sample_effects
     protein_cell_diff
     protein_feature_diff
     summarize_cell_diff_by_sample
@@ -74,10 +92,14 @@
 .. autosummary::
     :toctree: generated
 
+    HDProVI
+    audit_sample_effects
     convert_legacy_save
+    decompose_sample_divergence
     export_pseudobulk
     generate_design_permutations
     procrustes_mds_stability
+    sample_group_test
 ```
 
 ## Module Helpers
@@ -92,11 +114,6 @@
     AmbientNuisanceEncoder
     EncoderUZ
     EncoderXU_TotalVI
-    RESIDUAL_ACTIVE_THRESHOLD
-    build_u_prior
-    init_u_prior
-    kl_u
-    residual_collapse_metrics
 ```
 
 ## Exceptions

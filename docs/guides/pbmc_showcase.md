@@ -44,10 +44,10 @@ model.train(max_epochs=150, n_epochs_kl_warmup=100)
 
 ```python
 u = model.get_latent_representation(adata)
-decomp = model.get_protein_noise_decomposition(adata, n_samples=10)
+decomp = model.get_protein_noise_decomposition(adata, n_draws=10)
 native_post = decomp["native_posterior"]  # sharpest count-scale denoised readout
 pos_prob = decomp["positive_probability"]
-calls = model.gate_proteins(adata, threshold=0.5, min_native_counts=3.0, n_samples=10)
+calls = model.gate_proteins(adata, threshold=0.5, min_native_counts=3.0, n_draws=10)
 ```
 
 ```{figure} ../_static/user_guide/pbmc_umap_markers.png
@@ -78,7 +78,7 @@ for prot in ["CD57_PROT", "CD163_PROT", "CD19_PROT", "CD16_PROT"]:
 :alt: Two-row UMAP comparison of raw log1p ADT counts (top) vs. HDProVI denoised log1p native_posterior counts (bottom) for CD57, CD163, CD19, and CD16 on the Mulè PBMC cohort.
 :width: 100%
 
-Before (top) vs. after (bottom) HDProVI decontamination on the Mulè PBMC UMAP (`shared color scale per marker`). High-background antibodies such as `CD57_PROT` (`67%` counts removed; median `10 → 0.00`), `CD163_PROT` (`41%` removed; median `4 → 0.01`), `CD19_PROT` (`18%` removed; median `4 → 0.00`), and `CD16_PROT` (`30%` removed; median `11 → 0.00`) shed ambient fog across off-target clusters while keeping Temra CD8/NK, monocyte, B-cell, and CD16+ NK populations sharp.
+Before (top) vs. after (bottom) HDProVI decontamination on the Mulè PBMC UMAP (`shared color scale per marker`). High-background antibodies such as `CD57_PROT` (`61%` counts removed; median `10 → 0.00`), `CD163_PROT` (`35%` removed; median `4 → 0.00`), `CD19_PROT` (`16%` removed; median `4 → 0.00`), and `CD16_PROT` (`32%` removed; median `11 → 0.00`) shed ambient fog across off-target clusters while keeping Temra CD8/NK, monocyte, B-cell, and CD16+ NK populations sharp.
 ```
 
 ## 4. Avoiding false marker coexpression (e.g., CD4/CD8 double positives)
@@ -91,7 +91,7 @@ calls = model.gate_proteins(
     threshold=0.5,
     min_native_counts=3.0,
     min_fold_over_background=2.0,
-    n_samples=5,
+    n_draws=5,
 )
 gated_counts = native_post * calls.fillna(False).to_numpy(dtype=float)
 ```
@@ -100,7 +100,7 @@ gated_counts = native_post * calls.fillna(False).to_numpy(dtype=float)
 :alt: 4x4 biaxial scatter grid comparing Raw ADT, totalVI 1.5.2, HDProVI native_posterior, and HDProVI compound-gated across CD4/CD8, CD3/CD19, CD19/CD14, and CD19/CD20 on stained Mulè PBMCs.
 :width: 100%
 
-Biaxial `log1p` marker-pair comparison on stained Mulè PBMCs (`%` annotated at `≥ 3` counts on both markers). `totalVI (scvi-tools 1.5.2)` induces a continuous `CD4+CD8+` latent-interpolation bridge (`65.8%` overall, `69.5%` within T cells) and `12.3%` `CD19+CD14+` cross-lineage double positives, whereas `HDProVI native_posterior` and compound gating cut `CD4+CD8+` to `2.6%` (`3.2%` T-cell DP) and `1.7%` (`2.2%` T-cell DP), `CD19+CD14+` to `0.1%`, and `CD3+CD19+` to `0.3%`/`0.2%`, while preserving true `CD19+CD20+` B-cell coexpression (`11.1%` vs. `11.9%`).
+Biaxial `log1p` marker-pair comparison on stained Mulè PBMCs (`%` annotated at `≥ 3` counts on both markers). `totalVI (scvi-tools 1.5.2)` induces a continuous `CD4+CD8+` latent-interpolation bridge (`68.5%` overall, `73.9%` within T cells) and `12.2%` `CD19+CD14+` cross-lineage double positives, whereas `HDProVI native_posterior` and compound gating cut `CD4+CD8+` to `2.0%` (`2.1%` T-cell DP) and `1.3%` (`1.6%` T-cell DP), `CD19+CD14+` to `0.1%`, and `CD3+CD19+` to `0.2%`/`0.1%`, while preserving true `CD19+CD20+` B-cell coexpression (`11.0%` vs. `11.7%`).
 ```
 
 ## 5. Run the executable diagnostic report
@@ -123,7 +123,7 @@ report = model.run_diagnostics(
     adata,
     cell_type_key="celltypist",
     marker_pairs=marker_pairs,
-    n_samples=5,
+    n_draws=5,
 )
 print(report.to_markdown())
 fig = plot_diagnostic_report(report, save_path="diagnostics.png")
@@ -133,7 +133,7 @@ fig = plot_diagnostic_report(report, save_path="diagnostics.png")
 :alt: Diagnostic report on the Mulè PBMC cohort showing rare-marker-aware protein signal health on the left and donor posterior predictive check scatter on the right.
 :width: 100%
 
-Diagnostic summary on the Mulè PBMC cohort. Left: native signal share across flagged and canonical antibodies — `72/83` proteins pass (`OK`), including the rare pDC marker `CD303` (~0.5% of PBMCs, `p995_pos_prob = 1.00`), with `7` `WARN` and `4` switched-off (`FAIL`) low-abundance proteins (`CD138`, `CD223`, `CD294`, `TCRgd`). Right: donor-level posterior predictive check across all 21 samples × 83 antibodies (Pearson $r = 0.9959$).
+Diagnostic summary on the Mulè PBMC cohort. Left: native signal share across flagged and canonical antibodies — `72/83` proteins pass (`OK`), including the rare pDC marker `CD303` (~0.5% of PBMCs, `p995_pos_prob = 1.00`), with `10` `WARN` and `1` switched-off (`FAIL`) protein (`CD223`). `CD80`, `TCRgd`, `CD138` and `CD294` have a native share under `0.05` but a rare positive population (`p995_pos_prob >= 0.50`), so they are `WARN`, not `FAIL`, and `differential_expression` keeps them. Right: donor-level posterior predictive check across all 21 samples × 83 antibodies (Pearson $r = 0.9952$).
 ```
 
 ## 6. Inspect pre- vs. post-decontamination diffs
@@ -143,7 +143,7 @@ Diagnostic summary on the Mulè PBMC cohort. Left: native signal share across fl
 ```python
 from hdprovi import plot_decontamination_diff
 
-diff = model.get_decontamination_diff(adata, groupby=None, n_samples=5)
+diff = model.get_decontamination_diff(adata, group_key=None, n_draws=5)
 model.add_decontamination_diff(adata, inplace=True)  # adds hdprovi_* columns to adata.obs
 
 fig = plot_decontamination_diff(
@@ -156,14 +156,14 @@ fig = plot_decontamination_diff(
 ```
 
 ```{figure} ../_static/user_guide/decontamination_diff.png
-:alt: Pre vs. post decontamination feature sums scatter on the left and per-sample percent ADT removed boxplots on the right, showing stained donors around 11% and the unstained control around 65%.
+:alt: Pre vs. post decontamination feature sums scatter on the left and per-sample percent ADT removed boxplots on the right, showing stained donors around 18% and the unstained control around 91% (in-sample: this fit trained on the unstained cells).
 :width: 100%
 
-Pre- vs. post-decontamination summary on the Mulè PBMC cohort. Left: `log1p` denoised native sums vs. raw ADT sums across all 83 biological antibodies. Right: per-cell percent ADT removed across all 20 stained donors (median `18.6%`) vs. the `unstained` control (median `84.4%`).
+Pre- vs. post-decontamination summary on the Mulè PBMC cohort. Left: `log1p` denoised native sums vs. raw ADT sums across all 83 biological antibodies. Right: per-cell percent ADT removed across all 20 stained donors (median `18.2%`) vs. the `unstained` control (median `91.1%`). This fit trained on the unstained cells, so `91.1%` is in-sample; with unstained cells held out of training, removal is `75.6%` (5 seeds, `0.71-0.79`; `experiments/figures/output/tables/fig2_heldout_iso.tsv`).
 ```
 
 ## Practical caveats
 
 - **Check switched-off proteins & empty-droplet QC**: Inspect `report.switched_off_proteins` and `diff["feature_diff"]` before concluding a protein is biologically absent. Rare-population markers with `p995_pos_prob >= 0.50` are protected by default (`DiagnosticThresholds.rare_marker_fg_p995`). When estimating ambient profiles from raw droplets, `estimate_adt_ambient(..., max_adt_umi=...)` can filter upper-tail antibody aggregates.
-- **Heavy nonspecific binding**: On cohorts with high Fc/nonspecific background, passing `nonspecific_nonnegative=True, nonspecific_isotype_reg=0.2` anchors target nonspecific parameters to isotype controls (raising unstained-control removal from `72.6%` to `92.5%` on Mulè PBMCs).
+- **Heavy nonspecific binding**: On cohorts with high Fc/nonspecific background, passing `nonspecific_nonnegative=True, nonspecific_isotype_reg=0.2` anchors target nonspecific parameters to isotype controls On Mulè PBMCs the benchmark removal score on held-out unstained cells (median over 8 markers) stayed at `0.79-0.82` across `nonspecific_isotype_reg` from `0` to `1` (3 seeds; `ed2_nonspecific_grid.tsv`), so a benefit is not shown on this cohort.
 - **Plotting dependency**: Plotting helpers import `matplotlib` lazily; install `matplotlib` or the `plots` extra ([installation](../installation.md)).
