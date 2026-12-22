@@ -2,6 +2,12 @@
 
 Changes that affect how you use the package.
 
+## 2.1.0 (Unreleased)
+
+### Added
+
+- `HDProVI.get_rna_posterior()` returns RNA expression with error bars: the mean, a credible interval and the log-scale SD of each gene's rate, given the cell's own count. On three data sets the 90% interval held 89-90% of counts the model had not seen, for genes with an expected count of 2 or more. It can be far too low for genes that are very high in a few cells, such as the antibody genes of a plasma cell clone.
+
 ## 2.0.0 (Unreleased)
 
 Major multi-donor, multi-modal, and diagnostic upgrade built on the harmonized `hdprovi.{preprocessing,module,model,diagnostics}` architecture while preserving `v1.0` architecture defaults (`n_latent=30`, `n_latent_u=10`, `u_prior="mog"`) and making `protein_noise_model="ambient_isotype"` the explicit default.

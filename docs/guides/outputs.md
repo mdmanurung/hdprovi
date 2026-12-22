@@ -9,6 +9,7 @@ This page says which output to use, what scale it is on, and what to do when a d
 | A map or clusters | `get_latent_representation()` | latent `u` |
 | Donor-aware cell state | `get_latent_representation(give_z=True)` | latent `z` |
 | Denoised protein for plots and ranking | `get_protein_noise_decomposition()["native_posterior"]` | counts |
+| RNA expression with error bars | `get_rna_posterior()` | counts, or per `library_size` |
 | Positive or negative cells | `gate_proteins()` | true, false or missing |
 | Uncertainty of native counts | `protein_native_intervals()` on several seeds | counts |
 | Tests between donor groups | `export_pseudobulk()`, then edgeR, DESeq2 or dreamlet | raw counts |
@@ -21,6 +22,7 @@ This page says which output to use, what scale it is on, and what to do when a d
 | --- | --- | --- | --- |
 | `get_latent_representation` | `u`, or `z` with `give_z=True` | latent | `C x L` |
 | `get_normalized_expression`, RNA | decoded expression | share of the total, times `library_size` | `C x G` |
+| `get_rna_posterior` | `mean`, `lower`, `upper`, `log_mean`, `log_sd` of the true rate, given the cell's own count | counts, or per `library_size` | `C x G` each |
 | `get_normalized_expression`, protein | `native` under the ambient models | counts | `C x P` |
 | `get_protein_noise_decomposition` | `native`, `native_posterior`, `ambient`, `nonspecific`, and their sum `observed`, a fitted mean | counts | `C x P` each |
 | the same, `foreground_probability` | probability of signal before seeing the count | probability | `C x P` |
@@ -30,6 +32,8 @@ This page says which output to use, what scale it is on, and what to do when a d
 | `get_sample_divergence` | distance between two samples' cell clouds | nats | `S x S` |
 | `get_sample_embedding` | map of those distances | arbitrary axes | one row per sample |
 | `get_feature_correlation_matrix` | correlation of sampled denoised values | none | `(G+P) x (G+P)` |
+
+Do not use `get_rna_posterior()` for a gene that is very high in a few cells only, such as the antibody genes of a plasma cell clone. It can be far too low there; use the raw counts.
 
 Proteins a donor did not measure are missing (`NaN`), unless you pass `impute_unmeasured=True`. Isotype controls have no native count.
 
