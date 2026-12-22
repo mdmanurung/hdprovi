@@ -121,6 +121,7 @@ def _parameter_shift(scale_observations, plan_kwargs):
         max_epochs=5,
         accelerator="cpu",
         plan_kwargs=plan_kwargs,
+        n_steps_kl_warmup=int(0.75 * adata.n_obs),  # the ratios below were measured with this warm-up
         early_stopping=False,
         check_val_every_n_epoch=5,
     )

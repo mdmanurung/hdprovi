@@ -56,7 +56,9 @@ def _divergence(n_a, n_b):
     dist = squareform(pdist(rng.normal(size=(16, 5))))
     cells = np.r_[np.full(8, n_a), np.full(8, n_b)]
     div = xr.DataArray(
-        dist, dims=("sample_x", "sample_y"), coords={"sample_x": names, "sample_y": names, "n_cells": ("sample_x", cells)}
+        dist,
+        dims=("sample_x", "sample_y"),
+        coords={"sample_x": names, "sample_y": names, "n_cells": ("sample_x", cells)},
     )
     return div, pd.DataFrame({"sample": names, "g": ["A"] * 8 + ["B"] * 8})
 

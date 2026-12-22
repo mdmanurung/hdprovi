@@ -227,9 +227,9 @@ def test_permutation_pvalues_separate_a_planted_feature_from_exchangeable_donors
         mat, 5, observed, n_permutations=300, rng=np.random.default_rng(2), excluded_mask=None, **kw
     )
     p = calib["permutation_pvalue"].to_numpy()
-    assert exact and n_done == 252
-    # The planted feature reaches the smallest p-value two splits allow (itself and its mirror).
-    assert p[n_null] <= 2 / 252
+    # C(10, 5) = 252 splits, 126 once each split and its mirror image count as one.
+    assert exact and n_done == 126
+    assert p[n_null] <= 1 / 126
     assert int(calib["is_de_permutation"].to_numpy()[:n_null].sum()) <= 3
     # 4 measured donors allow C(4, 2) = 6 informative splits, so p cannot fall below 1/6.
     assert p[n_null + 1] >= 1 / 6 - 1e-12

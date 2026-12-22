@@ -313,3 +313,20 @@ def test_embedding_drops_nan_samples_and_reports_true_variance_shares():
     assert emb.attrs["dropped"] == [bad["sample_x"].values[0]]
     assert (emb.attrs["variance_share"] > 0).all() and emb.attrs["variance_share"].sum() < 1
     assert emb.attrs["negative_share"] >= 0
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_gmm_divergence_does_not_depend_on_the_thread_limit(monkeypatch, seed):
+    """The single-thread limit is a speed-up: it may change results by rounding only."""
+    from contextlib import nullcontext
+
+    from hdprovi.model import _cohort
+
+    rng = np.random.default_rng(seed)
+    x = np.concatenate([rng.normal(shift, 1.0, size=(300, 10)) for shift in (0.0, 0.5, 1.0)])
+    ids = np.repeat(["a", "b", "c"], 300)
+    kwargs = {"density_estimator": "gmm", "num_components": (2, 3), "n_draws": 2000, "random_state": seed}
+    limited, _ = sample_divergence(x, ids, **kwargs)
+    monkeypatch.setattr(_cohort, "threadpool_limits", lambda **_: nullcontext())
+    free, _ = sample_divergence(x, ids, **kwargs)
+    np.testing.assert_allclose(limited, free, rtol=1e-4)
