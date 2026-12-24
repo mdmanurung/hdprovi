@@ -2,7 +2,7 @@
 
 Changes that affect how you use the package.
 
-## 2.0.0 (Unreleased)
+## 2.0.0 (2026-12-24)
 
 Major multi-donor, multi-modal, and diagnostic upgrade built on the harmonized `hdprovi.{preprocessing,module,model,diagnostics}` architecture while preserving `v1.0` architecture defaults (`n_latent=30`, `n_latent_u=10`, `u_prior="mog"`) and making `protein_noise_model="ambient_isotype"` the explicit default.
 
