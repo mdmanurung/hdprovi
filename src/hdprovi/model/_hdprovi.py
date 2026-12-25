@@ -4357,6 +4357,124 @@ class HDProVI(TOTALVI):
             protein = self._unavailable_nan(protein, resolved, indices, protein_list)
         return rna, protein
 
+    @torch.inference_mode()
+    def get_rna_posterior(
+        self,
+        adata: AnnData | MuData | None = None,
+        indices: npt.ArrayLike | None = None,
+        gene_list: Sequence[str] | None = None,
+        *,
+        library_size: float | None = None,
+        credible_mass: float = 0.9,
+        n_draws: int = 25,
+        batch_size: int = 256,
+        random_state: int = 0,
+    ) -> dict[str, pd.DataFrame]:
+        """True RNA rate of each gene in each cell, with a credible interval.
+
+        :meth:`get_normalized_expression` returns the decoder's prediction, which does not use the
+        cell's own count of the gene except through ``z``. This method combines the two. The RNA model
+        is negative binomial, which is a Gamma prior on the true rate followed by Poisson counting, so
+        the rate given the count ``x`` is ``Gamma(theta + x, theta / mean + 1)``. Genes with many counts
+        follow the data and genes with few follow the model.
+
+        The interval covers counting noise and the uncertainty of ``u``. It does not cover differences
+        between training seeds, and ambient RNA counts as expression.
+
+        .. warning::
+            Do not use it for a gene that is very high in a few cells where the decoder expects almost
+            none, such as the antibody genes of a single plasma cell clone. The posterior can then be far
+            too low: in one test cell it gave 37 for a count of 6,739. Use the raw counts for such genes.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        indices
+            Positions of the cells to use. Defaults to all cells.
+        gene_list
+            Genes to return. Defaults to all, which is a dense cells x genes table per output.
+        library_size
+            ``None`` returns counts at the cell's own depth. A number divides by the cell's RNA total
+            and multiplies by it, so cells can be compared.
+        credible_mass
+            Share of the posterior inside ``lower`` to ``upper``, with equal tails.
+        n_draws
+            Posterior draws of the latent state per cell.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        random_state
+            Seed of all draws. The global random state is left as it was.
+
+        Returns
+        -------
+        Dict of cells x genes DataFrames: ``mean``, ``lower`` and ``upper`` of the rate, and ``log_mean``
+        and ``log_sd``, the mean and SD of its natural log.
+        """
+        self._check_if_trained(warn=False)
+        if self.module.gene_likelihood != "nb":
+            raise NotImplementedError(
+                f"get_rna_posterior needs gene_likelihood='nb'; this model uses {self.module.gene_likelihood!r}."
+            )
+        if isinstance(n_draws, bool) or not isinstance(n_draws, (int, np.integer)) or n_draws < 1:
+            raise ValueError(f"n_draws must be an integer >= 1; got {n_draws!r}.")
+        if not 0.0 < credible_mass < 1.0:
+            raise ValueError(f"credible_mass must lie in (0, 1); got {credible_mass!r}.")
+        if library_size is not None and not (np.isfinite(library_size) and library_size > 0):
+            raise ValueError(f"library_size must be None or finite and > 0; got {library_size!r}.")
+        adata = self._validate_anndata(adata)
+        indices = _as_indices(adata, indices)
+        genes = np.asarray(_get_var_names_from_manager(self.get_anndata_manager(adata)))
+        columns = np.arange(genes.size)
+        if gene_list is not None:
+            columns = pd.Index(genes).get_indexer(list(gene_list))
+            missing = [g for g, c in zip(gene_list, columns, strict=True) if c < 0]
+            if missing:
+                raise ValueError(f"gene_list has genes the model does not hold: {missing}.")
+        keep = torch.as_tensor(columns, device=self.device)
+        tails = torch.tensor([(1 - credible_mass) / 2, (1 + credible_mass) / 2], device=self.device)
+        rate_draws = -(-200 // n_draws)  # at least 200 rates per cell and gene for the interval
+
+        loader_indices, inverse = _loader_order(adata, indices)
+        chunks: dict[str, list] = {}
+        devices = [self.device] if self.device.type == "cuda" else []
+        with _eval_mode(self.module), torch.random.fork_rng(devices=devices):
+            torch.manual_seed(random_state)
+            for tensors in self._make_data_loader(adata=adata, indices=loader_indices, batch_size=batch_size):
+                tensors = {k: v.to(self.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()}
+                # One draw keeps the draw axis, so the averages below see the same shape
+                inference = self.module.inference(**self.module._get_inference_input(tensors), n_samples=n_draws)
+                px_ = self.module.generative(**self.module._get_generative_input(tensors, inference))["px_"]
+                x = tensors[REGISTRY_KEYS.X_KEY]
+                prior_mean = px_["rate"][..., keep].clamp_min(1e-10)
+                if prior_mean.ndim == 2:
+                    prior_mean = prior_mean.unsqueeze(0)
+                theta = px_["r"].expand(*px_["r"].shape[:-1], genes.size)[..., keep].expand_as(prior_mean)
+                shape, inverse_scale = theta + x[:, keep], theta / prior_mean + 1
+                per_count = torch.ones_like(x[:, :1])
+                if library_size is not None:
+                    per_count = library_size / x.sum(-1, keepdim=True).clamp_min(1.0)
+                rates = torch.distributions.Gamma(shape, inverse_scale).sample((rate_draws,)).flatten(0, 1)
+                bounds = torch.quantile(rates, tails, dim=0) * per_count
+                log_rate = torch.digamma(shape) - inverse_scale.log()
+                log_var = torch.polygamma(1, shape).mean(0) + log_rate.var(0, unbiased=False)
+                values = {
+                    "mean": (shape / inverse_scale).mean(0) * per_count,
+                    "lower": bounds[0],
+                    "upper": bounds[1],
+                    "log_mean": log_rate.mean(0) + per_count.log(),
+                    "log_sd": log_var.sqrt(),
+                }
+                for key, value in values.items():
+                    chunks.setdefault(key, []).append(value.cpu().numpy())
+        frames = {}
+        for key, parts in chunks.items():
+            values = np.concatenate(parts)
+            frames[key] = pd.DataFrame(
+                values if inverse is None else values[inverse], index=adata.obs_names[indices], columns=genes[columns]
+            )
+        return frames
+
     def _native_protein(
         self, adata, indices, protein_list, n_draws, batch_size, component="native", *, impute_unmeasured: bool = False
     ):
