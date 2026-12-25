@@ -250,6 +250,7 @@ class HDProVAE(TOTALVAE):
         u_invariance_weight: float = 0.0,
         u_invariance_mode: str = "counterfactual",
         protein_dropout_rate: float = 0.0,
+        scale_global_priors_by_n_obs: bool = False,
         **kwargs,
     ) -> None:
         if kwargs.get("latent_distribution", "normal") != "normal":
@@ -337,6 +338,7 @@ class HDProVAE(TOTALVAE):
         self.hierarchy_mode = hierarchy_mode
         self.u_encoder_mode = u_encoder_mode
         self._scale_observations = scale_observations
+        self.scale_global_priors_by_n_obs = bool(scale_global_priors_by_n_obs)
         # Per-term KL weights: static scalars applied as kl_u_weight*kl_u + kl_z_weight*kl_z
         # before the global kl_weight annealing. Defaults (1.0, 1.0) reproduce prior behavior.
         # A separate per-term annealing schedule would require training-plan changes.
@@ -536,7 +538,7 @@ class HDProVAE(TOTALVAE):
             )
 
         # Persistent per-sample cell counts restore observation reweighting.
-        if scale_observations and n_obs_per_sample is not None:
+        if (scale_observations or getattr(self, "scale_global_priors_by_n_obs", False)) and n_obs_per_sample is not None:
             self.register_buffer("n_obs_per_sample", n_obs_per_sample.float(), persistent=True)
         else:
             self.n_obs_per_sample = None
@@ -867,9 +869,14 @@ class HDProVAE(TOTALVAE):
             log_c_draw = qc.rsample((n_samples,)) if n_samples > 1 else qc.rsample()
             if cell_mask is not None:
                 has_prot = cell_mask.any(dim=-1, keepdim=True)
-                log_c_draw = torch.where(
-                    has_prot, log_c_draw, torch.full_like(log_c_draw, self.ambient_burden_prior_loc)
-                )
+                fallback_loc = torch.full_like(log_c_draw, self.ambient_burden_prior_loc)
+                batch_log_scale = getattr(self, "batch_ambient_log_scale", None)
+                if batch_log_scale is not None and getattr(self, "ambient_indexing", "batch") == "batch":
+                    b_offset = self._context_rows(batch_log_scale.unsqueeze(-1), batch_index)
+                    if fallback_loc.ndim > b_offset.ndim:
+                        b_offset = b_offset.unsqueeze(0)
+                    fallback_loc = fallback_loc + b_offset
+                log_c_draw = torch.where(has_prot, log_c_draw, fallback_loc)
             out["log_c"] = log_c_draw
             out["qh"] = qh
             if qh is not None:
@@ -1087,10 +1094,14 @@ class HDProVAE(TOTALVAE):
             while mask_b.ndim < kl_div_back_pro_full.ndim:
                 mask_b = mask_b.unsqueeze(0)
             kl_div_back_pro_full = torch.where(mask_b, kl_div_back_pro_full, torch.zeros_like(kl_div_back_pro_full))
+            lkl_back_pro_full = torch.where(mask_b, lkl_back_pro_full, torch.zeros_like(lkl_back_pro_full))
             if self.protein_noise_model != "totalvi" or not self._all_proteins_measured:
                 lkl_protein_expressed = torch.where(
                     mask_b, lkl_protein_expressed, torch.zeros_like(lkl_protein_expressed)
                 )
+        if getattr(self, "scale_global_priors_by_n_obs", False) and self.n_obs_per_sample is not None:
+            n_obs_total = self.n_obs_per_sample.sum().clamp_min(1.0)
+            lkl_back_pro_full = lkl_back_pro_full / n_obs_total
         kl_div_back_pro = (
             kl_div_back_pro_full.sum(dim=-1) + lkl_back_pro_full.sum(dim=-1) + lkl_protein_expressed.sum(dim=-1)
         )
@@ -1631,7 +1642,11 @@ class HDProVAE(TOTALVAE):
         lam = self._effective_nuisance_lambda()
         lam_iso_mean = lam.index_select(-1, iso_idx).mean(dim=-1, keepdim=True).detach()
         lam_pen = ((F.relu(lam - lam_iso_mean) ** 2) * target_mask).sum() / (n_target * lam.shape[0])
-        return reg * (eta_pen + lam_pen)
+        pen = reg * (eta_pen + lam_pen)
+        if getattr(self, "scale_global_priors_by_n_obs", False) and self.n_obs_per_sample is not None:
+            n_obs_total = self.n_obs_per_sample.sum().clamp_min(1.0)
+            pen = pen / n_obs_total
+        return pen
 
     def _context_rows(self, table: torch.Tensor, batch_index: torch.Tensor | None) -> torch.Tensor:
         if table.shape[0] == 1 or batch_index is None:
@@ -1833,17 +1848,29 @@ class HDProVAE(TOTALVAE):
         theta: torch.Tensor,
         *,
         mixing_logits: torch.Tensor | None = None,
+        outlier_bg_prob: float = 0.0,
     ) -> torch.Tensor:
         """Exact log-space Bayes posterior responsibility ``P(fg | y, z, c, h)``.
 
         Returns ``NaN`` where ``mu_fg <= mu_bg + 1e-7`` (flat/unidentifiable proteins).
+        When ``outlier_bg_prob > 0``, the background component is mixed with a heavy-tailed
+        contaminant NB (mean ``max(mu_fg, 50)``, dispersion ``0.5``) to resist aggregates.
         """
+        if not (0.0 <= float(outlier_bg_prob) < 0.5):
+            raise ValueError(f"outlier_bg_prob must lie in [0, 0.5); got {outlier_bg_prob!r}.")
         mu_bg_safe = mu_bg.clamp_min(1e-8)
         mu_fg_safe = mu_fg.clamp_min(1e-8)
         theta_safe = theta.clamp_min(1e-8)
         y_eval = y.unsqueeze(0).expand_as(mu_bg_safe) if mu_bg_safe.ndim > y.ndim else y
         y_safe = y_eval.clamp_min(0.0)
         log_nb_bg = NegativeBinomial(mu=mu_bg_safe, theta=theta_safe).log_prob(y_safe)
+        if outlier_bg_prob > 0.0:
+            eps_t = torch.tensor(float(outlier_bg_prob), dtype=log_nb_bg.dtype, device=log_nb_bg.device)
+            log_nb_agg = NegativeBinomial(
+                mu=torch.maximum(mu_fg_safe, torch.full_like(mu_fg_safe, 50.0)),
+                theta=torch.full_like(theta_safe, 0.5),
+            ).log_prob(y_safe)
+            log_nb_bg = torch.logaddexp(torch.log1p(-eps_t) + log_nb_bg, torch.log(eps_t) + log_nb_agg)
         log_nb_fg = NegativeBinomial(mu=mu_fg_safe, theta=theta_safe).log_prob(y_safe)
         if mixing_logits is not None:
             log_pi_bg = -F.softplus(-mixing_logits)
@@ -1859,13 +1886,30 @@ class HDProVAE(TOTALVAE):
         return torch.where(flat, torch.full_like(pos_prob, float("nan")), pos_prob)
 
     @torch.inference_mode()
-    def protein_components(self, tensors: dict[str, torch.Tensor], n_samples: int = 1) -> dict[str, torch.Tensor]:
+    def protein_components(
+        self,
+        tensors: dict[str, torch.Tensor],
+        n_samples: int = 1,
+        *,
+        native_posterior_mode: str = "prior_mean",
+        outlier_bg_prob: float = 0.0,
+    ) -> dict[str, torch.Tensor]:
         """Posterior expected protein components on the raw count scale.
 
         Returns ``native``, ``ambient``, ``nonspecific``, ``observed`` (their sum),
         ``foreground_probability``, and ``positive_probability``, each ``(cells, proteins)``,
         averaged over ``n_samples`` posterior draws. ``efficiency`` multiplies every component (C7).
+        With ``native_posterior_mode="gamma_poisson"``, ``native_posterior`` uses the exact
+        conjugate Gamma-Poisson foreground posterior conditioned on the observed count ``y``.
+        With ``outlier_bg_prob > 0``, ``positive_probability`` mixes a heavy-tailed aggregate
+        component into the background likelihood.
         """
+        if native_posterior_mode not in {"prior_mean", "gamma_poisson"}:
+            raise ValueError(
+                f"native_posterior_mode must be 'prior_mean' or 'gamma_poisson'; got {native_posterior_mode!r}."
+            )
+        if not (0.0 <= float(outlier_bg_prob) < 0.5):
+            raise ValueError(f"outlier_bg_prob must lie in [0, 0.5); got {outlier_bg_prob!r}.")
         # generative() and the z_base background head read batch tensors straight from
         # ``tensors``; only inference() moves its inputs, so move them all here.
         tensors = {k: v.to(self.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()}
@@ -1891,10 +1935,23 @@ class HDProVAE(TOTALVAE):
             None,
             py_["r"],
             mixing_logits=py_["mixing"],
+            outlier_bg_prob=outlier_bg_prob,
         )
+        pos_safe = torch.nan_to_num(pos_prob, nan=0.0)
+        if native_posterior_mode == "gamma_poisson":
+            mu_fg = (eff * py_["rate_fore"]).clamp_min(1e-8)
+            mu_native = eff * py_["native_mean"]
+            theta = py_["r"].clamp_min(1e-8)
+            y_obs = tensors[REGISTRY_KEYS.PROTEIN_EXP_KEY]
+            y_eval = y_obs.unsqueeze(0).expand_as(mu_fg) if mu_fg.ndim > y_obs.ndim else y_obs
+            y_safe = y_eval.clamp_min(0.0)
+            post_fg_rate = (theta + y_safe) / (theta / mu_fg + 1.0)
+            native_posterior = pos_safe * (mu_native / mu_fg) * post_fg_rate
+        else:
+            native_posterior = eff * pos_safe * py_["native_mean"]
         res = {
             "native": eff * fg * py_["native_mean"],
-            "native_posterior": eff * torch.nan_to_num(pos_prob, nan=0.0) * py_["native_mean"],
+            "native_posterior": native_posterior,
             "ambient": eff * py_["ambient_mean"].expand_as(fg),
             "nonspecific": eff * py_["nonspecific_mean"].expand_as(fg),
             "foreground_probability": fg,

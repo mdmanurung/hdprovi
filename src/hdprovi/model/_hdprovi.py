@@ -516,6 +516,7 @@ class HDProVI(TOTALVI):
         ambient_efficiency: Literal["observed", "scaled"] | None = None,
         protein_dropout_rate: float = 0.15,
         measured_proteins_by_sample: Mapping[Any, Sequence[str]] | None = None,
+        scale_global_priors_by_n_obs: bool = False,
         **model_kwargs,
     ) -> None:
         # MrVI-matching encoder defaults. New models save the resolved True/False, so
@@ -670,6 +671,7 @@ class HDProVI(TOTALVI):
             use_batch_norm=use_batch_norm,
             use_layer_norm=use_layer_norm,
             protein_dropout_rate=protein_dropout_rate,
+            scale_global_priors_by_n_obs=scale_global_priors_by_n_obs,
             **model_kwargs,
         )
 
@@ -2729,6 +2731,8 @@ class HDProVI(TOTALVI):
         drop_isotypes: bool = True,
         quantiles: Sequence[float] | None = None,
         random_state: int = 0,
+        native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "prior_mean",
+        outlier_bg_prob: float = 0.0,
     ) -> dict[str, pd.DataFrame]:
         """Expected protein components on the raw count scale plus Bayes posterior positivity.
 
@@ -2768,6 +2772,12 @@ class HDProVI(TOTALVI):
             Levels in (0, 1) for per-cell intervals of native counts.
         random_state
             Seed of the interval draws.
+        native_posterior_mode
+            ``"prior_mean"`` (default) uses ``P(fg | y) * native_mean``. ``"gamma_poisson"``
+            uses the conjugate Gamma-Poisson foreground posterior conditioned on ``y``.
+        outlier_bg_prob
+            Probability weight in ``[0, 0.5)`` for a heavy-tailed aggregate-contaminant
+            component mixed into the background likelihood of ``positive_probability``.
         """
         self._check_if_trained(warn=False)
         if isinstance(n_draws, bool) or not isinstance(n_draws, (int, np.integer)) or n_draws < 1:
@@ -2791,6 +2801,8 @@ class HDProVI(TOTALVI):
             size_factor=size_factor,
             impute_unmeasured=impute_unmeasured,
             drop_isotypes=drop_isotypes,
+            native_posterior_mode=native_posterior_mode,
+            outlier_bg_prob=outlier_bg_prob,
         )
         if quantiles is not None:
             from ._protein_intervals import protein_native_intervals
@@ -3080,6 +3092,8 @@ class HDProVI(TOTALVI):
         drop_isotypes=True,
         size_factor=None,
         impute_unmeasured=False,
+        native_posterior_mode: str = "prior_mean",
+        outlier_bg_prob: float = 0.0,
     ) -> dict[str, pd.DataFrame]:
         """Body of :meth:`get_protein_noise_decomposition`, without the trained-model check."""
         adata = self._validate_anndata(adata)
@@ -3096,7 +3110,12 @@ class HDProVI(TOTALVI):
         chunks: dict[str, list] = {}
         with _eval_mode(self.module):
             for tensors in loader:
-                out = self.module.protein_components(tensors, n_samples=n_draws)
+                out = self.module.protein_components(
+                    tensors,
+                    n_samples=n_draws,
+                    native_posterior_mode=native_posterior_mode,
+                    outlier_bg_prob=outlier_bg_prob,
+                )
                 for key, value in out.items():
                     chunks.setdefault(key, []).append(value.cpu().numpy())
         index = adata.obs_names[indices]
