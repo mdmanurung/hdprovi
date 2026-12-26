@@ -538,7 +538,9 @@ class HDProVAE(TOTALVAE):
             )
 
         # Persistent per-sample cell counts restore observation reweighting.
-        if (scale_observations or getattr(self, "scale_global_priors_by_n_obs", False)) and n_obs_per_sample is not None:
+        if (
+            scale_observations or getattr(self, "scale_global_priors_by_n_obs", False)
+        ) and n_obs_per_sample is not None:
             self.register_buffer("n_obs_per_sample", n_obs_per_sample.float(), persistent=True)
         else:
             self.n_obs_per_sample = None
