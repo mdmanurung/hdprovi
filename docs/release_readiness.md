@@ -56,34 +56,43 @@ Each has a test in `tests/test_getters_1_0.py` that failed before the fix.
 
 The empirical plan v3 (in `plans/`) is exploratory and supports no paper claim (PLAN.md section 1). Its gates do not block a software release.
 
-## v2.0.0 (checked 2026-12-20)
+## v2.0.0 (released 2026-12-25; file date 2026-12-24)
 
-Nothing is committed, pushed or tagged yet.
+Commit `50a6795` is tagged `v2.0.0` and published on GitHub (`https://github.com/mdmanurung/hdprovi/releases/tag/v2.0.0`). The GitHub `Release` workflow (`427092084`) was disabled prior to publishing, so PyPI upload remains on hold.
 
-### Yours
+### Deferred
 
-- Commit and push the working tree, then open the PR.
-- Set the date in `CHANGELOG.md` (`## 2.0.0 (Unreleased)`) and `date-released` in `CITATION.cff`.
-- Register the PyPI trusted publisher (project `hdprovi`, workflow `release.yaml`, environment `pypi`). The 1.0.0 upload failed for this reason.
-- Tag `v2.0.0`. `docs/installation.md` installs `@v2.0.0` and fails until the tag exists.
-- Zenodo deposit and the DOI line in `CITATION.cff`.
+- Register the PyPI trusted publisher (project `hdprovi`, workflow `release.yaml`, environment `pypi`) and re-enable the `Release` workflow when ready to publish to PyPI.
+- Enable the Zenodo webhook on `mdmanurung/hdprovi`, archive a release, and add the minted DOI to `CITATION.cff` and ADR-0012.
 
-### Checked
+### Verified on `50a6795` (2026-12-25)
 
 | Item | Check | Result |
 | --- | --- | --- |
-| Full test suite | `pytest -q tests` on CPU, live tree | 786 passed, 4 skipped. Clean `HEAD` before the API rename: 781 passed, 7 skipped. |
-| Lint and format | `ruff check src tests benchmarks docs/examples`, `ruff format --check src tests` | clean |
-| Release review blockers 1, 2, 15 | read in code, see `V2_RELEASE_REVIEW.md` | fixed in commits 180b55b, 6f874b7; the converter test now loads the converted folder |
-| Declared dependencies | `scikit-learn`, `tqdm`, `threadpoolctl` added to `pyproject.toml` | declared; imported in `_cohort.py` |
-| Example | `docs/examples/v2_multidonor_workflow.py --epochs 2` | runs (previous fork) |
-| Wheel and sdist | `uv build`, `uvx twine check` on the dirty tree | both PASSED; version reads `1.0.1.dev87+ga7c1b9391` until the tag is cut |
+| Full CPU test suite | `.venv/bin/pytest -q tests` (SLURM `26405429`) | 909 passed, 0 failed, 4 skipped, 1 xfailed (26m29s) |
+| Lint and format | `ruff check src tests`, `ruff format --check src tests` | clean (99 files) |
+| Runnable examples | `docs/examples/v2_multidonor_workflow.py`, `docs/examples/first_fit.py` (10 epochs) | both exit 0 |
+| Strict docs build | `sphinx-build -M html docs /tmp/hdprovi_docs_e2e -W` | exit 0, 0 warnings |
+| GPU test | `tests/test_standalone_regressions.py -k gpu` (SLURM `26405452`, `res-hpc-gpu18`) | 1 passed, 0 failed (20.65s) |
+| Wheel, sdist & clean install | `uv build`, `twine check --strict`, clean venv import | all PASSED (`hdprovi==2.0.0`) |
 
-### Still open
+## v2.1.0 (release candidate on `main`)
 
-| Item | Check that can fail |
-| --- | --- |
-| Strict docs build | `sphinx -W --keep-going`; `scverse_doc` is not installed in the dev environment, so it has not run for 2.0.0 |
-| GPU path | no GPU job in CI; run one `HDProVI.train` on GPU by hand |
-| Stress case: ambient leaking into native protein DE at 400 epochs | rerun after `55b4ed4`; guard test `tests/test_counterfactual_and_de.py` |
-| `uv.lock` | `uv lock` resolved, but the tracked file did not change |
+`main` is at `2e376b2` (5 commits ahead of `v2.0.0` `50a6795`), incorporating `feat/rna-posterior` (`1d72650`, merged at `7b3e09f`) and `feat/v2.1-model-fixes` (`e1f444f`, merged at `2c52244`, formatted at `2e376b2`).
+
+`v2.0.0` is published on GitHub (`isDraft: false`). The Zenodo webhook is not yet enabled (`hooks: []`), and PyPI publishing remains on hold.
+
+### Yours (before cutting `v2.1.0`)
+
+- Set the release date in `CHANGELOG.md` (`## 2.1.0 (Unreleased)`).
+- Bump `version` and `date-released` in `CITATION.cff` when cutting the tag (and update `@v2.0.0` in `docs/installation.md` if desired).
+- Decide whether to drop the unused `lamin` extra (`optional-dependencies.lamin = ["lamindb"]`) from `pyproject.toml`: `_datamodule.py` refuses the `lamindb` backend unconditionally and `docs/installation.md` no longer lists it.
+- Tag `v2.1.0` and publish the GitHub release (keep the PyPI `Release` workflow disabled until the PyPI trusted publisher is registered; enable the Zenodo webhook first if you want a Zenodo DOI minted on release).
+
+### Docs & metadata verified on `v2.1.0` RC
+
+| Item | Check | Result |
+| --- | --- | --- |
+| Docs path & parameter tests | `.venv/bin/pytest -q tests/test_docs_paths.py tests/test_parameter_docs.py` | 79 passed, 0 failed |
+| Strict docs build | `sphinx-build -M html docs /tmp/hdprovi_docs_rc -W` | exit 0, 0 warnings |
+| `CITATION.cff` | YAML + CFF 1.2.0 required fields & references check | valid (`version: 2.0.0`, `date-released: 2026-12-24`; DOI slot commented pending Zenodo) |

@@ -7,6 +7,13 @@ Changes that affect how you use the package.
 ### Added
 
 - `HDProVI.get_rna_posterior()` returns RNA expression with error bars: the mean, a credible interval and the log-scale SD of each gene's rate, given the cell's own count. On three data sets the 90% interval held 89-90% of counts the model had not seen, for genes with an expected count of 2 or more. It can be far too low for genes that are very high in a few cells, such as the antibody genes of a plasma cell clone.
+- Opt-in count-conditioned and aggregate-robust protein posterior in `HDProVI.get_protein_noise_decomposition()` (and `HDProVAE.protein_components()`): `native_posterior_mode="gamma_poisson"` (default `"prior_mean"`) computes `native_posterior` from the conjugate Gamma-Poisson foreground posterior conditioned on the observed protein count, and `outlier_bg_prob` in `[0, 0.5)` (default `0.0`) mixes a heavy-tailed aggregate-contaminant component into the background likelihood of `positive_probability` to suppress off-target antibody aggregate spikes while preserving on-target calls.
+- Opt-in dataset-size scaling for global protein priors: `HDProVI(..., scale_global_priors_by_n_obs=True)` (default `False`) divides the protein efficiency prior and nonspecific isotype regularization by total cell count so global prior weight does not grow linearly with dataset size.
+
+### Fixed
+
+- RNA-only donors in batch-indexed ambient mode now fall back to `ambient_burden_prior_loc + batch_ambient_log_scale` instead of `ambient_burden_prior_loc` alone, anchoring their imputed ambient burden to the empty-droplet total count rather than `exp(0)`.
+- Unmeasured proteins (including all proteins for RNA-only donors) are now masked out of the protein efficiency prior (`lkl_back_pro`), so unmeasured features contribute zero efficiency-prior loss and gradient.
 
 ## 2.0.0 (2026-12-24)
 

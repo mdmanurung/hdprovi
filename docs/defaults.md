@@ -20,6 +20,7 @@ This page lists every default of {class}`~hdprovi.HDProVI` and {meth}`~hdprovi.H
 | `protein_dropout_rate` | `0.15` | Tested, 3 seeds | On Mulè cells kept out of training, 0 removed more background (score 0.46-0.51) than 0.15 (0.33-0.42) or 0.25 (0.27-0.38). 0.15 stays because it cut the gap in `u` between RNA-only and CITE-seq queries by 35-49% (two query refits of one reference seed) |
 | `protein_likelihood_weight` | `1.0` | Off | 20 was worse on batch correction or detection. ADR-0014 |
 | `anneal_protein_likelihood` | `True` | Inherited (totalVI) | Turning it off often removed the donor signal from `z`. ADR-0012 |
+| `scale_global_priors_by_n_obs` | `False` | Off | Opt-in `1 / N` scaling for the protein efficiency prior and nonspecific isotype regularization |
 
 ## Latent space
 

@@ -104,6 +104,8 @@
 
 ## Module Helpers
 
+{class}`~hdprovi.HDProVAE` can also be imported from here.
+
 ```{eval-rst}
 .. module:: hdprovi.module
 .. currentmodule:: hdprovi.module
