@@ -842,6 +842,13 @@ def cmd_plot() -> None:
         for j, (dsn, col_j) in enumerate(ds_7a):
             ys = [float(s_agg.loc[(s_agg["dataset"] == dsn) & (s_agg["arm"] == a), "fdp_tpr95"].mean()) * 100 for a in arms_7a]
             ax7a.bar(x7a + (j - 1.5) * w7a, ys, width=w7a, color=col_j, label=dsn)
+            for i_a, a in enumerate(arms_7a):
+                pairs_a = excl[(excl["dataset"] == dsn) & (excl["arm"] == a)].groupby("pair")["fdp_tpr95"]
+                if len(pairs_a) and pairs_a.apply(lambda v: v.isna().any()).any():
+                    never = [pair for pair, v in pairs_a if v.isna().all()]
+                    mark = f"† no {', '.join(never)}" if never else "†"
+                    ax7a.text(i_a + (j - 1.5) * w7a, ys[i_a] + 0.3, mark, ha="center", va="bottom", fontsize=5, rotation=90 if never else 0)
+        ax7a.text(0.99, 0.74, "† pair left out where\n95% TPR is not reached", transform=ax7a.transAxes, ha="right", va="top", fontsize=5)
         ax7a.set_xticks(x7a)
         ax7a.set_xticklabels([a.replace("HDProVI ", "HDP ") for a in arms_7a], rotation=35, ha="right", fontsize=4.6)
         ax7a.set_ylabel("Exclusive-pair FDP @ 95% TPR (%)")
