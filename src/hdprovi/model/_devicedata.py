@@ -101,15 +101,21 @@ class DataSplitter(_ScviDataSplitter):
     The class keeps scvi's name because ``TrainRunner`` runs its early-stopping checks
     only for a splitter of that name. Training and validation loaders share one device
     copy, built on the first loader and dropped at teardown. The host path stays when
-    the splitter is not attached to a trainer on a CUDA device, when the loaders use
-    worker processes, pinned memory, sparse tensors or a distributed sampler, when the
-    AnnData/MuData is backed, or when the copy would take more than half the free device
-    memory.
+    ``device_cache=False``, when the splitter is not attached to a trainer on a CUDA
+    device, when the loaders use worker processes, pinned memory, sparse tensors or a
+    distributed sampler, when the AnnData/MuData is backed, or when the copy would take
+    more than half the free device memory.
     """
+
+    def __init__(self, *args, device_cache: bool = True, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.device_cache = bool(device_cache)
 
     def _device_copy(self, host_dataset):
         if not hasattr(self, "_device_cache"):
             self._device_cache = None
+            if not self.device_cache:
+                return None
             trainer = getattr(self, "trainer", None)
             device = trainer.strategy.root_device if trainer is not None else None
             kwargs = self.data_loader_kwargs

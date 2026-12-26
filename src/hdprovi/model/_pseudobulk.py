@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import warnings
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -79,6 +79,7 @@ def export_pseudobulk(
     sample_key: str | None = None,
     min_cells: int = 10,
     protein_gate_threshold: float = 0.5,
+    protein_key: Literal["native_posterior", "native"] = "native_posterior",
     n_draws: int = 10,
     batch_size: int = 256,
     as_mudata: bool = False,
@@ -100,6 +101,10 @@ def export_pseudobulk(
         retained. Dropped samples are recorded in ``uns["dropped_samples"]``.
     protein_gate_threshold
         Posterior positivity threshold for ``protein_gated`` positive-cell fractions.
+    protein_key
+        Which decomposition output to aggregate into ``protein_native`` and
+        ``protein_native_mean``: ``"native_posterior"`` (default, Bayes posterior
+        ``P(fg | y) * native_mean``) or ``"native"`` (prior foreground expectation).
     n_draws
         MC draws for :meth:`~hdprovi.HDProVI.get_protein_noise_decomposition`.
     batch_size
@@ -119,6 +124,8 @@ def export_pseudobulk(
     model._check_if_trained(warn=False)
     if min_cells < 1:
         raise ValueError("min_cells must be >= 1.")
+    if protein_key not in ("native_posterior", "native"):
+        raise ValueError(f"protein_key must be 'native_posterior' or 'native'; got {protein_key!r}.")
 
     target = model._validate_anndata(adata)
     s_key = model.sample_key if sample_key is None else sample_key
@@ -145,10 +152,10 @@ def export_pseudobulk(
         batch_size=batch_size,
         impute_unmeasured=False,
     )
-    bio_prot_names = [str(p) for p in decomp["native"].columns]
+    bio_prot_names = [str(p) for p in decomp[protein_key].columns]
     bio_col_idx = [prot_all_names.index(p) for p in bio_prot_names]
     prot_raw = prot_raw_full[:, bio_col_idx]
-    prot_native = decomp["native"].to_numpy(dtype=np.float64)
+    prot_native = decomp[protein_key].to_numpy(dtype=np.float64)
     prot_ambient = decomp["ambient"].to_numpy(dtype=np.float64)
     prot_observed = decomp["observed"].to_numpy(dtype=np.float64)
     prot_pos_prob = decomp["positive_probability"].to_numpy(dtype=np.float64)
@@ -299,6 +306,7 @@ def export_pseudobulk(
         pb_rna.uns["cell_type_key"] = cell_type_key
         pb_rna.uns["group"] = grp
         pb_rna.uns["min_cells"] = int(min_cells)
+        pb_rna.uns["protein_key"] = protein_key
         pb_rna.uns["protein_noise_model"] = getattr(model.module, "protein_noise_model", "totalvi")
 
         if as_mudata and mudata_mod is not None:

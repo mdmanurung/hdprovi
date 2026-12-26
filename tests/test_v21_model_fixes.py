@@ -110,8 +110,8 @@ def test_bug2_masked_proteins_contribute_zero_efficiency_prior_and_n_obs_scaling
     b_idx = torch.zeros(4, dtype=torch.long)
     p_scaled = m_scaled.module._nonspecific_isotype_penalty(b_idx)
     p_unscaled = m_unscaled.module._nonspecific_isotype_penalty(b_idx)
-    n_obs = float(m_scaled.adata.n_obs)
-    np.testing.assert_allclose(p_scaled.detach().numpy(), p_unscaled.detach().numpy() / n_obs, rtol=1e-5)
+    n_obs_b0 = float(m_scaled.module.n_obs_per_batch[0].item())
+    np.testing.assert_allclose(p_scaled.detach().numpy(), p_unscaled.detach().numpy() / n_obs_b0, rtol=1e-5)
 
 
 def test_gamma_poisson_native_posterior_properties():

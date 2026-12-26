@@ -404,6 +404,7 @@ class HDProVAE(TOTALVAE):
         u_encoder_mode: str | None = None,
         scale_observations: bool | None = None,
         n_obs_per_sample: torch.Tensor | None = None,
+        n_obs_per_batch: torch.Tensor | None = None,
         n_labels: int | None = None,
         prior_centroids: torch.Tensor | None = None,
         freeze_prior_after_init: bool = False,
@@ -544,6 +545,10 @@ class HDProVAE(TOTALVAE):
             self.register_buffer("n_obs_per_sample", n_obs_per_sample.float(), persistent=True)
         else:
             self.n_obs_per_sample = None
+        if n_obs_per_batch is not None:
+            self.register_buffer("n_obs_per_batch", n_obs_per_batch.float(), persistent=False)
+        else:
+            self.n_obs_per_batch = None
 
     def _vamp_component_dist(self) -> Normal:
         """Run VampPrior pseudoinputs through qu to get K component distributions.
@@ -1101,9 +1106,13 @@ class HDProVAE(TOTALVAE):
                 lkl_protein_expressed = torch.where(
                     mask_b, lkl_protein_expressed, torch.zeros_like(lkl_protein_expressed)
                 )
-        if getattr(self, "scale_global_priors_by_n_obs", False) and self.n_obs_per_sample is not None:
-            n_obs_total = self.n_obs_per_sample.sum().clamp_min(1.0)
-            lkl_back_pro_full = lkl_back_pro_full / n_obs_total
+        if getattr(self, "scale_global_priors_by_n_obs", False):
+            n_obs_b = self._batch_obs_counts(batch_index)
+            if n_obs_b is not None:
+                denom = n_obs_b.unsqueeze(-1)
+                while denom.ndim < lkl_back_pro_full.ndim:
+                    denom = denom.unsqueeze(0)
+                lkl_back_pro_full = lkl_back_pro_full / denom
         kl_div_back_pro = (
             kl_div_back_pro_full.sum(dim=-1) + lkl_back_pro_full.sum(dim=-1) + lkl_protein_expressed.sum(dim=-1)
         )
@@ -1629,6 +1638,15 @@ class HDProVAE(TOTALVAE):
             return F.softplus(self.nuisance_lambda)
         return self.nuisance_lambda
 
+    def _batch_obs_counts(self, batch_index: torch.Tensor) -> torch.Tensor | None:
+        n_obs_batch = getattr(self, "n_obs_per_batch", None)
+        if n_obs_batch is not None:
+            b_idx = batch_index.reshape(-1).to(torch.long).clamp(0, n_obs_batch.shape[0] - 1)
+            return n_obs_batch[b_idx].clamp_min(1.0)
+        if self.n_obs_per_sample is not None:
+            return self.n_obs_per_sample.sum().clamp_min(1.0).expand(batch_index.reshape(-1).shape[0])
+        return None
+
     def _nonspecific_isotype_penalty(self, batch_index: torch.Tensor) -> torch.Tensor | float:
         reg = float(getattr(self, "nonspecific_isotype_reg", 0.0))
         if reg <= 0.0 or getattr(self, "protein_noise_model", "totalvi") != "ambient_isotype":
@@ -1644,11 +1662,22 @@ class HDProVAE(TOTALVAE):
         lam = self._effective_nuisance_lambda()
         lam_iso_mean = lam.index_select(-1, iso_idx).mean(dim=-1, keepdim=True).detach()
         lam_pen = ((F.relu(lam - lam_iso_mean) ** 2) * target_mask).sum() / (n_target * lam.shape[0])
-        pen = reg * (eta_pen + lam_pen)
-        if getattr(self, "scale_global_priors_by_n_obs", False) and self.n_obs_per_sample is not None:
-            n_obs_total = self.n_obs_per_sample.sum().clamp_min(1.0)
-            pen = pen / n_obs_total
-        return pen
+        if getattr(self, "scale_global_priors_by_n_obs", False):
+            n_obs_b = self._batch_obs_counts(batch_index)
+            if n_obs_b is not None:
+                eta_pen = eta_pen / n_obs_b
+            n_obs_total = (
+                self.n_obs_per_sample.sum().clamp_min(1.0)
+                if self.n_obs_per_sample is not None
+                else (
+                    self.n_obs_per_batch.sum().clamp_min(1.0)
+                    if getattr(self, "n_obs_per_batch", None) is not None
+                    else None
+                )
+            )
+            if n_obs_total is not None:
+                lam_pen = lam_pen / n_obs_total
+        return reg * (eta_pen + lam_pen)
 
     def _context_rows(self, table: torch.Tensor, batch_index: torch.Tensor | None) -> torch.Tensor:
         if table.shape[0] == 1 or batch_index is None:

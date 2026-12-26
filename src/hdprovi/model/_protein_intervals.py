@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import pandas as pd
@@ -33,21 +33,44 @@ def _check_quantiles(quantiles: Sequence[float]) -> tuple[float, ...]:
 
 
 @torch.inference_mode()
-def _native_count_draws(module, tensors: dict, n_draws: int, generator: torch.Generator) -> torch.Tensor:
+def _native_count_draws(
+    module,
+    tensors: dict,
+    n_draws: int,
+    generator: torch.Generator,
+    *,
+    native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "prior_mean",
+    outlier_bg_prob: float = 0.0,
+) -> torch.Tensor:
     """Native-count draws ``(n_draws, cells, proteins)`` that split each observed count.
 
-    Per draw: foreground ~ Bernoulli(P(fg | y)); if foreground, native ~ Binomial(y, native share),
-    with native share = (foreground mean - background mean) / foreground mean; otherwise native = 0. Each draw also redraws
-    the latent variables, so the spread covers the per-cell posterior of one fit.
+    Per draw: foreground ~ Bernoulli(P(fg | y)); if foreground, native ~ Binomial(y, native share)
+    under ``"prior_mean"`` (or ``share * Gamma(theta + y, theta / mu_fg + 1)`` under
+    ``"gamma_poisson"``), with native share = (foreground mean - background mean) / foreground mean;
+    otherwise native = 0. Each draw also redraws the latent variables, so the spread covers the
+    per-cell posterior of one fit.
     """
+    if native_posterior_mode not in {"prior_mean", "gamma_poisson"}:
+        raise ValueError(
+            f"native_posterior_mode must be 'prior_mean' or 'gamma_poisson'; got {native_posterior_mode!r}."
+        )
+    if not (0.0 <= float(outlier_bg_prob) < 0.5):
+        raise ValueError(f"outlier_bg_prob must lie in [0, 0.5); got {outlier_bg_prob!r}.")
     tensors = {k: v.to(module.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()}
     inf_out = module.inference(**module._get_inference_input(tensors), n_samples=n_draws)
     gen_out = module.generative(**module._get_generative_input(tensors, inf_out))
     py_ = gen_out["py_"]
     eff = gen_out["per_batch_efficiency"]
     y = tensors[REGISTRY_KEYS.PROTEIN_EXP_KEY].float()
+    mu_fg = (eff * py_["rate_fore"]).clamp_min(1e-8)
     pos = module._bayes_posterior_positivity(
-        y, eff * py_["rate_back"], eff * py_["rate_fore"], None, py_["r"], mixing_logits=py_["mixing"]
+        y,
+        eff * py_["rate_back"],
+        eff * py_["rate_fore"],
+        None,
+        py_["r"],
+        mixing_logits=py_["mixing"],
+        outlier_bg_prob=outlier_bg_prob,
     )
     pos = torch.nan_to_num(pos, nan=0.0).clamp(0.0, 1.0)
     # Native share of the foreground mean, from the same draw in every noise model:
@@ -55,13 +78,24 @@ def _native_count_draws(module, tensors: dict, n_draws: int, generator: torch.Ge
     rate_fore = py_["rate_fore"].clamp_min(1e-8)
     share = ((py_["rate_fore"] - py_["rate_back"]) / rate_fore).clamp(0.0, 1.0)
     if pos.ndim == 2:  # n_draws == 1 drops the draw axis
-        pos, share = pos.unsqueeze(0), share.unsqueeze(0)
+        pos, share, mu_fg = pos.unsqueeze(0), share.unsqueeze(0), mu_fg.unsqueeze(0)
     pos, share = pos.expand(n_draws, *y.shape), share.expand(n_draws, *y.shape)
     # Sample on CPU with an explicit generator so results do not depend on the device.
     pos, share = pos.float().cpu(), share.float().cpu()
     counts = y.cpu().round().clamp_min(0.0).expand_as(pos)
     fg = torch.rand(pos.shape, generator=generator) < pos
-    native = torch.binomial(counts, share, generator=generator)
+    if native_posterior_mode == "gamma_poisson":
+        mu_fg_cpu = mu_fg.expand(n_draws, *y.shape).float().cpu()
+        theta_cpu = py_["r"].clamp_min(1e-8).expand_as(mu_fg).expand(n_draws, *y.shape).float().cpu()
+        y_safe = y.cpu().clamp_min(0.0).expand_as(pos)
+        shape = (theta_cpu + y_safe).numpy()
+        inv_scale = (theta_cpu / mu_fg_cpu + 1.0).numpy()
+        seed = int(torch.randint(0, 2**31 - 1, (1,), generator=generator).item())
+        rng = np.random.default_rng(seed)
+        fg_rate = torch.from_numpy(rng.gamma(shape, scale=1.0 / inv_scale).astype(np.float32))
+        native = share * fg_rate
+    else:
+        native = torch.binomial(counts, share, generator=generator)
     return torch.where(fg, native, torch.zeros_like(native))
 
 
@@ -75,6 +109,8 @@ def protein_native_intervals(
     batch_size: int = 256,
     drop_isotypes: bool = True,
     random_state: int = 0,
+    native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "prior_mean",
+    outlier_bg_prob: float = 0.0,
 ) -> dict[str, pd.DataFrame]:
     """Quantiles of native protein counts per cell, pooled across training seeds.
 
@@ -105,6 +141,13 @@ def protein_native_intervals(
         Drop isotype controls from the protein columns.
     random_state
         Seed for the latent draws and the count splits.
+    native_posterior_mode
+        ``"prior_mean"`` (default) splits the observed count with ``Binomial(y, share)``.
+        ``"gamma_poisson"`` draws the foreground rate from the conjugate Gamma-Poisson posterior
+        ``Gamma(theta + y, theta / mu_fg + 1)`` and scales by ``share``.
+    outlier_bg_prob
+        Probability weight in ``[0, 0.5)`` for a heavy-tailed aggregate-contaminant component
+        mixed into the background likelihood of ``P(fg | y)``.
 
     Returns
     -------
@@ -122,6 +165,12 @@ def protein_native_intervals(
     qs = _check_quantiles(quantiles)
     if isinstance(n_draws, bool) or not isinstance(n_draws, (int, np.integer)) or n_draws < 1:
         raise ValueError(f"n_draws must be an integer >= 1; got {n_draws!r}.")
+    if native_posterior_mode not in {"prior_mean", "gamma_poisson"}:
+        raise ValueError(
+            f"native_posterior_mode must be 'prior_mean' or 'gamma_poisson'; got {native_posterior_mode!r}."
+        )
+    if not (0.0 <= float(outlier_bg_prob) < 0.5):
+        raise ValueError(f"outlier_bg_prob must lie in [0, 0.5); got {outlier_bg_prob!r}.")
     for m in models:
         m._check_if_trained(warn=False)
     first = models[0]
@@ -152,7 +201,14 @@ def protein_native_intervals(
             torch.manual_seed(int(random_state))
             for batches in zip(*loaders, strict=True):
                 per_model = [
-                    _native_count_draws(m.module, t, int(n_draws), generator)
+                    _native_count_draws(
+                        m.module,
+                        t,
+                        int(n_draws),
+                        generator,
+                        native_posterior_mode=native_posterior_mode,
+                        outlier_bg_prob=outlier_bg_prob,
+                    )
                     for m, t in zip(models, batches, strict=True)
                 ]
                 # numpy quantiles: torch.quantile refuses inputs above 2**24 elements

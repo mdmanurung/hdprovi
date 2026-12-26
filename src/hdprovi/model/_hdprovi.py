@@ -697,6 +697,10 @@ class HDProVI(TOTALVI):
                 "set scale_observations=False."
             )
         n_obs_per_sample = torch.tensor(counts.values, dtype=torch.float32)
+        batch_codes = np.asarray(self.adata_manager.get_from_registry(REGISTRY_KEYS.BATCH_KEY)).reshape(-1).astype(int)
+        n_batch = max(int(self.module.n_batch), 1)
+        batch_counts = pd.Series(batch_codes).value_counts().reindex(range(n_batch), fill_value=0).sort_index()
+        n_obs_per_batch = torch.tensor(batch_counts.values, dtype=torch.float32)
 
         self.module._setup_hierarchy(
             n_sample=n_sample,
@@ -708,6 +712,7 @@ class HDProVI(TOTALVI):
             u_encoder_mode=u_encoder_mode,
             scale_observations=scale_observations,
             n_obs_per_sample=n_obs_per_sample,
+            n_obs_per_batch=n_obs_per_batch,
             n_labels=self.summary_stats.get("n_labels", 0),
             prior_centroids=None,
             freeze_prior_after_init=False,
@@ -1856,6 +1861,7 @@ class HDProVI(TOTALVI):
         n_steps_kl_warmup: int | None = None,
         n_epochs_kl_warmup: int | None = None,
         adversarial_classifier: bool | None = None,
+        device_cache: bool = True,
         datasplitter_kwargs: dict | None = None,
         plan_kwargs: dict | None = None,
         external_indexing: list[np.ndarray] | None = None,
@@ -1920,6 +1926,10 @@ class HDProVI(TOTALVI):
             KL warm-up length in epochs. It wins over ``n_steps_kl_warmup``.
         adversarial_classifier
             Train a classifier that mixes batches in the latent space. ``None`` keeps the model's own setting.
+        device_cache
+            When ``True`` (default), cache the registered dataset tensors on the CUDA device
+            during training when free VRAM permits. Set ``False`` on shared or memory-constrained
+            GPUs to stream minibatches from host memory instead.
         datasplitter_kwargs
             Extra arguments of :class:`scvi.dataloaders.DataSplitter`.
         plan_kwargs
@@ -2049,6 +2059,9 @@ class HDProVI(TOTALVI):
             # Lightning >= 2.6 no longer switches it back at fit start. A second train() call
             # would then run without dropout and skip the u-invariance penalty.
             self.module.train()
+            resolved_datasplitter_kwargs = dict(datasplitter_kwargs or {})
+            if issubclass(self._data_splitter_cls, DataSplitter):
+                resolved_datasplitter_kwargs["device_cache"] = bool(device_cache)
             resolved_external_indexing = external_indexing
             if self._init_prior_from_data:
                 splitter = self._data_splitter_cls(
@@ -2058,7 +2071,7 @@ class HDProVI(TOTALVI):
                     shuffle_set_split=shuffle_set_split,
                     batch_size=batch_size or settings.batch_size,
                     external_indexing=external_indexing,
-                    **dict(datasplitter_kwargs or {}),
+                    **resolved_datasplitter_kwargs,
                 )
                 splitter.setup()
                 resolved_external_indexing = [
@@ -2082,7 +2095,7 @@ class HDProVI(TOTALVI):
                 n_steps_kl_warmup=n_steps_kl_warmup,
                 n_epochs_kl_warmup=n_epochs_kl_warmup,
                 adversarial_classifier=adversarial_classifier,
-                datasplitter_kwargs=datasplitter_kwargs,
+                datasplitter_kwargs=resolved_datasplitter_kwargs or None,
                 plan_kwargs=plan_kwargs,
                 external_indexing=resolved_external_indexing,
                 **kwargs,
@@ -2816,6 +2829,8 @@ class HDProVI(TOTALVI):
                 batch_size=batch_size,
                 drop_isotypes=drop_isotypes,
                 random_state=random_state,
+                native_posterior_mode=native_posterior_mode,
+                outlier_bg_prob=outlier_bg_prob,
             )
             factor = None
             if size_factor == "total_adt":
@@ -2837,6 +2852,8 @@ class HDProVI(TOTALVI):
         min_fold_over_background: float | None = None,
         n_draws: int = 25,
         batch_size: int = 256,
+        native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "prior_mean",
+        outlier_bg_prob: float = 0.0,
     ) -> pd.DataFrame:
         """Call binary protein positivity from Bayes posterior ``positive_probability >= threshold``.
 
@@ -2863,6 +2880,12 @@ class HDProVI(TOTALVI):
             Posterior draws averaged per cell.
         batch_size
             Cells per minibatch. It changes speed and memory only.
+        native_posterior_mode
+            ``"prior_mean"`` (default) uses ``P(fg | y) * native_mean``. ``"gamma_poisson"``
+            uses the conjugate Gamma-Poisson foreground posterior conditioned on ``y``.
+        outlier_bg_prob
+            Probability weight in ``[0, 0.5)`` for a heavy-tailed aggregate-contaminant
+            component mixed into the background likelihood of ``positive_probability``.
         """
         if isinstance(threshold, bool) or not np.isfinite(threshold) or not (0.0 <= float(threshold) <= 1.0):
             raise ValueError(f"threshold must lie in [0, 1]; got {threshold!r}.")
@@ -2881,6 +2904,8 @@ class HDProVI(TOTALVI):
             indices=indices,
             n_draws=n_draws,
             batch_size=batch_size,
+            native_posterior_mode=native_posterior_mode,
+            outlier_bg_prob=outlier_bg_prob,
         )
         pos_prob = decomp["positive_probability"]
         arr = pos_prob.to_numpy(dtype=np.float64)
@@ -3952,6 +3977,115 @@ class HDProVI(TOTALVI):
             impute_unmeasured=impute_unmeasured,
         )
 
+    @torch.inference_mode()
+    def populate_adata(
+        self,
+        adata: AnnData | MuData | None = None,
+        *,
+        u_key: str = "X_hdprovi_u",
+        z_key: str = "X_hdprovi_z",
+        native_key: str = "native_posterior",
+        pos_prob_key: str = "positive_probability",
+        qc_key: str | None = "hdprovi_qc",
+        n_draws: int = 25,
+        batch_size: int = 256,
+        drop_isotypes: bool = True,
+        impute_unmeasured: bool = False,
+        native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "prior_mean",
+        outlier_bg_prob: float = 0.0,
+        copy: bool = False,
+    ) -> AnnData | MuData:
+        """Write HDProVI latent embeddings and protein posteriors onto an AnnData or MuData object.
+
+        Populates ``obsm[u_key]`` (sample-invariant ``u``), ``obsm[z_key]`` (sample-aware ``z``),
+        ``obsm[native_key]`` (decontaminated ``native_posterior`` protein counts),
+        ``obsm[pos_prob_key]`` (Bayes posterior ``positive_probability``), and optionally a
+        compact QC summary dict in ``uns[qc_key]``.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to populate. Defaults to the object the model was set up with.
+        u_key
+            Key in ``obsm`` for the donor-invariant latent representation ``u``.
+        z_key
+            Key in ``obsm`` for the donor-aware latent representation ``z``.
+        native_key
+            Key in ``obsm`` for the ``native_posterior`` protein DataFrame.
+        pos_prob_key
+            Key in ``obsm`` for the ``positive_probability`` protein DataFrame.
+        qc_key
+            Key in ``uns`` for a JSON/h5ad-serializable QC summary dict. Pass ``None`` to skip.
+        n_draws
+            Posterior draws averaged per cell for protein decomposition.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        drop_isotypes
+            Leave out isotype controls from the written protein DataFrames.
+        impute_unmeasured
+            Return model predictions for proteins a sample did not measure. By default they are ``NaN``.
+        native_posterior_mode
+            ``"prior_mean"`` (default) uses ``P(fg | y) * native_mean``. ``"gamma_poisson"``
+            uses the conjugate Gamma-Poisson foreground posterior conditioned on ``y``.
+        outlier_bg_prob
+            Probability weight in ``[0, 0.5)`` for a heavy-tailed aggregate-contaminant
+            component mixed into the background likelihood of ``positive_probability``.
+        copy
+            When ``True``, write onto a copy of ``adata`` and return it instead of mutating in place.
+
+        Returns
+        -------
+        AnnData or MuData
+            The populated object (in-place unless ``copy=True``).
+        """
+        self._check_if_trained(warn=False)
+        validated = self._validate_anndata(adata)
+        target = validated.copy() if copy else validated
+        u = self.get_latent_representation(validated, give_mean=True, give_z=False, batch_size=batch_size)
+        z = self.get_latent_representation(validated, give_mean=True, give_z=True, batch_size=batch_size)
+        decomp = self.get_protein_noise_decomposition(
+            validated,
+            n_draws=n_draws,
+            batch_size=batch_size,
+            impute_unmeasured=impute_unmeasured,
+            drop_isotypes=drop_isotypes,
+            native_posterior_mode=native_posterior_mode,
+            outlier_bg_prob=outlier_bg_prob,
+        )
+        target.obsm[u_key] = u
+        target.obsm[z_key] = z
+        target.obsm[native_key] = decomp["native_posterior"]
+        target.obsm[pos_prob_key] = decomp["positive_probability"]
+        if qc_key is not None:
+            pos_arr = decomp["positive_probability"].to_numpy(dtype=np.float64)
+            amb_arr = decomp["ambient"].to_numpy(dtype=np.float64)
+            obs_arr = decomp["observed"].to_numpy(dtype=np.float64)
+            valid_pos = np.isfinite(pos_arr)
+            mean_pos_frac = float(np.mean(pos_arr[valid_pos] >= 0.5)) if valid_pos.any() else float("nan")
+            valid_amb = np.isfinite(amb_arr) & np.isfinite(obs_arr)
+            mean_amb_frac = (
+                float(np.sum(amb_arr[valid_amb]) / max(float(np.sum(obs_arr[valid_amb])), 1e-12))
+                if valid_amb.any()
+                else float("nan")
+            )
+            target.uns[qc_key] = {
+                "protein_noise_model": str(getattr(self.module, "protein_noise_model", "totalvi")),
+                "native_posterior_mode": str(native_posterior_mode),
+                "outlier_bg_prob": float(outlier_bg_prob),
+                "n_draws": int(n_draws),
+                "n_obs": int(target.n_obs),
+                "n_proteins": int(decomp["native_posterior"].shape[1]),
+                "mean_positive_fraction": mean_pos_frac,
+                "mean_ambient_fraction": mean_amb_frac,
+                "keys": {
+                    "u": u_key,
+                    "z": z_key,
+                    "native_posterior": native_key,
+                    "positive_probability": pos_prob_key,
+                },
+            }
+        return target
+
     def export_pseudobulk(
         self,
         adata: AnnData | MuData | None = None,
@@ -3960,6 +4094,7 @@ class HDProVI(TOTALVI):
         sample_key: str | None = None,
         min_cells: int = 10,
         protein_gate_threshold: float = 0.5,
+        protein_key: Literal["native_posterior", "native"] = "native_posterior",
         n_draws: int = 10,
         batch_size: int = 256,
         as_mudata: bool = False,
@@ -3978,6 +4113,9 @@ class HDProVI(TOTALVI):
             Drop a sample from a cell type when it has fewer cells than this.
         protein_gate_threshold
             Smallest ``positive_probability`` for a positive cell.
+        protein_key
+            Which decomposition output to aggregate into ``protein_native`` and
+            ``protein_native_mean``: ``"native_posterior"`` (default) or ``"native"``.
         n_draws
             Posterior draws for the noise decomposition.
         batch_size
@@ -3992,6 +4130,7 @@ class HDProVI(TOTALVI):
             sample_key=sample_key,
             min_cells=min_cells,
             protein_gate_threshold=protein_gate_threshold,
+            protein_key=protein_key,
             n_draws=n_draws,
             batch_size=batch_size,
             as_mudata=as_mudata,
@@ -4388,6 +4527,7 @@ class HDProVI(TOTALVI):
         n_draws: int = 25,
         batch_size: int = 256,
         random_state: int = 0,
+        prior_conflict_alpha: float = 1e-4,
     ) -> dict[str, pd.DataFrame]:
         """True RNA rate of each gene in each cell, with a credible interval.
 
@@ -4403,7 +4543,9 @@ class HDProVI(TOTALVI):
         .. warning::
             Do not use it for a gene that is very high in a few cells where the decoder expects almost
             none, such as the antibody genes of a single plasma cell clone. The posterior can then be far
-            too low: in one test cell it gave 37 for a count of 6,739. Use the raw counts for such genes.
+            too low: in one test cell it gave 37 for a count of 6,739. Use the raw counts for such genes;
+            the returned ``prior_conflict`` boolean table flags entries whose observed count falls in
+            the extreme upper or lower tail of the decoder's Negative Binomial prior-predictive law.
 
         Parameters
         ----------
@@ -4424,11 +4566,17 @@ class HDProVI(TOTALVI):
             Cells per minibatch. It changes speed and memory only.
         random_state
             Seed of all draws. The global random state is left as it was.
+        prior_conflict_alpha
+            Two-sided Negative Binomial prior-predictive tail threshold in ``(0, 0.5)`` used to flag
+            extreme clonal outliers in ``prior_conflict`` (flags entries with upper- or lower-tail
+            probability ``< prior_conflict_alpha / 2``).
 
         Returns
         -------
-        Dict of cells x genes DataFrames: ``mean``, ``lower`` and ``upper`` of the rate, and ``log_mean``
-        and ``log_sd``, the mean and SD of its natural log.
+        Dict of cells x genes DataFrames: ``mean``, ``lower`` and ``upper`` of the rate, ``log_mean``
+        and ``log_sd``, the mean and SD of its natural log, and ``prior_conflict``, a boolean indicator
+        flagging extreme prior-data conflicts where the conjugate Gamma posterior strongly shrinks
+        the observed count.
         """
         self._check_if_trained(warn=False)
         if self.module.gene_likelihood != "nb":
@@ -4441,6 +4589,14 @@ class HDProVI(TOTALVI):
             raise ValueError(f"credible_mass must lie in (0, 1); got {credible_mass!r}.")
         if library_size is not None and not (np.isfinite(library_size) and library_size > 0):
             raise ValueError(f"library_size must be None or finite and > 0; got {library_size!r}.")
+        if (
+            isinstance(prior_conflict_alpha, bool)
+            or not np.isfinite(prior_conflict_alpha)
+            or not (0.0 < float(prior_conflict_alpha) < 0.5)
+        ):
+            raise ValueError(f"prior_conflict_alpha must lie in (0, 0.5); got {prior_conflict_alpha!r}.")
+        from scipy.stats import nbinom
+
         adata = self._validate_anndata(adata)
         indices = _as_indices(adata, indices)
         genes = np.asarray(_get_var_names_from_manager(self.get_anndata_manager(adata)))
@@ -4453,6 +4609,7 @@ class HDProVI(TOTALVI):
         keep = torch.as_tensor(columns, device=self.device)
         tails = torch.tensor([(1 - credible_mass) / 2, (1 + credible_mass) / 2], device=self.device)
         rate_draws = -(-200 // n_draws)  # at least 200 rates per cell and gene for the interval
+        half_alpha = float(prior_conflict_alpha) / 2.0
 
         loader_indices, inverse = _loader_order(adata, indices)
         chunks: dict[str, list] = {}
@@ -4465,11 +4622,12 @@ class HDProVI(TOTALVI):
                 inference = self.module.inference(**self.module._get_inference_input(tensors), n_samples=n_draws)
                 px_ = self.module.generative(**self.module._get_generative_input(tensors, inference))["px_"]
                 x = tensors[REGISTRY_KEYS.X_KEY]
+                x_keep = x[:, keep]
                 prior_mean = px_["rate"][..., keep].clamp_min(1e-10)
                 if prior_mean.ndim == 2:
                     prior_mean = prior_mean.unsqueeze(0)
                 theta = px_["r"].expand(*px_["r"].shape[:-1], genes.size)[..., keep].expand_as(prior_mean)
-                shape, inverse_scale = theta + x[:, keep], theta / prior_mean + 1
+                shape, inverse_scale = theta + x_keep, theta / prior_mean + 1
                 per_count = torch.ones_like(x[:, :1])
                 if library_size is not None:
                     per_count = library_size / x.sum(-1, keepdim=True).clamp_min(1.0)
@@ -4477,6 +4635,13 @@ class HDProVI(TOTALVI):
                 bounds = torch.quantile(rates, tails, dim=0) * per_count
                 log_rate = torch.digamma(shape) - inverse_scale.log()
                 log_var = torch.polygamma(1, shape).mean(0) + log_rate.var(0, unbiased=False)
+                mu_bar = prior_mean.mean(0).cpu().numpy().astype(np.float64)
+                theta_bar = theta.mean(0).clamp_min(1e-8).cpu().numpy().astype(np.float64)
+                x_np = np.floor(np.maximum(x_keep.cpu().numpy().astype(np.float64), 0.0))
+                nb_p = np.clip(theta_bar / (theta_bar + mu_bar), 1e-15, 1.0 - 1e-15)
+                p_upper = nbinom.sf(x_np - 1.0, theta_bar, nb_p)
+                p_lower = nbinom.cdf(x_np, theta_bar, nb_p)
+                conflict = (p_upper < half_alpha) | (p_lower < half_alpha)
                 values = {
                     "mean": (shape / inverse_scale).mean(0) * per_count,
                     "lower": bounds[0],
@@ -4486,6 +4651,7 @@ class HDProVI(TOTALVI):
                 }
                 for key, value in values.items():
                     chunks.setdefault(key, []).append(value.cpu().numpy())
+                chunks.setdefault("prior_conflict", []).append(conflict)
         frames = {}
         for key, parts in chunks.items():
             values = np.concatenate(parts)
