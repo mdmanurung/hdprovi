@@ -28,7 +28,6 @@ classifiers = [
 ]
 dynamic = [ "version" ]
 dependencies = [
-  "dask",
   "mudata>=0.3",
   # Private scvi-tools API is imported (scvi.model._totalvi, scvi.module._totalvae and others), so
   # a new scvi-tools minor release can break this package. CI tests 1.5.2 and the newest 1.5.x, so the next minor
@@ -42,7 +41,6 @@ dependencies = [
   # for debug logging (referenced from the issue template)
   "session-info2",
   "xarray",
-  "zarr",
 ]
 optional-dependencies.autotune = [ "scvi-tools[autotune]>=1.5.2,<1.6" ]
 optional-dependencies.plots = [ "matplotlib>=3.7" ]
