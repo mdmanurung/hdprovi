@@ -22,3 +22,9 @@ lightning_logs/
 # docs
 /docs/generated/
 /docs/_build/
+
+# Local working notes, reviews, and plans
+/HANDOFF.md
+/*_REVIEW*.md
+/RELEASE_CASCADE*.md
+/plans/
