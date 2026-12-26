@@ -78,7 +78,7 @@ Commit `50a6795` is tagged `v2.0.0` and published on GitHub (`https://github.com
 
 ## v2.1.0 (release candidate on `main`)
 
-`main` is at `2e376b2` (5 commits ahead of `v2.0.0` `50a6795`), incorporating `feat/rna-posterior` (`1d72650`, merged at `7b3e09f`) and `feat/v2.1-model-fixes` (`e1f444f`, merged at `2c52244`, formatted at `2e376b2`).
+`main` is ahead of `v2.0.0` (`50a6795`), incorporating `feat/rna-posterior`, `feat/v2.1-model-fixes`, and the Tier A + B upgrades (count-conditioned/aggregate-robust protein posteriors, `N_{b(c)}` batch-prior scaling, `export_pseudobulk` `native_posterior` default, `populate_adata()`, `get_rna_posterior` `prior_conflict`, `device_cache` toggle, two-tier `DiagnosticReport` + `AMBIENT_PROFILE_MISALIGNED`, `missing_lane_fallback="pooled"`, centralized `_scvi_compat` shim, internal `HDProVI` mixin decomposition, and removal of unused `lamin`/`dask`/`zarr` dependencies).
 
 `v2.0.0` is published on GitHub (`isDraft: false`). The Zenodo webhook is not yet enabled (`hooks: []`), and PyPI publishing remains on hold.
 

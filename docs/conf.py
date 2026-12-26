@@ -50,7 +50,7 @@ intersphinx_mapping = intersphinx() | {
 nitpick_ignore_regex = [
     (
         "py:.*",
-        r"(hdprovi\.)?(module\.|model\.|diagnostics\.|preprocessing\.)?_(components|stats|hdprovae|hdprovi|arches|cohort|cohort_v2|counterfactual|v2_counterfactual|migration|pseudobulk|ambient|digest|latent|protein|plots|report|contracts|constants|ensemble|autotune)\..*",
+        r"(hdprovi\.)?(module\.|model\.|diagnostics\.|preprocessing\.)?_(components|stats|hdprovae|hdprovi|arches|cohort|cohort_v2|cohort_mixin|counterfactual|counterfactual_mixin|diagnostics_mixin|io_mixin|v2_counterfactual|migration|pseudobulk|ambient|digest|latent|protein|plots|report|contracts|constants|ensemble|autotune)\..*",
     ),
     (
         "py:.*",

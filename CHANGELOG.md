@@ -6,18 +6,24 @@ Changes that affect how you use the package.
 
 ### Added
 
-- `HDProVI.get_rna_posterior()` returns RNA expression with error bars: the mean, a credible interval and the log-scale SD of each gene's rate, given the cell's own count. On three data sets the 90% interval held 89-90% of counts the model had not seen, for genes with an expected count of 2 or more. It can be far too low for genes that are very high in a few cells, such as the antibody genes of a plasma cell clone.
-- Opt-in count-conditioned and aggregate-robust protein posterior in `HDProVI.get_protein_noise_decomposition()` (and `HDProVAE.protein_components()`): `native_posterior_mode="gamma_poisson"` (default `"prior_mean"`) computes `native_posterior` from the conjugate Gamma-Poisson foreground posterior conditioned on the observed protein count, and `outlier_bg_prob` in `[0, 0.5)` (default `0.0`) mixes a heavy-tailed aggregate-contaminant component into the background likelihood of `positive_probability` to suppress off-target antibody aggregate spikes while preserving on-target calls.
-- Opt-in dataset-size scaling for global protein priors: `HDProVI(..., scale_global_priors_by_n_obs=True)` (default `False`) divides the protein efficiency prior and nonspecific isotype regularization by total cell count so global prior weight does not grow linearly with dataset size.
+- `HDProVI.get_rna_posterior()` returns RNA expression with error bars: the mean, a credible interval, the log-scale SD of each gene's rate, and `prior_conflict` (standardized deviance-residual score flagging cells whose observed counts strongly disagree with the prior rate, such as plasma-cell antibody clones), given the cell's own count. On three data sets the 90% interval held 89-90% of counts the model had not seen, for genes with an expected count of 2 or more. It can be far too low for genes that are very high in a few cells, such as the antibody genes of a plasma cell clone.
+- `HDProVI.populate_adata()` populates an `AnnData` or `MuData` with `X_hdprovi_u`, `X_hdprovi_z`, and denoised protein matrices (`native_posterior`, `positive_probability`, `ambient`, `nonspecific`) in one call (copying by default unless `inplace=True`).
+- Opt-in count-conditioned and aggregate-robust protein posterior in `HDProVI.get_protein_noise_decomposition()` (and `HDProVAE.protein_components()`), propagated into `HDProVI.gate_proteins()` and `protein_native_intervals()`: `native_posterior_mode="gamma_poisson"` (default `"prior_mean"`) computes `native_posterior` from the conjugate Gamma-Poisson foreground posterior conditioned on the observed protein count, and `outlier_bg_prob` in `[0, 0.5)` (default `0.0`) mixes a heavy-tailed aggregate-contaminant component into the background likelihood of `positive_probability` to suppress off-target antibody aggregate spikes while preserving on-target calls.
+- Opt-in dataset-size scaling for global protein priors: `HDProVI(..., scale_global_priors_by_n_obs=True)` (default `False`) scales batch-indexed protein efficiency priors and per-batch nonspecific intercepts by each cell's batch cell count `N_{b(c)}` (and shared nonspecific loadings by total cell count) so global prior weight does not grow linearly with dataset or batch size.
+- `HDProVI.export_pseudobulk()` now defaults to `protein_key="native_posterior"` (with `protein_key="native_mean"` available to recover the prior mean) and records `protein_key` in `uns`.
+- `HDProVI.train(..., device_cache=True)` adds an explicit opt-out (`device_cache=False`) for the CUDA device-cached training dataloader.
+- Two-tier `DiagnosticReport` status (`model_status`, `flagged_proteins`, `passing_proteins`) separating global model health from per-protein flags, plus `AMBIENT_PROFILE_MISALIGNED` in `check_ambient_isotype_calibration()` when the empty-droplet ambient profile has near-zero or negative Spearman rank correlation with mean observed cell protein counts.
+- `estimate_adt_ambient_per_sample(..., missing_lane_fallback="error" | "pooled")` allows explicit pooled empty-droplet fallback (with warning) for lanes missing raw droplet inputs while keeping `"error"` as the strict default.
 
 ### Fixed
 
+- Batch-indexed global protein priors under `scale_global_priors_by_n_obs=True` now divide by each cell's batch cell count `N_{b(c)}` rather than total dataset `N`, matching the batch-indexed parameter multiplicity.
 - RNA-only donors in batch-indexed ambient mode now fall back to `ambient_burden_prior_loc + batch_ambient_log_scale` instead of `ambient_burden_prior_loc` alone, anchoring their imputed ambient burden to the empty-droplet total count rather than `exp(0)`.
 - Unmeasured proteins (including all proteins for RNA-only donors) are now masked out of the protein efficiency prior (`lkl_back_pro`), so unmeasured features contribute zero efficiency-prior loss and gradient.
 
 ### Removed
 
-- Removed the unused `lamin` optional dependency extra (`pip install hdprovi[lamin]`) from `pyproject.toml`; the datamodule refuses the `lamindb` backend unconditionally.
+- Removed the unused `lamin` optional dependency extra (`pip install hdprovi[lamin]`) and unused `dask` and `zarr` core dependencies from `pyproject.toml`; the datamodule refuses the `lamindb` backend unconditionally.
 
 ## 2.0.0 (2026-12-24)
 
