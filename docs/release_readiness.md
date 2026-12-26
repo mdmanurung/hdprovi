@@ -86,7 +86,6 @@ Commit `50a6795` is tagged `v2.0.0` and published on GitHub (`https://github.com
 
 - Set the release date in `CHANGELOG.md` (`## 2.1.0 (Unreleased)`).
 - Bump `version` and `date-released` in `CITATION.cff` when cutting the tag (and update `@v2.0.0` in `docs/installation.md` if desired).
-- Decide whether to drop the unused `lamin` extra (`optional-dependencies.lamin = ["lamindb"]`) from `pyproject.toml`: `_datamodule.py` refuses the `lamindb` backend unconditionally and `docs/installation.md` no longer lists it.
 - Tag `v2.1.0` and publish the GitHub release (keep the PyPI `Release` workflow disabled until the PyPI trusted publisher is registered; enable the Zenodo webhook first if you want a Zenodo DOI minted on release).
 
 ### Docs & metadata verified on `v2.1.0` RC

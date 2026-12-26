@@ -15,6 +15,10 @@ Changes that affect how you use the package.
 - RNA-only donors in batch-indexed ambient mode now fall back to `ambient_burden_prior_loc + batch_ambient_log_scale` instead of `ambient_burden_prior_loc` alone, anchoring their imputed ambient burden to the empty-droplet total count rather than `exp(0)`.
 - Unmeasured proteins (including all proteins for RNA-only donors) are now masked out of the protein efficiency prior (`lkl_back_pro`), so unmeasured features contribute zero efficiency-prior loss and gradient.
 
+### Removed
+
+- Removed the unused `lamin` optional dependency extra (`pip install hdprovi[lamin]`) from `pyproject.toml`; the datamodule refuses the `lamindb` backend unconditionally.
+
 ## 2.0.0 (2026-12-24)
 
 Major multi-donor, multi-modal, and diagnostic upgrade built on the harmonized `hdprovi.{preprocessing,module,model,diagnostics}` architecture while preserving `v1.0` architecture defaults (`n_latent=30`, `n_latent_u=10`, `u_prior="mog"`) and making `protein_noise_model="ambient_isotype"` the explicit default.
