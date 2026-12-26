@@ -56,17 +56,14 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--input-h5ad",
         type=Path,
-        default=Path(
-            "/exports/para-lipg-hpc/mdmanurung/schisto_citeseq/"
-            "analysis/harmonized_integration/outputs/human_immune_joint.h5ad"
-        ),
+        required=True,
+        help="Path to the input H5AD file matching EXPECTED_INPUT_SHA256.",
     )
     parser.add_argument(
         "--panel-map",
         type=Path,
-        default=Path(
-            "/exports/para-lipg-hpc/mdmanurung/schisto_citeseq/analysis/adt-denoising/outputs/adt_panel_map.tsv"
-        ),
+        required=True,
+        help="Path to the ADT panel map TSV matching EXPECTED_PANEL_SHA256.",
     )
     parser.add_argument(
         "--output-root",
