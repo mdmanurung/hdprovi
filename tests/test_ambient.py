@@ -608,3 +608,88 @@ def test_empty_droplet_aggregate_qc_and_max_adt_umi(sim):
             dsb_log_sd=profile.dsb_log_sd,
             n_cell_free=100,
         )
+
+
+def test_per_sample_ambient_missing_lane_fallback(synthetic_multidonor_citeseq):
+    """missing_lane_fallback defaults to fail-closed 'error' and supports opt-in 'pooled' with warning."""
+    lanes_raw = synthetic_multidonor_citeseq["lanes"]
+    adt_features = synthetic_multidonor_citeseq["adt_features"]
+    sample_ids = ["S_0", "S_1", "S_2", "S_3"]
+
+    lanes_with_missing = {
+        "S_0": lanes_raw["S_0"],
+        "S_1": None,
+        "S_2": lanes_raw["S_2"],
+        "S_3": {"raw_counts": None, "raw_barcodes": [], "cell_barcodes": [], "feature_names": []},
+    }
+
+    # 1. Default fail-closed behavior raises AmbientProfileError naming missing lanes
+    with pytest.raises(AmbientProfileError, match="S_1"):
+        estimate_adt_ambient_per_sample(
+            lanes_with_missing,
+            adt_features=adt_features,
+            index_key="sample",
+            method="umi_window",
+        )
+
+    # 2. Invalid fallback value raises AmbientProfileError
+    with pytest.raises(AmbientProfileError, match="missing_lane_fallback"):
+        estimate_adt_ambient_per_sample(
+            lanes_with_missing,
+            adt_features=adt_features,
+            method="umi_window",
+            missing_lane_fallback="invalid",  # type: ignore[arg-type]
+        )
+
+    # 3. All lanes missing fails closed even under missing_lane_fallback="pooled"
+    with pytest.raises(AmbientProfileError, match="no available lanes"):
+        estimate_adt_ambient_per_sample(
+            {"S_0": None, "S_1": None},
+            adt_features=adt_features,
+            method="umi_window",
+            missing_lane_fallback="pooled",
+        )
+
+    # 4. Opt-in missing_lane_fallback="pooled" warns with affected lane names and fills pooled profile
+    ref_avail = estimate_adt_ambient_per_sample(
+        {"S_0": lanes_raw["S_0"], "S_2": lanes_raw["S_2"]},
+        adt_features=adt_features,
+        index_key="sample",
+        method="umi_window",
+    )
+    expected_pooled_counts = ref_avail.droplet_counts.sum(axis=0)
+    expected_pooled_profile = expected_pooled_counts / expected_pooled_counts.sum()
+
+    with pytest.warns(UserWarning, match=r"S_1.*S_3"):
+        prof = estimate_adt_ambient_per_sample(
+            lanes_with_missing,
+            adt_features=adt_features,
+            index_key="sample",
+            method="umi_window",
+            missing_lane_fallback="pooled",
+        )
+
+    assert prof.index == tuple(sample_ids)
+    assert prof.n_cell_free == ref_avail.n_cell_free
+    assert prof.settings["missing_lane_fallback"] == "pooled"
+    assert prof.settings["fallback_lanes"] == ["S_1", "S_3"]
+    np.testing.assert_allclose(prof.rates.loc["S_0"].to_numpy(), ref_avail.rates.loc["S_0"].to_numpy(), atol=1e-12)
+    np.testing.assert_allclose(prof.rates.loc["S_2"].to_numpy(), ref_avail.rates.loc["S_2"].to_numpy(), atol=1e-12)
+    np.testing.assert_allclose(prof.rates.loc["S_1"].to_numpy(), expected_pooled_profile, atol=1e-12)
+    np.testing.assert_allclose(prof.rates.loc["S_3"].to_numpy(), expected_pooled_profile, atol=1e-12)
+    np.testing.assert_allclose(prof.rates.sum(axis=1).to_numpy(), 1.0, atol=1e-12)
+
+    # 5. Also works cleanly with empirical_bayes shrinkage (missing lanes stay at pooled rate)
+    with pytest.warns(UserWarning, match=r"S_1.*S_3"):
+        prof_eb = estimate_adt_ambient_per_sample(
+            lanes_with_missing,
+            adt_features=adt_features,
+            index_key="sample",
+            method="umi_window",
+            shrinkage="empirical_bayes",
+            eb_prior_strength=500.0,
+            missing_lane_fallback="pooled",
+        )
+    np.testing.assert_allclose(prof_eb.rates.loc["S_1"].to_numpy(), expected_pooled_profile, atol=1e-12)
+    np.testing.assert_allclose(prof_eb.rates.loc["S_3"].to_numpy(), expected_pooled_profile, atol=1e-12)
+    np.testing.assert_allclose(prof_eb.rates.sum(axis=1).to_numpy(), 1.0, atol=1e-12)

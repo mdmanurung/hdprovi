@@ -595,3 +595,130 @@ def test_group_b_posterior_diagnostics_ppc_min_cells_and_outlier_modes(synthetic
         adata, threshold_mode="per_sample", require_matched_modality=True, random_state=0
     )
     assert out_ps["is_admissible"].shape == (adata.n_obs, len(model.sample_order))
+
+
+def test_two_tier_diagnostic_report_model_status_and_protein_lists():
+    """Two-tier DiagnosticReport separates global model_status from isolated per-protein flags."""
+    from hdprovi.diagnostics import DiagnosticFlag
+
+    prots = [f"P_{i}" for i in range(10)]
+    base_table = pd.DataFrame({"status": ["OK"] * 10}, index=pd.Index(prots, name="protein"))
+
+    # 1. All healthy -> OK
+    rep_ok = DiagnosticReport(flags=[], tables={"protein_collapse": base_table})
+    assert rep_ok.model_status == "OK"
+    assert not rep_ok.has_failures
+    assert not rep_ok.has_warnings
+    assert rep_ok.flagged_proteins == []
+    assert rep_ok.passing_proteins == sorted(prots)
+
+    # 2. Isolated switched-off protein (1/10 = 10% < 25%) -> model_status WARN, backward-compatible has_failures True
+    tbl_one = base_table.copy()
+    tbl_one.loc["P_0", "status"] = "FAIL"
+    flag_p0 = DiagnosticFlag(
+        code="PROTEIN_SWITCHED_OFF",
+        severity="FAIL",
+        scope="protein",
+        target="P_0",
+        value=0.01,
+        threshold=0.05,
+        message="P_0 collapsed.",
+    )
+    rep_one = DiagnosticReport(flags=[flag_p0], tables={"protein_collapse": tbl_one})
+    assert rep_one.model_status == "WARN"
+    assert rep_one.has_failures
+    assert rep_one.switched_off_proteins == ["P_0"]
+    assert rep_one.flagged_proteins == ["P_0"]
+    assert rep_one.passing_proteins == sorted(p for p in prots if p != "P_0")
+    as_dict = rep_one.to_dict()
+    assert as_dict["model_status"] == "WARN"
+    assert as_dict["flagged_proteins"] == ["P_0"]
+    assert as_dict["passing_proteins"] == sorted(p for p in prots if p != "P_0")
+    md = rep_one.to_markdown()
+    assert "Model status:** WARN" in md
+    assert "P_0" in md
+
+    # 3. Widespread collapse (4/10 = 40% >= 25%) -> model_status FAIL
+    collapsed = ["P_0", "P_1", "P_2", "P_3"]
+    tbl_wide = base_table.copy()
+    tbl_wide.loc[collapsed, "status"] = "FAIL"
+    wide_flags = [
+        DiagnosticFlag(
+            code="PROTEIN_SWITCHED_OFF",
+            severity="FAIL",
+            scope="protein",
+            target=p,
+            value=0.01,
+            threshold=0.05,
+            message=f"{p} collapsed.",
+        )
+        for p in collapsed
+    ]
+    rep_wide = DiagnosticReport(flags=wide_flags, tables={"protein_collapse": tbl_wide})
+    assert rep_wide.model_status == "FAIL"
+    assert rep_wide.flagged_proteins == collapsed
+    assert rep_wide.passing_proteins == sorted(set(prots) - set(collapsed))
+
+    # 4. Global/latent/isotype FAIL flag -> model_status FAIL even with 0 switched-off proteins
+    for global_flag in (
+        DiagnosticFlag("RESIDUAL_COLLAPSE", "FAIL", "latent", "eps", 1e-5, 1e-3, "Residual collapsed."),
+        DiagnosticFlag("ISOTYPE_LEAKAGE", "FAIL", "protein", "IgG1", 0.5, 1e-3, "Isotype leaked."),
+        DiagnosticFlag("AMBIENT_PROFILE_MISALIGNED", "FAIL", "global", "ambient_profile", -0.6, 0.1, "Misaligned."),
+    ):
+        rep_fail = DiagnosticReport(flags=[global_flag], tables={"protein_collapse": base_table})
+        assert rep_fail.model_status == "FAIL"
+
+    # 5. MARKER_CONCORDANCE_DROP target "P_4:G_10" extracts protein "P_4" into flagged_proteins
+    conc_flag = DiagnosticFlag(
+        code="MARKER_CONCORDANCE_DROP",
+        severity="WARN",
+        scope="protein",
+        target="P_4:G_10",
+        value=0.05,
+        threshold=0.15,
+        message="Concordance drop.",
+    )
+    rep_conc = DiagnosticReport(flags=[conc_flag], tables={"protein_collapse": base_table})
+    assert rep_conc.model_status == "WARN"
+    assert rep_conc.flagged_proteins == ["P_4"]
+    assert "P_4" not in rep_conc.passing_proteins
+
+
+def test_ambient_order_sanity_check_detects_misaligned_profile(synthetic_multidonor_citeseq):
+    """Ambient-order sanity check passes on aligned profiles and flags reversed/permuted ambient ordering."""
+    model, adata = _train_multidonor_model(synthetic_multidonor_citeseq, noise_model="ambient_isotype", max_epochs=5)
+    decomp = model.get_protein_noise_decomposition(adata, n_draws=3)
+
+    # Set an ambient profile positively aligned with mean observed cell counts -> no misalignment flag
+    raw_means = adata.obsm["protein"].to_numpy(dtype=np.float64).mean(axis=0)
+    aligned_rates = raw_means / raw_means.sum()
+    with torch.no_grad():
+        aligned_t = torch.tensor(aligned_rates, dtype=model.module.ambient_profile.dtype)
+        model.module.ambient_profile.copy_(aligned_t.unsqueeze(0).expand_as(model.module.ambient_profile))
+        model.module.sample_ambient_rates.copy_(aligned_t.unsqueeze(0).expand_as(model.module.sample_ambient_rates))
+
+    cal_ok = check_ambient_isotype_calibration(model, adata, decomp=decomp)
+    assert cal_ok.metrics["ambient_profile_spearman"] > 0.9
+    assert not any(f.code == "AMBIENT_PROFILE_MISALIGNED" for f in cal_ok.flags)
+    assert cal_ok.model_status != "FAIL"
+
+    # Reverse the ambient profile order relative to raw_means ranks -> negative Spearman -> FAIL
+    order = np.argsort(raw_means)
+    inverted = np.empty_like(aligned_rates)
+    inverted[order] = aligned_rates[order[::-1]]
+    with torch.no_grad():
+        inv_t = torch.tensor(inverted, dtype=model.module.ambient_profile.dtype)
+        model.module.ambient_profile.copy_(inv_t.unsqueeze(0).expand_as(model.module.ambient_profile))
+        model.module.sample_ambient_rates.copy_(inv_t.unsqueeze(0).expand_as(model.module.sample_ambient_rates))
+
+    cal_bad = check_ambient_isotype_calibration(model, adata, decomp=decomp)
+    assert cal_bad.metrics["ambient_profile_spearman"] < -0.5
+    assert any(
+        f.code == "AMBIENT_PROFILE_MISALIGNED" and f.severity == "FAIL" and f.scope == "global" for f in cal_bad.flags
+    )
+    assert cal_bad.model_status == "FAIL"
+
+    # totalvi mode has no empty-droplet ambient profile and must not emit AMBIENT_PROFILE_MISALIGNED
+    model_tv, adata_tv = _train_multidonor_model(synthetic_multidonor_citeseq, noise_model="totalvi", max_epochs=2)
+    cal_tv = check_ambient_isotype_calibration(model_tv, adata_tv, n_draws=2)
+    assert not any(f.code == "AMBIENT_PROFILE_MISALIGNED" for f in cal_tv.flags)

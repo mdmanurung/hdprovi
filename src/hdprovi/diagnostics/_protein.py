@@ -293,15 +293,59 @@ def check_protein_collapse(
 
     table = pd.DataFrame(rows).set_index("protein") if rows else pd.DataFrame()
     n_switched_off = sum(f.code == "PROTEIN_SWITCHED_OFF" for f in flags)
+    n_measured_proteins = sum(r["status"] != "UNMEASURED" for r in rows)
+    switched_off_fraction = float(n_switched_off / n_measured_proteins) if n_measured_proteins > 0 else float("nan")
     return DiagnosticReport(
         flags=flags,
         tables={"protein_collapse": table},
         metrics={
             "n_proteins_checked": int(len(rows)),
+            "n_proteins_measured": int(n_measured_proteins),
             "n_proteins_switched_off": int(n_switched_off),
+            "switched_off_fraction": switched_off_fraction,
         },
         thresholds=thr,
     )
+
+
+def _ambient_profile_observed_spearman(model: HDProVI, target: Any) -> float:
+    """Spearman rank correlation between empty-droplet ambient profile and mean observed cell protein counts."""
+    amb_buf = getattr(model.module, "ambient_profile", None)
+    if amb_buf is None:
+        return float("nan")
+    manager = model.get_anndata_manager(target, required=True)
+    raw_full = _raw_protein_frame(model, target)
+    raw_arr = raw_full.to_numpy(dtype=np.float64)
+    n_obs, n_prot = raw_arr.shape
+    if n_obs == 0 or n_prot < 3:
+        return float("nan")
+
+    if (
+        getattr(model.module, "ambient_indexing", "batch") == "sample"
+        and getattr(model.module, "sample_ambient_rates", None) is not None
+    ):
+        rates = np.atleast_2d(model.module.sample_ambient_rates.detach().cpu().numpy().astype(np.float64))
+        codes = np.asarray(manager.get_from_registry(REGISTRY_KEYS.SAMPLE_KEY), dtype=int).reshape(-1)
+    else:
+        rates = np.atleast_2d(amb_buf.detach().cpu().numpy().astype(np.float64))
+        if rates.shape[0] == 1:
+            codes = np.zeros(n_obs, dtype=int)
+        else:
+            codes = np.asarray(manager.get_from_registry(REGISTRY_KEYS.BATCH_KEY), dtype=int).reshape(-1)
+
+    if rates.shape[1] != n_prot:
+        return float("nan")
+
+    available = model._protein_available(target, np.arange(n_obs))
+    valid_code = (codes >= 0) & (codes < rates.shape[0])
+    mean_raw = np.full(n_prot, np.nan, dtype=np.float64)
+    mean_amb = np.full(n_prot, np.nan, dtype=np.float64)
+    for j in range(n_prot):
+        mask = valid_code if available is None else (valid_code & available[:, j])
+        if mask.any():
+            mean_raw[j] = float(np.mean(raw_arr[mask, j]))
+            mean_amb[j] = float(np.mean(rates[codes[mask], j]))
+    return _safe_spearman(mean_amb, mean_raw)
 
 
 def check_ambient_isotype_calibration(
@@ -453,6 +497,28 @@ def check_ambient_isotype_calibration(
                 "log2_obs_over_raw": log2_ratio,
             }
         )
+
+    # 3. Ambient profile ordering sanity check (rank correlation with mean observed cell counts)
+    if mode != "totalvi" and getattr(model.module, "ambient_profile", None) is not None:
+        amb_order_rho = _ambient_profile_observed_spearman(model, target)
+        metrics["ambient_profile_spearman"] = amb_order_rho
+        if np.isfinite(amb_order_rho) and amb_order_rho < thr.ambient_order_min_spearman:
+            flags.append(
+                DiagnosticFlag(
+                    code="AMBIENT_PROFILE_MISALIGNED",
+                    severity="FAIL",
+                    scope="global",
+                    target="ambient_profile",
+                    value=amb_order_rho,
+                    threshold=thr.ambient_order_min_spearman,
+                    message=(
+                        "Empty-droplet ambient profile has near-zero or negative rank correlation with "
+                        f"mean observed cell protein counts (Spearman rho={amb_order_rho:.3f} < "
+                        f"{thr.ambient_order_min_spearman:.2f}); check that ambient_profile protein "
+                        "ordering matches the registered protein axis."
+                    ),
+                )
+            )
 
     metrics["median_ambient_fraction"] = float(np.median(amb_fracs)) if amb_fracs else float("nan")
     table = pd.DataFrame(rows).set_index("feature") if rows else pd.DataFrame()

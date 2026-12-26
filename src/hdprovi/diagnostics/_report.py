@@ -33,11 +33,13 @@ class DiagnosticThresholds:
     rare_marker_fg_p995: float = 0.50
     switched_off_native_fraction: float = 0.05
     low_signal_native_fraction: float = 0.15
+    model_collapse_fail_fraction: float = 0.25
 
     # Ambient & isotype calibration
     isotype_native_leak_tol: float = 1e-3
     ambient_dominance_warn: float = 0.85
     ambient_drift_log2_warn: float = 1.5
+    ambient_order_min_spearman: float = 0.10
 
     # RNA-protein marker concordance
     concordance_drop_tol: float = 0.15
@@ -85,12 +87,96 @@ class DiagnosticReport:
     metrics: dict[str, Any] = field(default_factory=dict)
     thresholds: DiagnosticThresholds = field(default_factory=DiagnosticThresholds)
 
+    @staticmethod
+    def _protein_flag_target(flag: DiagnosticFlag) -> str | None:
+        if flag.target is None:
+            return None
+        if flag.code == "MARKER_CONCORDANCE_DROP" and ":" in flag.target:
+            return flag.target.rsplit(":", 1)[0]
+        return flag.target
+
+    def _evaluated_proteins(self) -> list[str]:
+        collapse = self.tables.get("protein_collapse")
+        if collapse is not None and len(collapse):
+            if "status" in collapse.columns:
+                return [str(p) for p, st in collapse["status"].items() if st != "UNMEASURED"]
+            return [str(p) for p in collapse.index]
+        amb_cal = self.tables.get("ambient_calibration")
+        if amb_cal is not None and len(amb_cal):
+            if "role" in amb_cal.columns:
+                return [str(p) for p, role in amb_cal["role"].items() if role == "target"]
+            return [str(p) for p in amb_cal.index]
+        conc = self.tables.get("rna_protein_concordance")
+        if conc is not None and len(conc):
+            return [str(p) for p in conc.index]
+        return []
+
+    def _n_measured_proteins(self) -> int:
+        collapse = self.tables.get("protein_collapse")
+        if collapse is not None and len(collapse):
+            if "status" in collapse.columns:
+                return int((collapse["status"] != "UNMEASURED").sum())
+            return int(len(collapse))
+        n_measured = self.metrics.get("n_proteins_measured")
+        if isinstance(n_measured, (int, float)) and n_measured > 0:
+            return int(n_measured)
+        n_checked = self.metrics.get("n_proteins_checked")
+        if isinstance(n_checked, (int, float)) and n_checked > 0:
+            return int(n_checked)
+        return 0
+
     @property
     def switched_off_proteins(self) -> list[str]:
         """Names of proteins flagged with ``PROTEIN_SWITCHED_OFF``."""
         return sorted(
             {flag.target for flag in self.flags if flag.code == "PROTEIN_SWITCHED_OFF" and flag.target is not None}
         )
+
+    @property
+    def flagged_proteins(self) -> list[str]:
+        """Sorted names of proteins with any ``WARN`` or ``FAIL`` protein-scoped flag."""
+        flagged: set[str] = set()
+        for flag in self.flags:
+            if flag.scope == "protein" and flag.severity in ("WARN", "FAIL"):
+                target = self._protein_flag_target(flag)
+                if target is not None:
+                    flagged.add(target)
+        return sorted(flagged)
+
+    @property
+    def passing_proteins(self) -> list[str]:
+        """Sorted names of evaluated proteins with no ``WARN`` or ``FAIL`` protein-scoped flag."""
+        evaluated = self._evaluated_proteins()
+        if not evaluated:
+            return []
+        return sorted(set(evaluated) - set(self.flagged_proteins))
+
+    @property
+    def model_status(self) -> Severity:
+        """Global model health status (``'OK'``, ``'WARN'``, or ``'FAIL'``).
+
+        Separates global model failures (latent, ambient, isotype, or numerical
+        failures, as well as widespread protein collapse affecting at least
+        ``thresholds.model_collapse_fail_fraction`` of measured proteins) from
+        isolated per-protein collapse flags, which yield ``'WARN'`` at the model
+        level while naming the affected proteins in :attr:`flagged_proteins` and
+        :attr:`switched_off_proteins`.
+        """
+        if any(flag.severity == "FAIL" and flag.code != "PROTEIN_SWITCHED_OFF" for flag in self.flags):
+            return "FAIL"
+
+        switched = self.switched_off_proteins
+        if switched:
+            n_measured = self._n_measured_proteins()
+            if n_measured <= 0:
+                return "FAIL"
+            if (len(switched) / n_measured) >= self.thresholds.model_collapse_fail_fraction:
+                return "FAIL"
+            return "WARN"
+
+        if self.has_warnings:
+            return "WARN"
+        return "OK"
 
     @property
     def has_failures(self) -> bool:
@@ -128,8 +214,11 @@ class DiagnosticReport:
 
         return _sanitize(
             {
+                "model_status": self.model_status,
                 "has_failures": self.has_failures,
                 "has_warnings": self.has_warnings,
+                "flagged_proteins": self.flagged_proteins,
+                "passing_proteins": self.passing_proteins,
                 "switched_off_proteins": self.switched_off_proteins,
                 "metrics": dict(self.metrics),
                 "thresholds": asdict(self.thresholds),
@@ -146,8 +235,8 @@ class DiagnosticReport:
         lines = [
             "# HDProVI Diagnostic Report",
             "",
-            f"- **Status:** {'FAIL' if self.has_failures else ('WARN' if self.has_warnings else 'OK')} "
-            f"({n_fail} FAIL, {n_warn} WARN, {n_ok} OK)",
+            f"- **Model status:** {self.model_status} ({n_fail} FAIL, {n_warn} WARN, {n_ok} OK)",
+            f"- **Flagged proteins:** {', '.join(self.flagged_proteins) or 'None'}",
             f"- **Switched-off proteins:** {', '.join(self.switched_off_proteins) or 'None'}",
         ]
         if self.metrics:

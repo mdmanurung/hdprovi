@@ -561,8 +561,23 @@ def estimate_adt_ambient(
     )
 
 
+def _pool_lane_log_stats(
+    means: np.ndarray,
+    sds: np.ndarray,
+    counts: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Combine per-lane sample means and ddof=1 SDs into exact pooled mean and ddof=1 SD."""
+    total_n = float(counts.sum())
+    weights = counts[:, None]
+    pooled_mean = (weights * means).sum(axis=0) / total_n
+    within_ss = (np.maximum(weights - 1.0, 0.0) * (sds**2)).sum(axis=0)
+    between_ss = (weights * ((means - pooled_mean[None, :]) ** 2)).sum(axis=0)
+    pooled_sd = np.sqrt((within_ss + between_ss) / max(total_n - 1.0, 1.0))
+    return pooled_mean, pooled_sd
+
+
 def estimate_adt_ambient_per_sample(
-    lanes: Mapping[Any, LaneAmbientInput | Mapping[str, Any]],
+    lanes: Mapping[Any, LaneAmbientInput | Mapping[str, Any] | None],
     *,
     adt_features: Sequence[str] | None = None,
     index_key: str = "sample",
@@ -575,6 +590,7 @@ def estimate_adt_ambient_per_sample(
     shrinkage: Literal["none", "empirical_bayes"] = "none",
     eb_prior_strength: float = 100.0,
     min_empty_droplets: int = MIN_CELL_FREE_DROPLETS,
+    missing_lane_fallback: Literal["error", "pooled"] = "error",
 ) -> AmbientProfile:
     """Estimate a sample- or lane-indexed ambient ADT profile across multiple capture lanes.
 
@@ -583,10 +599,12 @@ def estimate_adt_ambient_per_sample(
     lanes
         Mapping from sample or capture-lane ID to :class:`~hdprovi.LaneAmbientInput` (or dict with
         ``raw_counts``/``raw_X``, ``raw_barcodes``, ``cell_barcodes``, ``feature_names``,
-        and optional ``adt_features``).
+        and optional ``adt_features``). Entries may be ``None`` (or have ``raw_counts=None``)
+        when raw droplet files are missing for a lane, handled according to
+        ``missing_lane_fallback``.
     adt_features
         Ordered ADT feature names shared across all lanes. If ``None``, inferred from the
-        first lane's ``adt_features`` or ``feature_names``.
+        first available lane's ``adt_features`` or ``feature_names``.
     index_key
         Name of the metadata axis indexing the returned profile (e.g. ``"sample"`` or ``"lane"``).
     method, prob, min_raw_counts, iterations, umi_bounds, min_empty_droplets
@@ -599,6 +617,12 @@ def estimate_adt_ambient_per_sample(
         Total prior pseudo-counts for ``shrinkage="empirical_bayes"`` (must be > 0).
     max_adt_umi
         Passed to :func:`estimate_adt_ambient` for each lane.
+    missing_lane_fallback
+        How to handle lanes with missing raw droplet inputs (``None`` entry or
+        ``raw_counts=None``). ``"error"`` (default, fail-closed) raises
+        :class:`~hdprovi.AmbientProfileError`; ``"pooled"`` fills missing lanes with
+        the pooled empty-droplet profile across available lanes and emits a
+        :class:`UserWarning` naming the affected lanes.
 
     Returns
     -------
@@ -611,25 +635,39 @@ def estimate_adt_ambient_per_sample(
         raise AmbientProfileError(f"shrinkage must be 'none' or 'empirical_bayes'; got {shrinkage!r}.")
     if shrinkage == "empirical_bayes" and (not np.isfinite(eb_prior_strength) or eb_prior_strength <= 0):
         raise AmbientProfileError("eb_prior_strength must be finite and > 0.")
+    if missing_lane_fallback not in {"error", "pooled"}:
+        raise AmbientProfileError(f"missing_lane_fallback must be 'error' or 'pooled'; got {missing_lane_fallback!r}.")
 
     lane_keys: list[str] = []
+    seen_keys: set[str] = set()
+    missing_keys: list[str] = []
     per_lane: dict[str, AmbientProfile] = {}
     canonical_adt: list[str] | None = None if adt_features is None else [str(n) for n in adt_features]
 
     for raw_key, spec in lanes.items():
         key = _coerce_row_key(raw_key)
-        if key in per_lane:
+        if key in seen_keys:
             raise AmbientProfileError(f"Lane/sample keys collide as strings: {key!r}.")
+        seen_keys.add(key)
         lane_keys.append(key)
 
+        if spec is None:
+            missing_keys.append(key)
+            continue
         if isinstance(spec, LaneAmbientInput):
+            if spec.raw_counts is None:
+                missing_keys.append(key)
+                continue
             raw_counts = spec.raw_counts
             raw_barcodes = spec.raw_barcodes
             cell_barcodes = spec.cell_barcodes
             feature_names = spec.feature_names
             lane_adt = spec.adt_features if canonical_adt is None else canonical_adt
         elif isinstance(spec, Mapping):
-            raw_counts = spec["raw_counts"] if "raw_counts" in spec else spec["raw_X"]
+            raw_counts = spec["raw_counts"] if "raw_counts" in spec else spec.get("raw_X")
+            if raw_counts is None:
+                missing_keys.append(key)
+                continue
             raw_barcodes = spec["raw_barcodes"]
             cell_barcodes = spec["cell_barcodes"]
             feature_names = spec["feature_names"]
@@ -659,18 +697,73 @@ def estimate_adt_ambient_per_sample(
             prof = prof.align_to_features(canonical_adt)
         per_lane[key] = prof
 
+    if missing_keys:
+        if missing_lane_fallback == "error":
+            raise AmbientProfileError(
+                f"Missing raw droplet inputs for {index_key} {missing_keys}; provide raw droplet counts "
+                "for every lane or pass missing_lane_fallback='pooled' explicitly."
+            )
+        if not per_lane:
+            raise AmbientProfileError(
+                f"Cannot apply missing_lane_fallback='pooled' for {index_key} {missing_keys}: "
+                "no available lanes have raw droplet counts."
+            )
+
     assert canonical_adt is not None
+    avail_keys = [k for k in lane_keys if k in per_lane]
+    avail_parts = [per_lane[k] for k in avail_keys]
+    avail_droplet_counts = np.stack([np.asarray(p.droplet_counts, dtype=np.float64) for p in avail_parts], axis=0)
+    pooled_droplet_counts = avail_droplet_counts.sum(axis=0)
+    pooled_profile = pooled_droplet_counts / pooled_droplet_counts.sum()
+    pooled_n_empty = sum(p.n_cell_free for p in avail_parts)
+
+    if missing_keys:
+        avail_ns = np.asarray([p.n_cell_free for p in avail_parts], dtype=np.float64)
+        pooled_l1_mean, pooled_l1_sd = _pool_lane_log_stats(
+            np.stack([p.log1p_mean for p in avail_parts], axis=0),
+            np.stack([p.log1p_sd for p in avail_parts], axis=0),
+            avail_ns,
+        )
+        pooled_dsb_mean, pooled_dsb_sd = _pool_lane_log_stats(
+            np.stack([p.dsb_log_mean for p in avail_parts], axis=0),
+            np.stack([p.dsb_log_sd for p in avail_parts], axis=0),
+            avail_ns,
+        )
+        fallback_prof = AmbientProfile(
+            feature_names=canonical_adt,
+            profile=pooled_profile,
+            log1p_mean=pooled_l1_mean,
+            log1p_sd=pooled_l1_sd,
+            dsb_log_mean=pooled_dsb_mean,
+            dsb_log_sd=pooled_dsb_sd,
+            n_cell_free=pooled_n_empty,
+            droplet_counts=pooled_droplet_counts,
+        )
+        for mk in missing_keys:
+            per_lane[mk] = fallback_prof
+        warnings.warn(
+            f"Missing raw droplet inputs for {index_key} {missing_keys}; falling back to the pooled "
+            "empty-droplet profile across available lanes (missing_lane_fallback='pooled').",
+            UserWarning,
+            stacklevel=2,
+        )
+
     parts = [per_lane[k] for k in lane_keys]
     raw_profiles = np.stack([p.profile for p in parts], axis=0)
     droplet_counts = np.stack([np.asarray(p.droplet_counts, dtype=np.float64) for p in parts], axis=0)
 
     if shrinkage == "empirical_bayes":
-        total_counts = droplet_counts.sum(axis=1, keepdims=True)
-        pooled_counts = droplet_counts.sum(axis=0, keepdims=True)
-        pooled_rate = pooled_counts / pooled_counts.sum()
+        missing_set = set(missing_keys)
+        pooled_rate = pooled_profile[None, :]
         alpha = float(eb_prior_strength)
-        profiles = (droplet_counts + alpha * pooled_rate) / (total_counts + alpha)
-        profiles = profiles / profiles.sum(axis=1, keepdims=True)
+        total_counts = droplet_counts.sum(axis=1, keepdims=True)
+        shrunk = (droplet_counts + alpha * pooled_rate) / (total_counts + alpha)
+        shrunk = shrunk / shrunk.sum(axis=1, keepdims=True)
+        if missing_set:
+            for idx_k, k in enumerate(lane_keys):
+                if k in missing_set:
+                    shrunk[idx_k] = pooled_profile
+        profiles = shrunk
     else:
         profiles = raw_profiles
 
@@ -681,7 +774,7 @@ def estimate_adt_ambient_per_sample(
         log1p_sd=np.stack([p.log1p_sd for p in parts], axis=0),
         dsb_log_mean=np.stack([p.dsb_log_mean for p in parts], axis=0),
         dsb_log_sd=np.stack([p.dsb_log_sd for p in parts], axis=0),
-        n_cell_free=sum(p.n_cell_free for p in parts),
+        n_cell_free=pooled_n_empty,
         settings={
             "method": f"{method}_per_{index_key}",
             "prob": prob,
@@ -690,6 +783,8 @@ def estimate_adt_ambient_per_sample(
             "umi_bounds": list(umi_bounds) if umi_bounds is not None else None,
             "shrinkage": shrinkage,
             "eb_prior_strength": float(eb_prior_strength) if shrinkage == "empirical_bayes" else None,
+            "missing_lane_fallback": missing_lane_fallback,
+            "fallback_lanes": list(missing_keys),
         },
         droplet_counts=droplet_counts,
         index=tuple(lane_keys),
