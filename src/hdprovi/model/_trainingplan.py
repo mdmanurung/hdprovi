@@ -10,8 +10,8 @@ from lightning.pytorch.loggers.logger import rank_zero_experiment
 from lightning.pytorch.utilities.data import extract_batch_size
 from scvi import REGISTRY_KEYS, settings
 from scvi.train import AdversarialTrainingPlan
-from scvi.train._logger import SimpleExperiment, SimpleLogger
-from scvi.train._trainingplans import _compute_kl_weight
+
+from hdprovi._scvi_compat import SimpleExperiment, SimpleLogger, _compute_kl_weight
 
 
 def _log_dtype() -> torch.dtype:

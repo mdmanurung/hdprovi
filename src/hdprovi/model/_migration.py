@@ -80,9 +80,7 @@ def _unknown_init_options(init_params: Any) -> list[str]:
     """Saved constructor options that no HDProVI, TOTALVI, HDProVAE or TOTALVAE constructor accepts any more."""
     import inspect
 
-    from scvi.model import TOTALVI
-    from scvi.module import TOTALVAE
-
+    from hdprovi._scvi_compat import TOTALVAE, TOTALVI
     from hdprovi.model._hdprovi import HDProVI
     from hdprovi.module._hdprovae import HDProVAE
 

@@ -23,11 +23,16 @@ def _documented(doc: str) -> set[str]:
 
 
 def _public_callables() -> dict[str, object]:
-    found = {
-        f"HDProVI.{name}": inspect.unwrap(getattr(getattr(HDProVI, name), "__func__", getattr(HDProVI, name)))
-        for name in vars(HDProVI)
-        if not name.startswith("_") and name not in UNSUPPORTED and callable(getattr(HDProVI, name))
-    }
+    found: dict[str, object] = {}
+    for cls in HDProVI.__mro__:
+        if not cls.__module__.startswith("hdprovi."):
+            continue
+        for name in vars(cls):
+            if name.startswith("_") or name in UNSUPPORTED or f"HDProVI.{name}" in found:
+                continue
+            attr = getattr(HDProVI, name)
+            if callable(attr):
+                found[f"HDProVI.{name}"] = inspect.unwrap(getattr(attr, "__func__", attr))
     for module in (hdprovi, hdprovi.diagnostics, hdprovi.preprocessing):
         for name in module.__all__:
             if inspect.isfunction(getattr(module, name)):

@@ -16,8 +16,9 @@ import numpy as np
 import torch
 import xarray as xr
 from scvi import REGISTRY_KEYS
-from scvi.module._constants import MODULE_KEYS
 from torch.distributions import Normal
+
+from hdprovi._scvi_compat import MODULE_KEYS
 
 from ._cohort import _loader_order
 

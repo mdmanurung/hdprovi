@@ -65,8 +65,7 @@ def _extract_reference_spec(reference_model: str | Path | HDProVI) -> dict[str, 
     _check_unprefixed_folder(reference_model)
     meta, _, _ = read_v2_sidecars(reference_model)
     if meta is not None:
-        from scvi.model.base._save_load import _load_saved_files
-
+        from hdprovi._scvi_compat import _load_saved_files
         from hdprovi.model._migration import _legacy_module_aliases
 
         with _legacy_module_aliases():
@@ -252,7 +251,7 @@ def _check_overlap(
     measured_proteins: Sequence[str],
 ) -> None:
     """Raise when no reference gene is in the query; warn on low gene overlap or no matching protein."""
-    from scvi.model.base._archesmixin import MIN_VAR_NAME_RATIO
+    from hdprovi._scvi_compat import MIN_VAR_NAME_RATIO
 
     if not present_genes:
         raise FeatureMismatchError(
@@ -647,8 +646,7 @@ def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
 
     A loaded model is saved to a temporary folder first, so a model and its folder cannot differ.
     """
-    from scvi.model.base._save_load import _load_saved_files
-
+    from hdprovi._scvi_compat import _load_saved_files
     from hdprovi.model._hdprovi import HDProVI
     from hdprovi.model._migration import REF_U_FILENAME, _legacy_module_aliases, read_v2_sidecars
 
@@ -1145,7 +1143,7 @@ def load_query_data(
     query_model.is_trained_ = False
 
     if accelerator != "auto" or device != "auto":
-        from scvi.model._utils import parse_device_args
+        from hdprovi._scvi_compat import parse_device_args
 
         _, _, target_device = parse_device_args(
             accelerator=accelerator,

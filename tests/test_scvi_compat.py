@@ -58,3 +58,20 @@ def test_resolve_scvi_symbol_raises_clear_importerror_when_missing():
                 ("scvi.model", "_missing_sym"),
             ),
         )
+
+
+def test_private_scvi_imports_are_centralized_in_scvi_compat():
+    """No source file outside _scvi_compat.py imports a private scvi.* submodule directly."""
+    import re
+    from pathlib import Path
+
+    src_root = Path(__file__).resolve().parents[1] / "src" / "hdprovi"
+    pattern = re.compile(r"^\s*(?:from|import)\s+scvi\.[A-Za-z0-9_.]*_")
+    offenders: list[str] = []
+    for path in sorted(src_root.rglob("*.py")):
+        if path.name == "_scvi_compat.py":
+            continue
+        for lineno, line in enumerate(path.read_text().splitlines(), start=1):
+            if pattern.match(line):
+                offenders.append(f"{path.relative_to(src_root)}:{lineno}: {line.strip()}")
+    assert not offenders, "Direct private scvi imports found outside _scvi_compat.py:\n" + "\n".join(offenders)

@@ -45,7 +45,6 @@ import torch
 from anndata import AnnData
 from lightning.pytorch import LightningDataModule
 from scvi import REGISTRY_KEYS
-from scvi.model._utils import parse_device_args
 from scvi.utils import dependencies
 from torch.utils.data import DataLoader, Dataset
 
@@ -53,6 +52,7 @@ from hdprovi._contracts import (
     authoritative_protein_names,
     matrix_row,
 )
+from hdprovi._scvi_compat import parse_device_args
 
 if TYPE_CHECKING:
     from typing import Any

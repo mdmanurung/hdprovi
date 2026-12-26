@@ -1,0 +1,688 @@
+"""Protein noise decomposition, gating, diagnostics, and OOD methods for :class:`~hdprovi.HDProVI`."""
+
+from __future__ import annotations
+
+import warnings
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import pandas as pd
+import torch
+from scvi import REGISTRY_KEYS
+
+from ._cohort import _as_indices, _loader_order
+from ._io_mixin import _eval_mode
+
+if TYPE_CHECKING:
+    from typing import Literal
+
+    import numpy.typing as npt
+    from anndata import AnnData
+    from mudata import MuData
+
+    from hdprovi.diagnostics._report import DiagnosticReport
+
+
+class _DiagnosticsMixin:
+    """Internal mixin providing protein noise decomposition, gating, and diagnostic methods."""
+
+    def get_query_ood_diagnostics(
+        self,
+        adata: AnnData | MuData | None = None,
+        *,
+        k: int = 15,
+        quantile: float = 0.95,
+        severe_ratio: float = 1.5,
+        batch_size: int = 256,
+    ) -> pd.DataFrame:
+        """Score query cells for out-of-distribution shift against reference ``u`` space.
+
+        Computes kNN distance from each query cell in ``u`` to the reference ``u`` manifold
+        (when available from :meth:`load_query_data`), flags cells exceeding the reference
+        ``quantile`` threshold as ``is_ood``, and adds ``distance_ratio``
+        (``knn_distance_to_ref / ref_threshold``) plus ``support_tier`` (``"in_support"``,
+        ``"moderate_shift"``, ``"severe_ood"``) to distinguish mild cross-study protocol shift
+        from true out-of-distribution cells.
+
+        Parameters
+        ----------
+        adata
+            The query cells. Defaults to the object the model was set up with.
+        k
+            Number of nearest neighbours.
+        quantile
+            Quantile of the reference cells' own distances above which a query cell is flagged.
+        severe_ratio
+            ``distance_ratio`` above which a cell is ``"severe_ood"``. It must exceed 1.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        """
+        from sklearn.neighbors import NearestNeighbors
+
+        if isinstance(k, bool) or int(k) < 1:
+            raise ValueError(f"k must be a positive integer; got {k!r}.")
+        if isinstance(quantile, bool) or not np.isfinite(quantile) or not (0.0 < float(quantile) < 1.0):
+            raise ValueError(f"quantile must lie strictly in (0, 1); got {quantile!r}.")
+        if isinstance(severe_ratio, bool) or not np.isfinite(severe_ratio) or float(severe_ratio) <= 1.0:
+            raise ValueError(f"severe_ratio must be finite and > 1.0; got {severe_ratio!r}.")
+
+        self._check_if_trained(warn=False)
+        target = self._validate_anndata(adata)
+        u_query = self.get_latent_representation(target, give_mean=True, give_z=False, batch_size=batch_size)
+        ref_u = self._ref_u_posterior_loc
+        if ref_u is None:
+            raise ValueError(
+                "The reference cells' u is unknown, so query cells cannot be compared with the reference. It is "
+                "kept by train(), and by load() when the data are the training cells. A folder saved by 1.0.0 or an "
+                "early 2.0.0 build does not record those cells: load its own saved AnnData (save_anndata=True) or "
+                "train the reference again. A checkpoint written during training holds no u either: load it with "
+                "the training data."
+            )
+        if ref_u.shape[0] < 2:
+            raise ValueError(
+                f"Reference u has {ref_u.shape[0]} cell(s); at least 2 reference cells are required for kNN OOD thresholds."
+            )
+        k_eff = min(int(k), max(ref_u.shape[0] - 1, 1))
+        nn = NearestNeighbors(n_neighbors=k_eff + 1, metric="euclidean").fit(ref_u)
+        ref_dists = nn.kneighbors(ref_u, return_distance=True)[0][:, 1:].mean(axis=1)
+        threshold = float(np.quantile(ref_dists, float(quantile)))
+        q_dists = nn.kneighbors(u_query, n_neighbors=k_eff, return_distance=True)[0].mean(axis=1)
+        dist_ratio = q_dists / max(threshold, 1e-12)
+        tiers = np.where(
+            dist_ratio <= 1.0,
+            "in_support",
+            np.where(dist_ratio <= float(severe_ratio), "moderate_shift", "severe_ood"),
+        )
+        return pd.DataFrame(
+            {
+                "knn_distance_to_ref": q_dists,
+                "ref_threshold": threshold,
+                "distance_ratio": dist_ratio,
+                "is_ood": q_dists > threshold,
+                "support_tier": tiers,
+            },
+            index=target.obs_names,
+        )
+
+    def _isotype_nan(self, values, protein_list=None):
+        """Set isotype control columns to NaN in ``ambient_isotype`` mode."""
+        if self.module.protein_noise_model != "ambient_isotype" or not self.isotype_names or values is None:
+            return values
+        names = np.asarray(self.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names)
+        if protein_list is not None:
+            names = names[np.isin(names, list(protein_list))]
+        is_iso = np.isin(names.astype(str), self.isotype_names)
+        if hasattr(values, "iloc"):
+            values = values.astype(float)
+            values.loc[:, is_iso] = np.nan
+        else:
+            values = np.array(values, dtype=float)
+            # Sample stacks are (cells, proteins, samples); the protein axis is 1.
+            values[:, is_iso] = np.nan
+        return values
+
+    def _protein_available(self, adata, indices) -> np.ndarray | None:
+        """Measured proteins per requested cell, ``(cells, proteins)`` bool in request order.
+
+        Combines both panel/batch-level masks (``module.protein_batch_mask``) and
+        sample-level measurement masks (``module.sample_protein_mask``). Returns ``None``
+        when every protein is measured in every cell.
+        """
+        idx = _as_indices(adata, indices)
+        manager = self.get_anndata_manager(adata)
+        available: np.ndarray | None = None
+
+        table = self.module.protein_batch_mask
+        if table is not None:
+            codes = np.asarray(manager.get_from_registry(self.module.panel_key)).reshape(-1).astype(int)
+            available = np.stack([table[str(code)] for code in codes[idx]]).astype(bool)
+
+        sp_mask = getattr(self.module, "sample_protein_mask", None)
+        if sp_mask is not None and not bool(sp_mask.all().item()):
+            sample_codes = np.asarray(manager.get_from_registry(REGISTRY_KEYS.SAMPLE_KEY)).reshape(-1).astype(int)
+            sp_np = sp_mask.detach().cpu().numpy().astype(bool)
+            sample_avail = sp_np[sample_codes[idx]]
+            available = sample_avail if available is None else (available & sample_avail)
+        return available
+
+    def _unavailable_nan(self, values, adata, indices, protein_list=None):
+        """Set proteins not measured in a cell's panel to NaN (``values`` in request order)."""
+        available = self._protein_available(adata, indices)
+        if available is None or values is None:
+            return values
+        if protein_list is not None:
+            names = np.asarray(self.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names)
+            available = available[:, np.isin(names, list(protein_list))]
+        if hasattr(values, "iloc"):
+            return values.astype(float).where(available)
+        values = np.asarray(values, dtype=float)
+        # Sample stacks are (cells, proteins, samples); the protein axis is 1.
+        return np.where(available[..., None] if values.ndim == 3 else available, values, np.nan)
+
+    @torch.inference_mode()
+    def get_protein_noise_decomposition(
+        self,
+        adata: AnnData | MuData | None = None,
+        indices: npt.ArrayLike | None = None,
+        n_draws: int = 25,
+        batch_size: int = 256,
+        *,
+        size_factor: Literal[None, "total_adt"] = None,
+        impute_unmeasured: bool = False,
+        drop_isotypes: bool = True,
+        quantiles: Sequence[float] | None = None,
+        random_state: int = 0,
+        native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "prior_mean",
+        outlier_bg_prob: float = 0.0,
+    ) -> dict[str, pd.DataFrame]:
+        """Expected protein components on the raw count scale plus Bayes posterior positivity.
+
+        Returns DataFrames ``native``, ``ambient``, ``nonspecific``, ``observed``,
+        ``foreground_probability``, and ``positive_probability`` (cells x proteins), each
+        averaged over ``n_draws`` posterior draws. ``positive_probability`` is the exact
+        Bayes posterior responsibility ``P(fg | y, z, c, h)`` given observed counts ``y``.
+        Isotype controls are dropped from the protein columns unless ``drop_isotypes=False``. Unmeasured proteins are
+        ``NaN`` when ``impute_unmeasured=False`` (and ``positive_probability`` is always
+        ``NaN`` on unmeasured or flat proteins).
+
+        With ``quantiles`` (levels in (0, 1)), the result also holds ``native_count_q<level>``:
+        quantiles of per-cell native counts drawn by splitting the observed count, from this
+        fit only (see :func:`hdprovi.protein_native_intervals`, which pools training seeds).
+        One fit's interval is much narrower than the error of the native/ambient split, so use
+        several seeds and :func:`hdprovi.calibrate_protein_intervals` before reading it as an
+        uncertainty. Use ``n_draws >= 100`` for 95% intervals. ``random_state`` seeds the draws
+        of the intervals only.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        indices
+            Positions of the cells to use. Defaults to all cells.
+        n_draws
+            Posterior draws averaged per cell.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        size_factor
+            ``"total_adt"`` divides the count outputs by each cell's protein total over the median total.
+        impute_unmeasured
+            Return the model's prediction for proteins a sample did not measure. By default they are ``NaN``.
+        drop_isotypes
+            Leave out the isotype controls.
+        quantiles
+            Levels in (0, 1) for per-cell intervals of native counts.
+        random_state
+            Seed of the interval draws.
+        native_posterior_mode
+            ``"prior_mean"`` (default) uses ``P(fg | y) * native_mean``. ``"gamma_poisson"``
+            uses the conjugate Gamma-Poisson foreground posterior conditioned on ``y``.
+        outlier_bg_prob
+            Probability weight in ``[0, 0.5)`` for a heavy-tailed aggregate-contaminant
+            component mixed into the background likelihood of ``positive_probability``.
+        """
+        self._check_if_trained(warn=False)
+        if isinstance(n_draws, bool) or not isinstance(n_draws, (int, np.integer)) or n_draws < 1:
+            raise ValueError(f"n_draws must be an integer >= 1; got {n_draws!r}.")
+        if size_factor not in (None, "total_adt"):
+            raise ValueError(f"size_factor must be None or 'total_adt'; got {size_factor!r}.")
+        if quantiles is not None:
+            from ._protein_intervals import MIN_INTERVAL_DRAWS
+
+            if n_draws < MIN_INTERVAL_DRAWS:
+                warnings.warn(
+                    f"n_draws={n_draws} gives noisy interval tails; use n_draws >= {MIN_INTERVAL_DRAWS} for 95% intervals.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+        result = self._protein_decomposition(
+            adata,
+            indices,
+            n_draws,
+            batch_size,
+            size_factor=size_factor,
+            impute_unmeasured=impute_unmeasured,
+            drop_isotypes=drop_isotypes,
+            native_posterior_mode=native_posterior_mode,
+            outlier_bg_prob=outlier_bg_prob,
+        )
+        if quantiles is not None:
+            from ._protein_intervals import protein_native_intervals
+
+            intervals = protein_native_intervals(
+                self,
+                adata,
+                indices,
+                quantiles=quantiles,
+                n_draws=n_draws,
+                batch_size=batch_size,
+                drop_isotypes=drop_isotypes,
+                random_state=random_state,
+                native_posterior_mode=native_posterior_mode,
+                outlier_bg_prob=outlier_bg_prob,
+            )
+            factor = None
+            if size_factor == "total_adt":
+                adata_v = self._validate_anndata(adata)
+                factor = self._protein_size_factor(adata_v)[_as_indices(adata_v, indices)]
+            for key, frame in intervals.items():
+                if key.startswith("q"):
+                    result[f"native_count_{key}"] = frame if factor is None else frame.div(factor, axis=0)
+        return result
+
+    @torch.inference_mode()
+    def gate_proteins(
+        self,
+        adata: AnnData | MuData | None = None,
+        *,
+        indices: npt.ArrayLike | None = None,
+        threshold: float = 0.5,
+        min_native_counts: float = 0.0,
+        min_fold_over_background: float | None = None,
+        n_draws: int = 25,
+        batch_size: int = 256,
+        native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "prior_mean",
+        outlier_bg_prob: float = 0.0,
+    ) -> pd.DataFrame:
+        """Call binary protein positivity from Bayes posterior ``positive_probability >= threshold``.
+
+        Optionally compounds the posterior probability check with biological effect-size guards
+        (``min_native_counts`` on ``native_posterior`` and/or ``min_fold_over_background`` on
+        ``(native_posterior + background) / background``) to suppress off-lineage and unstained
+        trace-excess false positives. Returns a ``DataFrame`` with pandas nullable ``"boolean"``
+        dtype so unmeasured or flat proteins remain ``pd.NA``.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        indices
+            Positions of the cells to use. Defaults to all cells.
+        threshold
+            Smallest ``positive_probability`` at which a cell is called positive.
+        min_native_counts
+            A positive call also needs at least this many native counts.
+        min_fold_over_background
+            A positive call also needs this ratio of native plus background to background. ``None`` skips the
+            rule.
+        n_draws
+            Posterior draws averaged per cell.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        native_posterior_mode
+            ``"prior_mean"`` (default) uses ``P(fg | y) * native_mean``. ``"gamma_poisson"``
+            uses the conjugate Gamma-Poisson foreground posterior conditioned on ``y``.
+        outlier_bg_prob
+            Probability weight in ``[0, 0.5)`` for a heavy-tailed aggregate-contaminant
+            component mixed into the background likelihood of ``positive_probability``.
+        """
+        if isinstance(threshold, bool) or not np.isfinite(threshold) or not (0.0 <= float(threshold) <= 1.0):
+            raise ValueError(f"threshold must lie in [0, 1]; got {threshold!r}.")
+        if isinstance(min_native_counts, bool) or not np.isfinite(min_native_counts) or float(min_native_counts) < 0.0:
+            raise ValueError(f"min_native_counts must be finite and >= 0; got {min_native_counts!r}.")
+        if min_fold_over_background is not None and (
+            isinstance(min_fold_over_background, bool)
+            or not np.isfinite(min_fold_over_background)
+            or float(min_fold_over_background) <= 0.0
+        ):
+            raise ValueError(
+                f"min_fold_over_background must be finite and > 0 when set; got {min_fold_over_background!r}."
+            )
+        decomp = self.get_protein_noise_decomposition(
+            adata=adata,
+            indices=indices,
+            n_draws=n_draws,
+            batch_size=batch_size,
+            native_posterior_mode=native_posterior_mode,
+            outlier_bg_prob=outlier_bg_prob,
+        )
+        pos_prob = decomp["positive_probability"]
+        arr = pos_prob.to_numpy(dtype=np.float64)
+        valid = np.isfinite(arr)
+        passed = arr >= float(threshold)
+        nat_df = decomp.get("native_posterior", decomp["native"])
+        nat_arr = nat_df[pos_prob.columns].to_numpy(dtype=np.float64)
+        if float(min_native_counts) > 0.0:
+            passed = passed & (nat_arr >= float(min_native_counts))
+        if min_fold_over_background is not None:
+            bg_arr = decomp["ambient"][pos_prob.columns].to_numpy(dtype=np.float64) + decomp["nonspecific"][
+                pos_prob.columns
+            ].to_numpy(dtype=np.float64)
+            fold = (nat_arr + bg_arr) / np.maximum(bg_arr, 1e-6)
+            passed = passed & (fold >= float(min_fold_over_background))
+        cols = {}
+        for j, col in enumerate(pos_prob.columns):
+            col_vals = [bool(passed[i, j]) if valid[i, j] else pd.NA for i in range(arr.shape[0])]
+            cols[col] = pd.array(col_vals, dtype="boolean")
+        return pd.DataFrame(cols, index=pos_prob.index)
+
+    def run_diagnostics(
+        self,
+        adata: AnnData | MuData | None = None,
+        *,
+        cell_type_key: str | None = None,
+        marker_pairs: Mapping[str, str] | None = None,
+        seed_results: Mapping[Any, Any] | Sequence[Any] | None = None,
+        thresholds: Any | None = None,
+        n_draws: int = 10,
+        batch_size: int = 256,
+        include_ppc: bool = True,
+    ) -> DiagnosticReport:
+        """Run the unified HDProVI v2.0 diagnostic suite and return a :class:`~hdprovi.DiagnosticReport`.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        cell_type_key
+            Column of ``adata.obs`` with cell types, for the per-type checks.
+        marker_pairs
+            Mapping of protein name to gene name for the RNA agreement check.
+        seed_results
+            Results of several training seeds, for the stability check.
+        thresholds
+            Limits for the flags. ``None`` uses the defaults of
+            :class:`~hdprovi.DiagnosticThresholds`.
+        n_draws
+            Posterior draws averaged per cell.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        include_ppc
+            Compare simulated donor averages with the data.
+        """
+        from hdprovi.diagnostics import run_diagnostics as _run_diagnostics
+
+        self._check_if_trained(warn=False)
+        return _run_diagnostics(
+            self,
+            adata=adata,
+            cell_type_key=cell_type_key,
+            marker_pairs=marker_pairs,
+            seed_results=seed_results,
+            thresholds=thresholds,
+            n_draws=n_draws,
+            batch_size=batch_size,
+            include_ppc=include_ppc,
+        )
+
+    def add_decontamination_diff(
+        self,
+        adata: AnnData | MuData | None = None,
+        *,
+        threshold: float = 0.5,
+        min_native_counts: float = 0.0,
+        min_fold_over_background: float | None = None,
+        raw_min_count: float = 1.0,
+        inplace: bool = True,
+        key_prefix: str = "hdprovi_",
+        n_draws: int = 10,
+        batch_size: int = 256,
+    ) -> pd.DataFrame:
+        """Compute per-cell pre/post decontamination diffs and optionally store them in ``adata.obs``.
+
+        Analogous to ``scCustomize::Add_CellBender_Diff`` with explicit ambient vs.
+        nonspecific attribution and partial-panel/RNA-only masking.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        threshold
+            Smallest ``positive_probability`` at which a cell is called positive.
+        min_native_counts
+            A positive call also needs at least this many native counts.
+        min_fold_over_background
+            A positive call also needs this ratio of native plus background to background. ``None`` skips the
+            rule.
+        raw_min_count
+            Smallest raw count at which a protein counts as detected before denoising.
+        inplace
+            Write the columns into ``adata.obs``.
+        key_prefix
+            Prefix of those column names.
+        n_draws
+            Posterior draws averaged per cell.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        """
+        from hdprovi.diagnostics import protein_cell_diff
+
+        self._check_if_trained(warn=False)
+        return protein_cell_diff(
+            self,
+            adata=adata,
+            threshold=threshold,
+            min_native_counts=min_native_counts,
+            min_fold_over_background=min_fold_over_background,
+            raw_min_count=raw_min_count,
+            inplace=inplace,
+            key_prefix=key_prefix,
+            n_draws=n_draws,
+            batch_size=batch_size,
+        )
+
+    def get_decontamination_diff(
+        self,
+        adata: AnnData | MuData | None = None,
+        *,
+        group_key: str | None = None,
+        threshold: float = 0.5,
+        min_native_counts: float = 0.0,
+        min_fold_over_background: float | None = None,
+        raw_min_count: float = 1.0,
+        n_draws: int = 10,
+        batch_size: int = 256,
+    ) -> dict[str, pd.DataFrame]:
+        """Return pre/post decontamination diff tables at cell, sample, and feature levels.
+
+        Returns a dictionary with keys ``"cell_diff"``, ``"feature_diff"``, and
+        ``"sample_summary"`` computed from a single posterior noise decomposition pass.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        group_key
+            Column of ``adata.obs`` to split the per-protein table by.
+        threshold
+            Smallest ``positive_probability`` at which a cell is called positive.
+        min_native_counts
+            A positive call also needs at least this many native counts.
+        min_fold_over_background
+            A positive call also needs this ratio of native plus background to background. ``None`` skips the
+            rule.
+        raw_min_count
+            Smallest raw count at which a protein counts as detected before denoising.
+        n_draws
+            Posterior draws averaged per cell.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        """
+        from hdprovi.diagnostics import protein_cell_diff, protein_feature_diff, summarize_cell_diff_by_sample
+
+        self._check_if_trained(warn=False)
+        target = self.adata if adata is None else adata
+        decomp = self.get_protein_noise_decomposition(
+            target, n_draws=n_draws, batch_size=batch_size, impute_unmeasured=False
+        )
+        cell_df = protein_cell_diff(
+            self,
+            target,
+            decomp=decomp,
+            threshold=threshold,
+            min_native_counts=min_native_counts,
+            min_fold_over_background=min_fold_over_background,
+            raw_min_count=raw_min_count,
+            inplace=False,
+            n_draws=n_draws,
+            batch_size=batch_size,
+        )
+        feat_df = protein_feature_diff(
+            self,
+            target,
+            decomp=decomp,
+            group_key=group_key,
+            threshold=threshold,
+            min_native_counts=min_native_counts,
+            min_fold_over_background=min_fold_over_background,
+            raw_min_count=raw_min_count,
+            n_draws=n_draws,
+            batch_size=batch_size,
+        )
+        sample_df = summarize_cell_diff_by_sample(self, cell_df, target)
+        return {
+            "cell_diff": cell_df,
+            "feature_diff": feat_df,
+            "sample_summary": sample_df,
+        }
+
+    @torch.inference_mode()
+    def _protein_decomposition(
+        self,
+        adata,
+        indices,
+        n_draws,
+        batch_size,
+        drop_isotypes=True,
+        size_factor=None,
+        impute_unmeasured=False,
+        native_posterior_mode: str = "prior_mean",
+        outlier_bg_prob: float = 0.0,
+    ) -> dict[str, pd.DataFrame]:
+        """Body of :meth:`get_protein_noise_decomposition`, without the trained-model check."""
+        adata = self._validate_anndata(adata)
+        indices = _as_indices(adata, indices)
+        # Backed AnnData loads each cell once in ascending order; ``inverse`` maps the
+        # loaded rows back to the request order.
+        loader_indices, inverse = _loader_order(adata, indices)
+        names = np.asarray(self.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names)
+        keep = np.ones(names.size, dtype=bool)
+        if drop_isotypes and getattr(self, "isotype_names", None):
+            # self.isotype_names holds str names; registry names keep their dtype.
+            keep = ~np.isin(names.astype(str), self.isotype_names)
+        loader = self._make_data_loader(adata=adata, indices=loader_indices, batch_size=batch_size)
+        chunks: dict[str, list] = {}
+        with _eval_mode(self.module):
+            for tensors in loader:
+                out = self.module.protein_components(
+                    tensors,
+                    n_samples=n_draws,
+                    native_posterior_mode=native_posterior_mode,
+                    outlier_bg_prob=outlier_bg_prob,
+                )
+                for key, value in out.items():
+                    chunks.setdefault(key, []).append(value.cpu().numpy())
+        index = adata.obs_names[indices]
+        available = self._protein_available(adata, indices)
+        result = {}
+        for key, parts in chunks.items():
+            values = np.concatenate(parts)
+            if inverse is not None:
+                values = values[inverse]
+            if available is not None and (not impute_unmeasured or key in ("positive_probability", "native_posterior")):
+                values = np.where(available, values, np.nan)
+            result[key] = pd.DataFrame(values[:, keep], index=index, columns=names[keep])
+        if size_factor == "total_adt":
+            factor = self._protein_size_factor(adata)[indices]
+            if (factor == 0).any():
+                raise ValueError(
+                    f"size_factor='total_adt': {int((factor == 0).sum())} requested cells have a raw protein total of 0."
+                )
+            for key in ("native", "native_posterior", "ambient", "nonspecific", "observed"):
+                result[key] = result[key].div(factor, axis=0)
+        return result
+
+    def _protein_size_factor(self, adata) -> np.ndarray:
+        """Per-cell raw protein total over its median across all cells, in ``adata`` order."""
+        # The registered protein field, as the model trains on it; rows follow adata.obs_names.
+        counts = self.get_anndata_manager(adata).get_from_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY)
+        if hasattr(counts, "toarray"):
+            counts = np.asarray(counts.toarray(), dtype=float)
+        elif isinstance(counts, pd.DataFrame):
+            counts = counts.to_numpy(dtype=float)
+        else:
+            counts = np.asarray(counts, dtype=float)
+        available = self._protein_available(adata, np.arange(adata.n_obs))
+        if available is not None:
+            counts = np.where(available, counts, 0.0)
+        total = counts.sum(axis=1)
+        # Zero totals stay in the median; only requested cells with a zero total raise.
+        median = np.median(total)
+        if median <= 0:
+            raise ValueError('size_factor="total_adt" needs a positive median total ADT count; the median is 0.')
+        return total / median
+
+    def get_protein_foreground_probability(self, adata=None, indices=None, **kwargs):
+        """TOTALVI ``get_protein_foreground_probability`` in request order; isotype columns are ``NaN``.
+
+        Rows come back in the requested order on backed AnnData. With
+        ``protein_noise_model="ambient_isotype"`` the loss is the same for any mixing logit of
+        an isotype control, so its foreground probability is not identified. Those columns are
+        ``NaN``, as in :meth:`get_protein_noise_decomposition`. Proteins not measured in a
+        cell's batch or panel are ``NaN`` in every mode. Pass
+        arguments after ``indices`` by keyword. See
+        :meth:`scvi.model.TOTALVI.get_protein_foreground_probability`.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        indices
+            Positions of the cells to use. Defaults to all cells.
+        """
+        resolved = self.adata if adata is None else adata
+        protein_list = kwargs.get("protein_list")
+        wants_frame = not kwargs.get("return_numpy")
+        # Upstream indexes a tuple with a list when it builds a DataFrame for a protein subset,
+        # so ask for arrays and label them here.
+        with _eval_mode(self.module):  # upstream leaves dropout and BatchNorm as the caller set them
+            out = self._in_request_order(
+                super().get_protein_foreground_probability, adata, indices, **{**kwargs, "return_numpy": True}
+            )
+        if wants_frame and out.ndim == 2:
+            names = np.asarray(self.protein_state_registry.column_names)
+            if protein_list is not None:
+                names = names[np.isin(names, list(protein_list))]
+            rows = resolved.obs_names[_as_indices(resolved, indices)]
+            out = pd.DataFrame(out, index=rows, columns=names)
+        out = self._isotype_nan(out, protein_list)
+        return self._unavailable_nan(out, resolved, indices, protein_list)
+
+    @torch.inference_mode()
+    def get_protein_background_mean(self, adata=None, indices=None, batch_size=None, n_draws: int = 25):
+        """Protein background rate of each cell, averaged over ``n_draws`` posterior draws.
+
+        The inherited method returns the rate of a single draw.
+
+        Parameters
+        ----------
+        adata
+            AnnData to use. Defaults to the training data.
+        indices
+            Cells to use, as positions in ``adata``. ``None`` uses all cells.
+        batch_size
+            Minibatch size. ``None`` uses the scvi-tools default.
+        n_draws
+            Number of posterior draws to average.
+
+        Returns
+        -------
+        :class:`numpy.ndarray`
+            Background rate of each cell and protein, shape ``(n_cells, n_proteins)``, in
+            request order (also on backed AnnData).
+        """
+        if isinstance(n_draws, bool) or not isinstance(n_draws, (int, np.integer)) or n_draws < 1:
+            raise ValueError(f"n_draws must be a positive integer; got {n_draws!r}.")
+        adata = self._validate_anndata(adata)
+        loader_indices, inverse = _loader_order(adata, indices)
+        loader = self._make_data_loader(adata=adata, indices=loader_indices, batch_size=batch_size)
+        means = []
+        with _eval_mode(self.module):
+            for tensors in loader:
+                total = 0
+                for _ in range(n_draws):
+                    _, generative_outputs = self.module.forward(tensors, compute_loss=False)
+                    total = total + generative_outputs["py_"]["rate_back"]
+                means.append((total / n_draws).cpu().numpy())
+        means = np.concatenate(means)
+        return means if inverse is None else means[inverse]

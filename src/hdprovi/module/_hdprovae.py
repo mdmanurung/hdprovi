@@ -12,13 +12,12 @@ import torch.nn as nn
 import torch.nn.functional as F
 from scvi import REGISTRY_KEYS
 from scvi.distributions import NegativeBinomial, NegativeBinomialMixture, ZeroInflatedNegativeBinomial
-from scvi.distributions._negative_binomial import log_mixture_nb
-from scvi.module._constants import MODULE_KEYS
-from scvi.module._totalvae import TOTALVAE
 from scvi.module.base import LossOutput, auto_move_data
 from scvi.nn import DecoderTOTALVI, EncoderTOTALVI, FCLayers
 from torch.distributions import Normal, kl_divergence
 from torch.distributions.utils import _standard_normal
+
+from hdprovi._scvi_compat import MODULE_KEYS, TOTALVAE, log_mixture_nb
 
 from ._components import (
     AmbientNuisanceEncoder,
