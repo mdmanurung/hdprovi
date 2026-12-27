@@ -1071,6 +1071,7 @@ def load_query_data(
         "qu.cond_norm2.gamma_embedding.weight",
         "qu.cond_norm2.beta_embedding.weight",
         "qz.embedding.weight",
+        "n_obs_per_sample",
     }
     skip_buffers = {"ambient_profile", "sample_ambient_rates", "sample_ambient_log_scale", "sample_protein_mask"}
     for key, ref_tensor in ref_state.items():

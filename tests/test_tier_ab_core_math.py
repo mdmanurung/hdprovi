@@ -309,3 +309,53 @@ def test_device_cache_toggle_disables_device_copy_and_trains():
     # End-to-end train() with device_cache=False works cleanly
     model.train(max_epochs=1, accelerator="cpu", device_cache=False, enable_progress_bar=False)
     assert model.is_trained_
+
+
+# ---------------------------------------------------------------------------
+# 7. Surgical query mapping expands persistent n_obs_per_sample buffer
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("flag", ["scale_global_priors_by_n_obs", "scale_observations"])
+def test_load_query_data_expands_n_obs_per_sample(tmp_path, flag):
+    adata, _, _ = simulate_citeseq(seed=7, cells_per_donor=20, n_empty=200)
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+    scvi.settings.seed = 0
+    torch.manual_seed(0)
+    ref_model = HDProVI(
+        adata,
+        sample_key="donor",
+        protein_noise_model="totalvi",
+        n_latent=4,
+        n_latent_u=4,
+        **{flag: True},
+    )
+    ref_model.train(max_epochs=2, accelerator="cpu", enable_progress_bar=False)
+    n_ref_samples = int(ref_model.module.n_obs_per_sample.shape[0])
+
+    ref_dir = tmp_path / f"ref_{flag}"
+    ref_model.save(ref_dir, overwrite=True)
+
+    q = adata[:20].copy()
+    q.obs_names = [f"q_{i}" for i in range(q.n_obs)]
+    q.obs["donor"] = pd.Categorical(["Q_NEW"] * q.n_obs)
+    q.uns.pop("_scvi_uuid", None)
+    HDProVI.prepare_query_anndata(q, ref_dir)
+
+    qm_disk = HDProVI.load_query_data(q, ref_dir)
+    qm_mem = HDProVI.load_query_data(q, ref_model)
+
+    assert qm_disk.module.n_obs_per_sample.shape == (n_ref_samples + 1,)
+    assert torch.equal(
+        qm_disk.module.n_obs_per_sample[:n_ref_samples].cpu(),
+        ref_model.module.n_obs_per_sample.cpu(),
+    )
+    assert float(qm_disk.module.n_obs_per_sample[-1]) == 20.0
+    assert torch.equal(
+        qm_disk.module.n_obs_per_sample.cpu(),
+        qm_mem.module.n_obs_per_sample.cpu(),
+    )
+
+    qm_disk.train(max_epochs=2, accelerator="cpu", enable_progress_bar=False)
+    elbo = qm_disk.history["elbo_train"].to_numpy(dtype=np.float64)
+    assert np.isfinite(elbo).all()
