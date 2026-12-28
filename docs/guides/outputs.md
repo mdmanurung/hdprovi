@@ -48,7 +48,7 @@ Proteins a donor did not measure are missing (`NaN`), unless you pass `impute_un
 | `ISOTYPE_LEAKAGE` | an isotype control has native signal | Check `isotype_names` |
 | `AMBIENT_DOMINANCE` | most of a protein's counts were called ambient | Compare with its count in empty droplets |
 | `AMBIENT_CALIBRATION_DRIFT` | fitted ambient differs from the empty droplets | Check that each lane has its own profile |
-| `AMBIENT_PROFILE_MISALIGNED` | ambient profile has near-zero or negative Spearman rank correlation (`< 0.10`) with mean cell protein counts | Check that `ambient_profile` protein ordering matches the registered panel |
+| `AMBIENT_PROFILE_MISALIGNED` | ambient profile has near-zero/negative Spearman rank correlation (`< 0.10`) with mean cell protein counts, or weak correlation (`< 0.20`) paired with collapsed `median_ambient_fraction < 0.05` | Check that `ambient_profile` protein ordering matches the registered panel and empty droplets are valid |
 | `AMBIENT_PROFILE_WEAK_ALIGNMENT` | ambient profile has weak Spearman rank correlation (`< 0.20`) with mean cell protein counts | Inspect empty-droplet quality and verify protein ordering |
 | `MARKER_CONCORDANCE_DROP` | a protein agrees less with its gene after denoising | Look at that marker before using it |
 | `RESIDUAL_COLLAPSE` | `z` holds almost no donor signal | Do not read donor comparisons from this fit |
@@ -72,5 +72,5 @@ These messages come from one small simulated cohort (`experiments/2026-12-22-rel
 
 Two failures are easy to misread:
 
-- **Weakly reversed panels can still look near-zero positive.** Reversing a largely symmetric panel can leave Spearman correlation slightly above `0.10` (e.g. `0.178` on reversed Mulè PBMCs); `AMBIENT_PROFILE_WEAK_ALIGNMENT` (`WARN`, `< 0.20`) catches that band, while `AMBIENT_PROFILE_MISALIGNED` (`FAIL`, `< 0.10`) catches negative or near-zero ordering. Always inspect `ambient_profile_spearman` and compare top empty-droplet proteins with the panel.
+- **Weakly reversed panels can still look near-zero positive.** Reversing a largely symmetric panel can leave Spearman correlation slightly above `0.10` (e.g. `0.178` on reversed Mulè PBMCs); `AMBIENT_PROFILE_WEAK_ALIGNMENT` (`WARN`, `< 0.20`) catches that band, and when paired with collapsed `median_ambient_fraction < 0.05` it escalates to `AMBIENT_PROFILE_MISALIGNED` (`FAIL`). Always inspect `ambient_profile_spearman` and compare top empty-droplet proteins with the panel.
 - **Check `report.model_status` and `report.flagged_proteins`.** `report.has_failures` is `True` even for a single switched-off protein, whereas `report.model_status` stays `"WARN"` unless global checks fail or `>= 25%` of measured proteins collapse.

@@ -14,7 +14,12 @@ This page lists every default of {class}`~hdprovi.HDProVI` and {meth}`~hdprovi.H
 | `ambient_efficiency` | `"scaled"` | Tested | `"observed"` leaks less ambient in simulation, but removed no background in a tumour and weakened a real sex effect |
 | `ambient_burden_prior` | `(0.0, 2.0)` | Tested | A width of 0.25 has the same trade-off |
 | `nonspecific_nonnegative`, `nonspecific_isotype_reg` | `False`, `0.0` | Tested, 3 seeds | Values from 0 to 1 gave similar removal on one blood cohort (0.33-0.38; single seeds 0.28-0.45) |
-| `n_nuisance` | `1` | Not compared | One factor per cell |
+| `n_nuisance` | `1` | Not compared | One factor per cell; `n_nuisance > 1` enables default `nuisance_ortho_reg=1e-2` and warns if fewer than 4 isotype controls are present |
+| `nuisance_ortho_reg` | `None` (`0.0` for `n_nuisance=1`, `1e-2` for `>1`) | Reasoned | Off-diagonal Gram penalty on row-normalized nuisance loadings to prevent factor collapse across FcR subclasses |
+| `efficiency_prior_mode` | `"independent"` | Tested, 5 seeds | Opt-in `"hierarchical"` places a hierarchical Gaussian partial-pooling prior on per-batch `log_per_batch_efficiency` whenever `n_batch > 1`. Paired with `scale_global_priors_by_n_obs=True` and `fore_scale_min_margin=0.01`, it cut `GSE328561` `CD3+CD14+` FDP95 `46.3% -> 0.84%`, `10x 5k` `dual>=3` `29.1% -> 3.0%` (removal `+13.8 pp`), and `sim_realistic` removal `+28.1 pp` with matched `u` UMAPs, but stays opt-in because `GSE328561` still showed `5.6 ± 1.1` flat proteins (down from `7.0 ± 1.2` unpooled, vs `0.8 ± 0.4` default) |
+| `fore_scale_min_margin` | `0.0` | Off | Opt-in lower margin above `1.0` on `fore_scale` (and minimum foreground separation in `ambient_isotype`) to prevent flat collapse on weak markers |
+| `rna_dispersion_floor` | `None` | Off | Opt-in smooth lower offset (`floor + exp(px_r)`) on RNA NB dispersion `theta` across training and inference to resist clonal-spike variance collapse |
+| `measured_proteins_by_sample` | `None` | Off | Auto-infers partial-panel and RNA-only sample masks from zero columns when `None` |
 | `background_mixing_reg` | `1e-3` | Inherited (totalVI) | none |
 | `protein_background_source` | `"z"` | Tested in simulation | `"z_base"` matched it. ADR-0012 |
 | `protein_dropout_rate` | `0.15` | Tested, 5 seeds | On held-out Mulè donors (5 seeds), `0.15` cut the `u` L2 gap between RNA-only and CITE-seq queries by `43%` (`0.458 -> 0.260`, cosine `0.992 -> 0.997`), trading modest full-panel `prior_mean` unstained-removal headroom (`45.4%` at `0.0` vs. `36.1%` at `0.15`) |

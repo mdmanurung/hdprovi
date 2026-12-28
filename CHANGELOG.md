@@ -2,6 +2,28 @@
 
 Changes that affect how you use the package.
 
+## Unreleased (3.0.0-dev)
+
+### Added
+
+- `sample_group_test(..., statistic="auto" | "F" | "Wd_star")` adds the Hamidi et al. (2019) / Alekseyenko (2014) heteroscedastic Welch-style distance statistic `Wd_star` (for both omnibus and pairwise contrasts, automatically chosen when PERMDISP `p < 0.05` and group sizes are unequal) to control unbalanced heteroscedastic null inflation.
+- `HDProVI.get_rna_posterior()` now computes `prior_conflict` using the exact Monte Carlo mixture NB tail probability across posterior draws (accumulated per draw with zero-count short-circuiting) instead of plug-in `(mean, theta)` averages; `HDProVI(..., rna_dispersion_floor=...)` adds an opt-in smooth lower offset (`floor + exp(px_r)`) on RNA NB dispersion `theta` across training and inference to resist clonal-spike variance collapse.
+- `check_ambient_isotype_calibration()` escalates weak rank alignment (`ambient_profile_spearman < 0.20`) to `FAIL` (`AMBIENT_PROFILE_MISALIGNED`) when `median_ambient_fraction < DiagnosticThresholds.ambient_collapse_min_fraction` (`0.05`).
+- `HDProVI(..., efficiency_prior_mode="independent" | "hierarchical", fore_scale_min_margin=0.0)` adds an opt-in hierarchical Gaussian partial-pooling prior on per-batch `log_per_batch_efficiency` and an optional lower margin on `fore_scale` (and minimum foreground separation in `ambient_isotype`).
+- Semi-supervised unstained control anchoring via `HDProVI.setup_anndata(..., unstained_key=...)` and `HDProVI.setup_mudata(..., unstained_key=...)` (scverse-native `AnnDataManager` field that never mutates the caller's `obs` column, fills zeros gracefully on `transfer_fields()` / `load()` without `unstained_key`, clamps `native = 0` and zeroes `foreground_probability`/`positive_probability` on known unstained controls, and forwards through `load_query_data()`).
+- `HDProVI(..., n_nuisance=..., nuisance_ortho_reg=...)` defaults to orthogonality regularization (`1e-2` with symmetry-breaking initialization) for new models with `n_nuisance > 1` while preserving `0.0` on legacy checkpoints, and warns if fewer than 4 isotype controls are supplied.
+- `compute_lane_rna_profiles()` (scverse-native for `AnnData` and `MuData`, CP10K + `log1p`) and `estimate_adt_ambient_per_sample(..., missing_lane_fallback="rna_weighted", lane_rna_profiles=..., rna_weight_temperature=0.1)` interpolate missing capture lanes' empty-droplet soup profiles by softmax cosine RNA similarity blended `0.9 * weighted + 0.1 * pooled` while preserving per-droplet UMI scale.
+
+### Fixed
+
+- `HDProVI.populate_adata(..., copy=True)` now copies `adata` before `_validate_anndata()` so the caller's object is never mutated in-place.
+- `HDProVI.export_pseudobulk(..., as_mudata=True)` now populates top-level `mdata.obs` with pseudobulk covariates and avoids duplicating `sample_key` as both `obs.index.name` and column.
+- `HDProVI.decompose_sample_divergence()` and `HDProVI.audit_sample_effects()` now accept boolean `pd.Series` masks in `indices`, `get_counterfactual_expression()` resolves RNA `var_names` from the manager on `MuData`, `HDProVAE.generative()` applies `@auto_move_data`, and `setup_anndata()`/`setup_mudata()` reject views and `scipy.sparse` sparse arrays (`csr_array`) with clear errors.
+
+### Changed
+
+- Partial-panel samples with targets and 0 measured isotypes now inherit the batch baseline `softplus(nuisance_eta)` (`h = 0`) instead of hard-zeroing `nonspecific = 0` (completely RNA-only samples stay at `0`).
+
 ## 2.1.0 (2026-12-28)
 
 ### Added
