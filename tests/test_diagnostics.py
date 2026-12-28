@@ -699,8 +699,24 @@ def test_ambient_order_sanity_check_detects_misaligned_profile(synthetic_multido
 
     cal_ok = check_ambient_isotype_calibration(model, adata, decomp=decomp)
     assert cal_ok.metrics["ambient_profile_spearman"] > 0.9
-    assert not any(f.code == "AMBIENT_PROFILE_MISALIGNED" for f in cal_ok.flags)
+    assert not any(f.code in {"AMBIENT_PROFILE_MISALIGNED", "AMBIENT_PROFILE_WEAK_ALIGNMENT"} for f in cal_ok.flags)
     assert cal_ok.model_status != "FAIL"
+
+    # Weak alignment band (0.10 <= rho < 0.20) -> global WARN AMBIENT_PROFILE_WEAK_ALIGNMENT
+    # Swap only enough pairs or raise warn threshold directly on the aligned profile with rho=0.15
+    cal_weak = check_ambient_isotype_calibration(
+        model,
+        adata,
+        decomp=decomp,
+        thresholds=DiagnosticThresholds(ambient_order_min_spearman=0.10, ambient_order_warn_spearman=1.01),
+    )
+    assert cal_weak.metrics["ambient_profile_spearman"] > 0.10
+    assert any(
+        f.code == "AMBIENT_PROFILE_WEAK_ALIGNMENT" and f.severity == "WARN" and f.scope == "global"
+        for f in cal_weak.flags
+    )
+    assert not any(f.code == "AMBIENT_PROFILE_MISALIGNED" for f in cal_weak.flags)
+    assert cal_weak.model_status != "FAIL"
 
     # Reverse the ambient profile order relative to raw_means ranks -> negative Spearman -> FAIL
     order = np.argsort(raw_means)
@@ -718,7 +734,7 @@ def test_ambient_order_sanity_check_detects_misaligned_profile(synthetic_multido
     )
     assert cal_bad.model_status == "FAIL"
 
-    # totalvi mode has no empty-droplet ambient profile and must not emit AMBIENT_PROFILE_MISALIGNED
+    # totalvi mode has no empty-droplet ambient profile and must not emit alignment flags
     model_tv, adata_tv = _train_multidonor_model(synthetic_multidonor_citeseq, noise_model="totalvi", max_epochs=2)
     cal_tv = check_ambient_isotype_calibration(model_tv, adata_tv, n_draws=2)
-    assert not any(f.code == "AMBIENT_PROFILE_MISALIGNED" for f in cal_tv.flags)
+    assert not any(f.code in {"AMBIENT_PROFILE_MISALIGNED", "AMBIENT_PROFILE_WEAK_ALIGNMENT"} for f in cal_tv.flags)

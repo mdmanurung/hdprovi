@@ -502,23 +502,41 @@ def check_ambient_isotype_calibration(
     if mode != "totalvi" and getattr(model.module, "ambient_profile", None) is not None:
         amb_order_rho = _ambient_profile_observed_spearman(model, target)
         metrics["ambient_profile_spearman"] = amb_order_rho
-        if np.isfinite(amb_order_rho) and amb_order_rho < thr.ambient_order_min_spearman:
-            flags.append(
-                DiagnosticFlag(
-                    code="AMBIENT_PROFILE_MISALIGNED",
-                    severity="FAIL",
-                    scope="global",
-                    target="ambient_profile",
-                    value=amb_order_rho,
-                    threshold=thr.ambient_order_min_spearman,
-                    message=(
-                        "Empty-droplet ambient profile has near-zero or negative rank correlation with "
-                        f"mean observed cell protein counts (Spearman rho={amb_order_rho:.3f} < "
-                        f"{thr.ambient_order_min_spearman:.2f}); check that ambient_profile protein "
-                        "ordering matches the registered protein axis."
-                    ),
+        if np.isfinite(amb_order_rho):
+            if amb_order_rho < thr.ambient_order_min_spearman:
+                flags.append(
+                    DiagnosticFlag(
+                        code="AMBIENT_PROFILE_MISALIGNED",
+                        severity="FAIL",
+                        scope="global",
+                        target="ambient_profile",
+                        value=amb_order_rho,
+                        threshold=thr.ambient_order_min_spearman,
+                        message=(
+                            "Empty-droplet ambient profile has near-zero or negative rank correlation with "
+                            f"mean observed cell protein counts (Spearman rho={amb_order_rho:.3f} < "
+                            f"{thr.ambient_order_min_spearman:.2f}); check that ambient_profile protein "
+                            "ordering matches the registered protein axis."
+                        ),
+                    )
                 )
-            )
+            elif amb_order_rho < thr.ambient_order_warn_spearman:
+                flags.append(
+                    DiagnosticFlag(
+                        code="AMBIENT_PROFILE_WEAK_ALIGNMENT",
+                        severity="WARN",
+                        scope="global",
+                        target="ambient_profile",
+                        value=amb_order_rho,
+                        threshold=thr.ambient_order_warn_spearman,
+                        message=(
+                            "Empty-droplet ambient profile has weak rank correlation with mean observed "
+                            f"cell protein counts (Spearman rho={amb_order_rho:.3f} < "
+                            f"{thr.ambient_order_warn_spearman:.2f}); verify ambient_profile protein "
+                            "ordering and empty-droplet quality."
+                        ),
+                    )
+                )
 
     metrics["median_ambient_fraction"] = float(np.median(amb_fracs)) if amb_fracs else float("nan")
     table = pd.DataFrame(rows).set_index("feature") if rows else pd.DataFrame()

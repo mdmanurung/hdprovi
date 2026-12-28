@@ -252,6 +252,8 @@ class _IOMixin:
             Leave out isotype controls from the written protein DataFrames.
         impute_unmeasured
             Return model predictions for proteins a sample did not measure. By default they are ``NaN``.
+            When ``True``, unmeasured protein entries (where no count ``y`` was observed) are filled with
+            their latent-conditioned prior predictions (``native`` and ``foreground_probability``).
         native_posterior_mode
             ``"prior_mean"`` (default) uses ``P(fg | y) * native_mean``. ``"gamma_poisson"``
             uses the conjugate Gamma-Poisson foreground posterior conditioned on ``y``.
@@ -280,12 +282,29 @@ class _IOMixin:
             native_posterior_mode=native_posterior_mode,
             outlier_bg_prob=outlier_bg_prob,
         )
+        nat_df = decomp["native_posterior"]
+        pos_df = decomp["positive_probability"]
+        if impute_unmeasured:
+            available = self._protein_available(validated, None)
+            if available is not None:
+                all_names = np.asarray(
+                    self.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names
+                ).astype(str)
+                col_idx = pd.Index(all_names).get_indexer(nat_df.columns.astype(str))
+                avail_sub = available[:, col_idx]
+                nat_df = nat_df.where(avail_sub, decomp["native"])
+                if getattr(self, "isotype_names", None):
+                    is_iso = np.isin(nat_df.columns.astype(str), self.isotype_names)[None, :]
+                    pos_keep = avail_sub | is_iso
+                else:
+                    pos_keep = avail_sub
+                pos_df = pos_df.where(pos_keep, decomp["foreground_probability"])
         target.obsm[u_key] = u
         target.obsm[z_key] = z
-        target.obsm[native_key] = decomp["native_posterior"]
-        target.obsm[pos_prob_key] = decomp["positive_probability"]
+        target.obsm[native_key] = nat_df
+        target.obsm[pos_prob_key] = pos_df
         if qc_key is not None:
-            pos_arr = decomp["positive_probability"].to_numpy(dtype=np.float64)
+            pos_arr = pos_df.to_numpy(dtype=np.float64)
             amb_arr = decomp["ambient"].to_numpy(dtype=np.float64)
             obs_arr = decomp["observed"].to_numpy(dtype=np.float64)
             valid_pos = np.isfinite(pos_arr)
@@ -300,9 +319,10 @@ class _IOMixin:
                 "protein_noise_model": str(getattr(self.module, "protein_noise_model", "totalvi")),
                 "native_posterior_mode": str(native_posterior_mode),
                 "outlier_bg_prob": float(outlier_bg_prob),
+                "impute_unmeasured": bool(impute_unmeasured),
                 "n_draws": int(n_draws),
                 "n_obs": int(target.n_obs),
-                "n_proteins": int(decomp["native_posterior"].shape[1]),
+                "n_proteins": int(nat_df.shape[1]),
                 "mean_positive_fraction": mean_pos_frac,
                 "mean_ambient_fraction": mean_amb_frac,
                 "keys": {
@@ -328,6 +348,18 @@ class _IOMixin:
         as_mudata: bool = False,
     ) -> dict[str, Any]:
         """Export noise-aware sample-level pseudobulk objects per ``cell_type_key`` level.
+
+        .. warning::
+            Raw RNA counts in ``.X`` / ``.layers["counts"]`` can be tested directly with
+            ``edgeR``, ``PyDESeq2``, or ``dreamlet``. For **protein** frequentist count-GLM
+            p-values, fit the GLM to ``obsm["protein_raw"]`` with ``batch`` and
+            ``obs["mean_log_ambient_burden"]`` in the design formula, and use
+            ``obsm["protein_native"]`` / ``obsm["protein_background"]`` for ambient-clean
+            effect sizes and soup filtering. Treating rounded ``obsm["protein_native"]``
+            directly as raw Negative Binomial counts inflates null false-positive rates
+            (28% vs. 4% across 50 random 10-vs-10 Mulè CD4 T-cell splits under unadjusted
+            ``edgeR`` QL) because joint neural denoising and per-batch background subtraction
+            compress within-batch count dispersion.
 
         Parameters
         ----------
@@ -523,15 +555,19 @@ class _IOMixin:
         the rate given the count ``x`` is ``Gamma(theta + x, theta / mean + 1)``. Genes with many counts
         follow the data and genes with few follow the model.
 
-        The interval covers counting noise and the uncertainty of ``u``. It does not cover differences
-        between training seeds, and ambient RNA counts as expression.
+        The interval covers counting noise and the uncertainty of ``u`` for each cell's realized
+        Gamma-Poisson rate (not the pre-Gamma group/lineage mean ``mu``, which differs by biological
+        overdispersion ``mu^2 / theta`` at high counts). It does not cover differences between
+        training seeds, and ambient RNA counts as expression.
 
         .. warning::
             Do not use it for a gene that is very high in a few cells where the decoder expects almost
             none, such as the antibody genes of a single plasma cell clone. The posterior can then be far
-            too low: in one test cell it gave 37 for a count of 6,739. Use the raw counts for such genes;
-            the returned ``prior_conflict`` boolean table flags entries whose observed count falls in
-            the extreme upper or lower tail of the decoder's Negative Binomial prior-predictive law.
+            too low: in one test cell it gave 37 for a count of 6,739. Extreme clonal spikes present
+            inside the training set can also deflate a gene's fitted dispersion ``theta``, so pair
+            the returned ``prior_conflict`` boolean table (which flags entries whose observed count
+            falls in the extreme upper or lower tail of the decoder's Negative Binomial
+            prior-predictive law) with raw-count inspection on known immunoglobulin/TCR genes.
 
         Parameters
         ----------

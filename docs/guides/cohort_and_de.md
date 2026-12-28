@@ -60,8 +60,11 @@ For formal replicate-aware hypothesis testing (PyDESeq2, edgeR, dreamlet), expor
 ```python
 pb = model.export_pseudobulk(adata, cell_type_key="celltypist", min_cells=10)
 # Each AnnData (donors x genes) stores raw RNA counts in .X / .layers["counts"]
-# and protein matrices in .obsm["protein_raw"], .obsm["protein_native"], .obsm["protein_gated"].
+# and protein matrices in .obsm["protein_raw"], .obsm["protein_native"],
+# .obsm["protein_native_mean"], .obsm["protein_background"], and .obsm["protein_gated"].
 ```
+
+Test raw RNA counts in `.X` / `.layers["counts"]` directly with edgeR, PyDESeq2, or dreamlet. For formal **protein** count-GLM p-values, fit the GLM to `.obsm["protein_raw"]` with `batch` and `.obs["mean_log_ambient_burden"]` as donor-level covariates, and use `.obsm["protein_native"]` / `.obsm["protein_background"]` for ambient-clean effect sizes and soup filtering (see the bullet below).
 
 For fast donor-level contrasts directly from ambient-clean counterfactual decoding, pass explicit `group1` and `group2` to {meth}`~hdprovi.HDProVI.differential_expression` (default `pseudocount=0.5` on `library_size=1e4`). Its calls are a ranking, not error control: on shuffled null splits they still name genes (see the bullet below). Use `export_pseudobulk` with edgeR or PyDESeq2 for claims:
 
@@ -103,7 +106,7 @@ Left: donor-bootstrapped counterfactual RNA DE (`pseudocount=0.5`) in CD4 T cell
 
 ## Practical caveats
 
-- **Null behaviour of `differential_expression()`**: with the default RNA `pseudocount=0.5`, shuffled 10-vs-10 donor splits on Mulè PBMCs call at least one gene in `17` of `100` random splits (`0.32` genes per split) and `9` of `100` sex-balanced splits; at `pseudocount=0.01` the counts are `69` and `56` of `100` (`experiments/figures/output/tables/fig4_de_null_100.tsv`). On simulated cohorts with 4 donors per group the false discovery proportion is `44-52%` at every pseudocount (`ed5_de_power_fdr.tsv`). For formal frequentist error control, use `export_pseudobulk()` with PyDESeq2, edgeR or dreamlet. `n_permutations` also gives donor-level p-values, but over thousands of genes a call needs very many permutations; a warning says how many genes must tie. Ungrouped DE without `group1`/`group2` is disabled.
+- **Null behaviour of `differential_expression()` and denoised protein GLMs**: with the default RNA `pseudocount=0.5`, shuffled 10-vs-10 donor splits on Mulè PBMCs call at least one gene in `17` of `100` random splits (`0.32` genes per split) and `9` of `100` sex-balanced splits; at `pseudocount=0.01` the counts are `69` and `56` of `100` (`experiments/figures/output/tables/fig4_de_null_100.tsv`). On simulated cohorts with 4 donors per group the false discovery proportion is `44-52%` at every pseudocount (`ed5_de_power_fdr.tsv`). For formal frequentist error control, run PyDESeq2, edgeR or dreamlet on raw RNA counts (`.X` / `.layers["counts"]`) and, for proteins, on `.obsm["protein_raw"]` with `batch` and `.obs["mean_log_ambient_burden"]` covariates rather than treating rounded `.obsm["protein_native"]` directly as raw NB counts (across 50 random 10-vs-10 Mulè CD4 T-cell null splits, unadjusted edgeR QL rejected in `28%` of splits on `native_posterior` and `20%` on `native` vs. `4%` on `protein_raw`). `n_permutations` also gives donor-level p-values, but over thousands of genes a call needs very many permutations; a warning says how many genes must tie. Ungrouped DE without `group1`/`group2` is disabled.
 - **MDS axis shares & sample sizes**: Label MDS axes with `emb.attrs["variance_share"]` and equalize cells per sample with `max_cells_per_sample`. Always pair `get_sample_divergence(latent="z")` with `audit_sample_effects()` or compare against `latent="u"`.
 - **Rounding with `density_estimator="gmm"`**: the mixtures are fitted on one thread for speed. Results with and without this limit agree within a relative difference of `1e-4` (`tests/test_gloscope.py`).
 - **Shift decomposition estimator**: In `decompose_sample_divergence()`, prefer `method="knn"` over `method="gaussian"` (which is sensitive to `ridge`).

@@ -40,6 +40,7 @@ class DiagnosticThresholds:
     ambient_dominance_warn: float = 0.85
     ambient_drift_log2_warn: float = 1.5
     ambient_order_min_spearman: float = 0.10
+    ambient_order_warn_spearman: float = 0.20
 
     # RNA-protein marker concordance
     concordance_drop_tol: float = 0.15

@@ -11,7 +11,7 @@ import pytest
 import scvi
 import torch
 
-from hdprovi import HDProVI, protein_native_intervals
+from hdprovi import HDProVI, calibrate_protein_intervals, protein_native_intervals
 from hdprovi.model._devicedata import DataSplitter
 from hdprovi.model._protein_intervals import _native_count_draws
 from hdprovi.preprocessing import estimate_adt_ambient
@@ -359,3 +359,175 @@ def test_load_query_data_expands_n_obs_per_sample(tmp_path, flag):
     qm_disk.train(max_epochs=2, accelerator="cpu", enable_progress_bar=False)
     elbo = qm_disk.history["elbo_train"].to_numpy(dtype=np.float64)
     assert np.isfinite(elbo).all()
+
+
+# ---------------------------------------------------------------------------
+# 8. v2.1 statistical review fixes: populate_adata imputation, Beta-Binomial
+#    count vs rate estimand, and export_pseudobulk protein_background
+# ---------------------------------------------------------------------------
+
+
+def test_populate_adata_imputes_unmeasured_proteins_from_prior():
+    adata, _, empties = simulate_citeseq(seed=17, cells_per_donor=20, n_empty=400)
+    profile = estimate_adt_ambient(
+        empties["raw_counts"],
+        empties["raw_barcodes"],
+        adata.obs_names,
+        empties["feature_names"],
+        adt_features=empties["adt_features"],
+    )
+    all_prots = list(adata.obsm["protein"].columns)
+    bio_prots = [p for p in all_prots if p not in ISOTYPES]
+    donors = sorted(adata.obs["donor"].astype(str).unique())
+    masked_donor = donors[0]
+    masked_prot = bio_prots[0]
+    kept_prots = [p for p in all_prots if p != masked_prot]
+    meas_map = {d: (kept_prots if d == masked_donor else all_prots) for d in donors}
+
+    # Zero the masked protein for masked_donor to prove zero observation leakage
+    prot_df = adata.obsm["protein"].copy()
+    is_masked_cell = (adata.obs["donor"].astype(str) == masked_donor).to_numpy()
+    prot_df.loc[is_masked_cell, masked_prot] = 0.0
+    adata.obsm["protein"] = prot_df
+
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+    scvi.settings.seed = 0
+    torch.manual_seed(0)
+    model = HDProVI(
+        adata,
+        sample_key="donor",
+        protein_noise_model="ambient_isotype",
+        ambient_profile=profile,
+        isotype_names=list(ISOTYPES),
+        measured_proteins_by_sample=meas_map,
+        n_latent=4,
+        n_latent_u=4,
+    )
+    model.train(max_epochs=2, accelerator="cpu", enable_progress_bar=False)
+
+    # Default impute_unmeasured=False leaves unmeasured entries as NaN
+    pop_no_imp = model.populate_adata(adata, n_draws=3, drop_isotypes=False, impute_unmeasured=False, copy=True)
+    assert pop_no_imp.obsm["native_posterior"].loc[is_masked_cell, masked_prot].isna().all()
+    assert pop_no_imp.obsm["positive_probability"].loc[is_masked_cell, masked_prot].isna().all()
+    assert pop_no_imp.uns["hdprovi_qc"]["impute_unmeasured"] is False
+
+    # impute_unmeasured=True fills unmeasured bio slots from prior native & foreground_probability
+    captured: dict[str, pd.DataFrame] = {}
+    orig_decomp = model.get_protein_noise_decomposition
+
+    def _capture(*args, **kwargs):
+        res = orig_decomp(*args, **kwargs)
+        captured.update(res)
+        return res
+
+    with patch.object(model, "get_protein_noise_decomposition", side_effect=_capture):
+        pop_imp = model.populate_adata(adata, n_draws=3, drop_isotypes=False, impute_unmeasured=True, copy=True)
+
+    assert pop_imp.uns["hdprovi_qc"]["impute_unmeasured"] is True
+    assert np.isfinite(pop_imp.obsm["native_posterior"].loc[is_masked_cell, masked_prot].to_numpy()).all()
+    assert np.isfinite(pop_imp.obsm["positive_probability"].loc[is_masked_cell, masked_prot].to_numpy()).all()
+    pd.testing.assert_series_equal(
+        pop_imp.obsm["native_posterior"].loc[is_masked_cell, masked_prot],
+        captured["native"].loc[is_masked_cell, masked_prot],
+    )
+    pd.testing.assert_series_equal(
+        pop_imp.obsm["positive_probability"].loc[is_masked_cell, masked_prot],
+        captured["foreground_probability"].loc[is_masked_cell, masked_prot],
+    )
+    # Isotype positive_probability stays NaN when drop_isotypes=False
+    for iso in ISOTYPES:
+        assert pop_imp.obsm["positive_probability"][iso].isna().all()
+
+
+def test_protein_native_intervals_gamma_poisson_count_vs_rate_estimand(trained_ambient_isotype):
+    model, adata = trained_ambient_isotype
+    idx = np.arange(20)
+    raw = adata.obsm["protein"].iloc[idx].to_numpy(dtype=np.float64)
+
+    iv_cnt = protein_native_intervals(
+        model,
+        adata,
+        indices=idx,
+        n_draws=60,
+        drop_isotypes=False,
+        random_state=3,
+        native_posterior_mode="gamma_poisson",
+        estimand="count",
+    )
+    for frame in iv_cnt.values():
+        assert frame.attrs["estimand"] == "count"
+    lo_c = iv_cnt["q0.025"].to_numpy(dtype=np.float64)
+    hi_c = iv_cnt["q0.975"].to_numpy(dtype=np.float64)
+    assert (lo_c >= 0.0).all()
+    assert (hi_c <= np.rint(raw) + 1e-6).all()
+    # y == 0 entries stay identically 0, and isotypes stay identically 0
+    assert (hi_c[raw == 0.0] == 0.0).all()
+    for iso in ISOTYPES:
+        assert (iv_cnt["q0.975"][iso].to_numpy() == 0.0).all()
+
+    # Exact discrete draws under _native_count_draws are integer-valued and <= y
+    tensors = next(iter(model._make_data_loader(adata=adata, indices=idx, batch_size=20)))
+    gen = torch.Generator().manual_seed(0)
+    draws = _native_count_draws(
+        model.module, tensors, 20, gen, native_posterior_mode="gamma_poisson", estimand="count"
+    ).numpy()
+    assert np.allclose(draws, np.rint(draws))
+    assert (draws >= 0.0).all()
+
+    # calibrate_protein_intervals accepts estimand='count'
+    cal = calibrate_protein_intervals(iv_cnt, list(adata.obs_names[idx[:5]]), target=0.90)
+    assert "pooled_coverage" in cal
+
+    # estimand='rate' tags attrs and is rejected by integer-offset calibrate_protein_intervals
+    iv_rate = protein_native_intervals(
+        model,
+        adata,
+        indices=idx,
+        n_draws=40,
+        drop_isotypes=True,
+        random_state=3,
+        native_posterior_mode="gamma_poisson",
+        estimand="rate",
+    )
+    for frame in iv_rate.values():
+        assert frame.attrs["estimand"] == "rate"
+    assert (iv_rate["q0.025"].to_numpy(dtype=np.float64) >= 0.0).all()
+    with pytest.raises(ValueError, match="estimand='count'"):
+        calibrate_protein_intervals(iv_rate, list(adata.obs_names[idx[:5]]), target=0.90)
+
+    with pytest.raises(ValueError, match="estimand"):
+        protein_native_intervals(model, adata, indices=idx, n_draws=5, estimand="bad")
+    with pytest.raises(ValueError, match="estimand"):
+        _native_count_draws(model.module, tensors, 2, gen, estimand="bad")
+
+
+def test_export_pseudobulk_includes_protein_background(trained_ambient_isotype):
+    model, adata = trained_ambient_isotype
+    scvi.settings.seed = 0
+    torch.manual_seed(0)
+    pb = model.export_pseudobulk(adata, cell_type_key="cell_type", min_cells=5, n_draws=3)
+    scvi.settings.seed = 0
+    torch.manual_seed(0)
+    decomp = model.get_protein_noise_decomposition(adata, n_draws=3, impute_unmeasured=False)
+    bg_cells = decomp["ambient"] + decomp["nonspecific"]
+
+    for grp, obj in pb.items():
+        assert "protein_background" in obj.obsm
+        bg_df = obj.obsm["protein_background"]
+        assert list(bg_df.columns) == list(obj.obsm["protein_native"].columns)
+        for sid in bg_df.index:
+            mask = (adata.obs["cell_type"].astype(str) == grp) & (adata.obs["donor"].astype(str) == str(sid))
+            expected = bg_cells.loc[mask, bg_df.columns].sum(axis=0)
+            pd.testing.assert_series_equal(
+                bg_df.loc[sid], expected, check_names=False, check_dtype=False, rtol=1e-4, atol=1e-4
+            )
+
+    pb_md = model.export_pseudobulk(adata, cell_type_key="cell_type", min_cells=5, n_draws=3, as_mudata=True)
+    for obj in pb_md.values():
+        assert "background" in obj.mod["protein"].layers
+        np.testing.assert_allclose(
+            obj.mod["protein"].layers["background"],
+            obj.mod["rna"].obsm["protein_background"].to_numpy(dtype=np.float32),
+            rtol=1e-5,
+            atol=1e-5,
+        )

@@ -12,7 +12,7 @@ This page says which output to use, what scale it is on, and what to do when a d
 | RNA expression with error bars | `get_rna_posterior()` | counts, or per `library_size` |
 | Positive or negative cells | `gate_proteins()` | true, false or missing |
 | Uncertainty of native counts | `protein_native_intervals()` on several seeds | counts |
-| Tests between donor groups | `export_pseudobulk()`, then edgeR, DESeq2 or dreamlet | raw counts |
+| Tests between donor groups | `export_pseudobulk()` (`X` for RNA; `protein_raw` + `batch`/`mean_log_ambient_burden` covariates for formal protein NB tests, `protein_native` for effect sizes) | raw counts |
 
 ## Scale of each output
 
@@ -22,7 +22,7 @@ This page says which output to use, what scale it is on, and what to do when a d
 | --- | --- | --- | --- |
 | `get_latent_representation` | `u`, or `z` with `give_z=True` | latent | `C x L` |
 | `get_normalized_expression`, RNA | decoded expression | share of the total, times `library_size` | `C x G` |
-| `get_rna_posterior` | `mean`, `lower`, `upper`, `log_mean`, `log_sd` of the true rate, given the cell's own count | counts, or per `library_size` | `C x G` each |
+| `get_rna_posterior` | `mean`, `lower`, `upper`, `log_mean`, `log_sd` of each cell's realized Gamma-Poisson rate given its own count, plus boolean `prior_conflict` | counts, or per `library_size` | `C x G` each |
 | `get_normalized_expression`, protein | `native` under the ambient models | counts | `C x P` |
 | `get_protein_noise_decomposition` | `native`, `native_posterior`, `ambient`, `nonspecific`, and their sum `observed`, a fitted mean | counts | `C x P` each |
 | the same, `foreground_probability` | probability of signal before seeing the count | probability | `C x P` |
@@ -33,13 +33,13 @@ This page says which output to use, what scale it is on, and what to do when a d
 | `get_sample_embedding` | map of those distances | arbitrary axes | one row per sample |
 | `get_feature_correlation_matrix` | correlation of sampled denoised values | none | `(G+P) x (G+P)` |
 
-Do not use `get_rna_posterior()` for a gene that is very high in a few cells only, such as the antibody genes of a plasma cell clone. It can be far too low there; use the raw counts.
+Do not use `get_rna_posterior()` for a gene that is very high in a few cells only, such as the antibody genes of a plasma cell clone. It can be far too low there; inspect the boolean `prior_conflict` indicator alongside raw counts on known immunoglobulin/TCR genes.
 
 Proteins a donor did not measure are missing (`NaN`), unless you pass `impute_unmeasured=True`. Isotype controls have no native count.
 
 ## What a diagnostic flag means
 
-`run_diagnostics()` returns `FAIL` if any one check fails. One failed protein is enough, so a good cohort can return `FAIL`. Read the flags instead of the overall status.
+`run_diagnostics()` uses a two-tier status in `report.model_status`: isolated `PROTEIN_SWITCHED_OFF` flags yield `"WARN"` (listing affected features in `report.flagged_proteins` and healthy ones in `report.passing_proteins`), while global/latent/isotype/ambient-alignment failures or collapse affecting `>= 25%` (`model_collapse_fail_fraction`) of measured proteins yield `"FAIL"`.
 
 | Flag | Meaning | What to do |
 | --- | --- | --- |
@@ -48,6 +48,8 @@ Proteins a donor did not measure are missing (`NaN`), unless you pass `impute_un
 | `ISOTYPE_LEAKAGE` | an isotype control has native signal | Check `isotype_names` |
 | `AMBIENT_DOMINANCE` | most of a protein's counts were called ambient | Compare with its count in empty droplets |
 | `AMBIENT_CALIBRATION_DRIFT` | fitted ambient differs from the empty droplets | Check that each lane has its own profile |
+| `AMBIENT_PROFILE_MISALIGNED` | ambient profile has near-zero or negative Spearman rank correlation (`< 0.10`) with mean cell protein counts | Check that `ambient_profile` protein ordering matches the registered panel |
+| `AMBIENT_PROFILE_WEAK_ALIGNMENT` | ambient profile has weak Spearman rank correlation (`< 0.20`) with mean cell protein counts | Inspect empty-droplet quality and verify protein ordering |
 | `MARKER_CONCORDANCE_DROP` | a protein agrees less with its gene after denoising | Look at that marker before using it |
 | `RESIDUAL_COLLAPSE` | `z` holds almost no donor signal | Do not read donor comparisons from this fit |
 | `PZ_SCALE_CLAMPED` | the donor spread hit its lower limit | As for `RESIDUAL_COLLAPSE` |
@@ -70,5 +72,5 @@ These messages come from one small simulated cohort (`experiments/2026-12-22-rel
 
 Two failures are easy to misread:
 
-- **A wrong ambient profile can pass every check.** In the same cohort, reversing the protein order of the profile raised no flag. Compare the most abundant proteins of the profile with those of your empty droplets before you fit.
-- **A good cohort can return `FAIL`.** One switched-off protein is enough. Read the flags.
+- **Weakly reversed panels can still look near-zero positive.** Reversing a largely symmetric panel can leave Spearman correlation slightly above `0.10` (e.g. `0.178` on reversed Mulè PBMCs); `AMBIENT_PROFILE_WEAK_ALIGNMENT` (`WARN`, `< 0.20`) catches that band, while `AMBIENT_PROFILE_MISALIGNED` (`FAIL`, `< 0.10`) catches negative or near-zero ordering. Always inspect `ambient_profile_spearman` and compare top empty-droplet proteins with the panel.
+- **Check `report.model_status` and `report.flagged_proteins`.** `report.has_failures` is `True` even for a single switched-off protein, whereas `report.model_status` stays `"WARN"` unless global checks fail or `>= 25%` of measured proteins collapse.

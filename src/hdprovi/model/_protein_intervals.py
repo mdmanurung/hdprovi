@@ -41,19 +41,28 @@ def _native_count_draws(
     *,
     native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "prior_mean",
     outlier_bg_prob: float = 0.0,
+    estimand: Literal["count", "rate"] = "count",
 ) -> torch.Tensor:
-    """Native-count draws ``(n_draws, cells, proteins)`` that split each observed count.
+    """Native-count or native-rate draws ``(n_draws, cells, proteins)`` given observed counts.
 
-    Per draw: foreground ~ Bernoulli(P(fg | y)); if foreground, native ~ Binomial(y, native share)
-    under ``"prior_mean"`` (or ``share * Gamma(theta + y, theta / mu_fg + 1)`` under
-    ``"gamma_poisson"``), with native share = (foreground mean - background mean) / foreground mean;
-    otherwise native = 0. Each draw also redraws the latent variables, so the spread covers the
-    per-cell posterior of one fit.
+    Per draw: ``foreground ~ Bernoulli(P(fg | y))``; if foreground:
+
+    - ``estimand="count"`` (default): splits the observed integer count ``y`` with
+      ``Binomial(y, share)`` under ``"prior_mean"`` or exact shared-dispersion
+      ``BetaBinomial(y, theta * share, theta * (1 - share))`` under ``"gamma_poisson"``.
+    - ``estimand="rate"``: draws the continuous native rate ``p * Gamma(theta + y, theta / mu_fg + 1)``
+      with ``p ~ Beta(theta * share, theta * (1 - share))`` under ``"gamma_poisson"``, or the
+      prior foreground native mean under ``"prior_mean"``.
+
+    Otherwise the draw is 0. Each draw also redraws the latent variables, so the spread covers
+    the per-cell posterior of one fit.
     """
     if native_posterior_mode not in {"prior_mean", "gamma_poisson"}:
         raise ValueError(
             f"native_posterior_mode must be 'prior_mean' or 'gamma_poisson'; got {native_posterior_mode!r}."
         )
+    if estimand not in {"count", "rate"}:
+        raise ValueError(f"estimand must be 'count' or 'rate'; got {estimand!r}.")
     if not (0.0 <= float(outlier_bg_prob) < 0.5):
         raise ValueError(f"outlier_bg_prob must lie in [0, 0.5); got {outlier_bg_prob!r}.")
     tensors = {k: v.to(module.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()}
@@ -85,15 +94,36 @@ def _native_count_draws(
     counts = y.cpu().round().clamp_min(0.0).expand_as(pos)
     fg = torch.rand(pos.shape, generator=generator) < pos
     if native_posterior_mode == "gamma_poisson":
-        mu_fg_cpu = mu_fg.expand(n_draws, *y.shape).float().cpu()
         theta_cpu = py_["r"].clamp_min(1e-8).expand_as(mu_fg).expand(n_draws, *y.shape).float().cpu()
-        y_safe = y.cpu().clamp_min(0.0).expand_as(pos)
-        shape = (theta_cpu + y_safe).numpy()
-        inv_scale = (theta_cpu / mu_fg_cpu + 1.0).numpy()
         seed = int(torch.randint(0, 2**31 - 1, (1,), generator=generator).item())
         rng = np.random.default_rng(seed)
-        fg_rate = torch.from_numpy(rng.gamma(shape, scale=1.0 / inv_scale).astype(np.float32))
-        native = share * fg_rate
+        share_np = share.numpy().astype(np.float64)
+        theta_np = theta_cpu.numpy().astype(np.float64)
+        p_np = np.where(share_np <= 1e-7, 0.0, np.where(share_np >= 1.0 - 1e-7, 1.0, share_np))
+        interior = (share_np > 1e-7) & (share_np < 1.0 - 1e-7)
+        if interior.any():
+            a_b = np.maximum(theta_np[interior] * share_np[interior], 1e-7)
+            b_b = np.maximum(theta_np[interior] * (1.0 - share_np[interior]), 1e-7)
+            g1 = rng.gamma(a_b, scale=1.0)
+            g2 = rng.gamma(b_b, scale=1.0)
+            tot = g1 + g2
+            p_int = np.divide(g1, tot, out=share_np[interior].copy(), where=tot > 0.0)
+            p_np[interior] = np.clip(p_int, 0.0, 1.0)
+        p_draw = torch.from_numpy(p_np.astype(np.float32))
+        if estimand == "rate":
+            mu_fg_cpu = mu_fg.expand(n_draws, *y.shape).float().cpu()
+            y_safe = y.cpu().clamp_min(0.0).expand_as(pos)
+            shape = (theta_cpu + y_safe).numpy()
+            inv_scale = (theta_cpu / mu_fg_cpu + 1.0).numpy()
+            fg_rate = torch.from_numpy(rng.gamma(shape, scale=1.0 / inv_scale).astype(np.float32))
+            native = p_draw * fg_rate
+        else:
+            native = torch.binomial(counts, p_draw, generator=generator)
+    elif estimand == "rate":
+        mu_nat = (eff * (py_["rate_fore"] - py_["rate_back"]).clamp_min(0.0)).float().cpu()
+        if mu_nat.ndim == 2:
+            mu_nat = mu_nat.unsqueeze(0)
+        native = mu_nat.expand(n_draws, *y.shape)
     else:
         native = torch.binomial(counts, share, generator=generator)
     return torch.where(fg, native, torch.zeros_like(native))
@@ -111,6 +141,7 @@ def protein_native_intervals(
     random_state: int = 0,
     native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "prior_mean",
     outlier_bg_prob: float = 0.0,
+    estimand: Literal["count", "rate"] = "count",
 ) -> dict[str, pd.DataFrame]:
     """Quantiles of native protein counts per cell, pooled across training seeds.
 
@@ -142,12 +173,19 @@ def protein_native_intervals(
     random_state
         Seed for the latent draws and the count splits.
     native_posterior_mode
-        ``"prior_mean"`` (default) splits the observed count with ``Binomial(y, share)``.
-        ``"gamma_poisson"`` draws the foreground rate from the conjugate Gamma-Poisson posterior
-        ``Gamma(theta + y, theta / mu_fg + 1)`` and scales by ``share``.
+        ``"prior_mean"`` (default) uses ``Binomial(y, share)`` for ``estimand="count"`` or the
+        prior foreground native mean for ``estimand="rate"``. ``"gamma_poisson"`` uses the exact
+        shared-dispersion ``BetaBinomial(y, theta * share, theta * (1 - share))`` count split for
+        ``estimand="count"``, or ``p * Gamma(theta + y, theta / mu_fg + 1)`` with
+        ``p ~ Beta(theta * share, theta * (1 - share))`` for ``estimand="rate"``.
     outlier_bg_prob
         Probability weight in ``[0, 0.5)`` for a heavy-tailed aggregate-contaminant component
         mixed into the background likelihood of ``P(fg | y)``.
+    estimand
+        ``"count"`` (default) returns discrete realized native-count intervals bounded in ``[0, y]``
+        compatible with :func:`calibrate_protein_intervals`. ``"rate"`` returns continuous
+        underlying native-rate intervals and is rejected by integer-offset
+        :func:`calibrate_protein_intervals`.
 
     Returns
     -------
@@ -169,6 +207,8 @@ def protein_native_intervals(
         raise ValueError(
             f"native_posterior_mode must be 'prior_mean' or 'gamma_poisson'; got {native_posterior_mode!r}."
         )
+    if estimand not in {"count", "rate"}:
+        raise ValueError(f"estimand must be 'count' or 'rate'; got {estimand!r}.")
     if not (0.0 <= float(outlier_bg_prob) < 0.5):
         raise ValueError(f"outlier_bg_prob must lie in [0, 0.5); got {outlier_bg_prob!r}.")
     for m in models:
@@ -208,6 +248,7 @@ def protein_native_intervals(
                         generator,
                         native_posterior_mode=native_posterior_mode,
                         outlier_bg_prob=outlier_bg_prob,
+                        estimand=estimand,
                     )
                     for m, t in zip(models, batches, strict=True)
                 ]
@@ -238,7 +279,9 @@ def protein_native_intervals(
             arr = arr[inverse]
         if available is not None:
             arr = np.where(available, arr, np.nan)
-        out[key] = pd.DataFrame(arr[:, keep], index=index, columns=names[keep])
+        df = pd.DataFrame(arr[:, keep], index=index, columns=names[keep])
+        df.attrs["estimand"] = estimand
+        out[key] = df
     return out
 
 
@@ -296,6 +339,11 @@ def calibrate_protein_intervals(
     for key in (lower, upper):
         if key not in intervals:
             raise KeyError(f"intervals has no {key!r}; available: {sorted(intervals)}.")
+    if intervals[lower].attrs.get("estimand") == "rate" or intervals[upper].attrs.get("estimand") == "rate":
+        raise ValueError(
+            "calibrate_protein_intervals calibrates discrete count intervals (estimand='count') with integer "
+            "count offsets; recompute protein_native_intervals(..., estimand='count')."
+        )
     if not (0.0 < target < 1.0):
         raise ValueError(f"target must lie strictly between 0 and 1; got {target!r}.")
     lo, hi = intervals[lower], intervals[upper]
