@@ -7,7 +7,6 @@ from ._contracts import check_design
 from ._ensemble import combine_hdprovi_seed_results, summarize_protein_seed_stability
 from ._exceptions import (
     AmbientProfileError,
-    CheckpointMigrationError,
     FeatureMismatchError,
     HDProVIError,
     MaskConfigurationError,
@@ -45,7 +44,6 @@ __all__ = [
     "__version__",
     "AmbientProfile",
     "AmbientProfileError",
-    "CheckpointMigrationError",
     "DiagnosticFlag",
     "DiagnosticReport",
     "DiagnosticThresholds",

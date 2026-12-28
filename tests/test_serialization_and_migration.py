@@ -107,62 +107,73 @@ def test_v2_load_raises_feature_mismatch_on_permuted_proteins(synthetic_multidon
         HDProVI.load(save_dir, adata=permuted, accelerator="cpu")
 
 
-def test_convert_legacy_save_migrates_oracle_and_rejects_corrupt(tmp_path):
-    """HDProVI.convert_legacy_save() migrates legacy MrTotalVI oracle to v2.0 sidecars and reloads bit-identically."""
-    from pathlib import Path
+def test_v2_default_checkpoint_loads_seamlessly_and_rejects_removed_nondefaults(synthetic_multidonor_citeseq, tmp_path):
+    """v2.x checkpoints using removed default kwargs load bit-identically; non-default removed kwargs raise ValueError."""
+    from hdprovi.model._migration import REMOVED_V2_INIT_DEFAULTS
 
-    import anndata as ad
+    adata = synthetic_multidonor_citeseq["adata"].copy()
+    adt_features = synthetic_multidonor_citeseq["adt_features"]
+    isotypes = synthetic_multidonor_citeseq["isotype_names"]
+    ambient_profile = estimate_adt_ambient_per_sample(
+        synthetic_multidonor_citeseq["lanes"],
+        adt_features=adt_features,
+        index_key="sample",
+        prob=0.5,
+    )
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch")
 
-    from hdprovi import CheckpointMigrationError
+    # New calls passing removed v2 kwargs must fail fast with TypeError.
+    with pytest.raises(TypeError, match="hierarchy_mode"):
+        HDProVI(
+            adata,
+            sample_key="sample",
+            protein_noise_model="ambient_isotype",
+            ambient_profile=ambient_profile,
+            isotype_names=isotypes,
+            hierarchy_mode="legacy",
+        )
 
-    oracle_root = Path(__file__).parent / "legacy_oracle" / "d8c8e997" / "mrtotalvi"
-    ckpt_dir = oracle_root / "checkpoint"
-    adata = ad.read_h5ad(ckpt_dir / "adata.h5ad")
+    model = HDProVI(
+        adata,
+        sample_key="sample",
+        protein_noise_model="ambient_isotype",
+        ambient_profile=ambient_profile,
+        isotype_names=isotypes,
+        n_latent=6,
+        n_latent_u=4,
+    )
+    model.train(max_epochs=2, accelerator="cpu", batch_size=64, early_stopping=False)
+    save_dir = tmp_path / "v2_compat"
+    model.save(save_dir, save_anndata=False)
 
-    orig = HDProVI.load(ckpt_dir, adata=adata, accelerator="cpu")
+    # Simulate a v2.0 checkpoint carrying all removed default init kwargs and checkpoint_version="2.0".
+    meta_path = save_dir / META_FILENAME
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["checkpoint_version"] = "2.0"
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
 
-    out_dir = tmp_path / "migrated_v2"
-    migrated_path = HDProVI.convert_legacy_save(ckpt_dir, out_dir)
-    assert migrated_path == out_dir
-    assert (out_dir / META_FILENAME).exists()
-    assert (out_dir / MASK_FILENAME).exists()
+    payload = torch.load(save_dir / "model.pt", map_location="cpu", weights_only=False)
+    payload["attr_dict"]["init_params_"]["non_kwargs"].update(
+        {k: vals[0] for k, vals in REMOVED_V2_INIT_DEFAULTS.items()}
+    )
+    torch.save(payload, save_dir / "model.pt")
 
-    meta = json.loads((out_dir / META_FILENAME).read_text(encoding="utf-8"))
-    assert meta["checkpoint_version"] == CHECKPOINT_VERSION
+    reloaded = HDProVI.load(save_dir, adata=adata, accelerator="cpu")
+    np.testing.assert_array_equal(
+        model.get_latent_representation(give_mean=True),
+        reloaded.get_latent_representation(give_mean=True),
+    )
 
-    reloaded = HDProVI.load(out_dir, adata=adata, accelerator="cpu")
-    orig_sd = orig.module.state_dict()
-    reloaded_sd = reloaded.module.state_dict()
-    assert set(orig_sd.keys()) == set(reloaded_sd.keys())
-    for k in orig_sd:
-        np.testing.assert_array_equal(orig_sd[k].cpu().numpy(), reloaded_sd[k].cpu().numpy())
-
-    orig.is_trained_ = True
-    reloaded.is_trained_ = True
-    orig_u = orig.get_latent_representation(adata, give_mean=True, give_z=False)
-    reloaded_u = reloaded.get_latent_representation(adata, give_mean=True, give_z=False)
-    np.testing.assert_array_equal(orig_u, reloaded_u)
-
-    # Non-empty output dir without overwrite raises CheckpointMigrationError
-    with pytest.raises(CheckpointMigrationError, match="already exists"):
-        HDProVI.convert_legacy_save(ckpt_dir, out_dir, overwrite=False)
-
-    # Corrupt checkpoint raises CheckpointMigrationError
-    bad_dir = tmp_path / "bad_ckpt"
-    bad_dir.mkdir()
-    torch.save({"not_a_checkpoint": True}, bad_dir / "model.pt")
-    with pytest.raises(CheckpointMigrationError, match="missing required keys"):
-        HDProVI.convert_legacy_save(bad_dir, tmp_path / "bad_out")
+    # Simulate a v2.x checkpoint with a removed non-default option -> clear ValueError.
+    payload["attr_dict"]["init_params_"]["non_kwargs"]["hierarchy_mode"] = "centered_v2"
+    torch.save(payload, save_dir / "model.pt")
+    with pytest.raises(ValueError, match="hierarchy_mode"):
+        HDProVI.load(save_dir, adata=adata, accelerator="cpu")
 
 
-def test_audit_regressions_v2_sidecar_no_pickle_gene_digest_and_legacy_batch_dict(
-    synthetic_multidonor_citeseq, tmp_path
-):
-    """Regressions for Batch 5 migration findings: allow_pickle=False npz, gene digest check, legacy per-batch dict droplet_counts."""
-    import json
-
-    from hdprovi import AmbientProfile, FeatureMismatchError
-    from hdprovi.model._migration import MASK_FILENAME, META_FILENAME, read_v2_sidecars
+def test_audit_regressions_v2_sidecar_no_pickle_gene_digest(synthetic_multidonor_citeseq, tmp_path):
+    """Regressions for sidecar integrity: allow_pickle=False npz and gene_feature_digest validation."""
+    from hdprovi.model._migration import read_v2_sidecars
 
     adata = synthetic_multidonor_citeseq["adata"][:120].copy()
     adata.obs["sample"] = adata.obs["sample"].cat.remove_unused_categories()
@@ -200,7 +211,7 @@ def test_audit_regressions_v2_sidecar_no_pickle_gene_digest_and_legacy_batch_dic
     )
     m.train(max_epochs=1, accelerator="cpu", batch_size=64)
 
-    # 1. v2 sidecar NPZ loads cleanly with allow_pickle=False
+    # 1. Sidecar NPZ loads cleanly with allow_pickle=False
     v2_dir = tmp_path / "v2_nopickle"
     m.save(v2_dir, overwrite=True, save_anndata=True)
     with np.load(v2_dir / MASK_FILENAME, allow_pickle=False) as npz:
@@ -215,30 +226,6 @@ def test_audit_regressions_v2_sidecar_no_pickle_gene_digest_and_legacy_batch_dic
     meta_path.write_text(json.dumps(meta), encoding="utf-8")
     with pytest.raises(FeatureMismatchError, match="gene_feature_digest"):
         read_v2_sidecars(v2_dir)
-
-    # 3. convert_legacy_save preserves droplet_counts, n_empty_droplets, and copies adata.h5ad
-    legacy_dir = tmp_path / "legacy_batch_dict"
-    m.save(legacy_dir, overwrite=True, save_anndata=True)
-    for fname in ("hdprovi_meta.json", "ambient_profile.json", "sample_protein_mask.npz"):
-        (legacy_dir / fname).unlink(missing_ok=True)
-    # Put per-batch dict back into saved init_params_ to exercise the dict->AmbientProfile migration path
-    payload = torch.load(legacy_dir / "model.pt", map_location="cpu", weights_only=False)
-    payload["attr_dict"]["init_params_"]["non_kwargs"]["ambient_profile"] = b_amb
-    torch.save(payload, legacy_dir / "model.pt")
-
-    migrated_dir = tmp_path / "migrated_batch_dict"
-    HDProVI.convert_legacy_save(legacy_dir, migrated_dir)
-    assert (migrated_dir / "adata.h5ad").exists()
-    _, mig_amb, _ = read_v2_sidecars(migrated_dir)
-    assert mig_amb is not None
-    assert mig_amb.droplet_counts is not None
-    assert mig_amb.n_empty_droplets is not None
-    assert all(v == 75 for v in mig_amb.n_empty_droplets.values())
-
-    # 4. The converted folder loads and decodes the same ambient counts as the source model
-    reloaded = HDProVI.load(migrated_dir)
-    torch.testing.assert_close(reloaded.module.ambient_profile, m.module.ambient_profile)
-    assert reloaded.module.ambient_indexing == "batch"
 
 
 def _mudata_model(fixture, noise_model, **model_kwargs):
@@ -272,19 +259,6 @@ def test_mudata_model_saves_and_loads_more_than_once(synthetic_multidonor_citese
     HDProVI.load(tmp_path / "two").save(tmp_path / "three")
     HDProVI.load(tmp_path / "three", adata=mdata.copy())
 
-    # a folder already broken this way (scvi's transfer argument stored as a setup argument) is repaired
-    payload = torch.load(tmp_path / "three" / "model.pt", map_location="cpu", weights_only=False)
-    registry = payload["attr_dict"]["registry_"]
-    registry["setup_args"]["source_registry"] = {}
-    torch.save(payload, tmp_path / "three" / "model.pt")
-    with pytest.raises(TypeError, match="source_registry"):
-        HDProVI.load(tmp_path / "three", adata=mdata.copy())
-    HDProVI.convert_legacy_save(tmp_path / "three", tmp_path / "repaired")
-    HDProVI.load(tmp_path / "repaired", adata=mdata.copy())
-    HDProVI.convert_legacy_save(tmp_path / "two", tmp_path / "two", overwrite=True)  # in place, with mdata.h5mu
-    HDProVI.convert_legacy_save(tmp_path / "two", tmp_path / "with_data")
-    HDProVI.load(tmp_path / "with_data")
-
 
 def test_mudata_protein_rows_in_another_order_raise_at_inference(synthetic_multidonor_citeseq):
     model, mdata = _mudata_model(synthetic_multidonor_citeseq, "totalvi")
@@ -297,8 +271,7 @@ def test_mudata_protein_rows_in_another_order_raise_at_inference(synthetic_multi
         model.get_latent_representation()
 
 
-@pytest.mark.parametrize("sidecars", [True, False])
-def test_converting_a_partial_panel_keeps_unmeasured_proteins(synthetic_multidonor_citeseq, tmp_path, sidecars):
+def test_saving_a_partial_panel_keeps_unmeasured_proteins(synthetic_multidonor_citeseq, tmp_path):
     adata = synthetic_multidonor_citeseq["adata"]
     proteins = list(adata.obsm["protein"].columns)
     partial = adata.obs["sample"].astype(str).iloc[0]
@@ -307,9 +280,5 @@ def test_converting_a_partial_panel_keeps_unmeasured_proteins(synthetic_multidon
     mask = model.module.sample_protein_mask.numpy().copy()
     assert (~mask).sum() == 2
     model.save(tmp_path / "src")
-    if not sidecars:  # a 1.0.0 folder
-        for name in (META_FILENAME, MASK_FILENAME):
-            (tmp_path / "src" / name).unlink()
-    HDProVI.convert_legacy_save(tmp_path / "src", tmp_path / "out")
-    converted = HDProVI.load(tmp_path / "out", adata=mdata.copy())
-    np.testing.assert_array_equal(converted.module.sample_protein_mask.numpy(), mask)
+    reloaded = HDProVI.load(tmp_path / "src", adata=mdata.copy())
+    np.testing.assert_array_equal(reloaded.module.sample_protein_mask.numpy(), mask)

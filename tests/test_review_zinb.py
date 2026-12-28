@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import numpy as np
 import torch
 
 from hdprovi import HDProVI
@@ -16,7 +15,6 @@ def _make_model(gene_likelihood: str):
         sample_key="sample",
         n_latent=3,
         n_latent_u=2,
-        hierarchy_mode="centered_v2",
         gene_likelihood=gene_likelihood,
     )
     model.is_trained_ = True
@@ -29,40 +27,6 @@ def _fix_dropout(model, logit: float) -> None:
         if isinstance(layer, torch.nn.Linear):
             torch.nn.init.zeros_(layer.weight)
             torch.nn.init.constant_(layer.bias, logit)
-
-
-def _expression(model, adata):
-    return model.get_counterfactual_expression(
-        adata=adata,
-        indices=[0, 1],
-        inference_mode="latent_mean",
-        n_draws=1,
-        library_policy="specified",
-        specified_library_size=52.0,
-    )
-
-
-def test_zinb_counterfactual_reports_zero_probability_and_expected_count():
-    """Under ZINB, rna_rate stays the NB mean and the expected count is (1 - p_zero) * rate."""
-    model, adata = _make_model("zinb")
-    _fix_dropout(model, 0.0)
-    result = _expression(model, adata)
-    np.testing.assert_allclose(result["rna_rate"].sum("gene").to_numpy(), 52.0, rtol=1e-4)
-    np.testing.assert_allclose(result["rna_zero_probability"].to_numpy(), 0.5, atol=1e-6)
-    np.testing.assert_allclose(
-        result["rna_expected_count"].to_numpy(),
-        0.5 * result["rna_rate"].to_numpy(),
-        rtol=1e-5,
-    )
-
-
-def test_nb_counterfactual_has_no_zinb_outputs():
-    """The NB default keeps its variable set."""
-    model, adata = _make_model("nb")
-    result = _expression(model, adata)
-    assert "rna_rate" in result.data_vars
-    assert "rna_zero_probability" not in result.data_vars
-    assert "rna_expected_count" not in result.data_vars
 
 
 def test_zinb_sampler_draws_match_expected_count():

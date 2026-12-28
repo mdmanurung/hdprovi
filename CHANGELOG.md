@@ -18,11 +18,17 @@ Changes that affect how you use the package.
 
 - `HDProVI.populate_adata(..., copy=True)` now copies `adata` before `_validate_anndata()` so the caller's object is never mutated in-place.
 - `HDProVI.export_pseudobulk(..., as_mudata=True)` now populates top-level `mdata.obs` with pseudobulk covariates and avoids duplicating `sample_key` as both `obs.index.name` and column.
-- `HDProVI.decompose_sample_divergence()` and `HDProVI.audit_sample_effects()` now accept boolean `pd.Series` masks in `indices`, `get_counterfactual_expression()` resolves RNA `var_names` from the manager on `MuData`, `HDProVAE.generative()` applies `@auto_move_data`, and `setup_anndata()`/`setup_mudata()` reject views and `scipy.sparse` sparse arrays (`csr_array`) with clear errors.
+- `HDProVI.decompose_sample_divergence()` and `HDProVI.audit_sample_effects()` now accept boolean `pd.Series` masks in `indices`, `HDProVAE.generative()` applies `@auto_move_data`, and `setup_anndata()`/`setup_mudata()` reject views and `scipy.sparse` sparse arrays (`csr_array`) with clear errors.
 
 ### Changed
 
 - Partial-panel samples with targets and 0 measured isotypes now inherit the batch baseline `softplus(nuisance_eta)` (`h = 0`) instead of hard-zeroing `nonspecific = 0` (completely RNA-only samples stay at `0`).
+- Simplified `HDProVI.__init__` (`50 -> 26` parameters) and `HDProVAE.__init__` (`36 -> 14` parameters) by removing unused or superseded research toggles while preserving seamless loading of standard `v2.x` checkpoints (`CHECKPOINT_VERSION = "3.0"`).
+
+### Removed
+
+- Removed legacy `v1.0` / pre-rename `MrTotalVI` migration shims (`HDProVI.convert_legacy_save()`, `CheckpointMigrationError`), deprecated `AmbientProfile.aligned()` alias (use `align_to_features()`), dead `lamindb` datamodule (`_datamodule.py`), dead `zarr` counterfactual writer, legacy private Wald DE helpers (`_legacy_differential_expression_for_reproducibility`, `use_vmap`), and the superseded v1 counterfactual API (`get_counterfactual_latent`, `get_counterfactual_expression`, `local_sample_enrichment`; use `sample_counterfactual_expression`, `attribute_sample_shifts`, `differential_abundance_test`, and `differential_expression`).
+- Removed superseded `HDProVI.__init__` / `HDProVAE.__init__` experimental arguments (`hierarchy_mode`, `u_encoder_mode`, `residual_prior_mode`, `spec_defaults`, `u_prior="vamp"`, `u_prior_mixture`, `u_prior_scale`, `u_prior_supervision`, `u_prior_label_weight`, `u_prior_init_seed`, `init_prior_from_data`, `freeze_prior_after_init`, `z_u_prior`, `z_u_prior_scale`, `learn_z_u_prior_scale`, `use_map`, `scale_observations`, `kl_u_weight`, `kl_z_weight`, `anneal_protein_likelihood`, `protein_likelihood_weight`, `protein_background_source`, `ambient_efficiency`, `u_invariance_weight`, `u_invariance_mode`) and `HDProVI.load()` semantic-override arguments. Standard `v2.x` checkpoints using the old defaults load directly; checkpoints relying on removed non-default modes raise a clear `ValueError`, and new calls passing removed kwargs raise `TypeError`.
 
 ## 2.1.0 (2026-12-28)
 

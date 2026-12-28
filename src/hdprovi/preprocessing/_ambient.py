@@ -228,10 +228,6 @@ class AmbientProfile:
             n_empty_droplets=None if self.n_empty_droplets is None else dict(self.n_empty_droplets),
         )
 
-    def aligned(self, names: Sequence[Any]) -> AmbientProfile:
-        """Alias for :meth:`align_to_features` (v1.0 compatibility)."""
-        return self.align_to_features(names)
-
     def align_to_samples(
         self,
         sample_names: Sequence[Any],

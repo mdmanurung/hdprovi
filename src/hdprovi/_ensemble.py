@@ -18,16 +18,12 @@ if TYPE_CHECKING:
 # Attributes that define the estimand. A mismatch means the seeds did not estimate the
 # same quantity. ``random_state`` and storage details legitimately differ and are not listed.
 _ESTIMAND_ATTRS = (
-    "hierarchy_mode",
-    "u_encoder_mode",
     "inference_mode",
     "batch_policy",
     "panel_policy",
     "library_policy",
     "observed_library_estimand",
     "specified_batch",
-    "centering",
-    "raw_residual_penalty",
     "density",
     "group_density",
     "self_exclusion",

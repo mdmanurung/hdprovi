@@ -46,9 +46,9 @@ These are the ranges of the ten benchmark data sets. They show where evidence ex
 
 ## What `u` means
 
-By default the encoder of `u` also sees which sample a cell comes from. So `u` is a cell state with donor differences reduced, and it can still carry donor information. {meth}`~hdprovi.HDProVI.run_diagnostics` reports how well the donor can be predicted from `u`. `HDProVI(..., u_encoder_mode="sample_blind")` hides the sample from the encoder; in 5-seed benchmarks on Mulè PBMCs and `pdc101`, both modes matched closely (`u` cell-type purity within `0.2 pp`, batch entropy within `0.6 pp`).
+The encoder of `u` also sees which sample a cell comes from. So `u` is a cell state with donor differences reduced, and it can still carry donor information. {meth}`~hdprovi.HDProVI.run_diagnostics` reports how well the donor can be predicted from `u`.
 
-In simulations with 16 donors and no donor effect, the donor was predicted from `u` in 6.1-8.6% of cells by default and in 5.5-5.7% with `"sample_blind"`. Chance is 6.25% (3 seeds each, `experiments/2026-12-22-release-checks/fig_latent.png`).
+In simulations with 16 donors and no donor effect, the donor was predicted from `u` in 6.1-8.6% of cells (chance is 6.25%; 3 seeds, `experiments/2026-12-22-release-checks/fig_latent.png`).
 
 ## Group tests need comparable samples
 

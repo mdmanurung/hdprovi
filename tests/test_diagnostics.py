@@ -386,20 +386,14 @@ def test_audit_regressions_diagnostics_json_integer_proteins_and_flags(synthetic
         adata,
         sample_key="sample",
         protein_noise_model="totalvi",
-        learn_z_u_prior_scale=True,
-        z_u_prior_scale=-4.0,
         n_latent=4,
         n_latent_u=4,
     )
     model.train(max_epochs=2, accelerator="cpu", batch_size=64)
 
-    # Force pz_scale <= -3.9 -> PZ_SCALE_CLAMPED must fire
-    with torch.no_grad():
-        model.module.pz_scale.fill_(-4.0)
     copied = adata.copy()
     copied.uns.pop("_scvi_uuid", None)
     rep = run_diagnostics(model, copied, cell_type_key="cell_type", n_draws=2, include_ppc=True)
-    assert "PZ_SCALE_CLAMPED" in {f.code for f in rep.flags}
     # Strict JSON (allow_nan=False) must succeed with zero numpy scalar / NaN errors
     payload = json.dumps(rep.to_dict(), allow_nan=False)
     assert isinstance(payload, str) and len(payload) > 0

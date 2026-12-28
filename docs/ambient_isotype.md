@@ -88,7 +88,7 @@ $$
 2. **Native signal is the excess of the foreground over the background.** Only $S$ is native. $A$ and $N$ are removed.
 3. **The native signal of a target protein is positive.** Both $e^{\alpha_{cp}} > 0$ and $f_{cp} \ge 1$, so the fit can make $S_{cp}$ small but not zero.
 
-The prior on $\log c$ defaults to `ambient_burden_prior=(0.0, 2.0)`. With `droplet_counts`, it centers its mean on $\mu^{\text{emp}}_{b(c)}$. The factor $h$ has one dimension by default (`n_nuisance=1`). The efficiency has a log-normal prior with parameters 0 and 1, as in totalVI. By default (`ambient_efficiency="scaled"`) it scales all three terms; `ambient_efficiency="observed"` (opt-in) scales only the nonspecific and native terms, because the empty-droplet anchor is already in observed counts. Native protein can absorb ambient, more so on longer fits; see the known limits in the changelog.
+The prior on $\log c$ defaults to `ambient_burden_prior=(0.0, 2.0)`. With `droplet_counts`, it centers its mean on $\mu^{\text{emp}}_{b(c)}$. The factor $h$ has one dimension by default (`n_nuisance=1`). The efficiency $e_{bp}$ has a log-normal prior with parameters 0 and 1, as in totalVI, and scales all three terms. Native protein can absorb ambient, more so on longer fits; see the known limits in the changelog.
 
 ## How it is fitted
 

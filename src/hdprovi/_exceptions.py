@@ -1,4 +1,4 @@
-"""Custom exception hierarchy for HDProVI v2.0."""
+"""Custom exception hierarchy for HDProVI."""
 
 from __future__ import annotations
 
@@ -19,13 +19,8 @@ class MaskConfigurationError(HDProVIError, ValueError):
     """Raised when a sample-by-protein measurement mask is invalid or inconsistent."""
 
 
-class CheckpointMigrationError(HDProVIError, ValueError):
-    """Raised when a legacy checkpoint cannot be migrated cleanly to v2.0."""
-
-
 __all__ = [
     "AmbientProfileError",
-    "CheckpointMigrationError",
     "FeatureMismatchError",
     "HDProVIError",
     "MaskConfigurationError",

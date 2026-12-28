@@ -1,4 +1,4 @@
-"""protein_components moves every batch tensor to the module device (z_base background head on GPU)."""
+"""protein_components moves every batch tensor to the module device on GPU."""
 
 from __future__ import annotations
 
@@ -12,8 +12,7 @@ from tests._simulate_adt import simulate_citeseq
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
-def test_zbase_decomposition_runs_on_gpu():
-    # Regression: the z_base background head got CPU batch tensors next to CUDA latents.
+def test_ambient_decomposition_runs_on_gpu():
     adata, _, empties = simulate_citeseq(seed=0, cells_per_donor=40, n_empty=800)
     profile = estimate_adt_ambient(
         empties["raw_counts"],
@@ -29,7 +28,6 @@ def test_zbase_decomposition_runs_on_gpu():
         ambient_profile=profile,
         n_latent=4,
         protein_noise_model="ambient",
-        protein_background_source="z_base",
     )
     model.train(max_epochs=1, accelerator="gpu", batch_size=128)
     comp = model.get_protein_noise_decomposition(n_draws=2)

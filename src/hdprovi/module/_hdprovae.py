@@ -197,17 +197,12 @@ class HDProVAE(TOTALVAE):
         :meth:`_setup_hierarchy` before training.
     n_latent_sample
         Dimension of the per-sample embedding in :class:`~.EncoderUZ`.
-    z_u_prior_scale
-        Log-scale of the prior on ``eps``.  ``0.0`` → ``p(eps) = N(0,1)``.
-    learn_z_u_prior_scale
-        If ``True``, ``pz_scale`` is a learnable :class:`~torch.nn.parameter.Parameter`;
-        otherwise it is a fixed buffer (:meth:`~torch.nn.Module.register_buffer`).
-    hierarchy_mode
-        ``"legacy"`` preserves historical execution. ``"centered_v2"``
-        centers raw residuals over the full registered sample universe.
-    u_encoder_mode
-        ``"sample_conditioned"`` preserves historical execution;
-        ``"sample_blind"`` bypasses biological sample-conditioning parameters.
+    n_latent_u
+        Dimensionality of the shared cell-state representation ``u`` (defaults to ``n_latent``).
+    u_prior
+        Prior over ``u``: ``"mog"`` (default), ``"vamp"``, or ``"standard"``.
+    u_prior_mixture_k
+        Number of mixture components for ``"mog"`` or ``"vamp"`` priors.
     **kwargs
         All remaining keyword arguments forwarded verbatim to
         :class:`~scvi.module._totalvae.TOTALVAE`.
@@ -225,29 +220,11 @@ class HDProVAE(TOTALVAE):
         n_input_proteins: int,
         n_sample: int = 0,
         n_latent_sample: int = 16,
-        z_u_prior_scale: float = 0.0,
-        learn_z_u_prior_scale: bool = False,
         n_latent_u: int | None = None,
-        z_u_prior: bool = True,
-        u_prior_scale: float = 0.0,
-        u_prior_mixture: bool = True,
-        u_prior_mixture_k: int = 20,
-        u_prior_label_weight: float = 0.0,
         u_prior: str = "mog",
-        u_prior_supervision: str = "none",
+        u_prior_mixture_k: int = 20,
         qz_kwargs: dict | None = None,
         qu_kwargs: dict | None = None,
-        use_map: bool = True,
-        hierarchy_mode: str = "legacy",
-        u_encoder_mode: str = "sample_conditioned",
-        scale_observations: bool = False,
-        kl_u_weight: float = 1.0,
-        kl_z_weight: float = 1.0,
-        residual_prior_mode: str = "raw_mean",
-        anneal_protein_likelihood: bool = True,
-        protein_likelihood_weight: float = 1.0,
-        u_invariance_weight: float = 0.0,
-        u_invariance_mode: str = "counterfactual",
         protein_dropout_rate: float = 0.0,
         scale_global_priors_by_n_obs: bool = False,
         rna_dispersion_floor: float | None = None,
@@ -264,22 +241,9 @@ class HDProVAE(TOTALVAE):
         kwargs["latent_distribution"] = "normal"
         if u_prior not in {"standard", "mog", "vamp"}:
             raise ValueError("u_prior must be exactly one of {'standard', 'mog', 'vamp'}.")
-        if bool(u_prior_mixture) != (u_prior != "standard"):
-            raise ValueError(
-                "u_prior_mixture contradicts u_prior; pass the resolved prior enum "
-                "through HDProVI instead of constructing a contradictory module."
-            )
-        if u_prior_supervision not in {"none", "labels"}:
-            raise ValueError("u_prior_supervision must be one of {'none', 'labels'}.")
-        if u_prior_supervision == "none" and float(u_prior_label_weight) != 0.0:
-            raise ValueError("u_prior_supervision='none' requires u_prior_label_weight=0.0.")
 
         n_continuous_cov = kwargs.get("n_continuous_cov", 0)
         n_cats_per_cov = kwargs.get("n_cats_per_cov", None)
-        # ``qu`` follows this module's own default (False). The parent TOTALVAE encoder
-        # keeps TOTALVAE's default (True) unless the caller passed the flag, so it
-        # is built for batch + covariates and must be fed them: ``self.encode_covariates``
-        # stays the parent's value and ``qu`` reads ``self.qu_encode_covariates``.
         qu_encode_covariates = kwargs.get("encode_covariates", False)
 
         super().__init__(n_input_genes, n_input_proteins, **kwargs)
@@ -292,10 +256,7 @@ class HDProVAE(TOTALVAE):
         self._deferred_joins: list[torch.cuda.Stream] | None = None
         self._all_proteins_measured = True
 
-        # ADR-0011 protein noise model. The defaults reproduce stock totalVI; the
-        # opt-in modes are configured by ``configure_protein_noise``.
         self.protein_noise_model = "totalvi"
-        self.protein_background_source = "z"
         self.ambient_indexing = "batch"
         self.feature_digest = ""
         n_samp_buf = max(int(n_sample or 1), 1)
@@ -321,25 +282,13 @@ class HDProVAE(TOTALVAE):
         )
         self._frozen_reference_slices: list[tuple[torch.nn.Parameter, int, torch.Tensor]] = []
         self._query_surgery_handles: list[Any] = []
-        # Store hyperparams so _setup_hierarchy can use them if called deferred
         self._n_sample = n_sample
         self._n_latent_sample = n_latent_sample
-        self._z_u_prior_scale = z_u_prior_scale
-        self._learn_z_u_prior_scale = learn_z_u_prior_scale
         self._n_latent_u_requested = n_latent_u
-        self.z_u_prior = bool(z_u_prior)
-        self.u_prior_scale_value = float(u_prior_scale)
-        self.u_prior_mixture = bool(u_prior_mixture)
         self.u_prior_mixture_k = int(u_prior_mixture_k)
-        self.u_prior_label_weight = float(u_prior_label_weight)
         self.u_prior_type = u_prior
-        self.u_prior_supervision = u_prior_supervision
         self.qz_kwargs = qz_kwargs or {}
         self.qu_kwargs = qu_kwargs or {}
-        self._use_map = use_map
-        self.hierarchy_mode = hierarchy_mode
-        self.u_encoder_mode = u_encoder_mode
-        self._scale_observations = scale_observations
         self.scale_global_priors_by_n_obs = bool(scale_global_priors_by_n_obs)
         if rna_dispersion_floor is not None and (
             isinstance(rna_dispersion_floor, bool)
@@ -360,33 +309,6 @@ class HDProVAE(TOTALVAE):
         ):
             raise ValueError(f"fore_scale_min_margin must be finite and >= 0; got {fore_scale_min_margin!r}.")
         self.fore_scale_min_margin = float(fore_scale_min_margin)
-        # Per-term KL weights: static scalars applied as kl_u_weight*kl_u + kl_z_weight*kl_z
-        # before the global kl_weight annealing. Defaults (1.0, 1.0) reproduce prior behavior.
-        # A separate per-term annealing schedule would require training-plan changes.
-        self.kl_u_weight = float(kl_u_weight)
-        self.kl_z_weight = float(kl_z_weight)
-        # centered_v2 residual prior: "raw_mean" (ADR-0007) averages -log p over every
-        # sample's raw residual; "factual" scores only the cell's centered factual eps,
-        # as upstream MrVI does for its eps.
-        if residual_prior_mode not in {"raw_mean", "factual"}:
-            raise ValueError("residual_prior_mode must be one of {'raw_mean', 'factual'}.")
-        self.residual_prior_mode = residual_prior_mode
-        # True (upstream TOTALVI) scales the protein likelihood by kl_weight during
-        # warm-up; False anneals only the KL terms, as the TOTALVI paper describes.
-        self.anneal_protein_likelihood = bool(anneal_protein_likelihood)
-        # Scales the protein reconstruction and the protein background terms (EXPERIMENTAL).
-        self.protein_likelihood_weight = float(protein_likelihood_weight)
-        if not (math.isfinite(self.protein_likelihood_weight) and self.protein_likelihood_weight > 0):
-            raise ValueError(f"protein_likelihood_weight must be finite and > 0; got {protein_likelihood_weight!r}.")
-        # Counterfactual u-invariance penalty (see u_invariance_penalty); 0 disables it.
-        self.u_invariance_weight = float(u_invariance_weight)
-        if self.u_invariance_weight < 0:
-            raise ValueError("u_invariance_weight must be >= 0.")
-        if u_invariance_mode not in {"counterfactual", "dropout_consistency"}:
-            raise ValueError("u_invariance_mode must be 'counterfactual' or 'dropout_consistency'.")
-        self.u_invariance_mode = u_invariance_mode
-        if self.u_invariance_weight > 0 and (hierarchy_mode != "legacy" or u_encoder_mode != "sample_blind"):
-            raise ValueError("u_invariance_weight > 0 needs hierarchy_mode='legacy' and u_encoder_mode='sample_blind'.")
         self.n_continuous_cov = int(n_continuous_cov)
         self.n_cats_per_cov = list(n_cats_per_cov or [])
         self.qu_encode_covariates = bool(qu_encode_covariates)
@@ -403,12 +325,7 @@ class HDProVAE(TOTALVAE):
             )
 
         if n_sample > 0:
-            self._setup_hierarchy(
-                n_sample,
-                n_latent_sample,
-                z_u_prior_scale,
-                learn_z_u_prior_scale,
-            )
+            self._setup_hierarchy(n_sample, n_latent_sample)
 
     # ------------------------------------------------------------------
     # Hierarchy setup
@@ -418,76 +335,17 @@ class HDProVAE(TOTALVAE):
         self,
         n_sample: int,
         n_latent_sample: int | None = None,
-        z_u_prior_scale: float | None = None,
-        learn_z_u_prior_scale: bool | None = None,
-        use_map: bool | None = None,
-        hierarchy_mode: str | None = None,
-        u_encoder_mode: str | None = None,
-        scale_observations: bool | None = None,
         n_obs_per_sample: torch.Tensor | None = None,
         n_obs_per_batch: torch.Tensor | None = None,
-        n_labels: int | None = None,
-        prior_centroids: torch.Tensor | None = None,
-        freeze_prior_after_init: bool = False,
     ) -> None:
-        """Build / replace the u→z hierarchy after the base TOTALVAE is initialised.
-
-        Safe to call from :meth:`~HDProVI.__init__` after ``super().__init__``,
-        e.g. once the registry summary stats are available.
-
-        Parameters
-        ----------
-        n_sample
-            Total number of donors registered in the AnnData.
-        n_latent_sample, z_u_prior_scale, learn_z_u_prior_scale
-            Override the values stored in ``__init__``; ``None`` → use stored value.
-        use_map
-            If ``False``, treat eps as stochastic (split attention output into mean and
-            log-scale; reparameterise).  ``None`` → use value from ``__init__``.
-        scale_observations
-            If ``True``, weight each cell's ELBO contribution by
-            ``1 / n_cells_in_that_sample`` so high-cell-count donors do not dominate.
-            ``None`` → use value from ``__init__``.
-        n_obs_per_sample
-            Integer tensor of shape ``(n_sample,)`` with per-donor cell counts.
-            Required (and used only) when ``scale_observations=True``.
-        prior_centroids
-            Optional ``(K, dim)`` tensor of cluster centroids for data-driven prior
-            initialization. See :func:`init_u_prior` for semantics.
-        freeze_prior_after_init
-            Passed through to :func:`init_u_prior`. See its docstring for semantics.
-        """
+        """Build / replace the u->z hierarchy after the base TOTALVAE is initialised."""
         if n_latent_sample is None:
             n_latent_sample = self._n_latent_sample
         else:
             self._n_latent_sample = int(n_latent_sample)
-        if z_u_prior_scale is None:
-            z_u_prior_scale = self._z_u_prior_scale
-        if learn_z_u_prior_scale is None:
-            learn_z_u_prior_scale = self._learn_z_u_prior_scale
-        if use_map is None:
-            use_map = self._use_map
-        if hierarchy_mode is None:
-            hierarchy_mode = self.hierarchy_mode
-        if u_encoder_mode is None:
-            u_encoder_mode = self.u_encoder_mode
-        if scale_observations is None:
-            scale_observations = self._scale_observations
-
-        if hierarchy_mode not in {"legacy", "centered_v2"}:
-            raise ValueError("hierarchy_mode must be one of {'legacy', 'centered_v2'}.")
-        if u_encoder_mode not in {"sample_conditioned", "sample_blind"}:
-            raise ValueError("u_encoder_mode must be one of {'sample_conditioned', 'sample_blind'}.")
-        if hierarchy_mode == "centered_v2" and not use_map:
-            raise ValueError("hierarchy_mode='centered_v2' requires use_map=True.")
-        if hierarchy_mode == "centered_v2" and not self.z_u_prior:
-            raise ValueError("hierarchy_mode='centered_v2' requires z_u_prior=True.")
 
         self._n_sample = n_sample
         self._n_latent_sample = n_latent_sample
-        self._use_map = use_map
-        self.hierarchy_mode = hierarchy_mode
-        self.u_encoder_mode = u_encoder_mode
         if self.sample_ambient_rates.shape[0] != max(int(n_sample), 1):
             dev = self.sample_ambient_rates.device
             self.register_buffer(
@@ -505,21 +363,14 @@ class HDProVAE(TOTALVAE):
                 torch.ones((max(int(n_sample), 1), self.n_input_proteins), dtype=torch.bool, device=dev),
                 persistent=False,
             )
-        self._scale_observations = scale_observations
-        if n_labels is not None:
-            self.n_labels = int(n_labels)
 
         n_latent_u = self.n_latent if self._n_latent_u_requested is None else int(self._n_latent_u_requested)
 
-        # Mode-selectable u-encoder: the legacy default is sample-conditioned.
-        # Explicitly registered technical covariates remain available when
-        # encode_covariates=True, including in sample-blind mode.
         self.qu = EncoderXU_TotalVI(
             n_input_genes=self.n_input_genes,
             n_input_proteins=self.n_input_proteins,
             n_latent=n_latent_u,
             n_sample=n_sample,
-            u_encoder_mode=u_encoder_mode,
             n_batch=self.n_batch,
             n_continuous_cov=self.n_continuous_cov,
             n_cats_per_cov=self.n_cats_per_cov,
@@ -527,42 +378,26 @@ class HDProVAE(TOTALVAE):
             **self.qu_kwargs,
         )
 
-        # Isomorphic dims (n_latent_u=None) → z_base = u, decoder unchanged
+        # Isomorphic dims (n_latent_u=None) -> z_base = u, decoder unchanged
         self.qz = EncoderUZ(
             n_latent=self.n_latent,
             n_sample=n_sample,
             n_latent_u=None if n_latent_u == self.n_latent else n_latent_u,
             n_latent_sample=n_latent_sample,
-            use_map=use_map,
             **self.qz_kwargs,
         )
         init_u_prior(
             self,
             n_latent_u=n_latent_u,
-            n_labels=getattr(self, "n_labels", 0),
-            u_prior_scale=self.u_prior_scale_value,
-            u_prior_mixture=self.u_prior_mixture,
             u_prior_mixture_k=self.u_prior_mixture_k,
-            u_prior_label_weight=self.u_prior_label_weight,
             u_prior_type=getattr(self, "u_prior_type", "mog"),
-            u_prior_supervision=getattr(self, "u_prior_supervision", "none"),
             u_vamp_pseudo_dim=self.n_input_genes + self.n_input_proteins,
-            prior_centroids=prior_centroids,
-            freeze_prior_after_init=freeze_prior_after_init,
         )
 
-        if learn_z_u_prior_scale:
-            self.pz_scale = nn.Parameter(torch.full((self.n_latent,), float(z_u_prior_scale)))
-        else:
-            self.register_buffer(
-                "pz_scale",
-                torch.full((self.n_latent,), float(z_u_prior_scale)),
-            )
+        # Keep fixed zero pz_scale buffer for standard Normal N(0, 1) prior on eps and v2.x state_dict parity.
+        self.register_buffer("pz_scale", torch.zeros(self.n_latent))
 
-        # Persistent per-sample cell counts restore observation reweighting.
-        if (
-            scale_observations or getattr(self, "scale_global_priors_by_n_obs", False)
-        ) and n_obs_per_sample is not None:
+        if getattr(self, "scale_global_priors_by_n_obs", False) and n_obs_per_sample is not None:
             self.register_buffer("n_obs_per_sample", n_obs_per_sample.float(), persistent=True)
         else:
             self.n_obs_per_sample = None
@@ -575,7 +410,7 @@ class HDProVAE(TOTALVAE):
         """Run VampPrior pseudoinputs through qu to get K component distributions.
 
         Pseudoinputs are in raw (rna+protein) input space; Softplus constrains
-        them to ≥ 0 so that log1p inside EncoderXU_TotalVI stays well-defined.
+        them to >= 0 so that log1p inside EncoderXU_TotalVI stays well-defined.
         Reference donor (index 0) is used — the learnable pseudoinputs absorb
         the manifold variation; sample conditioning is deliberately excluded
         from the prior.
@@ -589,86 +424,14 @@ class HDProVAE(TOTALVAE):
         return self.qu(x_p, y_p, sample_idx, batch_index=batch_idx)
 
     # ------------------------------------------------------------------
-    # DataLoader → inference plumbing
+    # DataLoader -> inference plumbing
     # ------------------------------------------------------------------
 
     def _get_inference_input(self, tensors: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        """Extend TotalVI's inference input with the sample index.
-
-        The ``SAMPLE_KEY`` tensor is added unconditionally; it is present in
-        every DataLoader batch once :meth:`HDProVI.setup_anndata` has
-        registered it.  Minified-mode inference is not supported for
-        HDProVAE (the hierarchy requires the full encoder path).
-        """
+        """Extend TotalVI's inference input with the sample index."""
         base = super()._get_inference_input(tensors)
         base["sample_index"] = tensors[REGISTRY_KEYS.SAMPLE_KEY]
         return base
-
-    def _all_sample_residuals(
-        self,
-        u: torch.Tensor,
-        target_chunk_size: int | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Evaluate and center raw residuals over every registered sample."""
-        n_sample = int(self._n_sample)
-        if target_chunk_size is None:
-            target_chunk_size = n_sample
-        if isinstance(target_chunk_size, bool) or not isinstance(target_chunk_size, int) or target_chunk_size < 1:
-            raise ValueError("target_chunk_size must be a positive integer or None.")
-
-        sample_dim = 1 if u.ndim == 2 else 2
-        raw_chunks: list[torch.Tensor] = []
-        z_base: torch.Tensor | None = None
-        for start in range(0, n_sample, target_chunk_size):
-            stop = min(start + target_chunk_size, n_sample)
-            targets = torch.arange(start, stop, device=u.device, dtype=torch.long)
-            n_targets = targets.numel()
-            if u.ndim == 2:
-                n_cells, n_latent_u = u.shape
-                expanded_u = (
-                    u.unsqueeze(1).expand(n_cells, n_targets, n_latent_u).reshape(n_cells * n_targets, n_latent_u)
-                )
-                expanded_targets = targets.unsqueeze(0).expand(n_cells, n_targets).reshape(n_cells * n_targets, 1)
-                chunk_z_base, chunk_raw, _ = self.qz(expanded_u, expanded_targets)
-                chunk_z_base = chunk_z_base.reshape(n_cells, n_targets, self.n_latent)
-                chunk_raw = chunk_raw.reshape(n_cells, n_targets, self.n_latent)
-            elif u.ndim == 3:
-                n_draws, n_cells, n_latent_u = u.shape
-                expanded_u = (
-                    u.unsqueeze(2)
-                    .expand(n_draws, n_cells, n_targets, n_latent_u)
-                    .reshape(n_draws, n_cells * n_targets, n_latent_u)
-                )
-                expanded_targets = targets.unsqueeze(0).expand(n_cells, n_targets).reshape(n_cells * n_targets, 1)
-                chunk_z_base, chunk_raw, _ = self.qz(expanded_u, expanded_targets)
-                chunk_z_base = chunk_z_base.reshape(n_draws, n_cells, n_targets, self.n_latent)
-                chunk_raw = chunk_raw.reshape(n_draws, n_cells, n_targets, self.n_latent)
-            else:
-                raise ValueError("u must have shape (cell, latent) or (draw, cell, latent).")
-
-            if z_base is None:
-                z_base = chunk_z_base.select(sample_dim, 0)
-            raw_chunks.append(chunk_raw)
-
-        if z_base is None:  # pragma: no cover - construction rejects an empty registry
-            raise RuntimeError("The registered sample universe is empty.")
-        eps_raw = torch.cat(raw_chunks, dim=sample_dim)
-        eps_centered = eps_raw - eps_raw.mean(dim=sample_dim, keepdim=True)
-        z_all = z_base.unsqueeze(sample_dim) + eps_centered
-        return z_base, eps_raw, eps_centered, z_all
-
-    @staticmethod
-    def _gather_sample(
-        values: torch.Tensor,
-        sample_index: torch.Tensor,
-    ) -> torch.Tensor:
-        """Gather one registered sample per cell from an all-sample tensor."""
-        sample_index = sample_index.to(device=values.device, dtype=torch.int64).flatten()
-        if values.ndim == 3:
-            gather_index = sample_index[:, None, None].expand(-1, 1, values.shape[-1])
-            return values.gather(1, gather_index).squeeze(1)
-        gather_index = sample_index[None, :, None, None].expand(values.shape[0], -1, 1, values.shape[-1])
-        return values.gather(2, gather_index).squeeze(2)
 
     # ------------------------------------------------------------------
     # Inference: u → (z_base, eps) → z
@@ -864,20 +627,8 @@ class HDProVAE(TOTALVAE):
 
         # eps residual: cf_sample enables counterfactual donor substitution
         sample_index_cf = sample_index if cf_sample is None else cf_sample
-        if self.hierarchy_mode == "legacy":
-            z_base, eps, eps_dist = self.qz(u, sample_index_cf)
-            z = z_base + eps
-        else:
-            z_base, eps_raw_all, eps_centered_all, z_all = self._all_sample_residuals(
-                u,
-                target_chunk_size=target_chunk_size,
-            )
-            eps = self._gather_sample(eps_centered_all, sample_index_cf)
-            z = self._gather_sample(z_all, sample_index_cf)
-            eps_dist = None
-            out["eps_raw_all"] = eps_raw_all
-            out["eps_centered_all"] = eps_centered_all
-            out["z_all"] = z_all
+        z_base, eps, eps_dist = self.qz(u, sample_index_cf)
+        z = z_base + eps
 
         out[MODULE_KEYS.Z_KEY] = z
         out["u"] = u
@@ -917,22 +668,13 @@ class HDProVAE(TOTALVAE):
         out["eps_dist"] = eps_dist  # None when use_map=True
         return out
 
-    def build_u_prior(
-        self,
-        u: torch.Tensor,
-        label_index: torch.Tensor | None = None,
-    ):
+    def build_u_prior(self, u: torch.Tensor):
         """Build the configured prior over ``u``."""
-        return _build_u_prior(self, u, label_index)
+        return _build_u_prior(self, u)
 
-    def kl_u(
-        self,
-        qu: Normal,
-        sampled_u: torch.Tensor,
-        label_index: torch.Tensor | None = None,
-    ) -> torch.Tensor:
+    def kl_u(self, qu: Normal, sampled_u: torch.Tensor) -> torch.Tensor:
         """Compute ``KL(q(u|x,s) || p(u))`` under the configured prior."""
-        return _kl_u(self, qu, sampled_u, label_index)
+        return _kl_u(self, qu, sampled_u)
 
     def _cell_protein_mask(self, sample_index: torch.Tensor | None) -> torch.Tensor | None:
         """Return ``(batch, P)`` boolean mask for cells when partial-panel/RNA-only masking is active."""
@@ -1332,20 +1074,7 @@ class HDProVAE(TOTALVAE):
             kl_local = loss_out.kl_local
             extra_metrics = loss_out.extra_metrics
 
-        protein_weight = kl_weight if self.anneal_protein_likelihood else 1.0
-        w_pro = self.protein_likelihood_weight
         if "eps" not in inference_outputs:
-            # Hierarchy not built (n_sample=0 placeholder). The parent loss annealed the
-            # protein term with kl_weight; add the rest back when it should not.
-            if not self.anneal_protein_likelihood:
-                loss_out.loss = loss_out.loss + (1 - kl_weight) * pro_recons_weight * (
-                    loss_out.reconstruction_loss["reconst_loss_protein"].mean()
-                )
-            if w_pro != 1.0:
-                loss_out.loss = loss_out.loss + (w_pro - 1.0) * (
-                    protein_weight * pro_recons_weight * loss_out.reconstruction_loss["reconst_loss_protein"].mean()
-                    + kl_weight * loss_out.kl_local["kl_div_back_pro"].mean()
-                )
             return loss_out
 
         if kl_forked is None:
@@ -1354,54 +1083,17 @@ class HDProVAE(TOTALVAE):
             kl_u, kl_z = kl_forked
             _join(kl_side, kl_u, kl_z)
 
-        # Update kl_local: kl_div_z now = kl_u_weight*kl_u + kl_z_weight*kl_z
         kl_local = dict(kl_local)
-        kl_local["kl_div_z"] = self.kl_u_weight * kl_u + self.kl_z_weight * kl_z
-        if self._scale_observations and self.n_obs_per_sample is not None:
-            sample_index = tensors[REGISTRY_KEYS.SAMPLE_KEY].to(torch.int64).flatten()
-            prefactors = self.n_obs_per_sample[sample_index]  # (batch,)
-            per_cell = (
-                reconst_losses["reconst_loss_gene"]
-                + protein_weight * pro_recons_weight * w_pro * reconst_losses["reconst_loss_protein"]
-                + kl_weight * kl_local["kl_div_z"]
-                + kl_local["kl_div_l_gene"]
-                + kl_weight * w_pro * kl_local["kl_div_back_pro"]
-            )
-            if self.hierarchy_mode == "centered_v2":
-                weights = self.n_obs_per_sample.sum() / (self._n_sample * prefactors)
-                loss = (per_cell * weights).mean()
-            else:
-                loss = (per_cell / prefactors).mean()
-        else:
-            if self._scale_observations:
-                import warnings
+        kl_local["kl_div_z"] = kl_u + kl_z
+        loss = (
+            reconst_losses["reconst_loss_gene"]
+            + kl_weight * pro_recons_weight * reconst_losses["reconst_loss_protein"]
+            + kl_weight * kl_local["kl_div_z"]
+            + kl_local["kl_div_l_gene"]
+            + kl_weight * kl_local["kl_div_back_pro"]
+        ).mean()
 
-                warnings.warn(
-                    "scale_observations=True but n_obs_per_sample is None "
-                    "(buffer was not restored after load). "
-                    "Call _setup_hierarchy(n_obs_per_sample=...) to restore weighting.",
-                    UserWarning,
-                    stacklevel=2,
-                )
-            loss = (
-                reconst_losses["reconst_loss_gene"]
-                + protein_weight * pro_recons_weight * w_pro * reconst_losses["reconst_loss_protein"]
-                + kl_weight * kl_local["kl_div_z"]
-                + kl_local["kl_div_l_gene"]
-                + kl_weight * w_pro * kl_local["kl_div_back_pro"]
-            ).mean()
-
-        if self.u_invariance_weight > 0 and self.training:
-            u_pen = self.u_invariance_penalty(tensors, inference_outputs)
-            loss = loss + self.u_invariance_weight * u_pen
-            extra_metrics["u_invariance"] = u_pen.detach()
-
-        eps_dist = inference_outputs.get("eps_dist")
-        if eps_dist is not None:
-            eps = eps_dist.loc
-            z = inference_outputs["z_base"] + eps
-        else:
-            eps, z = inference_outputs["eps"], inference_outputs[MODULE_KEYS.Z_KEY]
+        eps, z = inference_outputs["eps"], inference_outputs[MODULE_KEYS.Z_KEY]
         if eps.ndim == 3:
             eps, z = eps[0], z[0]
         if eps.shape[0] >= 2:
@@ -1418,8 +1110,6 @@ class HDProVAE(TOTALVAE):
                     value.record_stream(main)
                 extra_metrics.update(collapse)
 
-        if self._scale_observations and self.n_obs_per_sample is not None:
-            extra_metrics["donor_balanced_loss"] = loss.detach()
         return LossOutput(
             loss=loss,
             reconstruction_loss=reconst_losses,
@@ -1450,121 +1140,25 @@ class HDProVAE(TOTALVAE):
         inference_outputs: dict[str, torch.Tensor | dict],
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Per-cell ``(kl_u, kl_z)`` of :meth:`loss`."""
-        label_index = tensors[REGISTRY_KEYS.LABELS_KEY]
+        del tensors
         kl_u = self.kl_u(
             inference_outputs.get("qu", inference_outputs[MODULE_KEYS.QZ_KEY]),
             inference_outputs["u"],
-            label_index,
         )
-
-        if self.z_u_prior:
-            eps_scale = torch.exp(self.pz_scale.clamp(min=-4.0))
-            peps = Normal(eps_scale.new_zeros(()), eps_scale)
-            if self.hierarchy_mode == "centered_v2" and self.residual_prior_mode == "factual":
-                kl_z = -peps.log_prob(inference_outputs["eps"]).sum(dim=-1)
-                if kl_z.ndim > 1:
-                    kl_z = kl_z.mean(dim=0)
-            elif self.hierarchy_mode == "centered_v2":
-                eps_raw_all = inference_outputs["eps_raw_all"]
-                sample_dim = 1 if eps_raw_all.ndim == 3 else 2
-                kl_z = -peps.log_prob(eps_raw_all).sum(dim=-1).mean(dim=sample_dim)
-                if kl_z.ndim > 1:
-                    kl_z = kl_z.mean(dim=0)
-            else:
-                eps = inference_outputs["eps"]
-                eps_dist = inference_outputs.get("eps_dist")
-                if eps_dist is not None:
-                    kl_z = kl_divergence(eps_dist, peps).sum(dim=-1)
-                else:
-                    kl_z = -peps.log_prob(eps).sum(dim=-1)
-                if kl_z.ndim > 1:
-                    kl_z = kl_z.mean(dim=0)
-        else:
-            kl_z = torch.zeros_like(kl_u)
-
+        eps_scale = torch.exp(self.pz_scale.clamp(min=-4.0))
+        peps = Normal(eps_scale.new_zeros(()), eps_scale)
+        kl_z = -peps.log_prob(inference_outputs["eps"]).sum(dim=-1)
+        if kl_z.ndim > 1:
+            kl_z = kl_z.mean(dim=0)
         return kl_u, kl_z
 
-    def u_invariance_penalty(
-        self,
-        tensors: dict[str, torch.Tensor],
-        inference_outputs: dict[str, torch.Tensor | dict],
-    ) -> torch.Tensor:
-        r"""Counterfactual re-encoding penalty that makes ``u`` sample-invariant.
-
-        Under the generative model ``x = f(z_base(u) + eps(u, s))``, ``u`` does not depend on the
-        sample, so two decodes of the same ``u`` under different samples should map back to the
-        same ``u``. For each cell, with ``s`` its own sample and ``s'`` drawn uniformly,
-
-        .. math::
-            P = \operatorname{mean}_i \lVert \mu_u(\bar x(u_i, s'_i)) - \mu_u(\bar x(u_i, s_i))\rVert^2
-
-        where :math:`\bar x` are the deterministic RNA and protein means. Both decodes run
-        without gradients, so only the (sample-blind) ``u`` encoder is trained by ``P``; ``eps``
-        cannot shrink to satisfy it. Comparing two decoded means avoids a noisy-count versus
-        denoised-mean input mismatch.
-        """
-        u = inference_outputs["u"]
-        if u.ndim != 2:
-            raise ValueError("u_invariance_penalty supports a single posterior draw only.")
-        x = tensors[REGISTRY_KEYS.X_KEY]
-        batch_index = tensors[REGISTRY_KEYS.BATCH_KEY]
-        sample_index = tensors[REGISTRY_KEYS.SAMPLE_KEY].to(torch.int64)
-        cont_covs = tensors.get(REGISTRY_KEYS.CONT_COVS_KEY)
-        cat_covs = tensors.get(REGISTRY_KEYS.CAT_COVS_KEY)
-        library = x.sum(dim=-1, keepdim=True)
-        n_sample = int(self._n_sample)
-        if self.u_invariance_mode == "dropout_consistency":
-            # Ablation: same sample twice, decoder and eps net in train mode, so the penalty
-            # is pure dropout-noise consistency (the behaviour of the first prototype).
-            cf_sample = sample_index
-            eval_decodes = False
-        else:
-            # Another sample for every cell (never the own one), deterministic decodes.
-            offset = torch.randint(1, max(n_sample, 2), sample_index.shape, device=sample_index.device)
-            cf_sample = (sample_index + offset) % n_sample
-            eval_decodes = True
-        u_detached = u.detach()
-        nets = (self.decoder, self.qz)
-        was_training = [net.training for net in nets]
-        if eval_decodes:
-            # Eval mode: no dropout masks and no BatchNorm running-stat updates.
-            for net in nets:
-                net.eval()
-        try:
-            decoded = []
-            for s in (sample_index, cf_sample):
-                with torch.no_grad():
-                    z_base, eps, _ = self.qz(u_detached, s, deterministic=True)
-                dec = self._deterministic_decoder_parameters(
-                    z_base + eps, library, batch_index, cont_covs=cont_covs, cat_covs=cat_covs
-                )
-                # Clone out of inference mode so the encoder pass below can be differentiated.
-                decoded.append((dec["rna_rate"].clone(), dec["protein_total_mean"].clone()))
-        finally:
-            for net, flag in zip(nets, was_training, strict=True):
-                net.train(flag)
-        qu_batch_index = batch_index if self.qu_encode_covariates else None
-        means = [
-            self.qu(
-                rna,
-                protein,
-                sample_index,
-                batch_index=qu_batch_index,
-                cont_covs=cont_covs if self.qu_encode_covariates else None,
-                cat_covs=cat_covs if self.qu_encode_covariates else None,
-            ).loc
-            for rna, protein in decoded
-        ]
-        return (means[1] - means[0]).square().sum(dim=-1).mean()
-
     # ------------------------------------------------------------------
-    # ADR-0011: ambient- and isotype-aware protein noise model (opt-in)
+    # Ambient- and isotype-aware protein noise model
     # ------------------------------------------------------------------
 
     def configure_protein_noise(
         self,
         protein_noise_model: str = "totalvi",
-        protein_background_source: str = "z",
         ambient_profile: np.ndarray | None = None,
         isotype_mask: np.ndarray | None = None,
         ambient_burden_prior: tuple[float, float] = (0.0, 2.0),
@@ -1574,32 +1168,17 @@ class HDProVAE(TOTALVAE):
         nonspecific_isotype_reg: float = 0.0,
         nuisance_ortho_reg: float | None = None,
         *,
-        ambient_efficiency: str = "scaled",
         sample_ambient_rates: np.ndarray | None = None,
         sample_ambient_log_scale: np.ndarray | None = None,
         batch_ambient_log_scale: np.ndarray | None = None,
         sample_protein_mask: np.ndarray | None = None,
         feature_digest: str | None = None,
     ) -> None:
-        """Switch on an opt-in protein noise model.
-
-        ``"totalvi"`` keeps the stock mixture. ``"ambient"`` adds the free-ambient
-        term ``A = c * a`` to both mixture means. ``"ambient_isotype"`` replaces the
-        decoded background with ``A + N(h)``, fits isotype controls with background
-        only, and drops the totalVI background prior. ``protein_background_source=
-        "z_base"`` decodes the background from ``z_base(u)`` so a sample switch does
-        not move it.
-        """
+        """Configure the protein noise model (``'ambient_isotype'``, ``'ambient'``, or ``'totalvi'``)."""
         if protein_noise_model not in {"totalvi", "ambient", "ambient_isotype"}:
             raise ValueError("protein_noise_model must be 'totalvi', 'ambient' or 'ambient_isotype'.")
-        if protein_background_source not in {"z", "z_base"}:
-            raise ValueError("protein_background_source must be 'z' or 'z_base'.")
-        non_default = protein_noise_model != "totalvi" or protein_background_source != "z"
-        if non_default and self.u_invariance_weight > 0:
-            raise ValueError("u_invariance_weight > 0 is only supported with the default protein model.")
         if protein_noise_model == "totalvi" and background_mixing_reg != 1e-3:
             raise ValueError("background_mixing_reg applies to the opt-in protein noise models only.")
-        # A negative weight lets -reg * log(pi) fall without bound as pi -> 0.
         if not (np.isfinite(background_mixing_reg) and background_mixing_reg >= 0):
             raise ValueError("background_mixing_reg must be finite and >= 0.")
         if isinstance(n_nuisance, bool) or int(n_nuisance) != n_nuisance or n_nuisance < 1:
@@ -1620,12 +1199,8 @@ class HDProVAE(TOTALVAE):
         self.nonspecific_nonnegative = bool(nonspecific_nonnegative)
         self.nonspecific_isotype_reg = float(nonspecific_isotype_reg)
         self.nuisance_ortho_reg = resolved_ortho
-        if ambient_efficiency not in {"observed", "scaled"}:
-            raise ValueError(f"ambient_efficiency must be 'observed' or 'scaled'; got {ambient_efficiency!r}.")
-        self.ambient_efficiency = ambient_efficiency
         P = self.n_input_proteins
         self.protein_noise_model = protein_noise_model
-        self.protein_background_source = protein_background_source
         if feature_digest is not None:
             self.feature_digest = str(feature_digest)
 
@@ -1828,59 +1403,16 @@ class HDProVAE(TOTALVAE):
             kl = kl + kl_h
         return kl
 
-    def _require_default_protein_model(self, what: str) -> None:
-        if (
-            getattr(self, "protein_noise_model", "totalvi") != "totalvi"
-            or getattr(self, "protein_background_source", "z") != "z"
-        ):
-            raise NotImplementedError(f"{what} is not implemented for the opt-in protein noise models yet.")
-
     def _get_generative_input(self, tensors, inference_outputs):
         base = super()._get_generative_input(tensors, inference_outputs)
         if "unstained_mask" in tensors:
             base["unstained_mask"] = tensors["unstained_mask"]
-        if (
-            getattr(self, "protein_background_source", "z") == "z_base"
-            or getattr(self, "protein_noise_model", "totalvi") != "totalvi"
-        ):
-            base["z_base"] = inference_outputs.get("z_base")
+        if getattr(self, "protein_noise_model", "totalvi") != "totalvi":
             base["log_c"] = inference_outputs.get("log_c")
             base["h"] = inference_outputs.get("h")
             if REGISTRY_KEYS.SAMPLE_KEY in tensors:
                 base["sample_index"] = tensors[REGISTRY_KEYS.SAMPLE_KEY]
         return base
-
-    def _snapshot_background_bn(self):
-        """Copy the BatchNorm buffers of the protein background decoder."""
-        return [
-            (m, {k: getattr(m, k).detach().clone() for k in ("running_mean", "running_var", "num_batches_tracked")})
-            for m in self.decoder.py_back_decoder.modules()
-            if isinstance(m, nn.modules.batchnorm._BatchNorm) and m.track_running_stats
-        ]
-
-    def _background_head(self, z_base, batch_index, cont_covs, cat_covs, transform_batch):
-        """Protein background parameters at ``z_base``; runs only the background head.
-
-        Mirrors ``TOTALVAE.generative`` and ``DecoderTOTALVI.forward`` for ``back_alpha``,
-        ``back_beta`` and ``rate_back``, without running the RNA and other protein heads.
-        """
-        if cont_covs is None:
-            decoder_input = z_base
-        elif z_base.dim() != cont_covs.dim():
-            decoder_input = torch.cat([z_base, cont_covs.unsqueeze(0).expand(z_base.size(0), -1, -1)], dim=-1)
-        else:
-            decoder_input = torch.cat([z_base, cont_covs], dim=-1)
-        categorical_input = torch.split(cat_covs, 1, dim=1) if cat_covs is not None else ()
-        if transform_batch is not None:
-            batch_index = torch.ones_like(batch_index) * transform_batch
-        dec = self.decoder
-        cat_list = (batch_index, *categorical_input)
-        back = dec.py_back_decoder(decoder_input, *cat_list)
-        back_cat_z = torch.cat([back, decoder_input], dim=-1)
-        alpha = dec.py_back_mean_log_alpha(back_cat_z, *cat_list)
-        beta = dec.activation_function_bg(dec.py_back_mean_log_beta(back_cat_z, *cat_list)) + 1e-8
-        rate_back = torch.exp(Normal(alpha, beta).rsample())
-        return {"back_alpha": alpha, "back_beta": beta, "rate_back": rate_back}
 
     @auto_move_data
     def generative(
@@ -1893,20 +1425,13 @@ class HDProVAE(TOTALVAE):
         cat_covs=None,
         size_factor=None,
         transform_batch=None,
-        z_base=None,
         log_c=None,
         h=None,
         sample_index=None,
         unstained_mask=None,
     ):
-        """TOTALVAE generative step, extended by the opt-in protein model."""
+        """TOTALVAE generative step, extended by the protein noise model."""
         mode = getattr(self, "protein_noise_model", "totalvi")
-        source = getattr(self, "protein_background_source", "z")
-        # With source "z_base" the z pass's background BatchNorm update is dropped, so that head
-        # advances once, on z_base (see ``_background_head``).
-        bn_state = self._snapshot_background_bn() if source == "z_base" and self.training else None
-        # ambient_isotype replaces rate_back and rate_fore below, and an NB loss reads neither
-        # the zero-inflation head nor py_["scale"], so a training step lets the decoder skip them.
         self.decoder.skip_unread = mode == "ambient_isotype" and self.gene_likelihood == "nb"
         try:
             out = super().generative(
@@ -1914,10 +1439,6 @@ class HDProVAE(TOTALVAE):
             )
         finally:
             self.decoder.skip_unread = False
-        if bn_state is not None:
-            for bn, saved in bn_state:
-                for name, value in saved.items():
-                    getattr(bn, name).copy_(value)
         # Smooth dispersion floor: theta_g = floor + exp(px_r) > floor with non-zero gradient everywhere,
         # consistent across training loss, get_rna_posterior(), and posterior predictive sampling.
         rna_floor = getattr(self, "rna_dispersion_floor", None)
@@ -1927,7 +1448,7 @@ class HDProVAE(TOTALVAE):
         margin = float(getattr(self, "fore_scale_min_margin", 0.0))
         if margin > 0.0:
             py_["fore_scale"] = py_["fore_scale"] + margin
-        if mode == "totalvi" and source == "z":
+        if mode == "totalvi":
             if margin > 0.0 or unstained_mask is not None:
                 eff = out["per_batch_efficiency"]
                 py_["rate_fore"] = py_["rate_back"] * py_["fore_scale"]
@@ -1937,12 +1458,6 @@ class HDProVAE(TOTALVAE):
                     py_["rate_fore"] = torch.where(unst, py_["rate_back"], py_["rate_fore"])
                 out["py_norm_"] = {**py_, "rate_back": eff * py_["rate_back"], "rate_fore": eff * py_["rate_fore"]}
             return out
-        if source == "z_base":
-            if z_base is None:
-                raise NotImplementedError("protein_background_source='z_base' needs z_base from inference.")
-            if z_base.ndim < z.ndim:
-                z_base = z_base.expand_as(z)
-            py_.update(self._background_head(z_base, batch_index, cont_covs, cat_covs, transform_batch))
         fore_scale = py_["fore_scale"]
         back_mean = torch.exp(py_["back_alpha"] + 0.5 * py_["back_beta"].square())
         b_idx = batch_index if transform_batch is None else torch.full_like(batch_index, int(transform_batch))
@@ -1951,69 +1466,54 @@ class HDProVAE(TOTALVAE):
         if unstained_mask is not None:
             unst_raw = unstained_mask.reshape(-1).bool()
             unst = unst_raw.view(1, -1, 1) if fore_scale.ndim == 3 else unst_raw.view(-1, 1)
-        if mode == "totalvi":
-            py_["rate_fore"] = py_["rate_back"] * fore_scale
-            ambient, nonspecific, native = zeros, back_mean, back_mean * (fore_scale - 1.0)
+        if log_c is None:
+            raise NotImplementedError(f"protein_noise_model={mode!r} needs the ambient burden from inference.")
+        if getattr(self, "ambient_indexing", "batch") == "sample":
+            amb_rows = self._context_rows(self.sample_ambient_rates, sample_index)
+            s_idx_amb = sample_index.reshape(-1).to(torch.long)
+            amb_log_scale = self.sample_ambient_log_scale[s_idx_amb].unsqueeze(-1)
+            if log_c.ndim > amb_log_scale.ndim:
+                amb_log_scale = amb_log_scale.unsqueeze(0)
+            amb_scale = torch.exp((log_c + amb_log_scale).clamp(max=20.0))
+            ambient = torch.where(amb_rows > 0, amb_scale * amb_rows, zeros)
+        else:
+            amb_rows = self._context_rows(self.ambient_composition(), b_idx)
+            amb_scale = torch.exp(log_c.clamp(max=20.0))
+            ambient = torch.where(amb_rows > 0, amb_scale * amb_rows, zeros)
+        if mode == "ambient":
+            raw_back = py_["rate_back"]
+            py_["rate_back"] = ambient + raw_back
+            py_["rate_fore"] = ambient + raw_back * fore_scale
+            nonspecific, native = back_mean, back_mean * (fore_scale - 1.0)
             if unst is not None:
                 native = torch.where(unst, zeros, native)
                 py_["rate_fore"] = torch.where(unst, py_["rate_back"], py_["rate_fore"])
         else:
-            if log_c is None:
-                raise NotImplementedError(f"protein_noise_model={mode!r} needs the ambient burden from inference.")
-            if getattr(self, "ambient_indexing", "batch") == "sample":
-                amb_rows = self._context_rows(self.sample_ambient_rates, sample_index)
-                s_idx_amb = sample_index.reshape(-1).to(torch.long)
-                amb_log_scale = self.sample_ambient_log_scale[s_idx_amb].unsqueeze(-1)
-                if log_c.ndim > amb_log_scale.ndim:
-                    amb_log_scale = amb_log_scale.unsqueeze(0)
-                amb_scale = torch.exp((log_c + amb_log_scale).clamp(max=20.0))
-                ambient = torch.where(amb_rows > 0, amb_scale * amb_rows, zeros)
-            else:
-                amb_rows = self._context_rows(self.ambient_composition(), b_idx)
-                amb_scale = torch.exp(log_c.clamp(max=20.0))
-                ambient = torch.where(amb_rows > 0, amb_scale * amb_rows, zeros)
-            if getattr(self, "ambient_efficiency", "scaled") == "observed":
-                # The empty-droplet anchor is in observed counts, which already carry the capture
-                # efficiency; dividing here makes efficiency * rate leave the ambient term unscaled.
-                ambient = ambient / out["per_batch_efficiency"]
-            if mode == "ambient":
-                raw_back = py_["rate_back"]
-                py_["rate_back"] = ambient + raw_back
-                py_["rate_fore"] = ambient + raw_back * fore_scale
-                nonspecific, native = back_mean, back_mean * (fore_scale - 1.0)
-                if unst is not None:
-                    native = torch.where(unst, zeros, native)
-                    py_["rate_fore"] = torch.where(unst, py_["rate_back"], py_["rate_fore"])
-            else:
-                if h is None:
-                    raise NotImplementedError("protein_noise_model='ambient_isotype' needs h from inference.")
-                eta = self.nuisance_eta[b_idx.reshape(-1).to(torch.long)]
-                nonspecific = F.softplus(eta + h @ self._effective_nuisance_lambda())
-                if sample_index is not None and hasattr(self, "sample_protein_mask") and hasattr(self, "isotype_mask"):
-                    s_idx = sample_index.reshape(-1).to(torch.long)
-                    s_mask = self.sample_protein_mask[s_idx]
-                    has_iso = (s_mask & self.isotype_mask.unsqueeze(0)).any(dim=-1, keepdim=True)
-                    has_any_prot = s_mask.any(dim=-1, keepdim=True)
-                    if nonspecific.ndim > has_iso.ndim:
-                        has_iso = has_iso.unsqueeze(0)
-                        has_any_prot = has_any_prot.unsqueeze(0)
-                    # Partial-panel samples with targets and 0 measured isotypes inherit the batch
-                    # baseline softplus(eta) (h=0); completely RNA-only samples stay at 0.
-                    eta_base = F.softplus(eta)
-                    if nonspecific.ndim > eta_base.ndim:
-                        eta_base = eta_base.unsqueeze(0)
-                    fallback_ns = torch.where(has_any_prot, eta_base.expand_as(nonspecific), zeros)
-                    nonspecific = torch.where(has_iso, nonspecific, fallback_ns)
-                # S = exp(alpha) f (f >= 1, so S never vanishes); torch.where avoids inf * 0 = NaN on isotypes.
-                raw_native = torch.exp(py_["back_alpha"].clamp(max=20.0)) * fore_scale
-                if margin > 0.0:
-                    # Enforce explicit foreground separation above background so back_alpha cannot absorb margin.
-                    raw_native = torch.maximum(raw_native, margin * (ambient + nonspecific))
-                native = torch.where(self.target_mask.bool(), raw_native, zeros)
-                if unst is not None:
-                    native = torch.where(unst, zeros, native)
-                py_["rate_back"] = ambient + nonspecific
-                py_["rate_fore"] = ambient + nonspecific + native
+            if h is None:
+                raise NotImplementedError("protein_noise_model='ambient_isotype' needs h from inference.")
+            eta = self.nuisance_eta[b_idx.reshape(-1).to(torch.long)]
+            nonspecific = F.softplus(eta + h @ self._effective_nuisance_lambda())
+            if sample_index is not None and hasattr(self, "sample_protein_mask") and hasattr(self, "isotype_mask"):
+                s_idx = sample_index.reshape(-1).to(torch.long)
+                s_mask = self.sample_protein_mask[s_idx]
+                has_iso = (s_mask & self.isotype_mask.unsqueeze(0)).any(dim=-1, keepdim=True)
+                has_any_prot = s_mask.any(dim=-1, keepdim=True)
+                if nonspecific.ndim > has_iso.ndim:
+                    has_iso = has_iso.unsqueeze(0)
+                    has_any_prot = has_any_prot.unsqueeze(0)
+                eta_base = F.softplus(eta)
+                if nonspecific.ndim > eta_base.ndim:
+                    eta_base = eta_base.unsqueeze(0)
+                fallback_ns = torch.where(has_any_prot, eta_base.expand_as(nonspecific), zeros)
+                nonspecific = torch.where(has_iso, nonspecific, fallback_ns)
+            raw_native = torch.exp(py_["back_alpha"].clamp(max=20.0)) * fore_scale
+            if margin > 0.0:
+                raw_native = torch.maximum(raw_native, margin * (ambient + nonspecific))
+            native = torch.where(self.target_mask.bool(), raw_native, zeros)
+            if unst is not None:
+                native = torch.where(unst, zeros, native)
+            py_["rate_back"] = ambient + nonspecific
+            py_["rate_fore"] = ambient + nonspecific + native
         py_["ambient_mean"] = ambient
         py_["nonspecific_mean"] = nonspecific
         py_["native_mean"] = native
@@ -2309,12 +1809,6 @@ class HDProVAE(TOTALVAE):
         if int(targets.min().item()) < 0 or int(targets.max().item()) >= self._n_sample:
             raise ValueError(f"target_sample_indices out of bounds for n_sample={self._n_sample}.")
 
-        if self.hierarchy_mode == "centered_v2":
-            _, _, _, z_all = self._all_sample_residuals(u, target_chunk_size=target_chunk_size)
-            sample_dim = 1 if u.ndim == 2 else 2
-            return z_all.index_select(sample_dim, targets)
-
-        # Legacy mode: evaluate qz directly for requested target samples
         step = targets.numel() if target_chunk_size is None else max(1, int(target_chunk_size))
         chunks: list[torch.Tensor] = []
         if u.ndim == 2:
@@ -2399,12 +1893,7 @@ class HDProVAE(TOTALVAE):
             decoder_input = z
         else:
             decoder_input = torch.cat([z, cont_covs], dim=-1)
-        if getattr(self, "protein_background_source", "z") == "z_base":
-            if z_base is None:
-                raise ValueError("protein_background_source='z_base' requires z_base for counterfactual decoding.")
-            bg_decoder_input = z_base if cont_covs is None else torch.cat([z_base, cont_covs], dim=-1)
-        else:
-            bg_decoder_input = decoder_input
+        bg_decoder_input = decoder_input
         categorical_input = tuple(torch.split(cat_covs, 1, dim=1)) if cat_covs is not None else ()
         decoder = self.decoder
         conditioning = (batch_index, *categorical_input)
@@ -2524,180 +2013,3 @@ class HDProVAE(TOTALVAE):
             "protein_total_mean": protein_total_mean,
             "protein_batch_efficiency": efficiency,
         }
-
-    @torch.inference_mode()
-    def _infer_lfc_aux(
-        self,
-        x: torch.Tensor,
-        y: torch.Tensor,
-        batch_index: torch.Tensor,
-        panel_index: torch.Tensor | None = None,
-        label: torch.Tensor | None = None,
-        cont_covs: torch.Tensor | None = None,
-        cat_covs: torch.Tensor | None = None,
-        sample_index: torch.Tensor | None = None,
-        cf_sample: torch.Tensor | None = None,
-        **_,
-    ) -> dict:
-        """Return inference outputs that are constant across CRN MC draws.
-
-        ``library_gene`` depends only on ``x`` and ``batch_index``, not on
-        ``u_anchor``, so it is safe to compute once per batch value and cache.
-        Called by ``_stats.py`` before the MC loop to avoid running the full
-        encoder ``mc_samples*(1+n_fixed)`` times per batch value.
-        """
-        n_cells = x.shape[0]
-        if label is None:
-            label = torch.zeros(n_cells, 1, dtype=torch.long, device=x.device)
-        if panel_index is None:
-            panel_index = batch_index
-        out = self._regular_inference(
-            x,
-            y,
-            batch_index=batch_index,
-            panel_index=panel_index,
-            label=label,
-            n_samples=1,
-            cont_covs=cont_covs,
-            cat_covs=cat_covs,
-            sample_index=sample_index,
-            cf_sample=cf_sample,
-        )
-        return {"library_gene": out["library_gene"]}
-
-    @torch.inference_mode()
-    def compute_h_from_x_eps(
-        self,
-        x: torch.Tensor,
-        y: torch.Tensor,
-        sample_index: torch.Tensor,
-        batch_index: torch.Tensor,
-        extra_eps: torch.Tensor,
-        label: torch.Tensor | None = None,
-        panel_index: torch.Tensor | None = None,
-        cont_covs: torch.Tensor | None = None,
-        cat_covs: torch.Tensor | None = None,
-        cf_sample: torch.Tensor | None = None,
-        u_anchor: torch.Tensor | None = None,
-        _lfc_aux: dict | None = None,
-    ) -> torch.Tensor:
-        """Return ``concat([px_scale, py_scale_det])`` at ``z = z_base + extra_eps``.
-
-        This is the decoder hook consumed by the LFC block in
-        :func:`~hdprovi._stats.differential_expression` when
-        ``store_lfc=True``.  It mirrors MRVI's ``compute_h_from_x_eps`` but
-        handles the TotalVI multimodal output (RNA + protein) and uses a
-        deterministic protein background reconstruction (D-021) so that the
-        x_1/x_0 contrast differs only via ``extra_eps``, not via independent
-        background draws.
-
-        Parameters
-        ----------
-        x
-            RNA count matrix, shape ``(batch, n_genes)``.
-        y
-            Protein count matrix, shape ``(batch, n_proteins)``.
-        sample_index
-            Integer donor index, shape ``(batch, 1)`` or ``(batch,)``.
-        batch_index
-            Batch integer index for the counterfactual decode, shape
-            ``(batch, 1)``.  Can differ from the cell's own batch to obtain
-            batch-averaged LFC.
-        extra_eps
-            Counterfactual eps shift, shape ``(batch, n_latent)``.
-            Set to the regression beta vector for the active covariate when
-            computing x_1; set to the null (zeros or ``eps_mean``) for x_0.
-        label
-            Cell-type label tensor.  Defaults to zeros when ``None``.
-        panel_index
-            Protein panel index.  Defaults to ``batch_index`` when ``None``.
-        cont_covs
-            Continuous covariate tensor (passed through to inference).
-        cat_covs
-            Categorical covariate tensor (passed through to inference).
-        cf_sample
-            Counterfactual sample override for the eps encoder.  ``None``
-            uses ``sample_index`` (real donor).
-
-        Returns
-        -------
-        :class:`torch.Tensor`
-            Shape ``(batch, n_genes + n_proteins)``.  RNA columns first,
-            protein columns second.  The ``gene``/``protein`` coordinate
-            split is applied at the model level (B3) when assembling the
-            xarray output.
-        """
-        n_cells = x.shape[0]
-        if label is None:
-            label = torch.zeros(n_cells, 1, dtype=torch.long, device=x.device)
-        if panel_index is None:
-            panel_index = batch_index
-
-        sample_index_cf = sample_index if cf_sample is None else cf_sample
-
-        if u_anchor is not None and _lfc_aux is not None:
-            # CRN fast path: skip inference — library_gene is constant per batch
-            # value and was pre-computed by _infer_lfc_aux in _stats.py.
-            u = u_anchor
-            library_gene = _lfc_aux["library_gene"]
-        else:
-            # Full inference path: needed when u_anchor is None (legacy biased
-            # path) or when no aux cache is available.
-            if u_anchor is None:
-                import warnings
-
-                warnings.warn(
-                    "compute_h_from_x_eps called without u_anchor: falling back to "
-                    "qu.mean, which produces Jensen-biased LFC estimates. Pass "
-                    "u_anchor (a sample from q(u|x)) for unbiased CRN estimation.",
-                    UserWarning,
-                    stacklevel=2,
-                )
-            out = self._regular_inference(
-                x,
-                y,
-                batch_index=batch_index,
-                panel_index=panel_index,
-                label=label,
-                n_samples=1,
-                cont_covs=cont_covs,
-                cat_covs=cat_covs,
-                sample_index=sample_index,
-                cf_sample=cf_sample,
-            )
-            qu = out["qu"]
-            u = u_anchor if u_anchor is not None else qu.mean
-            library_gene = out["library_gene"]
-
-        z_base, _, _ = self.qz(u, sample_index_cf)
-        z = z_base + extra_eps  # counterfactual latent
-
-        gen_out = self.generative(
-            z=z,
-            library_gene=library_gene,
-            batch_index=batch_index,
-            label=label,
-            cont_covs=cont_covs,
-            cat_covs=cat_covs,
-        )
-
-        px_ = gen_out["px_"]
-        py_ = gen_out["py_"]
-
-        # RNA: softmax scale is deterministic given z.
-        px_scale = px_["scale"]  # (batch, n_genes)
-
-        # Protein: deterministic background reconstruction (D-021).
-        # py_["scale"] is stochastic because DecoderTOTALVI calls
-        # Normal(back_alpha, back_beta).rsample() internally.  Using that
-        # stochastic draw in both x_1 and x_0 introduces independent
-        # background noise that does NOT cancel in the LFC.  Fix: use the
-        # log-mean back_alpha directly (exp of the Gaussian mean) as a
-        # deterministic background stand-in.
-        rate_back_det = torch.exp(py_["back_alpha"])  # (batch, n_proteins)
-        rate_fore_det = rate_back_det * py_["fore_scale"]  # fore_scale is deterministic
-        # py_["mixing"] is a raw logit; sigmoid → mixing probability.
-        protein_mixing_det = torch.sigmoid(py_["mixing"])
-        py_scale_det = F.normalize((1.0 - protein_mixing_det) * rate_fore_det, p=1, dim=-1)  # (batch, n_proteins)
-
-        return torch.cat([px_scale, py_scale_det], dim=-1)  # (batch, n_genes + n_proteins)

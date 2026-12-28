@@ -96,7 +96,6 @@
     :toctree: generated
 
     audit_sample_effects
-    convert_legacy_save
     decompose_sample_divergence
     export_pseudobulk
     generate_design_permutations
@@ -132,5 +131,4 @@
     FeatureMismatchError
     AmbientProfileError
     MaskConfigurationError
-    CheckpointMigrationError
 ```

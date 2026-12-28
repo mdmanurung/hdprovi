@@ -961,8 +961,6 @@ class _IOMixin:
             representation for cell maps and clustering. If ``True``, returns the
             sample-aware ``z = z_base + eps`` using the cell's actual donor index;
             ``z`` separates donors strongly and is meant for per-cell sample comparisons.
-            Under the legacy default encoder, ``u`` is sample-conditioned; it
-            is sample-blind only when explicitly configured as such.
 
         Returns
         -------
@@ -1009,19 +1007,12 @@ class _IOMixin:
                         sample_index = inf_inputs["sample_index"]
                         u_mean = out["qz"].loc
                         with torch.inference_mode():
-                            if self.hierarchy_mode == "centered_v2":
-                                _, _, _, z_all = self.module._all_sample_residuals(u_mean)
-                                rep = self.module._gather_sample(
-                                    z_all,
-                                    sample_index,
-                                )
-                            else:
-                                z_base, eps, _ = self.module.qz(
-                                    u_mean,
-                                    sample_index,
-                                    deterministic=True,
-                                )
-                                rep = z_base + eps
+                            z_base, eps, _ = self.module.qz(
+                                u_mean,
+                                sample_index,
+                                deterministic=True,
+                            )
+                            rep = z_base + eps
                     else:
                         rep = out[MODULE_KEYS.Z_KEY]
 

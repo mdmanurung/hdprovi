@@ -57,8 +57,6 @@ def fit():
         protein_noise_model="ambient_isotype",
         ambient_profile=ambient,
         isotype_names=fx["isotype_names"],
-        hierarchy_mode="centered_v2",
-        u_encoder_mode="sample_blind",
         measured_proteins_by_sample=measured,
         n_latent=4,
         n_latent_u=4,
@@ -255,22 +253,12 @@ def test_diagnostic_plot_height_grows_with_protein_count():
 
 
 def test_counterfactual_marks_proteins_a_target_did_not_measure(fit):
-    out = fit["model"].get_counterfactual_expression(
-        fit["adata"], indices=np.arange(6), target_samples=["S_0", PARTIAL_SAMPLE]
+    out = fit["model"].sample_counterfactual_expression(
+        fit["adata"], indices=np.arange(6), target_samples=["S_0", PARTIAL_SAMPLE], n_draws=2
     )
-    avail = out["protein_available"].sel(protein=UNMEASURED)
-    assert bool(avail.sel(target_sample="S_0").all())
-    assert not bool(avail.sel(target_sample=PARTIAL_SAMPLE).any())
-    native = out["protein_foreground_contribution"].sel(protein=UNMEASURED, target_sample=PARTIAL_SAMPLE)
+    native = out["protein_native"].sel(protein=UNMEASURED, target_sample=PARTIAL_SAMPLE)
     assert bool(native.isnull().all())
-
-
-def test_counterfactual_isotype_gate_and_formula_follow_ambient_isotype(fit):
-    out = fit["model"].get_counterfactual_expression(fit["adata"], indices=np.arange(6), target_samples=["S_0"])
-    fg = out["protein_foreground_probability"]
-    assert bool(fg.sel(protein=fit["isotypes"]).isnull().all())
-    assert bool(fg.sel(protein="P_0").notnull().all())
-    assert "ambient A and nonspecific N excluded" in out.attrs["protein_mean_formula"]
+    assert bool(out["protein_native"].sel(protein=UNMEASURED, target_sample="S_0").notnull().all())
 
 
 # public_data S2: backed AnnData with unsorted and repeated indices ---------------------------

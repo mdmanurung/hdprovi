@@ -266,42 +266,6 @@ def test_hdprovi_singleton_mc_loss_matches_single_sample_loss(adata_basic):
     assert torch.allclose(loss_mc.loss, loss_out.loss, atol=1e-5)
 
 
-def test_hdprovi_mc_samples_with_stochastic_eps_and_scaled_observations(adata_basic):
-    """MC samples work when eps is stochastic and observations are sample-scaled."""
-    import torch
-
-    HDProVI.setup_anndata(
-        adata_basic,
-        protein_expression_obsm_key="protein_expression",
-        sample_key="sample",
-        batch_key="batch",
-    )
-    model = HDProVI(
-        adata_basic,
-        sample_key="sample",
-        n_latent=N_LATENT,
-        n_latent_u=5,
-        use_map=False,
-        scale_observations=True,
-    )
-    module = model.module.train()
-    assert module.n_obs_per_sample is not None
-
-    dl = model._make_data_loader(adata=model.adata, batch_size=16)
-    tensors = next(iter(dl))
-    inf_inputs = module._get_inference_input(tensors)
-    inf_out = module._regular_inference(**inf_inputs, n_samples=2)
-    gen_inputs = module._get_generative_input(tensors, inf_out)
-    gen_out = module.generative(**gen_inputs)
-    loss_out = module.loss(tensors, inf_out, gen_out)
-
-    batch_size = tensors[scvi.REGISTRY_KEYS.X_KEY].shape[0]
-    assert inf_out["eps_dist"] is not None
-    assert inf_out["eps_dist"].loc.shape == torch.Size([2, batch_size, N_LATENT])
-    assert loss_out.kl_local["kl_div_z"].shape == torch.Size([batch_size])
-    assert torch.isfinite(loss_out.loss)
-
-
 def test_hdprovi_mc_samples_with_size_factor_and_protein_batch_mask(adata_basic):
     """MC loss handles TotalVI size factors and protein batch masks."""
     import torch
@@ -357,120 +321,6 @@ def test_hdprovi_default_u_dimension_is_isomorphic(adata_basic):
     assert model.module.qz.fc is None
 
 
-def test_hdprovi_explicit_label_conditioned_mog_prior(adata_basic):
-    """Explicit supervision uses one MoG component per label and biases logits."""
-    import torch
-    from torch.distributions import MixtureSameFamily
-
-    adata = adata_basic.copy()
-    adata.obs["cell_type"] = np.where(np.arange(adata.n_obs) % 2 == 0, "T", "B")
-    HDProVI.setup_anndata(
-        adata,
-        protein_expression_obsm_key="protein_expression",
-        sample_key="sample",
-        batch_key="batch",
-        labels_key="cell_type",
-    )
-    model = HDProVI(
-        adata,
-        sample_key="sample",
-        n_latent=N_LATENT,
-        n_latent_u=4,
-        u_prior="mog",
-        u_prior_supervision="labels",
-        u_prior_label_weight=10.0,
-    )
-
-    assert model.label_order.tolist() == ["B", "T"] or model.label_order.tolist() == ["T", "B"]
-    assert model.module.u_prior_logits.shape == (model.summary_stats.n_labels,)
-    assert model.module.u_prior_means.shape == (model.summary_stats.n_labels, 4)
-
-    labels = torch.tensor([[0], [1], [0]])
-    u = torch.zeros(3, 4)
-    prior = model.module.build_u_prior(u, labels)
-
-    assert isinstance(prior, MixtureSameFamily)
-    assert prior.mixture_distribution.logits.argmax(dim=-1).tolist() == [0, 1, 0]
-
-
-def test_hdprovi_label_conditioned_mog_flows_through_mc_loss(adata_basic):
-    """Registered labels condition the MoG prior in the actual MC loss path."""
-    import torch
-
-    adata = adata_basic.copy()
-    adata.obs["cell_type"] = np.where(np.arange(adata.n_obs) % 2 == 0, "T", "B")
-    HDProVI.setup_anndata(
-        adata,
-        protein_expression_obsm_key="protein_expression",
-        sample_key="sample",
-        batch_key="batch",
-        labels_key="cell_type",
-    )
-    model = HDProVI(
-        adata,
-        sample_key="sample",
-        n_latent=N_LATENT,
-        n_latent_u=4,
-        z_u_prior=False,
-        u_prior_supervision="labels",
-        u_prior_label_weight=10.0,
-    )
-    module = model.module.train()
-
-    dl = model._make_data_loader(adata=model.adata, batch_size=16)
-    tensors = next(iter(dl))
-    inf_inputs = module._get_inference_input(tensors)
-    inf_out = module._regular_inference(**inf_inputs, n_samples=2)
-    gen_inputs = module._get_generative_input(tensors, inf_out)
-    gen_out = module.generative(**gen_inputs)
-    loss_out = module.loss(tensors, inf_out, gen_out)
-
-    expected_kl_u = module.kl_u(
-        inf_out["qu"],
-        inf_out["u"],
-        tensors[scvi.REGISTRY_KEYS.LABELS_KEY],
-    )
-    assert module.resolved_u_prior_mixture_k == model.summary_stats.n_labels
-    assert torch.allclose(loss_out.kl_local["kl_div_z"], expected_kl_u, atol=1e-5)
-    assert torch.isfinite(loss_out.loss)
-
-
-def test_hdprovi_gaussian_u_prior_and_z_u_prior_off(adata_basic):
-    """u_prior_mixture=False uses analytic Gaussian KL and z_u_prior=False omits kl_z."""
-    import torch
-
-    HDProVI.setup_anndata(
-        adata_basic,
-        protein_expression_obsm_key="protein_expression",
-        sample_key="sample",
-        batch_key="batch",
-    )
-    model = HDProVI(
-        adata_basic,
-        sample_key="sample",
-        n_latent=N_LATENT,
-        u_prior="standard",
-        z_u_prior=False,
-    )
-    assert not hasattr(model.module, "u_prior_logits")
-
-    module = model.module.train()
-    dl = model._make_data_loader(adata=model.adata, batch_size=16)
-    tensors = next(iter(dl))
-    inf_inputs = module._get_inference_input(tensors)
-    inf_out = module._regular_inference(**inf_inputs)
-    gen_inputs = module._get_generative_input(tensors, inf_out)
-    gen_out = module.generative(**gen_inputs)
-    loss_out = module.loss(tensors, inf_out, gen_out)
-
-    expected_kl_u = module.kl_u(
-        inf_out["qz"],
-        inf_out["u"],
-        tensors[scvi.REGISTRY_KEYS.LABELS_KEY],
-    )
-    assert torch.allclose(loss_out.kl_local["kl_div_z"], expected_kl_u, atol=1e-5)
-
-
 def test_hdprovi_encode_covariates_expands_qu_input(adata_basic):
     """encode_covariates=True appends batch, categorical, and continuous covariates to qu."""
     adata = adata_basic.copy()
@@ -524,26 +374,6 @@ def test_hdprovi_registered_covariates_with_default_encode_covariates(adata_basi
     assert np.isfinite(latent).all()
 
 
-def test_hdprovi_encode_u_params_matches_training_qu_with_encoded_covariates(adata_basic):
-    """The u-parameter helper must feed qu the same inputs as inference."""
-    from hdprovi.model._counterfactual import _encode_u_params
-
-    adata = adata_basic.copy()
-    HDProVI.setup_anndata(
-        adata,
-        protein_expression_obsm_key="protein_expression",
-        sample_key="sample",
-        batch_key="batch",
-    )
-    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, encode_covariates=True)
-    model.train(max_epochs=1, accelerator="cpu", enable_progress_bar=False)
-
-    indices = np.arange(adata.n_obs)
-    loc, _, _ = _encode_u_params(model, adata, indices, batch_size=128)
-    expected = model.get_latent_representation(indices=indices, give_mean=True, give_z=False, batch_size=128)
-    np.testing.assert_allclose(loc, expected, rtol=1e-4, atol=1e-5)
-
-
 def test_hdprovi_marginal_ll_is_not_implemented(adata_basic):
     """The inherited TOTALVI marginal LL is not a valid estimator for u/z; fail loudly."""
     adata = adata_basic.copy()
@@ -556,27 +386,6 @@ def test_hdprovi_marginal_ll_is_not_implemented(adata_basic):
     model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT)
     with pytest.raises(NotImplementedError, match="get_marginal_ll"):
         model.get_marginal_ll(n_mc_samples=2)
-
-
-def test_hdprovi_vamp_with_encoded_covariates_fails_at_construction(adata_basic):
-    """Vamp pseudo-inputs have no covariate values, so the combination must fail early."""
-    adata = adata_basic.copy()
-    adata.obs["stim"] = np.where(np.arange(adata.n_obs) % 2 == 0, "ctrl", "stim")
-    HDProVI.setup_anndata(
-        adata,
-        protein_expression_obsm_key="protein_expression",
-        sample_key="sample",
-        batch_key="batch",
-        categorical_covariate_keys=["stim"],
-    )
-    with pytest.raises(ValueError, match="vamp"):
-        HDProVI(
-            adata,
-            sample_key="sample",
-            n_latent=N_LATENT,
-            u_prior="vamp",
-            encode_covariates=True,
-        )
 
 
 def test_hdprovi_cell_names_follow_row_order_of_reordered_and_subset_adata(adata_basic):
@@ -784,20 +593,6 @@ def _trained_model(adata_basic, **model_kwargs):
     return model, adata
 
 
-def test_mean_paths_are_deterministic_when_use_map_is_false(adata_basic):
-    """With use_map=False, give_mean/use_mean must not draw a fresh eps per call."""
-    model, adata = _trained_model(adata_basic, use_map=False)
-    a = model.get_latent_representation(give_mean=True, give_z=True)
-    b = model.get_latent_representation(give_mean=True, give_z=True)
-    np.testing.assert_array_equal(a, b)
-    d1 = model.get_local_sample_distances(adata=adata)
-    d2 = model.get_local_sample_distances(adata=adata)
-    np.testing.assert_allclose(d1["cell"].values, d2["cell"].values)
-    s1 = model.get_latent_representation(give_mean=False, give_z=True)
-    s2 = model.get_latent_representation(give_mean=False, give_z=True)
-    assert not np.allclose(s1, s2)
-
-
 def test_sample_key_argument_must_match_registered_key(adata_basic):
     adata = adata_basic.copy()
     adata.obs["donor_alt"] = adata.obs["sample"].astype(str) + "_alt"
@@ -916,8 +711,7 @@ def test_hdprovi_save_load_preserves_latent_hierarchy(adata_basic, tmp_path):
         n_latent=N_LATENT,
         n_latent_u=4,
         u_prior="mog",
-        u_prior_supervision="labels",
-        u_prior_label_weight=10.0,
+        u_prior_mixture_k=6,
     )
 
     save_path = tmp_path / "hdprovi"
@@ -926,7 +720,7 @@ def test_hdprovi_save_load_preserves_latent_hierarchy(adata_basic, tmp_path):
 
     assert loaded.module.n_latent_u == 4
     assert loaded.module.qz.fc is not None
-    assert loaded.module.resolved_u_prior_mixture_k == model.summary_stats.n_labels
+    assert loaded.module.u_prior_mixture_k == 6
     assert loaded.sample_order.tolist() == model.sample_order.tolist()
     assert loaded.label_order.tolist() == model.label_order.tolist()
     assert torch.allclose(loaded.module.u_prior_means.cpu(), model.module.u_prior_means.cpu())
@@ -962,333 +756,9 @@ def test_hdprovi_u_space_statistical_apis(adata_basic):
     assert {"log_probs", "log_ratios", "is_admissible"} <= set(outliers.data_vars)
 
 
-def test_hdprovi_differential_expression_returns_latent_statistics(adata_basic):
-    """MrVI-style DE returns correct shapes, finite values, and valid p-values."""
-    adata = adata_basic.copy()
-    adata.obs["condition"] = np.where(adata.obs["sample"].isin(["donor_0", "donor_1"]), "a", "b")
-    HDProVI.setup_anndata(
-        adata,
-        protein_expression_obsm_key="protein_expression",
-        sample_key="sample",
-        batch_key="batch",
-    )
-    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
-    model.train(max_epochs=MAX_EPOCHS_QUICK, accelerator="cpu")
-
-    de = model._legacy_differential_expression_for_reproducibility(
-        sample_cov_keys=["condition"], mc_samples=2, batch_size=32
-    )
-
-    n_cells = adata.n_obs
-    assert set(de.data_vars) >= {"beta", "effect_size", "pvalue", "padj"}
-    assert de["beta"].dims == ("cell_name", "covariate", "latent_dim")
-    assert de["beta"].shape == (n_cells, 1, N_LATENT)
-    assert de["effect_size"].shape == (n_cells, 1)
-    assert de["pvalue"].shape == (n_cells, 1)
-    assert de["padj"].shape == (n_cells, 1)
-    assert np.all(np.isfinite(de["beta"].values))
-    assert np.all((de["pvalue"].values >= 0) & (de["pvalue"].values <= 1))
-    assert np.all((de["padj"].values >= 0) & (de["padj"].values <= 1))
-    assert de.coords["covariate"].values.tolist() == ["condition_b"]
-
-
-def test_hdprovi_de_mc_samples_1_fast_path(adata_basic):
-    """mc_samples=1 uses qu.loc (posterior mean) and runs without error."""
-    adata = adata_basic.copy()
-    adata.obs["condition"] = np.where(adata.obs["sample"].isin(["donor_0", "donor_1"]), "a", "b")
-    HDProVI.setup_anndata(
-        adata,
-        protein_expression_obsm_key="protein_expression",
-        sample_key="sample",
-        batch_key="batch",
-    )
-    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
-    model.train(max_epochs=MAX_EPOCHS_QUICK, accelerator="cpu")
-
-    de = model._legacy_differential_expression_for_reproducibility(
-        sample_cov_keys=["condition"], mc_samples=1, batch_size=32
-    )
-    assert np.all(np.isfinite(de["beta"].values))
-    assert np.all((de["pvalue"].values >= 0) & (de["pvalue"].values <= 1))
-
-
-def test_hdprovi_de_donor_key_warning(adata_basic):
-    """donor_key triggers a UserWarning about potential collinearity."""
-    adata = adata_basic.copy()
-    adata.obs["condition"] = np.where(adata.obs["sample"].isin(["donor_0", "donor_1"]), "a", "b")
-    HDProVI.setup_anndata(
-        adata,
-        protein_expression_obsm_key="protein_expression",
-        sample_key="sample",
-        batch_key="batch",
-    )
-    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
-    model.train(max_epochs=MAX_EPOCHS_QUICK, accelerator="cpu")
-
-    with pytest.warns(UserWarning, match="donor_key"):
-        de = model._legacy_differential_expression_for_reproducibility(
-            sample_cov_keys=["condition"],
-            donor_key="sample",
-            mc_samples=2,
-            batch_size=32,
-        )
-    assert de["beta"].dims == ("cell_name", "covariate", "latent_dim")
-    assert np.all(np.isfinite(de["beta"].values))
-
-
-def test_hdprovi_de_raises_on_nonunique_cov(adata_basic):
-    """ValueError when sample_cov_key is not constant within sample_key (L-077).
-
-    Models trained with sample_key="donor" cannot test within-donor conditions
-    (e.g. timepoint) via sample_cov_keys — drop_duplicates picks an arbitrary
-    timepoint per donor, making the design matrix wrong.
-    """
-    adata = adata_basic.copy()
-    # Each donor gets both "T0" and "T1" — paired design where donor ≠ timepoint.
-    # Round-robin donor assignment means i % N_DONORS == donor index.  Use
-    # (i // N_DONORS) % 2 so timepoint alternates per "block" of donors, giving
-    # every donor a mix of T0 and T1 cells.
-    n_cells = adata.n_obs
-    n_donors = len(adata.obs["sample"].unique())
-    adata.obs["timepoint"] = np.where((np.arange(n_cells) // n_donors) % 2 == 0, "T0", "T1")
-    # Verify the paired structure: every donor must span both timepoints.
-    for donor in adata.obs["sample"].unique():
-        mask = adata.obs["sample"] == donor
-        assert set(adata.obs.loc[mask, "timepoint"]) == {"T0", "T1"}, (
-            f"donor {donor} doesn't span both timepoints — fixture assumption broken"
-        )
-
-    HDProVI.setup_anndata(
-        adata,
-        protein_expression_obsm_key="protein_expression",
-        sample_key="sample",
-        batch_key="batch",
-    )
-    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
-    model.train(max_epochs=MAX_EPOCHS_QUICK, accelerator="cpu")
-
-    with pytest.raises(ValueError, match="not constant within"):
-        model._legacy_differential_expression_for_reproducibility(
-            sample_cov_keys=["timepoint"],
-            mc_samples=2,
-            batch_size=32,
-        )
-
-
 # ---------------------------------------------------------------------------
 # store_lfc tests — gene/protein LFC path
 # ---------------------------------------------------------------------------
-
-
-def _de_lfc_model(adata):
-    """Helper: train a tiny HDProVI and tag obs with a binary condition."""
-    adata = adata.copy()
-    adata.obs["condition"] = np.where(adata.obs["sample"].isin(["donor_0", "donor_1"]), "a", "b")
-    HDProVI.setup_anndata(
-        adata,
-        protein_expression_obsm_key="protein_expression",
-        sample_key="sample",
-        batch_key="batch",
-    )
-    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4)
-    model.train(max_epochs=MAX_EPOCHS_QUICK, accelerator="cpu")
-    return model, adata
-
-
-def test_hdprovi_store_lfc_shapes_finite(adata_basic):
-    """store_lfc=True returns lfc + lfc_std with correct shapes and finite values."""
-    model, adata = _de_lfc_model(adata_basic)
-    n_cells = adata.n_obs
-    n_genes = adata.n_vars
-    n_proteins = adata.obsm["protein_expression"].shape[1]
-    n_features = n_genes + n_proteins
-
-    de = model._legacy_differential_expression_for_reproducibility(
-        sample_cov_keys=["condition"],
-        mc_samples=2,
-        batch_size=32,
-        store_lfc=True,
-        delta=None,
-    )
-
-    assert "lfc" in de.data_vars
-    assert "lfc_std" in de.data_vars
-    assert "pde" not in de.data_vars
-    assert de["lfc"].dims == ("cell_name", "covariate", "feature")
-    assert de["lfc"].shape == (n_cells, 1, n_features)
-    assert de["lfc_std"].shape == (n_cells, 1, n_features)
-    assert np.all(np.isfinite(de["lfc"].values))
-    assert np.all(np.isfinite(de["lfc_std"].values))
-    assert np.all(de["lfc_std"].values >= 0)
-
-
-def test_store_lfc_does_not_depend_on_batch_size(adata_basic):
-    """LFC marginalises over all registered batches, not the batches in each mini-batch."""
-    model, _ = _de_lfc_model(adata_basic)
-    kwargs = {"sample_cov_keys": ["condition"], "mc_samples": 1, "store_lfc": True, "delta": None}
-    small = model._legacy_differential_expression_for_reproducibility(batch_size=16, **kwargs)
-    large = model._legacy_differential_expression_for_reproducibility(batch_size=400, **kwargs)
-    np.testing.assert_allclose(small["lfc"].values, large["lfc"].values, rtol=1e-4, atol=1e-5)
-
-
-def test_hdprovi_store_lfc_feature_coords(adata_basic):
-    """store_lfc=True annotates the feature axis with gene/protein labels."""
-    model, adata = _de_lfc_model(adata_basic)
-    n_genes = adata.n_vars
-    n_proteins = adata.obsm["protein_expression"].shape[1]
-
-    de = model._legacy_differential_expression_for_reproducibility(
-        sample_cov_keys=["condition"],
-        mc_samples=2,
-        batch_size=32,
-        store_lfc=True,
-    )
-
-    feature_coords = de.coords["feature"].values.tolist()
-    assert feature_coords[:n_genes] == ["gene"] * n_genes
-    assert feature_coords[n_genes:] == ["protein"] * n_proteins
-
-
-def test_hdprovi_store_lfc_pde_in_range(adata_basic):
-    """pde values are in [0, 1] when delta is set."""
-    model, adata = _de_lfc_model(adata_basic)
-
-    de = model._legacy_differential_expression_for_reproducibility(
-        sample_cov_keys=["condition"],
-        mc_samples=2,
-        batch_size=32,
-        store_lfc=True,
-        delta=0.3,
-    )
-
-    assert "pde" in de.data_vars
-    pde = de["pde"].values
-    assert np.all(pde >= 0.0)
-    assert np.all(pde <= 1.0)
-    assert np.all(np.isfinite(pde))
-
-
-def test_hdprovi_store_lfc_baseline(adata_basic):
-    """store_baseline=True adds a finite baseline_expression variable."""
-    model, adata = _de_lfc_model(adata_basic)
-    n_cells = adata.n_obs
-    n_features = adata.n_vars + adata.obsm["protein_expression"].shape[1]
-
-    de = model._legacy_differential_expression_for_reproducibility(
-        sample_cov_keys=["condition"],
-        mc_samples=2,
-        batch_size=32,
-        store_lfc=True,
-        store_baseline=True,
-    )
-
-    assert "baseline_expression" in de.data_vars
-    bl = de["baseline_expression"].values
-    assert bl.shape == (n_cells, n_features)
-    assert np.all(np.isfinite(bl))
-    assert np.all(bl >= 0)
-
-
-def test_hdprovi_store_lfc_backward_compat(adata_basic):
-    """store_lfc=False produces the same output as before (backward compat)."""
-    model, adata = _de_lfc_model(adata_basic)
-
-    de = model._legacy_differential_expression_for_reproducibility(
-        sample_cov_keys=["condition"],
-        mc_samples=2,
-        batch_size=32,
-        store_lfc=False,
-    )
-
-    assert "lfc" not in de.data_vars
-    assert "pde" not in de.data_vars
-    assert "baseline_expression" not in de.data_vars
-    assert set(de.data_vars) == {"beta", "effect_size", "pvalue", "padj"}
-
-
-def test_hdprovi_protein_decode_is_deterministic(adata_basic):
-    """D-021: compute_h_from_x_eps returns identical protein output on two calls.
-
-    The protein background path uses exp(back_alpha) (deterministic), not rsample().
-    Two identical calls must agree to floating-point precision on the protein slice.
-    """
-    import torch
-
-    model, adata = _de_lfc_model(adata_basic)
-    n_proteins = adata.obsm["protein_expression"].shape[1]
-    n_latent = model.module.n_latent
-
-    model.module.eval()
-    dl = model._make_data_loader(adata=adata, batch_size=32)
-    tensors = next(iter(dl))
-    inf_inputs = model.module._get_inference_input(tensors)
-    n_cells = inf_inputs["x"].shape[0]
-    extra_eps = torch.zeros(n_cells, n_latent)
-
-    out1 = model.module.compute_h_from_x_eps(extra_eps=extra_eps, **inf_inputs)
-    out2 = model.module.compute_h_from_x_eps(extra_eps=extra_eps, **inf_inputs)
-
-    protein1 = out1[..., -n_proteins:]
-    protein2 = out2[..., -n_proteins:]
-    assert torch.allclose(protein1, protein2), (
-        "Protein decode is not deterministic — D-021 background fix may be missing"
-    )
-
-
-def test_hdprovi_crn_identity(adata_basic):
-    """CRN: sharing u_anchor between x_0 and x_1 gives LFC == 0 when extra_eps is identical.
-
-    When the same u and the same extra_eps are passed to both decode calls, x_1 and
-    x_0 are bit-identical, so log2(x_1) - log2(x_0) is exactly 0.  This proves
-    u_anchor is wired through both endpoints and the CRN path is active.
-    """
-    import torch
-
-    model, adata = _de_lfc_model(adata_basic)
-    n_latent = model.module.n_latent
-
-    model.module.eval()
-    dl = model._make_data_loader(adata=adata, batch_size=32)
-    tensors = next(iter(dl))
-    inf_inputs = model.module._get_inference_input(tensors)
-    n_cells = inf_inputs["x"].shape[0]
-    extra_eps = torch.randn(n_cells, n_latent)
-
-    # Run inference once to get qu, then sample a u.
-    with torch.inference_mode():
-        base_out = model.module._regular_inference(**inf_inputs, n_samples=1)
-    u = base_out["qu"].rsample()
-
-    eps_lfc = 1e-6
-    x_0 = model.module.compute_h_from_x_eps(extra_eps=extra_eps, u_anchor=u, **inf_inputs)
-    x_1 = model.module.compute_h_from_x_eps(extra_eps=extra_eps, u_anchor=u, **inf_inputs)
-
-    lfc = torch.log2(x_1 + eps_lfc) - torch.log2(x_0 + eps_lfc)
-    assert lfc.abs().max().item() < 1e-5, (
-        f"CRN identity failed: max|LFC| = {lfc.abs().max().item():.2e} "
-        "(expected exactly 0 when same u_anchor and extra_eps are shared)"
-    )
-
-
-def test_hdprovi_lfc_is_nontrivial(adata_basic):
-    """extra_eps routes live through the decoder: non-trivial covariate yields |lfc| > 0.
-
-    A covariate beta of zero everywhere would indicate extra_eps never reaches the
-    generative model, making the LFC feature silently inert.
-    """
-    model, adata = _de_lfc_model(adata_basic)
-
-    de = model._legacy_differential_expression_for_reproducibility(
-        sample_cov_keys=["condition"],
-        mc_samples=4,
-        batch_size=32,
-        store_lfc=True,
-    )
-
-    max_abs_lfc = np.abs(de["lfc"].values).max()
-    assert max_abs_lfc > 1e-4, (
-        f"All LFCs are effectively zero (max={max_abs_lfc:.2e}); extra_eps may not be wired through the decoder"
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -1514,85 +984,9 @@ def test_qu_encoder_donor_rows_diverge_wiring(adata_basic):
 # ---------------------------------------------------------------------------
 
 
-def test_learnable_prior_scale(adata_basic):
-    """learn_z_u_prior_scale=True registers pz_scale as a gradient-tracked parameter.
-
-    Checks:
-    - pz_scale is an nn.Parameter (not a buffer)
-    - pz_scale receives gradients during training
-    - Final trained value differs from the initialisation (0.0)
-    """
-    import torch
-
-    model = _setup_and_train(
-        adata_basic,
-        max_epochs=MAX_EPOCHS_FULL,
-        learn_z_u_prior_scale=True,
-    )
-    module = model.module
-
-    # Must be a Parameter, not a buffer
-    assert "pz_scale" in dict(module.named_parameters()), (
-        "pz_scale not registered as nn.Parameter when learn_z_u_prior_scale=True"
-    )
-    pz_scale = module.pz_scale
-    assert isinstance(pz_scale, torch.nn.Parameter), "pz_scale is not nn.Parameter"
-
-    # Should have moved from 0.0 init during training
-    assert not torch.allclose(pz_scale, torch.zeros_like(pz_scale)), (
-        "pz_scale stayed at init=0.0 after training — gradient not flowing through kl_z"
-    )
-
-
-def test_learnable_prior_scale_clamp(adata_basic):
-    """pz_scale.clamp(min=-4.0) keeps kl_z finite under the eps/scale collapse.
-
-    Under learn_z_u_prior_scale=True + use_map=True (the default), the optimizer
-    drives pz_scale down jointly with eps. The clamp applies where the scale is used,
-    so sigma >= exp(-4) ~ 0.018 there; the parameter itself may go below -4.
-    """
-    import torch
-
-    model = _setup_and_train(
-        adata_basic,
-        max_epochs=MAX_EPOCHS_FULL,
-        learn_z_u_prior_scale=True,
-        use_map=True,
-    )
-    module = model.module
-    pz_scale = module.pz_scale
-    # kl_z must be finite and bounded below — confirm no -inf or nan in a forward pass
-    module.eval()
-    batch = next(iter(model._make_data_loader(adata_basic)))
-    with torch.no_grad():
-        inf_out = module._regular_inference(**module._get_inference_input(batch))
-        eps = inf_out["eps"]
-        from torch.distributions import Normal
-
-        peps = Normal(0.0, torch.exp(pz_scale.clamp(min=-4.0)))
-        kl_z = -peps.log_prob(eps).sum(dim=-1)
-    assert torch.isfinite(kl_z).all(), "kl_z contains non-finite values after clamp"
-    assert (kl_z > -1e6).all(), f"kl_z implausibly negative: min={kl_z.min():.1f}"
-
-
 # ---------------------------------------------------------------------------
 # (g) scale_observations
 # ---------------------------------------------------------------------------
-
-
-def test_scale_observations(adata_basic):
-    """scale_observations=True trains without error and produces finite ELBO."""
-    import math
-
-    model = _setup_and_train(
-        adata_basic,
-        max_epochs=MAX_EPOCHS_QUICK,
-        scale_observations=True,
-    )
-    history = model.history["elbo_train"]
-    assert all(math.isfinite(v) for v in history.values.flatten()), (
-        "Non-finite ELBO encountered with scale_observations=True"
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -1600,40 +994,9 @@ def test_scale_observations(adata_basic):
 # ---------------------------------------------------------------------------
 
 
-def test_use_map_false(adata_basic):
-    """use_map=False runs without error and produces finite ELBO."""
-    import math
-
-    model = _setup_and_train(
-        adata_basic,
-        max_epochs=MAX_EPOCHS_QUICK,
-        use_map=False,
-    )
-    history = model.history["elbo_train"]
-    assert all(math.isfinite(v) for v in history.values.flatten()), "Non-finite ELBO encountered with use_map=False"
-
-
 # ---------------------------------------------------------------------------
 # (i) VampPrior toggle
 # ---------------------------------------------------------------------------
-
-
-def test_vamprior_trains_finite_elbo(adata_basic):
-    """u_prior='vamp' constructs and trains to a finite ELBO.
-
-    VampPrior routes K pseudoinputs through the shared qu encoder each forward
-    pass; this test confirms no NaN propagates from the log1p + Softplus path.
-    """
-    import math
-
-    model = _setup_and_train(
-        adata_basic,
-        max_epochs=MAX_EPOCHS_QUICK,
-        u_prior="vamp",
-        u_prior_mixture_k=5,
-    )
-    history = model.history["elbo_train"]
-    assert all(math.isfinite(v) for v in history.values.flatten()), "Non-finite ELBO encountered with u_prior='vamp'"
 
 
 def test_mog_default_unchanged(adata_basic):
@@ -1644,88 +1007,9 @@ def test_mog_default_unchanged(adata_basic):
     assert not hasattr(model.module, "u_vamp_pseudo"), "MoG default must not register u_vamp_pseudo"
 
 
-def test_vamprior_has_correct_parameters(adata_basic):
-    """VampPrior registers u_vamp_pseudo and u_prior_logits; no u_prior_means."""
-    HDProVI.setup_anndata(
-        adata_basic,
-        protein_expression_obsm_key="protein_expression",
-        sample_key="sample",
-        batch_key="batch",
-    )
-    K = 6
-    model = HDProVI(adata_basic, sample_key="sample", n_latent=N_LATENT, u_prior="vamp", u_prior_mixture_k=K)
-    module = model.module
-    assert module.u_prior_type == "vamp"
-    assert hasattr(module, "u_vamp_pseudo"), "u_vamp_pseudo must be registered"
-    assert module.u_vamp_pseudo.shape == (K, module.n_input_genes + module.n_input_proteins)
-    assert module.u_prior_logits.shape == (K,)
-    assert not hasattr(module, "u_prior_means"), "VampPrior must not register u_prior_means"
-    assert module.u_prior_mixture is True, "VampPrior must set u_prior_mixture=True to enable MC KL path"
-
-
-def test_vamprior_save_load(tmp_path):
-    """VampPrior pseudo-inputs and logits survive a save/load cycle."""
-    import torch
-
-    adata = _make_adata()
-    HDProVI.setup_anndata(
-        adata,
-        protein_expression_obsm_key="protein_expression",
-        sample_key="sample",
-        batch_key="batch",
-    )
-    K = 4
-    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, u_prior="vamp", u_prior_mixture_k=K)
-    model.train(
-        max_epochs=1,
-        accelerator="cpu",
-        plan_kwargs={"lr": 1e-3},
-        check_val_every_n_epoch=1,
-    )
-
-    save_path = tmp_path / "hdprovi_vamp"
-    model.save(save_path, overwrite=True)
-    loaded = HDProVI.load(save_path, adata=adata)
-
-    assert loaded.module.u_prior_type == "vamp"
-    assert loaded.module.u_vamp_pseudo.shape == model.module.u_vamp_pseudo.shape
-    assert loaded.module.u_prior_logits.shape == model.module.u_prior_logits.shape
-    assert torch.allclose(
-        loaded.module.u_vamp_pseudo.cpu(),
-        model.module.u_vamp_pseudo.cpu(),
-    )
-    assert torch.allclose(
-        loaded.module.u_prior_logits.cpu(),
-        model.module.u_prior_logits.cpu(),
-    )
-
-
 # ---------------------------------------------------------------------------
 # Change E — n_obs_per_sample buffer persistence
 # ---------------------------------------------------------------------------
-
-
-def test_n_obs_per_sample_in_state_dict():
-    """Test that persistent n_obs_per_sample survives a state-dict round trip."""
-    import torch
-
-    adata = _make_adata()
-    HDProVI.setup_anndata(
-        adata,
-        protein_expression_obsm_key="protein_expression",
-        sample_key="sample",
-        batch_key="batch",
-    )
-    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, scale_observations=True)
-    sd = model.module.state_dict()
-    assert "n_obs_per_sample" in sd, "n_obs_per_sample must appear in state_dict (persistent=True)"
-
-    model2 = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, scale_observations=True)
-    model2.module.load_state_dict(sd)
-    assert torch.allclose(
-        model2.module.n_obs_per_sample.cpu(),
-        model.module.n_obs_per_sample.cpu(),
-    ), "load_state_dict must restore n_obs_per_sample"
 
 
 # ---------------------------------------------------------------------------
@@ -1733,116 +1017,9 @@ def test_n_obs_per_sample_in_state_dict():
 # ---------------------------------------------------------------------------
 
 
-def test_kl_weights_stored_and_non_default_differ():
-    """Change C: kl_u_weight / kl_z_weight are stored; non-default values are set correctly."""
-    adata = _make_adata()
-    HDProVI.setup_anndata(
-        adata,
-        protein_expression_obsm_key="protein_expression",
-        sample_key="sample",
-        batch_key="batch",
-    )
-    model_default = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, kl_u_weight=1.0, kl_z_weight=1.0)
-    assert model_default.module.kl_u_weight == 1.0
-    assert model_default.module.kl_z_weight == 1.0
-
-    model_scaled = HDProVI(adata, sample_key="sample", n_latent=N_LATENT, kl_u_weight=0.5, kl_z_weight=2.0)
-    assert model_scaled.module.kl_u_weight == 0.5
-    assert model_scaled.module.kl_z_weight == 2.0
-
-
 # ---------------------------------------------------------------------------
 # Change D — data-driven VampPrior initialisation
 # ---------------------------------------------------------------------------
-
-
-def test_init_prior_from_data_vamprior():
-    """Change D: init_prior_from_data=True yields finite pseudo-inputs near the data manifold."""
-
-    import torch
-
-    adata = _make_adata()
-    HDProVI.setup_anndata(
-        adata,
-        protein_expression_obsm_key="protein_expression",
-        sample_key="sample",
-        batch_key="batch",
-    )
-    K = 4
-    model = HDProVI(
-        adata, sample_key="sample", n_latent=N_LATENT, u_prior="vamp", u_prior_mixture_k=K, init_prior_from_data=True
-    )
-    model._initialize_vamp_from_training_indices(np.arange(adata.n_obs - 20))
-    pseudo = model.module.u_vamp_pseudo
-    dim = model.module.n_input_genes + model.module.n_input_proteins
-    assert pseudo.shape == (K, dim)
-    assert torch.all(torch.isfinite(pseudo)), "data-driven VampPrior pseudo-inputs must be finite"
-    # Norms should be substantially larger than the default randn*0.01 init
-    norms = pseudo.norm(dim=-1)
-    assert (norms > 0.5).any(), (
-        f"data-driven pseudo-inputs norms {norms.tolist()} are unexpectedly small; expected them near data centroids"
-    )
-
-
-def test_freeze_prior_after_init_mog():
-    """Freezing a random/non-Vamp prior is rejected rather than silently changing it."""
-
-    adata = _make_adata()
-    HDProVI.setup_anndata(
-        adata,
-        protein_expression_obsm_key="protein_expression",
-        sample_key="sample",
-        batch_key="batch",
-    )
-    with pytest.raises(ValueError, match="data-initialized u_prior='vamp'"):
-        HDProVI(
-            adata,
-            sample_key="sample",
-            n_latent=N_LATENT,
-            u_prior="mog",
-            freeze_prior_after_init=True,
-        )
-
-
-def test_freeze_prior_after_init_vamp():
-    """freeze_prior_after_init=True freezes VampPrior pseudo-inputs but keeps logits trainable."""
-
-    adata = _make_adata()
-    HDProVI.setup_anndata(
-        adata,
-        protein_expression_obsm_key="protein_expression",
-        sample_key="sample",
-        batch_key="batch",
-    )
-    K = 4
-    model = HDProVI(
-        adata,
-        sample_key="sample",
-        n_latent=N_LATENT,
-        u_prior="vamp",
-        u_prior_mixture_k=K,
-        init_prior_from_data=True,
-        freeze_prior_after_init=True,
-    )
-    model._initialize_vamp_from_training_indices(np.arange(adata.n_obs - 20))
-    m = model.module
-    assert not m.u_vamp_pseudo.requires_grad, "u_vamp_pseudo should be frozen"
-    assert m.u_prior_logits.requires_grad, "u_prior_logits must remain trainable"
-
-
-def test_freeze_prior_false_default():
-    """MoG default: u_prior_means and u_prior_logits are trainable parameters."""
-    adata = _make_adata()
-    HDProVI.setup_anndata(
-        adata,
-        protein_expression_obsm_key="protein_expression",
-        sample_key="sample",
-        batch_key="batch",
-    )
-    model = HDProVI(adata, sample_key="sample", n_latent=N_LATENT)
-    m = model.module
-    assert m.u_prior_means.requires_grad
-    assert m.u_prior_logits.requires_grad
 
 
 def test_differential_abundance_n_mc_samples_1_is_deterministic(adata_basic):
@@ -1922,104 +1099,6 @@ def test_hdprovi_layer_norm_trains_finite(adata_basic):
     # Smoke-check latent representation is finite
     u = model.get_latent_representation(give_z=False)
     assert np.all(np.isfinite(u)), "get_latent_representation returned non-finite u"
-
-
-def test_hdprovi_lfc_aux_fast_path_matches_full(adata_basic):
-    """_lfc_aux fast path gives bit-identical compute_h_from_x_eps output to full path.
-
-    When u_anchor is provided and _lfc_aux is cached, compute_h_from_x_eps skips
-    _regular_inference and reads library_gene from the cache.  This test verifies
-    that the cached value equals what _regular_inference would return — confirming
-    the F3/G1 correctness claim: library_gene depends only on x/batch_index, not
-    on u_anchor.
-    """
-    import torch
-
-    model, adata = _de_lfc_model(adata_basic)
-    n_latent = model.module.n_latent
-    model.module.eval()
-
-    dl = model._make_data_loader(adata=adata, batch_size=32)
-    tensors = next(iter(dl))
-    inf_inputs = model.module._get_inference_input(tensors)
-    n_cells = inf_inputs["x"].shape[0]
-    extra_eps = torch.randn(n_cells, n_latent)
-
-    with torch.inference_mode():
-        # Get a deterministic u anchor
-        base_out = model.module._regular_inference(**inf_inputs, n_samples=1)
-        u = base_out["qu"].mean
-
-        # Pre-compute the aux cache
-        aux = model.module._infer_lfc_aux(**inf_inputs)
-
-        # Full inference path: u_anchor provided, no cache → reruns _regular_inference
-        h_full = model.module.compute_h_from_x_eps(extra_eps=extra_eps, u_anchor=u, _lfc_aux=None, **inf_inputs)
-
-        # Fast path: u_anchor + cache → skips _regular_inference
-        h_fast = model.module.compute_h_from_x_eps(extra_eps=extra_eps, u_anchor=u, _lfc_aux=aux, **inf_inputs)
-
-    max_diff = (h_full - h_fast).abs().max().item()
-    assert max_diff < 1e-5, (
-        f"Fast path diverges from full inference path: max|diff| = {max_diff:.2e}. "
-        "library_gene from _infer_lfc_aux differs from _regular_inference output — "
-        "the F3/G1 cache-is-constant assumption may be violated."
-    )
-
-
-def test_hdprovi_lfc_sign_known_positive_control():
-    """LFC gene-space sign is correct: a strongly up-regulated gene has positive LFC.
-
-    Constructs a two-group dataset where condition='b' cells have gene 0 inflated
-    by 20× its baseline mean.  After training, the condition_b WLS coefficient
-    should yield positive mean gene-0 LFC.
-
-    The design matrix encodes condition 'a' as reference (drop_first=True, 'a' < 'b'),
-    so condition_b dummy = 1 for the high-expression group → expected lfc > 0 for gene 0.
-    """
-    import scipy.sparse as sp
-
-    # Explicit seed guards against CLI --seed override changing the statistical result.
-    scvi.settings.seed = 0
-
-    adata = _make_adata(n_donors=N_DONORS)
-
-    # Two conditions: 'b' = donor_2 + donor_3; these will have inflated gene 0.
-    adata.obs["condition"] = np.where(adata.obs["sample"].isin(["donor_0", "donor_1"]), "a", "b")
-
-    # Inflate gene 0 for condition 'b' cells by an integer 20× baseline shift;
-    # setup_anndata correctly refuses fractional pseudo-counts.
-    X = adata.X.toarray() if sp.issparse(adata.X) else np.array(adata.X, dtype=np.float32)
-    mean_g0 = float(X[:, 0].mean())
-    mask_b = adata.obs["condition"] == "b"
-    X[mask_b.values, 0] += 20 * max(int(np.ceil(mean_g0)), 1)
-    adata.X = X.astype(np.float32)
-
-    HDProVI.setup_anndata(
-        adata,
-        protein_expression_obsm_key="protein_expression",
-        sample_key="sample",
-        batch_key="batch",
-    )
-    model = HDProVI(
-        adata, sample_key="sample", n_latent=N_LATENT, n_latent_u=4, u_prior="mog", protein_dropout_rate=0.0
-    )
-    model.train(max_epochs=30, accelerator="cpu")
-
-    de = model._legacy_differential_expression_for_reproducibility(
-        sample_cov_keys=["condition"],
-        mc_samples=10,
-        batch_size=64,
-        store_lfc=True,
-    )
-
-    # lfc[:, 0, 0] = per-cell LFC for first covariate (condition_b), gene 0
-    lfc_gene0 = de["lfc"].values[:, 0, 0]
-    mean_lfc = float(np.mean(lfc_gene0))
-    assert mean_lfc > 0, (
-        f"Gene 0 LFC is not positive (mean={mean_lfc:.4f}) despite 20× inflation in "
-        "condition='b'. LFC sign may be inverted or extra_eps is not reaching the decoder."
-    )
 
 
 def test_differential_abundance_trained_model_smoke(adata_basic):
@@ -2261,88 +1340,12 @@ def test_collect_u_posterior_falls_back_to_qz_m_and_qz_v(adata_basic, monkeypatc
 # ---------------------------------------------------------------------------
 
 
-def test_construct_design_matrix_normalizes_numeric_and_dummies_categorical():
-    import pandas as pd
-
-    from hdprovi.model._cohort import _construct_design_matrix
-
-    df = pd.DataFrame({"cond": ["a", "b", "a", "b"], "num": [1.0, 2.0, 3.0, 4.0]})
-
-    xmat, names, n_fixed = _construct_design_matrix(df, ["cond", "num"])
-
-    assert list(names) == ["cond_b", "num"]
-    assert n_fixed == 2
-    # numeric column is min-max normalized onto [0, 1]
-    assert float(xmat[:, 1].min()) == 0.0
-    assert float(xmat[:, 1].max()) == 1.0
-
-
-def test_construct_design_matrix_constant_column_does_not_divide_by_zero():
-    """xmax == xmin must fall back to a scale of 1.0 rather than producing NaN."""
-    import pandas as pd
-    import torch
-
-    from hdprovi.model._cohort import _construct_design_matrix
-
-    df = pd.DataFrame({"const": [5.0, 5.0, 5.0]})
-
-    xmat, _, _ = _construct_design_matrix(df, ["const"])
-
-    assert not torch.isnan(xmat).any()
-    torch.testing.assert_close(xmat, torch.zeros_like(xmat))
-
-
-def test_construct_design_matrix_donor_key_from_index_name():
-    """`donor_key` matching the index name adds donor dummies after the fixed effects."""
-    import pandas as pd
-
-    from hdprovi.model._cohort import _construct_design_matrix
-
-    df = pd.DataFrame(
-        {"cond": ["a", "b", "a"]},
-        index=pd.Index(["s0", "s1", "s2"], name="sample"),
-    )
-
-    xmat, names, n_fixed = _construct_design_matrix(df, ["cond"], donor_key="sample")
-
-    assert n_fixed == 1  # only `cond_b` is a fixed effect
-    assert list(names)[0] == "cond_b"
-    assert any(str(n).startswith("sample_") for n in names)
-    assert xmat.shape[0] == 3
-
-
 # ---------------------------------------------------------------------------
 # compute_h_from_x_eps: the u_anchor=None legacy branch
 #
 # Every existing caller in this file passes `u_anchor` explicitly, so the biased
 # fallback (and its warning) is the one genuinely uncovered path.
 # ---------------------------------------------------------------------------
-
-
-def test_compute_h_from_x_eps_warns_and_falls_back_without_u_anchor(adata_basic):
-    import torch
-
-    model, adata = _untrained_model(adata_basic)
-    model.module.eval()
-
-    dl = model._make_data_loader(adata=adata, batch_size=16)
-    inference_inputs = model.module._get_inference_input(next(iter(dl)))
-    n_cells = inference_inputs["x"].shape[0]
-    extra_eps = torch.zeros(n_cells, model.module.n_latent)
-
-    with pytest.warns(UserWarning, match="without u_anchor"):
-        out = model.module.compute_h_from_x_eps(extra_eps=extra_eps, **inference_inputs)
-
-    n_proteins = adata.obsm["protein_expression"].shape[1]
-    assert out.shape == (n_cells, adata.n_vars + n_proteins)
-    assert torch.isfinite(out).all()
-
-
-def test_use_vmap_true_is_rejected_by_differential_expression(adata_basic):
-    """A requested vmap path fails before statistics instead of being ignored."""
-    model, _ = _untrained_model(adata_basic)
-    with pytest.raises(NotImplementedError, match="use_vmap=True"):
-        model.differential_expression(use_vmap=True)
 
 
 # ---------------------------------------------------------------------------

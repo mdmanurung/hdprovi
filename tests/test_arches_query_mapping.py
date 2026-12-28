@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Literal
-
 import numpy as np
 import pytest
 import torch
@@ -13,9 +11,7 @@ from lightning.pytorch.callbacks import Callback
 from hdprovi import AmbientProfile, AmbientProfileError, HDProVI, estimate_adt_ambient_per_sample
 
 
-def _fit_reference_model(
-    fixture: dict, *, u_encoder_mode: Literal["sample_conditioned", "sample_blind"] = "sample_conditioned"
-):
+def _fit_reference_model(fixture: dict):
     adata = fixture["adata"].copy()
     lanes = fixture["lanes"]
     adt_features = fixture["adt_features"]
@@ -56,7 +52,6 @@ def _fit_reference_model(
         protein_noise_model="ambient_isotype",
         ambient_profile=ref_ambient,
         isotype_names=isotype_names,
-        u_encoder_mode=u_encoder_mode,
         n_latent=6,
         n_latent_u=6,
         n_latent_sample=4,
@@ -69,9 +64,7 @@ def test_arches_citeseq_query_preserves_reference_weights_and_both_sample_tables
     synthetic_multidonor_citeseq, tmp_path
 ):
     """Surgical query mapping freezes ref weights & [:S_ref] rows of BOTH sample tables bit-identically."""
-    ref_model, _, query_adata, query_ambient = _fit_reference_model(
-        synthetic_multidonor_citeseq, u_encoder_mode="sample_conditioned"
-    )
+    ref_model, _, query_adata, query_ambient = _fit_reference_model(synthetic_multidonor_citeseq)
     n_ref = len(ref_model.sample_order)
     assert n_ref == 6
 
@@ -236,7 +229,6 @@ def test_audit_regressions_arches_save_reload_vamp_pz_scale_and_mudata(synthetic
         protein_noise_model="ambient_isotype",
         ambient_profile=ref_amb,
         isotype_names=iso,
-        learn_z_u_prior_scale=True,
         n_latent=4,
         n_latent_u=4,
         n_latent_sample=4,
@@ -292,28 +284,6 @@ def test_audit_regressions_arches_save_reload_vamp_pz_scale_and_mudata(synthetic
         rtol=1e-5,
         atol=1e-5,
     )
-
-    # 2. Data-initialized Vamp reference preserves u_vamp_pseudo bit-identically across query_model.train()
-    ref_vamp_ad = ref_ad.copy()
-    HDProVI.setup_anndata(
-        ref_vamp_ad, layer="counts", protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch"
-    )
-    ref_vamp = HDProVI(
-        ref_vamp_ad,
-        sample_key="sample",
-        protein_noise_model="totalvi",
-        u_prior="vamp",
-        u_prior_mixture_k=6,
-        init_prior_from_data=True,
-        freeze_prior_after_init=True,
-        n_latent=4,
-        n_latent_u=4,
-    )
-    ref_vamp.train(max_epochs=2, accelerator="cpu", batch_size=64)
-    vamp_before = ref_vamp.module.u_vamp_pseudo.detach().clone()
-    q_vamp = HDProVI.load_query_data(HDProVI.prepare_query_anndata(q_ad, ref_vamp), ref_vamp)
-    q_vamp.train(max_epochs=2, accelerator="cpu", batch_size=32)
-    torch.testing.assert_close(q_vamp.module.u_vamp_pseudo.detach(), vamp_before, rtol=0.0, atol=0.0)
 
     # 3. In-memory batch-dict reference preserves per-batch ambient composition (not zeros)
     b_amb = {
@@ -434,13 +404,6 @@ def test_stored_reference_u_is_never_stale_or_rebuilt_from_a_subset(synthetic_mu
     HDProVI.load(ref_dir, adata=ref_adata.copy()).save(tmp_path / "old_full", overwrite=True)
     np.testing.assert_allclose(np.load(tmp_path / "old_full" / "ref_u_posterior.npy"), stored, rtol=1e-5)
 
-    # conversion into a used folder leaves no other model's array behind
-    out = tmp_path / "converted"
-    out.mkdir()
-    np.save(out / "ref_u_posterior.npy", np.zeros((3, 6), dtype=np.float32))
-    HDProVI.convert_legacy_save(ref_dir, out, overwrite=True)
-    assert not (out / "ref_u_posterior.npy").exists()
-
 
 def test_batch_indexed_reference_keeps_each_samples_ambient_rates_from_a_saved_folder(
     synthetic_multidonor_citeseq, tmp_path
@@ -547,13 +510,7 @@ def test_saved_reference_edge_cases(synthetic_multidonor_citeseq, tmp_path):
     torch.save(payload, tmp_path / "single" / "model.pt")
     torch.testing.assert_close(rates(tmp_path / "single", prepared), rates(single, prepared))
 
-    # a different u encoder makes the stored u wrong
     crossed_dir = tmp_path / "crossed"
-    other = HDProVI.load(
-        crossed_dir, adata=crossed.adata, u_encoder_mode_override="sample_blind", allow_semantic_override=True
-    )
-    assert getattr(other, "_ref_u_posterior_loc", None) is None
-
     # a folder written while training continues holds no old u
     resumed = HDProVI.load(crossed_dir, adata=crossed.adata.copy())
     seen = []
@@ -783,33 +740,6 @@ def test_failed_train_leaves_the_model_unchanged(synthetic_multidonor_citeseq, t
         np.testing.assert_array_equal(np.load(tmp_path / name / "ref_u_posterior.npy"), before)
 
 
-def test_failed_train_does_not_fix_the_vamp_split(synthetic_multidonor_citeseq):
-    ref, _ = _split(synthetic_multidonor_citeseq)
-    HDProVI.setup_anndata(
-        ref, layer="counts", protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch"
-    )
-    model = HDProVI(
-        ref, sample_key="sample", n_latent=6, n_latent_u=6, u_prior="vamp", u_prior_mixture_k=4,
-        init_prior_from_data=True,
-    )  # fmt: skip
-    pseudo = model.module.u_vamp_pseudo.detach().clone()
-    with pytest.raises(TypeError):
-        model.train(max_epochs=1, accelerator="cpu", not_an_argument=1)
-    assert model.vamp_training_indices_sha256_ is None
-    torch.testing.assert_close(model.module.u_vamp_pseudo.detach(), pseudo)
-    model.train(max_epochs=1, accelerator="cpu", batch_size=64, train_size=0.8)
-
-
-def test_query_keeps_reference_u_when_the_u_encoder_did_not_change(synthetic_multidonor_citeseq):
-    ref, query = _split(synthetic_multidonor_citeseq)
-    model = _fit(synthetic_multidonor_citeseq, ref, None, u_encoder_mode="sample_blind")
-    prepared = HDProVI.prepare_query_anndata(query, model)
-    q_model = HDProVI.load_query_data(prepared, model, freeze_reference_samples=False)
-    q_model.train(max_epochs=1, accelerator="cpu", batch_size=32)
-    np.testing.assert_array_equal(_ref_u(q_model), _ref_u(model))
-    q_model.get_query_ood_diagnostics(prepared)
-
-
 def test_other_cells_with_the_same_count_are_not_the_reference(synthetic_multidonor_citeseq, tmp_path):
     ref, _ = _split(synthetic_multidonor_citeseq)
     model = _fit(synthetic_multidonor_citeseq, ref, None)
@@ -931,18 +861,6 @@ def test_query_copy_of_a_reference_sample_decodes_like_it(synthetic_multidonor_c
     prepared, droplets = copy_of_s0("R_0")
     second = HDProVI.load_query_data(prepared, q_model, ambient_profile=droplets)
     torch.testing.assert_close(second.module.sample_ambient_log_scale, torch.zeros(8))
-
-
-def test_converting_a_query_folder_keeps_it_a_query_model(synthetic_multidonor_citeseq, tmp_path):
-    ref, query = _split(synthetic_multidonor_citeseq)
-    model = _fit(synthetic_multidonor_citeseq, ref, None)
-    prepared = HDProVI.prepare_query_anndata(query, model)
-    q_model = HDProVI.load_query_data(prepared, model)
-    q_model.train(max_epochs=1, accelerator="cpu", batch_size=32)
-    q_model.save(tmp_path / "query")
-    HDProVI.convert_legacy_save(tmp_path / "query", tmp_path / "converted")
-    converted = HDProVI.load(tmp_path / "converted", adata=prepared)
-    assert converted._is_query_model and converted._n_ref_samples == 6
 
 
 # ---------------------------------------------------------------------------

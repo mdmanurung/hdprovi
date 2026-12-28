@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import math
 import warnings
@@ -15,7 +16,62 @@ from scvi import REGISTRY_KEYS
 
 from hdprovi._contracts import validate_sample_metadata
 from hdprovi.model._cohort import _loader_order
-from hdprovi.model._counterfactual import _counter_normal_noise, _refuse_untrained_targets, _validate_random_state
+
+
+def _validate_random_state(random_state: Any) -> None:
+    """The seed keys Philox noise as a 32-bit word; anything else would be cast silently."""
+    if (
+        isinstance(random_state, bool)
+        or not isinstance(random_state, (int, np.integer))
+        or not 0 <= int(random_state) < 2**32
+    ):
+        raise ValueError("random_state must be an integer in [0, 2**32).")
+
+
+def _refuse_untrained_targets(model: Any, target_indices: np.ndarray) -> None:
+    """Raise when a requested target donor had no training cells, unless explicitly allowed."""
+    n_train = getattr(model, "n_train_cells_per_sample_", None)
+    if model.allow_untrained_samples or n_train is None:
+        return
+    untrained = np.asarray([str(v) for v in model.sample_order])[target_indices][
+        np.asarray(n_train)[target_indices] == 0
+    ]
+    if untrained.size:
+        raise ValueError(
+            f"Target sample(s) {untrained.tolist()} had no training cells, so their counterfactual "
+            "outputs are not backed by training data. Drop them from target_samples, or "
+            "set model.allow_untrained_samples = True to compute them anyway."
+        )
+
+
+def _counter_normal_noise(
+    *,
+    seed: int,
+    cell_names: np.ndarray,
+    n_draws: int,
+    n_latent: int,
+) -> np.ndarray:
+    """Generate Philox noise keyed by seed, cell ID, draw, and coordinate."""
+    noise = np.empty((n_draws, cell_names.size, n_latent), dtype=np.float32)
+    for cell_index, cell_name in enumerate(cell_names):
+        cell_digest = hashlib.sha256(str(cell_name).encode("utf-8")).digest()
+        cell_key = int.from_bytes(cell_digest[:8], byteorder="little", signed=False)
+        for draw in range(n_draws):
+            seed_sequence = np.random.SeedSequence(
+                [
+                    int(seed) & 0xFFFFFFFF,
+                    cell_key & 0xFFFFFFFF,
+                    (cell_key >> 32) & 0xFFFFFFFF,
+                    int(draw),
+                ]
+            )
+            generator = np.random.Generator(np.random.Philox(seed_sequence))
+            noise[draw, cell_index] = generator.standard_normal(
+                n_latent,
+                dtype=np.float32,
+            )
+    return noise
+
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -994,16 +1050,12 @@ def get_sample_covariate_effects(
             tensors = {k: v.to(model.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()}
             inf_out = model.module.inference(**model.module._get_inference_input(tensors))
             u_loc = inf_out["qu"].loc
-            if model.module.hierarchy_mode == "centered_v2":
-                _, _, eps_all, _ = model.module._all_sample_residuals(u_loc)
-                eps_sel = eps_all.index_select(1, targets_t)
-            else:
-                bsz = int(u_loc.shape[0])
-                k_t = int(targets_t.numel())
-                u_exp = u_loc.unsqueeze(1).expand(bsz, k_t, u_loc.shape[-1]).reshape(bsz * k_t, u_loc.shape[-1])
-                t_exp = targets_t.unsqueeze(0).expand(bsz, k_t).reshape(bsz * k_t, 1)
-                _, eps_flat, _ = model.module.qz(u_exp, t_exp, deterministic=True)
-                eps_sel = eps_flat.reshape(bsz, k_t, n_latent)
+            bsz = int(u_loc.shape[0])
+            k_t = int(targets_t.numel())
+            u_exp = u_loc.unsqueeze(1).expand(bsz, k_t, u_loc.shape[-1]).reshape(bsz * k_t, u_loc.shape[-1])
+            t_exp = targets_t.unsqueeze(0).expand(bsz, k_t).reshape(bsz * k_t, 1)
+            _, eps_flat, _ = model.module.qz(u_exp, t_exp, deterministic=True)
+            eps_sel = eps_flat.reshape(bsz, k_t, n_latent)
             eps_np = eps_sel.cpu().numpy().astype(np.float64)
             # Contract ridge projection per minibatch to avoid buffering full (N, S, D)
             beta_chunks.append(np.einsum("ks,bsd->bkd", non_intercept_proj, eps_np))
