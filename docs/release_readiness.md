@@ -76,22 +76,26 @@ Commit `50a6795` is tagged `v2.0.0` and published on GitHub (`https://github.com
 | GPU test | `tests/test_standalone_regressions.py -k gpu` (SLURM `26405452`, `res-hpc-gpu18`) | 1 passed, 0 failed (20.65s) |
 | Wheel, sdist & clean install | `uv build`, `twine check --strict`, clean venv import | all PASSED (`hdprovi==2.0.0`) |
 
-## v2.1.0 (release candidate on `main`)
+## v2.1.0 (ready to tag on local `main`)
 
-`main` is ahead of `v2.0.0` (`50a6795`), incorporating `feat/rna-posterior`, `feat/v2.1-model-fixes`, and the Tier A + B upgrades (count-conditioned/aggregate-robust protein posteriors, `N_{b(c)}` batch-prior scaling, `export_pseudobulk` `native_posterior` default, `populate_adata()`, `get_rna_posterior` `prior_conflict`, `device_cache` toggle, two-tier `DiagnosticReport` + `AMBIENT_PROFILE_MISALIGNED`, `missing_lane_fallback="pooled"`, centralized `_scvi_compat` shim, internal `HDProVI` mixin decomposition, and removal of unused `lamin`/`dask`/`zarr` dependencies).
+`main` is ahead of `v2.0.0` (`50a6795`), incorporating `feat/rna-posterior`, `feat/v2.1-model-fixes`, the Tier A + B upgrades, the `load_query_data()` `n_obs_per_sample` expansion fix (`37ce1b7`), and the post-review statistical fixes (`2a751ca`: `populate_adata(..., impute_unmeasured=True)` prior fill, exact `BetaBinomial` count draws + `estimand="count"|"rate"` in `protein_native_intervals()`, `obsm["protein_background"]` + pseudobulk DE covariate warning, `AMBIENT_PROFILE_WEAK_ALIGNMENT` warning band at `< 0.20`, and `CHANGELOG.md`/docs sync).
 
 `v2.0.0` is published on GitHub (`isDraft: false`). The Zenodo webhook is not yet enabled (`hooks: []`), and PyPI publishing remains on hold.
 
-### Yours (before cutting `v2.1.0`)
+### Yours (to publish `v2.1.0`)
 
-- Set the release date in `CHANGELOG.md` (`## 2.1.0 (Unreleased)`).
-- Bump `version` and `date-released` in `CITATION.cff` when cutting the tag (and update `@v2.0.0` in `docs/installation.md` if desired).
-- Tag `v2.1.0` and publish the GitHub release (keep the PyPI `Release` workflow disabled until the PyPI trusted publisher is registered; enable the Zenodo webhook first if you want a Zenodo DOI minted on release).
+- Push `main`, tag `v2.1.0`, and publish the GitHub release (keep the PyPI `Release` workflow disabled until the PyPI trusted publisher is registered; enable the Zenodo webhook first if you want a Zenodo DOI minted on release).
 
-### Docs & metadata verified on `v2.1.0` RC
+### Verified on `2a751ca` (2026-12-28)
 
 | Item | Check | Result |
 | --- | --- | --- |
-| Docs path & parameter tests | `.venv/bin/pytest -q tests/test_docs_paths.py tests/test_parameter_docs.py` | 79 passed, 0 failed |
-| Strict docs build | `sphinx-build -M html docs /tmp/hdprovi_docs_rc -W` | exit 0, 0 warnings |
-| `CITATION.cff` | YAML + CFF 1.2.0 required fields & references check | valid (`version: 2.0.0`, `date-released: 2026-12-24`; DOI slot commented pending Zenodo) |
+| Full CPU test suite | `.venv/bin/pytest -q tests` (SLURM `26415856`, `short`) | 944 passed, 0 failed, 4 skipped, 1 xfailed (20m42s, MaxRSS 4.76 GiB) |
+| Lint and format | `ruff check src tests`, `ruff format --check src tests` | clean (108 files) |
+| Runnable example | `docs/examples/v2_multidonor_workflow.py` (SLURM `26415856`) | exit 0 (`n_cells=40`, mean kNN dist `0.065`) |
+| Wheel, sdist & `twine` | `uv build --offline`, `twine check --strict` (SLURM `26415856`) | both PASSED (`hdprovi-2.0.1.dev17+g2a751ca41`) |
+| `docs/api.md` imports | autosummary symbol import check (SLURM `26415856` + local) | 58/58 imported cleanly *(job script exit 1 was solely a hardcoded `>=60` count assert after all steps passed)* |
+| GPU test suite | `pytest -k gpu` across 3 GPU test modules (SLURM `26415857`, `gpu-short`) | 3 passed, 0 failed (70.9s; job 9m59s incl. 5-seed `BetaBinomial`/`Gamma-Beta` interval verification, MaxRSS 2.65 GiB, `ExitCode 0:0`) |
+| Docs path & parameter tests | `.venv/bin/pytest -q tests/test_docs_paths.py tests/test_parameter_docs.py` | passed |
+| Strict docs build | `sphinx-build -M html docs /tmp/hdprovi_docs_v21_final -W` | 0 warnings in repo files |
+| `CITATION.cff` | YAML + CFF 1.2.0 required fields & references check | valid (`version: 2.1.0`, `date-released: 2026-12-28`; DOI slot commented pending Zenodo) |

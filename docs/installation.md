@@ -5,10 +5,10 @@ We recommend [uv][], which installs Python for you and keeps each project’s de
 
 ## Release
 
-hdprovi is not on PyPI yet. Install the 2.0.0 release from its GitHub tag:
+hdprovi is not on PyPI yet. Install the 2.1.0 release from its GitHub tag:
 
 ```bash
-pip install git+https://github.com/mdmanurung/hdprovi.git@v2.0.0
+pip install git+https://github.com/mdmanurung/hdprovi.git@v2.1.0
 ```
 
 2.0.0 defaults to `protein_noise_model="ambient_isotype"` (1.0.0 defaulted to `"auto"`). Pass `protein_noise_model="totalvi"` if you do not have empty droplets or isotype controls.

@@ -2,7 +2,7 @@
 
 Changes that affect how you use the package.
 
-## 2.1.0 (Unreleased)
+## 2.1.0 (2026-12-28)
 
 ### Added
 
@@ -21,6 +21,10 @@ Changes that affect how you use the package.
 - Batch-indexed global protein priors under `scale_global_priors_by_n_obs=True` now divide by each cell's batch cell count `N_{b(c)}` rather than total dataset `N`, matching the batch-indexed parameter multiplicity.
 - RNA-only donors in batch-indexed ambient mode now fall back to `ambient_burden_prior_loc + batch_ambient_log_scale` instead of `ambient_burden_prior_loc` alone, anchoring their imputed ambient burden to the empty-droplet total count rather than `exp(0)`.
 - Unmeasured proteins (including all proteins for RNA-only donors) are now masked out of the protein efficiency prior (`lkl_back_pro`), so unmeasured features contribute zero efficiency-prior loss and gradient.
+
+### Changed
+
+- Centralized private `scvi-tools` imports in `hdprovi._scvi_compat` and decomposed `HDProVI` internally into cohesive mixins (`_io_mixin`, `_cohort_mixin`, `_counterfactual_mixin`, `_diagnostics_mixin`) with no public API change.
 
 ### Removed
 
