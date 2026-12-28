@@ -2,7 +2,7 @@
 
 Changes that affect how you use the package.
 
-## Unreleased (3.0.0-dev)
+## 3.0.0 (2026-12-28)
 
 ### Added
 

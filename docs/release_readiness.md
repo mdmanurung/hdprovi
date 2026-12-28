@@ -99,3 +99,23 @@ Commit `50a6795` is tagged `v2.0.0` and published on GitHub (`https://github.com
 | Docs path & parameter tests | `.venv/bin/pytest -q tests/test_docs_paths.py tests/test_parameter_docs.py` | passed |
 | Strict docs build | `sphinx-build -M html docs /tmp/hdprovi_docs_v21_final -W` | 0 warnings in repo files |
 | `CITATION.cff` | YAML + CFF 1.2.0 required fields & references check | valid (`version: 2.1.0`, `date-released: 2026-12-28`; DOI slot commented pending Zenodo) |
+
+## v3.0.0 (ready to tag on local `main`)
+
+`main` (`4b920d4` + release metadata) integrates the full `v3.0` statistical overhaul and scverse-compliance pass (`04004f1`, `4b920d4`) on top of the `v2.1.0` work (`8caf5a5`): Hamidi et al. (2019) / Alekseyenko (2014) heteroscedastic `Wd_star` PERMANOVA (omnibus & pairwise), smooth `rna_dispersion_floor` + per-draw `betainc` MC mixture RNA tail checks, hierarchical batch efficiency prior + `fore_scale_min_margin`, scverse-native `unstained_key` (`AnnData` & `MuData`, no in-place `obs` mutation, `transfer_fields`/`load`/`load_query_data` safe), `n_nuisance > 1` orthogonality regularization with symmetry-breaking init, `compute_lane_rna_profiles()` + `missing_lane_fallback="rna_weighted"`, joint ambient-collapse `FAIL` escalation, 0-isotype `softplus(nuisance_eta)` batch baseline, and `populate_adata(copy=True)` / `export_pseudobulk(as_mudata=True)` scverse fixes.
+
+### Yours (to publish `v3.0.0`)
+
+- Push `main`, tag `v3.0.0`, and publish the GitHub release (keep the PyPI `Release` workflow disabled until the PyPI trusted publisher is registered; enable the Zenodo webhook first if you want a Zenodo DOI minted on release).
+
+### Verified on `4b920d4` (2026-12-28)
+
+| Item | Check | Result |
+| --- | --- | --- |
+| Full CPU test suite | `.venv/bin/pytest -q tests` (SLURM `26416188`, `short`) | 958 passed, 0 failed, 4 skipped, 1 xfailed (11m59s, MaxRSS 4.5 GiB) |
+| Lint and format | `ruff check src tests`, `ruff format --check src tests` | clean (109 files) |
+| Wheel, sdist & `twine` | `uv build --offline`, `twine check --strict` (SLURM `26416188`) | both PASSED |
+| 5-seed GPU Phase 3/4 gate | `03_v3_phase3_phase4_gate.py` + `v3_gate.py --smoke` (SLURM `26416189`, GPU) | COMPLETED (`ExitCode 0:0`, 38m36s, MaxRSS 9.89 GiB; Mulè `unstained_key` `0.000` unstained native / `1.000` removal / `0.955` stained AUROC; visual `u` UMAPs verified) |
+| Docs path & parameter tests | `.venv/bin/pytest -q tests/test_docs_paths.py tests/test_parameter_docs.py` | 82 passed (37.95s) |
+| Strict docs build | `sphinx-build -M html docs /tmp/hdprovi_docs_v3_final -W` | build succeeded, exit 0, 0 warnings across all 76 pages |
+| `CITATION.cff` | YAML + CFF 1.2.0 schema check | valid (`version: 3.0.0`, `date-released: 2026-12-28`; DOI slot commented pending Zenodo) |
