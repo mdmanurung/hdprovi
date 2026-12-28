@@ -37,6 +37,7 @@ from hdprovi._exceptions import (
 )
 from hdprovi._scvi_compat import (
     TOTALVI,
+    _check_if_view,
     _load_saved_files,
     get_max_epochs_heuristic,
 )
@@ -170,6 +171,60 @@ def _row_totals(matrix) -> np.ndarray:
     n = int(matrix.shape[0])
     blocks = [np.asarray(take_matrix_rows(matrix, np.arange(i, min(i + 4096, n)))) for i in range(0, n, 4096)]
     return np.concatenate([b.sum(axis=1) for b in blocks]) if blocks else np.zeros(0)
+
+
+def _validate_binary_obs_array(obs: pd.DataFrame, col_name: str) -> np.ndarray:
+    """Validate that ``obs[col_name]`` is non-null bool or binary ``{0, 1}`` and return a float32 copy."""
+    if col_name not in obs.columns:
+        raise KeyError(f"unstained_key={col_name!r} is absent from obs.")
+    col = obs[col_name]
+    if col.isna().any():
+        raise ValueError(f"unstained_key={col_name!r} contains missing values.")
+    if pd.api.types.is_bool_dtype(col.dtype):
+        return col.to_numpy(dtype=np.float32, copy=True)
+    if pd.api.types.is_numeric_dtype(col.dtype):
+        arr = col.to_numpy(dtype=np.float64)
+        if not np.all(np.isfinite(arr)) or not np.all((arr == 0.0) | (arr == 1.0)):
+            raise ValueError(f"unstained_key={col_name!r} must be boolean or binary {{0, 1}}.")
+        return arr.astype(np.float32)
+    raise TypeError(f"unstained_key={col_name!r} must be boolean or numeric {{0, 1}}; got {col.dtype}.")
+
+
+class _OptionalBinaryObsField(fields.NumericalObsField):
+    """scvi-tools obs field for binary ``{0, 1}``/bool masks without mutating the source obs column.
+
+    Writes validated ``float32`` values into ``_scvi_<registry_key>`` and fills zeros on
+    ``transfer_field`` when the original column is absent from target/query objects.
+    """
+
+    ORIGINAL_ATTR_KEY = "original_key"
+
+    def __init__(self, registry_key: str, attr_key: str) -> None:
+        self._original_attr_key = attr_key
+        super().__init__(registry_key, f"_scvi_{registry_key}", required=True)
+
+    def validate_field(self, adata: AnnData) -> None:
+        fields.BaseAnnDataField.validate_field(self, adata)
+        _validate_binary_obs_array(adata.obs, self._original_attr_key)
+
+    def register_field(self, adata: AnnData) -> dict[str, Any]:
+        self.validate_field(adata)
+        arr = _validate_binary_obs_array(adata.obs, self._original_attr_key)
+        adata.obs[self.attr_key] = arr
+        return {self.ORIGINAL_ATTR_KEY: self._original_attr_key}
+
+    def transfer_field(self, state_registry: dict[str, Any], adata_target: AnnData, **kwargs) -> dict[str, Any]:
+        fields.BaseAnnDataField.transfer_field(self, state_registry, adata_target, **kwargs)
+        orig = state_registry.get(self.ORIGINAL_ATTR_KEY, self._original_attr_key)
+        if orig is not None and orig in adata_target.obs.columns:
+            arr = _validate_binary_obs_array(adata_target.obs, orig)
+        else:
+            arr = np.zeros(adata_target.n_obs, dtype=np.float32)
+        adata_target.obs[self.attr_key] = arr
+        return {self.ORIGINAL_ATTR_KEY: orig}
+
+
+_MuDataOptionalBinaryObsField = fields.MuDataWrapper(_OptionalBinaryObsField)
 
 
 class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, TOTALVI):
@@ -367,6 +422,33 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         ``protein_noise_model="ambient_isotype"``.
     background_mixing_reg
         Weight of totalVI's background-mixing pull in the opt-in modes.
+    nonspecific_nonnegative
+        When ``True``, constrains nonspecific loadings ``Lambda`` to be non-negative via softplus.
+    nonspecific_isotype_reg
+        One-sided upper-bound shrinkage strength pulling target nonspecific intercepts and loadings
+        toward the isotype-control mean.
+    nuisance_ortho_reg
+        Orthogonality regularization weight on row-normalized nonspecific loadings when ``n_nuisance > 1``
+        (``None`` resolves to ``1e-2`` for new models with ``n_nuisance > 1``, ``0.0`` otherwise and on
+        legacy checkpoints).
+    protein_dropout_rate
+        Probability in ``[0, 1)`` of masking protein inputs to ``qu`` during training to improve
+        RNA-only query alignment (default ``0.15``).
+    measured_proteins_by_sample
+        Optional mapping from sample ID to measured protein names for partial-panel or RNA-only cohorts.
+    scale_global_priors_by_n_obs
+        When ``True``, scales batch-indexed protein efficiency and nonspecific intercept priors by
+        per-batch cell counts ``N_{b(c)}`` and shared loadings by total cell count.
+    rna_dispersion_floor
+        Optional positive lower offset added smoothly to RNA NB dispersion ``theta`` (``floor + exp(px_r)``)
+        across training and inference to resist clonal-spike variance collapse.
+    efficiency_prior_mode
+        ``"independent"`` (default) uses independent LogNormal(0, 1) batch-efficiency priors;
+        ``"hierarchical"`` places a hierarchical Gaussian partial-pooling prior directly on
+        ``log_per_batch_efficiency`` across batches.
+    fore_scale_min_margin
+        Optional non-negative lower margin added to ``fore_scale`` (and enforced as a minimum
+        foreground-to-background separation in ``ambient_isotype`` mode).
     **model_kwargs
         Additional keyword arguments forwarded to :class:`~hdprovi.HDProVAE`
         (and transitively to :class:`~scvi.module._totalvae.TOTALVAE`).
@@ -401,7 +483,7 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
 
     def __init__(
         self,
-        adata: AnnData,
+        adata: AnnData | MuData,
         sample_key: str,
         n_latent: int = 30,
         n_latent_sample: int = 16,
@@ -434,8 +516,8 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         spec_defaults: bool | None = None,
         protein_noise_model: Literal["ambient_isotype", "totalvi", "ambient"] = "ambient_isotype",
         protein_background_source: Literal["z", "z_base"] = "z",
-        ambient_profile: AmbientProfile | None = None,
-        isotype_names: list[str] | None = None,
+        ambient_profile: AmbientProfile | Mapping[Any, AmbientProfile] | None = None,
+        isotype_names: Sequence[str] | None = None,
         ambient_burden_prior: tuple[float, float] | None = None,
         n_nuisance: int = 1,
         background_mixing_reg: float = 1e-3,
@@ -445,6 +527,10 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         protein_dropout_rate: float = 0.15,
         measured_proteins_by_sample: Mapping[Any, Sequence[str]] | None = None,
         scale_global_priors_by_n_obs: bool = False,
+        rna_dispersion_floor: float | None = None,
+        efficiency_prior_mode: Literal["independent", "hierarchical"] = "independent",
+        fore_scale_min_margin: float = 0.0,
+        nuisance_ortho_reg: float | None = None,
         **model_kwargs,
     ) -> None:
         # MrVI-matching encoder defaults. New models save the resolved True/False, so
@@ -600,6 +686,9 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             use_layer_norm=use_layer_norm,
             protein_dropout_rate=protein_dropout_rate,
             scale_global_priors_by_n_obs=scale_global_priors_by_n_obs,
+            rna_dispersion_floor=rna_dispersion_floor,
+            efficiency_prior_mode=efficiency_prior_mode,
+            fore_scale_min_margin=fore_scale_min_margin,
             **model_kwargs,
         )
 
@@ -648,6 +737,16 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
 
         # None means "scaled", for new fits and for checkpoints saved before this option existed.
         resolved_ambient_efficiency = ambient_efficiency or "scaled"
+        if nuisance_ortho_reg is None:
+            resolved_nuisance_ortho_reg = 0.0 if _LOADING_CHECKPOINT.get() else (1e-2 if int(n_nuisance) > 1 else 0.0)
+        else:
+            if (
+                isinstance(nuisance_ortho_reg, bool)
+                or not np.isfinite(nuisance_ortho_reg)
+                or float(nuisance_ortho_reg) < 0.0
+            ):
+                raise ValueError("nuisance_ortho_reg must be None or finite and >= 0.")
+            resolved_nuisance_ortho_reg = float(nuisance_ortho_reg)
         self._configure_protein_noise(
             protein_noise_model=protein_noise_model,
             protein_background_source=protein_background_source,
@@ -658,6 +757,7 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             background_mixing_reg=background_mixing_reg,
             nonspecific_nonnegative=nonspecific_nonnegative,
             nonspecific_isotype_reg=nonspecific_isotype_reg,
+            nuisance_ortho_reg=resolved_nuisance_ortho_reg,
             ambient_efficiency=resolved_ambient_efficiency,
             sample_key=sample_key,
             sample_protein_mask=resolved_sample_mask,
@@ -718,6 +818,7 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         self.init_params_["non_kwargs"].update(
             {
                 "ambient_efficiency": resolved_ambient_efficiency,
+                "nuisance_ortho_reg": resolved_nuisance_ortho_reg,
                 # Save the prior resolved from the anchor: on load the profile is attached after
                 # construction, so None would resolve without the anchor.
                 "ambient_burden_prior": (
@@ -1035,6 +1136,10 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             overwrite=overwrite,
         )
 
+    @staticmethod
+    def _validate_unstained_column(obs: pd.DataFrame, unstained_key: str) -> None:
+        _validate_binary_obs_array(obs, unstained_key)
+
     @classmethod
     def setup_mudata(
         cls,
@@ -1050,6 +1155,7 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         continuous_covariate_keys: list[str] | None = None,
         modalities: dict[str, str] | None = None,
         donor_key: str | None = None,
+        unstained_key: str | None = None,
         **kwargs,
     ) -> None:
         """Register a :class:`~mudata.MuData` object for HDProVI training.
@@ -1074,12 +1180,16 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             Optional lists of technical covariate columns.
         donor_key
             Optional donor column, used as the default ``donor_key`` of the sample-level tests.
+        unstained_key
+            Optional boolean or binary ``{0, 1}`` column marking known unstained or Fc-blocked
+            control cells whose native protein signal is clamped to ``0``.
         modalities
             Mapping containing at least ``{"rna_layer": <rna_mod>, "protein_layer": <prot_mod>}``,
             and optionally modality names for ``sample_key``, ``batch_key``, ``labels_key``, etc.
         """
         if mdata is None or not hasattr(mdata, "mod"):
             raise TypeError("setup_mudata requires a MuData object; use setup_anndata for AnnData.")
+        _check_if_view(mdata, copy_if_view=False)
         if sample_key is None:
             raise ValueError("setup_mudata requires sample_key.")
         if modalities is None:
@@ -1148,8 +1258,20 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             "continuous_covariate_keys",
             _resolve_obs_mod("continuous_covariate_keys", continuous_covariate_keys),
         )
+        if unstained_key is not None:
+            is_transfer = kwargs.get("source_registry") is not None
+            try:
+                resolved_modalities.setdefault("unstained_key", _resolve_obs_mod("unstained_key", unstained_key))
+            except KeyError:
+                if not is_transfer:
+                    raise
+                resolved_modalities.setdefault("unstained_key", None)
         # Keep modalities dict clean for scvi's _create_modalities_attr_dict
         modalities = {k: v for k, v in resolved_modalities.items() if v is not None}
+        if unstained_key is not None and kwargs.get("source_registry") is None:
+            u_mod = modalities.get("unstained_key")
+            u_obs = mdata.mod[u_mod].obs if u_mod is not None else mdata.obs
+            cls._validate_unstained_column(u_obs, unstained_key)
         for arg_name, keys in (
             ("size_factor_key", size_factor_key),
             ("continuous_covariate_keys", continuous_covariate_keys),
@@ -1177,6 +1299,7 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             panel_key=panel_key,
             modalities=modalities,
             donor_key=donor_key,
+            unstained_key=unstained_key,
         )
         mod_attr = cls._create_modalities_attr_dict(modalities, setup_method_args)
 
@@ -1247,6 +1370,14 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
                 mod_key=None,
             ),
         ]
+        if unstained_key is not None:
+            mudata_fields.append(
+                _MuDataOptionalBinaryObsField(
+                    "unstained_mask",
+                    unstained_key,
+                    mod_key=resolved_modalities.get("unstained_key"),
+                )
+            )
         if panel_key is not None:
             mudata_fields.insert(0, batch_field)
 
@@ -1945,6 +2076,7 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         categorical_covariate_keys: list[str] | None = None,
         continuous_covariate_keys: list[str] | None = None,
         donor_key: str | None = None,
+        unstained_key: str | None = None,
         **kwargs,
     ):
         """%(summary)s.
@@ -1970,6 +2102,9 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             Optional key in ``adata.obs`` of the donor behind each sample. Sample-level tests
             (:meth:`differential_abundance_test`, :meth:`sample_group_test`) use it as their
             ``donor_key`` when none is passed.
+        unstained_key
+            Optional boolean or binary ``{0, 1}`` column in ``adata.obs`` marking known unstained
+            or Fc-blocked control cells whose native protein signal is clamped to ``0``.
         %(param_layer)s
         %(param_size_factor_key)s
         %(param_cat_cov_keys)s
@@ -1979,6 +2114,7 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         -------
         %(returns)s
         """
+        _check_if_view(adata, copy_if_view=False)
         validate_anndata_counts(
             adata,
             layer=layer,
@@ -1996,6 +2132,8 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         _check_numeric_obs(adata.obs, size_factor_key, continuous_covariate_keys)
         if donor_key is not None and donor_key not in adata.obs:
             raise KeyError(f"donor_key={donor_key!r} is not a column of adata.obs.")
+        if unstained_key is not None and kwargs.get("source_registry") is None:
+            cls._validate_unstained_column(adata.obs, unstained_key)
         # Add integer index column required by compute_local_statistics
         adata.obs["_indices"] = np.arange(adata.n_obs).astype(int)
 
@@ -2027,6 +2165,8 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             # Cell indices for batched counterfactual inference
             fields.NumericalObsField(REGISTRY_KEYS.INDICES_KEY, "_indices"),
         ]
+        if unstained_key is not None:
+            anndata_fields.append(_OptionalBinaryObsField("unstained_mask", unstained_key))
         if panel_key is not None:
             # Mirrors TOTALVI: panel field also registered at position 0
             anndata_fields.insert(0, fields.CategoricalObsField("panel", panel_key))
@@ -2119,7 +2259,7 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         setup_args = self.adata_manager.registry.get("setup_args", {})
         modalities = setup_args.get("modalities") or {}
         # Explicitly registered modality columns take precedence over stale top-level mdata.obs copies.
-        for arg_name in ("sample_key", "batch_key", "labels_key", "panel_key", "size_factor_key"):
+        for arg_name in ("sample_key", "batch_key", "labels_key", "panel_key", "size_factor_key", "unstained_key"):
             col_name = setup_args.get(arg_name)
             mod_name = modalities.get(arg_name)
             if col_name is not None and mod_name in target.mod and col_name in target.mod[mod_name].obs.columns:
@@ -2152,6 +2292,7 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         background_mixing_reg=1e-3,
         nonspecific_nonnegative=False,
         nonspecific_isotype_reg=0.0,
+        nuisance_ortho_reg=None,
         *,
         ambient_efficiency="scaled",
         sample_key: str | None = None,
@@ -2352,6 +2493,7 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             background_mixing_reg=background_mixing_reg,
             nonspecific_nonnegative=nonspecific_nonnegative,
             nonspecific_isotype_reg=nonspecific_isotype_reg,
+            nuisance_ortho_reg=nuisance_ortho_reg,
             ambient_efficiency=ambient_efficiency,
             sample_ambient_rates=sample_ambient_rates,
             sample_ambient_log_scale=sample_ambient_log_scale,

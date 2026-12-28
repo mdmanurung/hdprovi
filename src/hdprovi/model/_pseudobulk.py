@@ -12,6 +12,8 @@ from anndata import AnnData
 from scipy import sparse
 from scvi import REGISTRY_KEYS
 
+from hdprovi._contracts import take_matrix_rows
+
 if TYPE_CHECKING:
     from hdprovi.model._hdprovi import HDProVI
 
@@ -237,7 +239,9 @@ def export_pseudobulk(
             if sparse.issparse(rna_raw):
                 rna_sum = np.asarray(rna_raw[cell_m].sum(axis=0), dtype=np.float64).reshape(-1)
             else:
-                rna_sum = np.asarray(rna_raw[cell_m], dtype=np.float64).sum(axis=0).reshape(-1)
+                cell_idx = np.flatnonzero(cell_m)
+                sub_rna = take_matrix_rows(rna_raw, cell_idx)
+                rna_sum = np.asarray(sub_rna.sum(axis=0), dtype=np.float64).reshape(-1)
             rna_rows.append(rna_sum)
 
             nat_sub = prot_native[cell_m]
@@ -292,7 +296,7 @@ def export_pseudobulk(
             obs_rows.append(row_meta)
 
         if kept_samples:
-            pb_obs = pd.DataFrame(obs_rows, index=pd.Index(kept_samples, name=s_key))
+            pb_obs = pd.DataFrame(obs_rows, index=pd.Index(kept_samples, dtype=str))
             rna_stack = np.vstack(rna_rows).astype(np.float64)
             if np.all(np.isfinite(rna_stack)) and np.all(np.abs(rna_stack - np.rint(rna_stack)) <= 1e-6):
                 rna_mat: np.ndarray = np.rint(rna_stack).astype(np.int64)
@@ -304,13 +308,14 @@ def export_pseudobulk(
             p_bg_df = pd.DataFrame(np.vstack(prot_bg_rows), index=pb_obs.index, columns=bio_prot_names)
             p_gated_df = pd.DataFrame(np.vstack(prot_gated_rows), index=pb_obs.index, columns=bio_prot_names)
         else:
-            pb_obs = pd.DataFrame(columns=[s_key, cell_type_key, *computed_cols, *constant_cols])
+            empty_idx = pd.Index([], dtype=str)
+            pb_obs = pd.DataFrame(index=empty_idx, columns=[s_key, cell_type_key, *computed_cols, *constant_cols])
             rna_mat = np.zeros((0, len(gene_names)), dtype=np.int64)
-            p_raw_df = pd.DataFrame(columns=bio_prot_names)
-            p_nat_df = pd.DataFrame(columns=bio_prot_names)
-            p_nat_mean_df = pd.DataFrame(columns=bio_prot_names)
-            p_bg_df = pd.DataFrame(columns=bio_prot_names)
-            p_gated_df = pd.DataFrame(columns=bio_prot_names)
+            p_raw_df = pd.DataFrame(index=empty_idx, columns=bio_prot_names)
+            p_nat_df = pd.DataFrame(index=empty_idx, columns=bio_prot_names)
+            p_nat_mean_df = pd.DataFrame(index=empty_idx, columns=bio_prot_names)
+            p_bg_df = pd.DataFrame(index=empty_idx, columns=bio_prot_names)
+            p_gated_df = pd.DataFrame(index=empty_idx, columns=bio_prot_names)
 
         pb_rna = AnnData(
             X=rna_mat.copy(),
@@ -342,6 +347,7 @@ def export_pseudobulk(
             pb_prot.layers["background"] = p_bg_df.to_numpy(dtype=np.float32)
             pb_prot.layers["gated"] = p_gated_df.to_numpy(dtype=np.float32)
             mdata_pb = mudata_mod.MuData({"rna": pb_rna, "protein": pb_prot})
+            mdata_pb.obs = pb_obs.copy()
             mdata_pb.uns["dropped_samples"] = dropped_samples
             out[grp] = mdata_pb
         else:

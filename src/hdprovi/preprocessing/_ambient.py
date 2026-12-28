@@ -576,6 +576,116 @@ def _pool_lane_log_stats(
     return pooled_mean, pooled_sd
 
 
+def compute_lane_rna_profiles(
+    adata: Any,
+    index_key: str,
+    *,
+    layer: str | None = None,
+    rna_modality: str = "rna",
+) -> pd.DataFrame:
+    """Compute per-lane ``log1p`` mean RNA profiles from an ``AnnData`` or ``MuData``.
+
+    Scverse-native helper for :func:`estimate_adt_ambient_per_sample` with
+    ``missing_lane_fallback="rna_weighted"``.
+
+    Parameters
+    ----------
+    adata
+        ``AnnData`` or ``MuData`` holding RNA counts and lane metadata ``index_key``.
+    index_key
+        Column in ``adata.obs`` (or the RNA modality's ``.obs`` for ``MuData``)
+        identifying capture lanes or samples.
+    layer
+        Optional layer holding raw RNA counts; ``None`` uses ``.X``.
+    rna_modality
+        Modality name in ``mdata.mod`` when ``adata`` is a ``MuData``.
+
+    Returns
+    -------
+    :class:`pandas.DataFrame`
+        ``(n_lanes, n_genes)`` DataFrame of ``log1p`` mean RNA expression indexed by lane ID.
+    """
+    if hasattr(adata, "mod"):
+        if rna_modality not in adata.mod:
+            raise KeyError(f"Modality {rna_modality!r} is absent from mdata.mod ({list(adata.mod)}).")
+        rna_ad = adata.mod[rna_modality]
+        if index_key in adata.obs.columns:
+            lane_series = adata.obs[index_key].reindex(rna_ad.obs_names)
+        elif index_key in rna_ad.obs.columns:
+            lane_series = rna_ad.obs[index_key]
+        else:
+            raise KeyError(f"index_key={index_key!r} is absent from mdata.obs and mdata[{rna_modality!r}].obs.")
+    else:
+        rna_ad = adata
+        if index_key not in rna_ad.obs.columns:
+            raise KeyError(f"index_key={index_key!r} is absent from adata.obs.")
+        lane_series = rna_ad.obs[index_key]
+
+    if lane_series.isna().any():
+        raise ValueError(f"index_key={index_key!r} contains missing values.")
+    if int(rna_ad.n_obs) == 0:
+        return pd.DataFrame(
+            np.empty((0, int(rna_ad.n_vars)), dtype=np.float64),
+            index=pd.Index([], name=index_key, dtype=str),
+            columns=list(rna_ad.var_names),
+        )
+
+    mat = rna_ad.X if layer is None else rna_ad.layers[layer]
+    keys = [_coerce_row_key(v) for v in lane_series.to_numpy()]
+    uniq_keys = list(dict.fromkeys(keys))
+    key_arr = np.asarray(keys, dtype=object)
+    rows: list[np.ndarray] = []
+    for lk in uniq_keys:
+        idx = np.flatnonzero(key_arr == lk)
+        sub = mat[idx]
+        if sp.issparse(sub):
+            mean_vec = np.asarray(sub.mean(axis=0), dtype=np.float64).ravel()
+        else:
+            mean_vec = np.asarray(sub, dtype=np.float64).mean(axis=0).ravel()
+        mean_vec = np.clip(mean_vec, 0.0, None)
+        tot = float(mean_vec.sum())
+        if tot > 1e-12:
+            mean_vec = mean_vec * (1e4 / tot)
+        rows.append(np.log1p(mean_vec))
+    return pd.DataFrame(np.vstack(rows), index=pd.Index(uniq_keys, name=index_key), columns=list(rna_ad.var_names))
+
+
+def _rna_weighted_fallback_profile(
+    mk: str,
+    avail_keys: list[str],
+    avail_profiles: np.ndarray,
+    avail_droplet_counts: np.ndarray,
+    avail_ns: np.ndarray,
+    pooled_profile: np.ndarray,
+    pooled_droplet_counts: np.ndarray,
+    pooled_n_empty: int,
+    rna_map: dict[str, np.ndarray],
+    temperature: float,
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """Interpolate a missing lane's soup profile via softmax cosine RNA similarity (0.9 weighted + 0.1 pooled)."""
+    v_m = rna_map[mk]
+    n_m = float(np.linalg.norm(v_m))
+    v_a = np.stack([rna_map[k] for k in avail_keys], axis=0)
+    n_a = np.linalg.norm(v_a, axis=1)
+    if n_m <= 1e-12 or np.all(n_a <= 1e-12):
+        return pooled_profile.copy(), pooled_droplet_counts.copy(), int(pooled_n_empty)
+    sims = (v_a @ v_m) / np.maximum(n_a * n_m, 1e-12)
+    logits = (sims - float(np.max(sims))) / float(temperature)
+    w = np.exp(logits)
+    w = w / np.maximum(w.sum(), 1e-12)
+    w_prof = w @ avail_profiles
+    w_prof = w_prof / np.maximum(w_prof.sum(), 1e-12)
+    blended = 0.9 * w_prof + 0.1 * pooled_profile
+    blended = blended / np.maximum(blended.sum(), 1e-12)
+    # Preserve per-droplet mean UMI scale (avoid mixing 1-lane average with L-lane sum).
+    avail_umi = avail_droplet_counts.sum(axis=1) / np.maximum(avail_ns, 1.0)
+    pooled_umi = float(pooled_droplet_counts.sum()) / max(float(pooled_n_empty), 1.0)
+    mean_umi = 0.9 * float(w @ avail_umi) + 0.1 * pooled_umi
+    eff_n = max(int(round(0.9 * float(w @ avail_ns) + 0.1 * (float(pooled_n_empty) / max(len(avail_keys), 1)))), 1)
+    blended_cnt = float(eff_n) * mean_umi * blended
+    return blended, blended_cnt, eff_n
+
+
 def estimate_adt_ambient_per_sample(
     lanes: Mapping[Any, LaneAmbientInput | Mapping[str, Any] | None],
     *,
@@ -590,7 +700,9 @@ def estimate_adt_ambient_per_sample(
     shrinkage: Literal["none", "empirical_bayes"] = "none",
     eb_prior_strength: float = 100.0,
     min_empty_droplets: int = MIN_CELL_FREE_DROPLETS,
-    missing_lane_fallback: Literal["error", "pooled"] = "error",
+    missing_lane_fallback: Literal["error", "pooled", "rna_weighted"] = "error",
+    lane_rna_profiles: Mapping[Any, np.ndarray] | pd.DataFrame | None = None,
+    rna_weight_temperature: float = 0.1,
 ) -> AmbientProfile:
     """Estimate a sample- or lane-indexed ambient ADT profile across multiple capture lanes.
 
@@ -621,8 +733,15 @@ def estimate_adt_ambient_per_sample(
         How to handle lanes with missing raw droplet inputs (``None`` entry or
         ``raw_counts=None``). ``"error"`` (default, fail-closed) raises
         :class:`~hdprovi.AmbientProfileError`; ``"pooled"`` fills missing lanes with
-        the pooled empty-droplet profile across available lanes and emits a
-        :class:`UserWarning` naming the affected lanes.
+        the pooled empty-droplet profile across available lanes; ``"rna_weighted"``
+        weights available lanes by softmax cosine similarity of ``lane_rna_profiles``
+        (blended ``0.9 * weighted + 0.1 * pooled``) and emits a :class:`UserWarning`.
+    lane_rna_profiles
+        Per-lane RNA summary vectors (from :func:`compute_lane_rna_profiles`) required
+        when ``missing_lane_fallback="rna_weighted"``.
+    rna_weight_temperature
+        Positive softmax temperature for cosine similarities under
+        ``missing_lane_fallback="rna_weighted"`` (default ``0.1``).
 
     Returns
     -------
@@ -635,8 +754,14 @@ def estimate_adt_ambient_per_sample(
         raise AmbientProfileError(f"shrinkage must be 'none' or 'empirical_bayes'; got {shrinkage!r}.")
     if shrinkage == "empirical_bayes" and (not np.isfinite(eb_prior_strength) or eb_prior_strength <= 0):
         raise AmbientProfileError("eb_prior_strength must be finite and > 0.")
-    if missing_lane_fallback not in {"error", "pooled"}:
-        raise AmbientProfileError(f"missing_lane_fallback must be 'error' or 'pooled'; got {missing_lane_fallback!r}.")
+    if missing_lane_fallback not in {"error", "pooled", "rna_weighted"}:
+        raise AmbientProfileError(
+            f"missing_lane_fallback must be 'error', 'pooled', or 'rna_weighted'; got {missing_lane_fallback!r}."
+        )
+    if missing_lane_fallback == "rna_weighted" and (
+        not np.isfinite(rna_weight_temperature) or float(rna_weight_temperature) <= 0.0
+    ):
+        raise AmbientProfileError("rna_weight_temperature must be finite and > 0.")
 
     lane_keys: list[str] = []
     seen_keys: set[str] = set()
@@ -701,13 +826,19 @@ def estimate_adt_ambient_per_sample(
         if missing_lane_fallback == "error":
             raise AmbientProfileError(
                 f"Missing raw droplet inputs for {index_key} {missing_keys}; provide raw droplet counts "
-                "for every lane or pass missing_lane_fallback='pooled' explicitly."
+                "for every lane or pass missing_lane_fallback='pooled' or 'rna_weighted' explicitly."
             )
         if not per_lane:
             raise AmbientProfileError(
-                f"Cannot apply missing_lane_fallback='pooled' for {index_key} {missing_keys}: "
+                f"Cannot apply missing_lane_fallback={missing_lane_fallback!r} for {index_key} {missing_keys}: "
                 "no available lanes have raw droplet counts."
             )
+        if missing_lane_fallback == "rna_weighted":
+            if lane_rna_profiles is None:
+                raise AmbientProfileError(
+                    "missing_lane_fallback='rna_weighted' requires lane_rna_profiles covering "
+                    "available and missing lanes (use compute_lane_rna_profiles())."
+                )
 
     assert canonical_adt is not None
     avail_keys = [k for k in lane_keys if k in per_lane]
@@ -716,6 +847,27 @@ def estimate_adt_ambient_per_sample(
     pooled_droplet_counts = avail_droplet_counts.sum(axis=0)
     pooled_profile = pooled_droplet_counts / pooled_droplet_counts.sum()
     pooled_n_empty = sum(p.n_cell_free for p in avail_parts)
+
+    # Apply EB shrinkage to available lanes BEFORE interpolating missing lanes so RNA-weighted
+    # fallback borrows shrunk neighbor estimates consistently.
+    avail_prof_mat = np.stack([p.profile for p in avail_parts], axis=0)
+    if shrinkage == "empirical_bayes":
+        alpha = float(eb_prior_strength)
+        avail_totals = avail_droplet_counts.sum(axis=1, keepdims=True)
+        avail_prof_mat = (avail_droplet_counts + alpha * pooled_profile[None, :]) / (avail_totals + alpha)
+        avail_prof_mat = avail_prof_mat / avail_prof_mat.sum(axis=1, keepdims=True)
+        for i_k, k in enumerate(avail_keys):
+            p = per_lane[k]
+            per_lane[k] = AmbientProfile(
+                feature_names=p.feature_names,
+                profile=avail_prof_mat[i_k],
+                log1p_mean=p.log1p_mean,
+                log1p_sd=p.log1p_sd,
+                dsb_log_mean=p.dsb_log_mean,
+                dsb_log_sd=p.dsb_log_sd,
+                n_cell_free=p.n_cell_free,
+                droplet_counts=p.droplet_counts,
+            )
 
     if missing_keys:
         avail_ns = np.asarray([p.n_cell_free for p in avail_parts], dtype=np.float64)
@@ -729,43 +881,88 @@ def estimate_adt_ambient_per_sample(
             np.stack([p.dsb_log_sd for p in avail_parts], axis=0),
             avail_ns,
         )
-        fallback_prof = AmbientProfile(
-            feature_names=canonical_adt,
-            profile=pooled_profile,
-            log1p_mean=pooled_l1_mean,
-            log1p_sd=pooled_l1_sd,
-            dsb_log_mean=pooled_dsb_mean,
-            dsb_log_sd=pooled_dsb_sd,
-            n_cell_free=pooled_n_empty,
-            droplet_counts=pooled_droplet_counts,
-        )
-        for mk in missing_keys:
-            per_lane[mk] = fallback_prof
-        warnings.warn(
-            f"Missing raw droplet inputs for {index_key} {missing_keys}; falling back to the pooled "
-            "empty-droplet profile across available lanes (missing_lane_fallback='pooled').",
-            UserWarning,
-            stacklevel=2,
-        )
+        if missing_lane_fallback == "rna_weighted":
+            rna_map: dict[str, np.ndarray] = {}
+            if isinstance(lane_rna_profiles, pd.DataFrame):
+                arr_all = lane_rna_profiles.to_numpy(dtype=np.float64)
+                for row_i, raw_k in enumerate(lane_rna_profiles.index):
+                    ck = _coerce_row_key(raw_k)
+                    if ck in rna_map:
+                        raise AmbientProfileError(f"lane_rna_profiles has duplicate {index_key} key {ck!r}.")
+                    rna_map[ck] = arr_all[row_i].ravel()
+            else:
+                for raw_k, v in lane_rna_profiles.items():  # type: ignore[union-attr]
+                    ck = _coerce_row_key(raw_k)
+                    if ck in rna_map:
+                        raise AmbientProfileError(f"lane_rna_profiles has duplicate {index_key} key {ck!r}.")
+                    rna_map[ck] = np.asarray(v, dtype=np.float64).ravel()
+            needed = set(avail_keys) | set(missing_keys)
+            absent_rna = sorted(needed - set(rna_map.keys()))
+            if absent_rna:
+                raise AmbientProfileError(
+                    f"lane_rna_profiles is missing {index_key} entries required for 'rna_weighted': {absent_rna}."
+                )
+            ref_dim = len(rna_map[avail_keys[0]])
+            for rk in sorted(needed):
+                vec = rna_map[rk]
+                if vec.ndim != 1 or len(vec) != ref_dim:
+                    raise AmbientProfileError(
+                        f"lane_rna_profiles vector for {rk!r} has length {len(vec)}; expected {ref_dim}."
+                    )
+                if not np.all(np.isfinite(vec)):
+                    raise AmbientProfileError(f"lane_rna_profiles vector for {rk!r} contains non-finite values.")
+            for mk in missing_keys:
+                w_prof, w_cnt, w_n = _rna_weighted_fallback_profile(
+                    mk,
+                    avail_keys,
+                    avail_prof_mat,
+                    avail_droplet_counts,
+                    avail_ns,
+                    pooled_profile,
+                    pooled_droplet_counts,
+                    pooled_n_empty,
+                    rna_map,
+                    float(rna_weight_temperature),
+                )
+                per_lane[mk] = AmbientProfile(
+                    feature_names=canonical_adt,
+                    profile=w_prof,
+                    log1p_mean=pooled_l1_mean,
+                    log1p_sd=pooled_l1_sd,
+                    dsb_log_mean=pooled_dsb_mean,
+                    dsb_log_sd=pooled_dsb_sd,
+                    n_cell_free=w_n,
+                    droplet_counts=w_cnt,
+                )
+            warnings.warn(
+                f"Missing raw droplet inputs for {index_key} {missing_keys}; falling back to RNA-weighted "
+                "empty-droplet interpolation across available lanes (missing_lane_fallback='rna_weighted').",
+                UserWarning,
+                stacklevel=2,
+            )
+        else:
+            fallback_prof = AmbientProfile(
+                feature_names=canonical_adt,
+                profile=pooled_profile,
+                log1p_mean=pooled_l1_mean,
+                log1p_sd=pooled_l1_sd,
+                dsb_log_mean=pooled_dsb_mean,
+                dsb_log_sd=pooled_dsb_sd,
+                n_cell_free=pooled_n_empty,
+                droplet_counts=pooled_droplet_counts,
+            )
+            for mk in missing_keys:
+                per_lane[mk] = fallback_prof
+            warnings.warn(
+                f"Missing raw droplet inputs for {index_key} {missing_keys}; falling back to the pooled "
+                "empty-droplet profile across available lanes (missing_lane_fallback='pooled').",
+                UserWarning,
+                stacklevel=2,
+            )
 
     parts = [per_lane[k] for k in lane_keys]
-    raw_profiles = np.stack([p.profile for p in parts], axis=0)
+    profiles = np.stack([p.profile for p in parts], axis=0)
     droplet_counts = np.stack([np.asarray(p.droplet_counts, dtype=np.float64) for p in parts], axis=0)
-
-    if shrinkage == "empirical_bayes":
-        missing_set = set(missing_keys)
-        pooled_rate = pooled_profile[None, :]
-        alpha = float(eb_prior_strength)
-        total_counts = droplet_counts.sum(axis=1, keepdims=True)
-        shrunk = (droplet_counts + alpha * pooled_rate) / (total_counts + alpha)
-        shrunk = shrunk / shrunk.sum(axis=1, keepdims=True)
-        if missing_set:
-            for idx_k, k in enumerate(lane_keys):
-                if k in missing_set:
-                    shrunk[idx_k] = pooled_profile
-        profiles = shrunk
-    else:
-        profiles = raw_profiles
 
     return AmbientProfile(
         feature_names=canonical_adt,
@@ -798,6 +995,7 @@ __all__ = [
     "MIN_CELL_FREE_DROPLETS",
     "AmbientProfile",
     "LaneAmbientInput",
+    "compute_lane_rna_profiles",
     "estimate_adt_ambient",
     "estimate_adt_ambient_per_sample",
     "feature_digest",

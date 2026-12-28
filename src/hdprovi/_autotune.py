@@ -26,9 +26,9 @@ def run_autotune(
     num_samples: int,
     *,
     protein_noise_model: str | None = None,
-    ambient_profile: AmbientProfile | None = None,
+    ambient_profile: AmbientProfile | Mapping[Any, AmbientProfile] | None = None,
     isotype_names: Sequence[str] | None = None,
-    measured_proteins_by_sample: Mapping[str, Sequence[str]] | None = None,
+    measured_proteins_by_sample: Mapping[Any, Sequence[str]] | None = None,
     **kwargs,
 ) -> Any:  # scvi.autotune.AutotuneExperiment; not imported for typing, it needs ray
     """Run a hyperparameter sweep of :class:`~hdprovi.HDProVI`.
@@ -108,6 +108,8 @@ def run_autotune(
     search_space = {**search_space, "model_params": model_params}
 
     metrics = [metrics] if isinstance(metrics, str) else list(metrics)
+    if not metrics:
+        raise ValueError("metrics must contain at least one metric name.")
     stage = next((s for s in ("validation", "train") if metrics[0].endswith(f"_{s}")), None)
     if stage is not None:
         metrics += [f"{g}_{stage}" for g in GUARD_METRICS if f"{g}_{stage}" not in metrics]

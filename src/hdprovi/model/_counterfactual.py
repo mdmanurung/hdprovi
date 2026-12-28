@@ -18,7 +18,7 @@ import xarray as xr
 from scvi import REGISTRY_KEYS
 from torch.distributions import Normal
 
-from hdprovi._scvi_compat import MODULE_KEYS
+from hdprovi._scvi_compat import MODULE_KEYS, _get_var_names_from_manager
 
 from ._cohort import _loader_order
 
@@ -1405,8 +1405,9 @@ def get_counterfactual_expression(
     _validate_random_state(random_state)
     target_indices, target_labels = _validate_targets(model, target_samples)
     _refuse_untrained_targets(model, target_indices)
+    rna_var_names = _get_var_names_from_manager(model.get_anndata_manager(adata, required=True))
     gene_indices, gene_labels = _validate_features(
-        adata.var_names,
+        rna_var_names,
         gene_list,
         feature_type="gene",
     )

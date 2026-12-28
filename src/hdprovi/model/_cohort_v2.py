@@ -234,6 +234,49 @@ def _permanova_f_and_r2(dist_sq: np.ndarray, labels: np.ndarray) -> tuple[float,
     return float(f_stat), float(r2)
 
 
+def _permanova_wd_star(dist_sq: np.ndarray, labels: np.ndarray) -> float:
+    """Compute Hamidi et al. (2019) / Alekseyenko (2014) heteroscedastic W_d* statistic."""
+    levels, inv = np.unique(labels, return_inverse=True)
+    k = int(levels.size)
+    if k < 2:
+        return float("nan")
+    sizes = np.empty(k, dtype=np.float64)
+    within_d2 = np.empty(k, dtype=np.float64)
+    sigma2 = np.empty(k, dtype=np.float64)
+    idx_list: list[np.ndarray] = []
+    for g in range(k):
+        idx = np.flatnonzero(inv == g)
+        if idx.size < 2:
+            return float("nan")
+        idx_list.append(idx)
+        n_g = float(idx.size)
+        sizes[g] = n_g
+        sub = dist_sq[np.ix_(idx, idx)]
+        s_off = float(sub.sum())
+        # Mean within-group squared distance over all n_g^2 pairs (including zero diagonal)
+        # satisfies d_ij - 0.5*(d_ii + d_jj) == ||bar_x_i - bar_x_j||^2 exactly.
+        within_d2[g] = s_off / (n_g * n_g)
+        s2_g = s_off / (2.0 * n_g * (n_g - 1.0))
+        if not np.isfinite(s2_g) or s2_g <= 1e-12:
+            return float("nan")
+        sigma2[g] = s2_g
+    w = sizes / sigma2
+    w_sum = float(w.sum())
+    if not np.isfinite(w_sum) or w_sum <= 1e-15:
+        return float("nan")
+    num = 0.0
+    for i in range(k):
+        idx_i = idx_list[i]
+        for j in range(i + 1, k):
+            idx_j = idx_list[j]
+            d_ij = float(dist_sq[np.ix_(idx_i, idx_j)].mean())
+            delta2_ij = max(d_ij - 0.5 * (within_d2[i] + within_d2[j]), 0.0)
+            num += w[i] * w[j] * delta2_ij
+    # Welch (1951) / Hamidi et al. (2019) degrees-of-freedom denominator correction (1.0 for k == 2).
+    denom = 1.0 + (2.0 * (k - 2) / (k * k - 1)) * float(np.sum(((1.0 - w / w_sum) ** 2) / (sizes - 1.0)))
+    return float(num / ((k - 1) * w_sum * denom))
+
+
 def _permdisp_f(pcoa_coords: np.ndarray, labels: np.ndarray) -> float:
     """Anderson (2006) PERMDISP 1-way ANOVA F-statistic on distances to group centroids."""
     n = pcoa_coords.shape[0]
@@ -289,6 +332,7 @@ def sample_group_test(
     max_exact: int = 10000,
     n_permutations: int = 9999,
     pairwise: bool = True,
+    statistic: Literal["auto", "F", "Wd_star"] = "auto",
     random_state: int | None = 0,
 ) -> dict[str, Any]:
     """Donor-aware PERMANOVA + PERMDISP + confounder checks on a sample divergence matrix.
@@ -320,6 +364,10 @@ def sample_group_test(
         Number of random permutations when exact enumeration exceeds ``max_exact``.
     pairwise
         When ``group_key`` has ``> 2`` levels, compute BH-adjusted pairwise PERMANOVA contrasts.
+    statistic
+        Test statistic: ``"F"`` (classical Anderson 2001 pseudo-F), ``"Wd_star"`` (Hamidi et al. 2019 /
+        Alekseyenko 2014 heteroscedastic Welch-style distance statistic), or ``"auto"`` (uses
+        ``"Wd_star"`` when PERMDISP ``p < 0.05`` and group sizes are unequal, else ``"F"``).
     random_state
         Random seed for Monte Carlo permutations.
 
@@ -404,12 +452,11 @@ def sample_group_test(
         rng=rng,
     )
 
+    if statistic not in {"auto", "F", "Wd_star"}:
+        raise ValueError(f"statistic must be 'auto', 'F', or 'Wd_star'; got {statistic!r}.")
+
     f_obs, r2_obs = _permanova_f_and_r2(dist_sq, labels)
-    if np.isnan(f_obs):
-        p_perm = float("nan")
-    else:
-        exceed_perm = sum(_permanova_f_and_r2(dist_sq, p)[0] >= f_obs - 1e-12 for p in perms)
-        p_perm = exceed_perm / len(perms) if exact else (1 + exceed_perm) / (1 + len(perms))
+    wd_obs = _permanova_wd_star(dist_sq, labels)
 
     pcoa = _pcoa_positive_axes(dist_sq)
     f_disp_obs = _permdisp_f(pcoa, labels)
@@ -423,6 +470,28 @@ def sample_group_test(
             pcoa_res[lv_idx] = pcoa[lv_idx] - pcoa[lv_idx].mean(axis=0, keepdims=True)
         exceed_disp = sum(_permdisp_f(pcoa_res, p) >= f_disp_obs - 1e-12 for p in perms)
         p_disp = exceed_disp / len(perms) if exact else (1 + exceed_disp) / (1 + len(perms))
+
+    group_sizes = [int((labels == lv).sum()) for lv in np.unique(labels)]
+    unbalanced = len(set(group_sizes)) > 1
+    if statistic == "Wd_star":
+        stat_used = "Wd_star"
+    elif statistic == "auto" and np.isfinite(p_disp) and p_disp < 0.05 and unbalanced and np.isfinite(wd_obs):
+        stat_used = "Wd_star"
+    else:
+        stat_used = "F"
+
+    if stat_used == "Wd_star":
+        if np.isnan(wd_obs):
+            p_perm = float("nan")
+        else:
+            exceed_perm = sum(_permanova_wd_star(dist_sq, p) >= wd_obs - 1e-12 for p in perms)
+            p_perm = exceed_perm / len(perms) if exact else (1 + exceed_perm) / (1 + len(perms))
+    else:
+        if np.isnan(f_obs):
+            p_perm = float("nan")
+        else:
+            exceed_perm = sum(_permanova_f_and_r2(dist_sq, p)[0] >= f_obs - 1e-12 for p in perms)
+            p_perm = exceed_perm / len(perms) if exact else (1 + exceed_perm) / (1 + len(perms))
 
     if donor_key is None:
         warn_if_samples_share_donors(obs_str, sample_key=sample_key, samples=sample_names)
@@ -460,13 +529,40 @@ def sample_group_test(
                 rng=rng,
             )
             f_ab, r2_ab = _permanova_f_and_r2(d_ab, lbl_ab)
-            exc_ab = sum(_permanova_f_and_r2(d_ab, p)[0] >= f_ab - 1e-12 for p in perms_ab)
-            p_ab = exc_ab / len(perms_ab) if exact_ab else (1 + exc_ab) / (1 + len(perms_ab))
+            wd_ab = _permanova_wd_star(d_ab, lbl_ab)
+            pair_stat = "F"
+            if statistic == "Wd_star":
+                pair_stat = "Wd_star"
+            elif statistic == "auto" and np.isfinite(wd_ab):
+                sz_ab = [int((lbl_ab == lv).sum()) for lv in (lv_a, lv_b)]
+                if sz_ab[0] != sz_ab[1]:
+                    pcoa_ab = _pcoa_positive_axes(d_ab)
+                    f_disp_ab = _permdisp_f(pcoa_ab, lbl_ab)
+                    if np.isfinite(f_disp_ab):
+                        pcoa_ab_res = pcoa_ab.copy()
+                        for lv in (lv_a, lv_b):
+                            li = np.flatnonzero(lbl_ab == lv)
+                            pcoa_ab_res[li] = pcoa_ab[li] - pcoa_ab[li].mean(axis=0, keepdims=True)
+                        exc_d_ab = sum(_permdisp_f(pcoa_ab_res, p) >= f_disp_ab - 1e-12 for p in perms_ab)
+                        p_disp_ab = exc_d_ab / len(perms_ab) if exact_ab else (1 + exc_d_ab) / (1 + len(perms_ab))
+                        if p_disp_ab < 0.05:
+                            pair_stat = "Wd_star"
+            if pair_stat == "Wd_star":
+                if np.isnan(wd_ab):
+                    p_ab = float("nan")
+                else:
+                    exc_ab = sum(_permanova_wd_star(d_ab, p) >= wd_ab - 1e-12 for p in perms_ab)
+                    p_ab = exc_ab / len(perms_ab) if exact_ab else (1 + exc_ab) / (1 + len(perms_ab))
+            else:
+                exc_ab = sum(_permanova_f_and_r2(d_ab, p)[0] >= f_ab - 1e-12 for p in perms_ab)
+                p_ab = exc_ab / len(perms_ab) if exact_ab else (1 + exc_ab) / (1 + len(perms_ab))
             pair_rows.append(
                 {
                     "group_a": lv_a,
                     "group_b": lv_b,
                     "F": f_ab,
+                    "wd_star": wd_ab,
+                    "statistic_used": pair_stat,
                     "R2": r2_ab,
                     "pvalue": p_ab,
                     "n_permutations": len(perms_ab),
@@ -476,7 +572,20 @@ def sample_group_test(
         pair_df = pd.DataFrame(pair_rows)
         pair_df["padj"] = false_discovery_control(pair_df["pvalue"].to_numpy(dtype=np.float64), method="bh")
     else:
-        pair_df = pd.DataFrame(columns=["group_a", "group_b", "F", "R2", "pvalue", "padj", "n_permutations", "exact"])
+        pair_df = pd.DataFrame(
+            columns=[
+                "group_a",
+                "group_b",
+                "F",
+                "wd_star",
+                "statistic_used",
+                "R2",
+                "pvalue",
+                "padj",
+                "n_permutations",
+                "exact",
+            ]
+        )
 
     # Confounder checks: batch aliasing + n_cells correlation with PC1
     batch_aliased = bool(design_row["batch_aliased"])
@@ -494,18 +603,28 @@ def sample_group_test(
             stacklevel=2,
         )
     if np.isfinite(p_disp) and p_disp < 0.05:
-        # PERMANOVA is anticonservative when the smaller group has the larger spread
-        # (review audit: 8 vs 24 donors with 2x spread rejected 28% of true nulls).
-        warnings.warn(
-            f"PERMDISP p={p_disp:.3g}: groups differ in spread, so the PERMANOVA p-value "
-            "mixes location and dispersion and can be too small when the smaller group is more spread out.",
-            UserWarning,
-            stacklevel=2,
-        )
+        if stat_used == "Wd_star":
+            warnings.warn(
+                f"PERMDISP p={p_disp:.3g}: groups differ in spread; Wd_star was used to control "
+                "heteroscedastic imbalance, but inspect location vs. dispersion differences.",
+                UserWarning,
+                stacklevel=2,
+            )
+        else:
+            # PERMANOVA is anticonservative when the smaller group has the larger spread
+            # (review audit: 8 vs 24 donors with 2x spread rejected 28% of true nulls).
+            warnings.warn(
+                f"PERMDISP p={p_disp:.3g}: groups differ in spread, so the PERMANOVA p-value "
+                "mixes location and dispersion and can be too small when the smaller group is more spread out.",
+                UserWarning,
+                stacklevel=2,
+            )
 
     return {
         "permanova": {
             "F": f_obs,
+            "wd_star": wd_obs,
+            "statistic_used": stat_used,
             "R2": r2_obs,
             "pvalue": float(p_perm),
             "n_permutations": len(perms),

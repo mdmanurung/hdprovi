@@ -156,12 +156,24 @@ def check_protein_collapse(
     fg_df = decomp["foreground_probability"]
     pos_df = decomp["positive_probability"]
 
+    # Exclude known unstained controls and isotype columns from target-protein collapse checks.
+    isotype_set = {str(x) for x in (getattr(model, "isotype_names", None) or ())}
+    stained_mask = np.ones(len(native_df), dtype=bool)
+    val_target = model._validate_anndata(target)
+    mgr = model.get_anndata_manager(val_target, required=True)
+    if "unstained_mask" in mgr.data_registry:
+        u_all = np.asarray(mgr.get_from_registry("unstained_mask"), dtype=np.float32).reshape(-1) > 0.5
+        if len(u_all) == len(native_df):
+            stained_mask = ~u_all
+
     rows: list[dict[str, Any]] = []
     flags: list[DiagnosticFlag] = []
 
     for prot in native_df.columns:
+        if str(prot) in isotype_set:
+            continue
         nat = native_df[prot].to_numpy(dtype=np.float64)
-        valid = np.isfinite(nat)
+        valid = np.isfinite(nat) & stained_mask
         n_measured = int(valid.sum())
         if n_measured == 0:
             rows.append(
@@ -203,9 +215,10 @@ def check_protein_collapse(
         denom = max(mean_obs, 1e-12)
         native_fraction = mean_nat / denom
         ambient_fraction = mean_amb / denom
-        mean_fg = float(np.nanmean(fg_v))
-        p95_fg = float(np.nanpercentile(fg_v, 95))
-        p995_fg = float(np.nanpercentile(fg_v, 99.5))
+        finite_fg = fg_v[np.isfinite(fg_v)]
+        mean_fg = float(np.mean(finite_fg)) if finite_fg.size else float("nan")
+        p95_fg = float(np.percentile(finite_fg, 95)) if finite_fg.size else float("nan")
+        p995_fg = float(np.percentile(finite_fg, 99.5)) if finite_fg.size else float("nan")
         finite_pos = pos_v[np.isfinite(pos_v)]
         mean_pos = float(np.mean(finite_pos)) if finite_pos.size else float("nan")
         p95_pos = float(np.percentile(finite_pos, 95)) if finite_pos.size else float("nan")
@@ -439,8 +452,11 @@ def check_ambient_isotype_calibration(
         metrics["max_isotype_native_mean"] = max_iso_native
 
     # 2. Ambient calibration drift & ambient dominance across biological proteins
+    isotype_set = {str(x) for x in isotypes}
     amb_fracs: list[float] = []
     for prot in decomp["ambient"].columns:
+        if str(prot) in isotype_set:
+            continue
         amb = decomp["ambient"][prot].to_numpy(dtype=np.float64)
         obs = decomp["observed"][prot].to_numpy(dtype=np.float64)
         valid = np.isfinite(amb) & np.isfinite(obs)
@@ -499,6 +515,8 @@ def check_ambient_isotype_calibration(
         )
 
     # 3. Ambient profile ordering sanity check (rank correlation with mean observed cell counts)
+    med_amb_frac = float(np.median(amb_fracs)) if amb_fracs else float("nan")
+    metrics["median_ambient_fraction"] = med_amb_frac
     if mode != "totalvi" and getattr(model.module, "ambient_profile", None) is not None:
         amb_order_rho = _ambient_profile_observed_spearman(model, target)
         metrics["ambient_profile_spearman"] = amb_order_rho
@@ -521,24 +539,43 @@ def check_ambient_isotype_calibration(
                     )
                 )
             elif amb_order_rho < thr.ambient_order_warn_spearman:
-                flags.append(
-                    DiagnosticFlag(
-                        code="AMBIENT_PROFILE_WEAK_ALIGNMENT",
-                        severity="WARN",
-                        scope="global",
-                        target="ambient_profile",
-                        value=amb_order_rho,
-                        threshold=thr.ambient_order_warn_spearman,
-                        message=(
-                            "Empty-droplet ambient profile has weak rank correlation with mean observed "
-                            f"cell protein counts (Spearman rho={amb_order_rho:.3f} < "
-                            f"{thr.ambient_order_warn_spearman:.2f}); verify ambient_profile protein "
-                            "ordering and empty-droplet quality."
-                        ),
+                amb_collapsed = np.isfinite(med_amb_frac) and med_amb_frac < thr.ambient_collapse_min_fraction
+                if amb_collapsed:
+                    flags.append(
+                        DiagnosticFlag(
+                            code="AMBIENT_PROFILE_MISALIGNED",
+                            severity="FAIL",
+                            scope="global",
+                            target="ambient_profile",
+                            value=amb_order_rho,
+                            threshold=thr.ambient_order_warn_spearman,
+                            message=(
+                                "Empty-droplet ambient profile has weak rank correlation with mean observed "
+                                f"cell protein counts (Spearman rho={amb_order_rho:.3f} < "
+                                f"{thr.ambient_order_warn_spearman:.2f}) AND collapsed median ambient fraction "
+                                f"({med_amb_frac:.3f} < {thr.ambient_collapse_min_fraction:.2f}); verify "
+                                "ambient_profile protein ordering and empty-droplet quality."
+                            ),
+                        )
                     )
-                )
+                else:
+                    flags.append(
+                        DiagnosticFlag(
+                            code="AMBIENT_PROFILE_WEAK_ALIGNMENT",
+                            severity="WARN",
+                            scope="global",
+                            target="ambient_profile",
+                            value=amb_order_rho,
+                            threshold=thr.ambient_order_warn_spearman,
+                            message=(
+                                "Empty-droplet ambient profile has weak rank correlation with mean observed "
+                                f"cell protein counts (Spearman rho={amb_order_rho:.3f} < "
+                                f"{thr.ambient_order_warn_spearman:.2f}); verify ambient_profile protein "
+                                "ordering and empty-droplet quality."
+                            ),
+                        )
+                    )
 
-    metrics["median_ambient_fraction"] = float(np.median(amb_fracs)) if amb_fracs else float("nan")
     table = pd.DataFrame(rows).set_index("feature") if rows else pd.DataFrame()
     return DiagnosticReport(
         flags=flags,
@@ -685,13 +722,14 @@ def _sample_labels_for_obs(model: HDProVI, target: Any, *, row_index: pd.Index |
 
 
 def _positive_probability_matrix(decomp: Mapping[str, pd.DataFrame]) -> np.ndarray:
-    """Return posterior positivity probability array, falling back to foreground prob on flat proteins."""
+    """Return posterior positivity probability array, falling back to foreground prob only when native > 0."""
     prots = list(decomp["native"].columns)
     pos = decomp["positive_probability"][prots].to_numpy(dtype=np.float64)
     fg = decomp["foreground_probability"][prots].to_numpy(dtype=np.float64)
     nat = decomp["native"].to_numpy(dtype=np.float64)
     measured = np.isfinite(nat)
-    return np.where(measured, np.where(np.isfinite(pos), pos, fg), np.nan)
+    fallback = np.where(nat > 1e-8, fg, 0.0)
+    return np.where(measured, np.where(np.isfinite(pos), pos, fallback), np.nan)
 
 
 def _validate_gate_args(

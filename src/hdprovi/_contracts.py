@@ -154,6 +154,11 @@ def _iter_matrix_values(matrix: Any, *, chunk_size: int = 1024):
 
 def validate_count_matrix(matrix: Any, *, name: str, chunk_size: int = 1024) -> None:
     """Exhaustively require finite, non-negative, integer-like count values."""
+    if sparse.issparse(matrix) and not sparse.isspmatrix(matrix):
+        raise TypeError(
+            f"{name} uses {type(matrix).__name__} (scipy sparse array), which is not supported by scvi-tools; "
+            "convert it to a scipy sparse matrix via scipy.sparse.csr_matrix(...) before calling setup_anndata()."
+        )
     shape = getattr(matrix, "shape", None)
     if shape is None or len(shape) != 2:
         raise ValueError(f"{name} must be a two-dimensional count matrix.")

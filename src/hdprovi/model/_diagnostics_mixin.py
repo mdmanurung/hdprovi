@@ -645,6 +645,19 @@ class _DiagnosticsMixin:
                 names = names[np.isin(names, list(protein_list))]
             rows = resolved.obs_names[_as_indices(resolved, indices)]
             out = pd.DataFrame(out, index=rows, columns=names)
+        # Zero known unstained control rows before masking isotypes / unmeasured proteins.
+        val_target = self._validate_anndata(resolved)
+        mgr = self.get_anndata_manager(val_target, required=True)
+        if "unstained_mask" in mgr.data_registry:
+            unst_all = np.asarray(mgr.get_from_registry("unstained_mask"), dtype=np.float32).reshape(-1) > 0.5
+            unst_rows = unst_all[_as_indices(resolved, indices)]
+            if unst_rows.any():
+                if isinstance(out, pd.DataFrame):
+                    out = out.copy()
+                    out.iloc[unst_rows, :] = 0.0
+                else:
+                    out = np.asarray(out).copy()
+                    out[unst_rows, ...] = 0.0
         out = self._isotype_nan(out, protein_list)
         return self._unavailable_nan(out, resolved, indices, protein_list)
 

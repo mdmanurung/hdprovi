@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import warnings
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -13,6 +13,7 @@ from scvi import settings
 from hdprovi._contracts import validate_sample_metadata
 
 from ._cohort import (
+    _as_indices,
     classical_mds,
     sample_divergence,
 )
@@ -39,8 +40,6 @@ from ._cohort_v2 import (
 )
 
 if TYPE_CHECKING:
-    from typing import Literal
-
     import numpy.typing as npt
     from anndata import AnnData
     from mudata import MuData
@@ -666,6 +665,7 @@ class _CohortMixin:
         max_exact: int = 10000,
         n_permutations: int = 9999,
         pairwise: bool = True,
+        statistic: Literal["auto", "F", "Wd_star"] = "auto",
         random_state: int | None = 0,
         **divergence_kwargs,
     ) -> dict[str, Any]:
@@ -698,6 +698,9 @@ class _CohortMixin:
             Random permutations drawn otherwise.
         pairwise
             With more than two groups, also test each pair, with Benjamini-Hochberg adjustment.
+        statistic
+            ``"F"``, ``"Wd_star"``, or ``"auto"`` (uses ``"Wd_star"`` when PERMDISP ``p < 0.05``
+            and group sizes are unequal).
         random_state
             Seed of the permutations.
         """
@@ -723,6 +726,7 @@ class _CohortMixin:
             max_exact=max_exact,
             n_permutations=n_permutations,
             pairwise=pairwise,
+            statistic=statistic,
             random_state=random_state,
         )
 
@@ -778,13 +782,14 @@ class _CohortMixin:
         obs_all = self._get_obs_df(target)
         if cell_type_key not in obs_all.columns:
             raise KeyError(f"cell_type_key={cell_type_key!r} is absent from obs.")
-        obs_sub = obs_all if indices is None else obs_all.iloc[indices]
+        resolved_idx = None if indices is None else _as_indices(target, indices)
+        obs_sub = obs_all if resolved_idx is None else obs_all.iloc[resolved_idx]
         if obs_sub[self.sample_key].isna().any():
             raise ValueError(f"sample_key={self.sample_key!r} contains missing values.")
         if obs_sub[cell_type_key].isna().any():
             raise ValueError(f"cell_type_key={cell_type_key!r} contains missing values.")
         emb = self.get_latent_representation(
-            target, indices=indices, give_mean=True, give_z=(latent == "z"), batch_size=batch_size
+            target, indices=resolved_idx, give_mean=True, give_z=(latent == "z"), batch_size=batch_size
         )
         sids = obs_sub[self.sample_key].astype(str).to_numpy()
         cts = obs_sub[cell_type_key].astype(str).to_numpy()
@@ -841,11 +846,12 @@ class _CohortMixin:
             raise ValueError(f"latent must be 'z' or 'u'; got {latent!r}.")
         target = self._validate_anndata(adata)
         obs_all = self._get_obs_df(target)
-        obs_sub = obs_all if indices is None else obs_all.iloc[indices]
+        resolved_idx = None if indices is None else _as_indices(target, indices)
+        obs_sub = obs_all if resolved_idx is None else obs_all.iloc[resolved_idx]
         if obs_sub[self.sample_key].isna().any():
             raise ValueError(f"sample_key={self.sample_key!r} contains missing values.")
         emb = self.get_latent_representation(
-            target, indices=indices, give_mean=True, give_z=(latent == "z"), batch_size=batch_size
+            target, indices=resolved_idx, give_mean=True, give_z=(latent == "z"), batch_size=batch_size
         )
         sids = obs_sub[self.sample_key].astype(str).to_numpy()
         present = [str(s) for s in self.sample_order if str(s) in set(sids.tolist())]

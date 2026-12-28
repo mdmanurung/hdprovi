@@ -976,6 +976,9 @@ def load_query_data(
     )
     coded[("sample_key", ref_sample_key)] = sample_cat
 
+    ref_unstained_key = setup_args.get("unstained_key")
+    has_query_unstained = ref_unstained_key is not None and ref_unstained_key in query_obs.columns
+
     if is_mudata:
         for (arg_name, col), values in coded.items():
             _, t_mod = _resolve_mudata_obs_target(work_adata, modalities, arg_name, col, r_mod)
@@ -984,6 +987,9 @@ def load_query_data(
             else:
                 work_adata.mod[t_mod].obs[col] = values
 
+        q_modalities = dict(setup_args.get("modalities") or {})
+        if not has_query_unstained:
+            q_modalities.pop("unstained_key", None)
         cls.setup_mudata(
             work_adata,
             rna_layer=setup_args.get("rna_layer"),
@@ -995,7 +1001,8 @@ def load_query_data(
             size_factor_key=setup_args.get("size_factor_key"),
             categorical_covariate_keys=setup_args.get("categorical_covariate_keys"),
             continuous_covariate_keys=setup_args.get("continuous_covariate_keys"),
-            modalities=setup_args.get("modalities"),
+            unstained_key=ref_unstained_key if has_query_unstained else None,
+            modalities=q_modalities,
         )
     else:
         for (_, col), values in coded.items():
@@ -1012,6 +1019,7 @@ def load_query_data(
             size_factor_key=setup_args.get("size_factor_key"),
             categorical_covariate_keys=setup_args.get("categorical_covariate_keys"),
             continuous_covariate_keys=setup_args.get("continuous_covariate_keys"),
+            unstained_key=ref_unstained_key if has_query_unstained else None,
         )
 
     # 7. Build a real combined sample-indexed AmbientProfile so save()/load() round-trips cleanly

@@ -5,6 +5,7 @@ from ._ambient import (
     MIN_CELL_FREE_DROPLETS,
     AmbientProfile,
     LaneAmbientInput,
+    compute_lane_rna_profiles,
     estimate_adt_ambient,
     estimate_adt_ambient_per_sample,
 )
@@ -15,6 +16,7 @@ __all__ = [
     "DSB_PSEUDOCOUNT",
     "LaneAmbientInput",
     "MIN_CELL_FREE_DROPLETS",
+    "compute_lane_rna_profiles",
     "estimate_adt_ambient",
     "estimate_adt_ambient_per_sample",
     "feature_digest",

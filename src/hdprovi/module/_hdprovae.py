@@ -250,6 +250,9 @@ class HDProVAE(TOTALVAE):
         u_invariance_mode: str = "counterfactual",
         protein_dropout_rate: float = 0.0,
         scale_global_priors_by_n_obs: bool = False,
+        rna_dispersion_floor: float | None = None,
+        efficiency_prior_mode: str = "independent",
+        fore_scale_min_margin: float = 0.0,
         **kwargs,
     ) -> None:
         if kwargs.get("latent_distribution", "normal") != "normal":
@@ -338,6 +341,25 @@ class HDProVAE(TOTALVAE):
         self.u_encoder_mode = u_encoder_mode
         self._scale_observations = scale_observations
         self.scale_global_priors_by_n_obs = bool(scale_global_priors_by_n_obs)
+        if rna_dispersion_floor is not None and (
+            isinstance(rna_dispersion_floor, bool)
+            or not np.isfinite(rna_dispersion_floor)
+            or float(rna_dispersion_floor) <= 0.0
+        ):
+            raise ValueError(f"rna_dispersion_floor must be None or finite and > 0; got {rna_dispersion_floor!r}.")
+        self.rna_dispersion_floor = None if rna_dispersion_floor is None else float(rna_dispersion_floor)
+        if efficiency_prior_mode not in {"independent", "hierarchical"}:
+            raise ValueError(
+                f"efficiency_prior_mode must be 'independent' or 'hierarchical'; got {efficiency_prior_mode!r}."
+            )
+        self.efficiency_prior_mode = efficiency_prior_mode
+        if (
+            isinstance(fore_scale_min_margin, bool)
+            or not np.isfinite(fore_scale_min_margin)
+            or float(fore_scale_min_margin) < 0.0
+        ):
+            raise ValueError(f"fore_scale_min_margin must be finite and >= 0; got {fore_scale_min_margin!r}.")
+        self.fore_scale_min_margin = float(fore_scale_min_margin)
         # Per-term KL weights: static scalars applied as kl_u_weight*kl_u + kl_z_weight*kl_z
         # before the global kl_weight annealing. Defaults (1.0, 1.0) reproduce prior behavior.
         # A separate per-term annealing schedule would require training-plan changes.
@@ -1086,32 +1108,79 @@ class HDProVAE(TOTALVAE):
                 Normal(py_["back_alpha"], py_["back_beta"]),
                 inference_outputs["back_mean_prior"],
             )
-        # Closed-form -log LogNormal(0, 1).log_prob(efficiency), bit-identical without host tensor allocs.
         log_efficiency = per_batch_efficiency.log()
-        lkl_back_pro_full = log_efficiency + (log_efficiency**2 / 2 + math.log(math.sqrt(2 * math.pi)))
+        eff_prior_mode = getattr(self, "efficiency_prior_mode", "independent")
+        scale_global = bool(getattr(self, "scale_global_priors_by_n_obs", False))
         reg = getattr(self, "background_mixing_reg", 1e-3)
         lkl_protein_expressed = -reg * torch.distributions.Bernoulli(logits=py_["mixing"]).log_prob(
             torch.ones_like(py_["mixing"])
         )
         if self.protein_noise_model == "ambient_isotype":
             lkl_protein_expressed = lkl_protein_expressed * self.target_mask
+        unstained_mask = tensors.get("unstained_mask")
+        if unstained_mask is not None:
+            unst_b = unstained_mask.reshape(-1).bool()
+            while unst_b.ndim < lkl_protein_expressed.ndim - 1:
+                unst_b = unst_b.unsqueeze(0)
+            unst_b = unst_b.unsqueeze(-1)
+            lkl_protein_expressed = torch.where(unst_b, torch.zeros_like(lkl_protein_expressed), lkl_protein_expressed)
+
+        mask_b: torch.Tensor | None = None
         if pro_batch_mask_minibatch is not None:
             mask_b = pro_batch_mask_minibatch.bool()
             while mask_b.ndim < kl_div_back_pro_full.ndim:
                 mask_b = mask_b.unsqueeze(0)
             kl_div_back_pro_full = torch.where(mask_b, kl_div_back_pro_full, torch.zeros_like(kl_div_back_pro_full))
-            lkl_back_pro_full = torch.where(mask_b, lkl_back_pro_full, torch.zeros_like(lkl_back_pro_full))
             if self.protein_noise_model != "totalvi" or not self._all_proteins_measured:
                 lkl_protein_expressed = torch.where(
                     mask_b, lkl_protein_expressed, torch.zeros_like(lkl_protein_expressed)
                 )
-        if getattr(self, "scale_global_priors_by_n_obs", False):
-            n_obs_b = self._batch_obs_counts(batch_index)
-            if n_obs_b is not None:
-                denom = n_obs_b.unsqueeze(-1)
-                while denom.ndim < lkl_back_pro_full.ndim:
-                    denom = denom.unsqueeze(0)
-                lkl_back_pro_full = lkl_back_pro_full / denom
+
+        if eff_prior_mode == "hierarchical" and self.n_batch > 1:
+            # Hierarchical Gaussian prior directly on log e_{bp}:
+            # log e_{bp} | mu_{e,p} ~ N(mu_{e,p}, sigma_w^2), mu_{e,p} ~ N(0, 1^2) -> marginal var(mu) = 1 + sigma_w^2 / B.
+            # Drops the LogNormal Jacobian so prior MAP mode is log e_{bp}^* = 0 (e_{bp}^* = 1) for every B.
+            sigma_w = 0.5
+            mu_var = 1.0 + (sigma_w**2) / float(self.n_batch)
+            mu_e = self.log_per_batch_efficiency.mean(dim=1, keepdim=True).T  # (1, P)
+            while mu_e.ndim < log_efficiency.ndim:
+                mu_e = mu_e.unsqueeze(0)
+            dev_term = 0.5 * ((log_efficiency - mu_e) / sigma_w).square() + math.log(sigma_w * math.sqrt(2.0 * math.pi))
+            mean_term = 0.5 * mu_e.square() / mu_var + 0.5 * math.log(2.0 * math.pi * mu_var)
+            if scale_global:
+                n_obs_b = self._batch_obs_counts(batch_index)
+                if n_obs_b is not None:
+                    denom = n_obs_b.unsqueeze(-1)
+                    while denom.ndim < log_efficiency.ndim:
+                        denom = denom.unsqueeze(0)
+                    n_obs_total = (
+                        self.n_obs_per_sample.sum().clamp_min(1.0)
+                        if self.n_obs_per_sample is not None
+                        else (
+                            self.n_obs_per_batch.sum().clamp_min(1.0)
+                            if getattr(self, "n_obs_per_batch", None) is not None
+                            else n_obs_b.max().clamp_min(1.0)
+                        )
+                    )
+                    lkl_back_pro_full = dev_term / denom + mean_term / n_obs_total
+                else:
+                    lkl_back_pro_full = dev_term + mean_term / float(self.n_batch)
+            else:
+                lkl_back_pro_full = dev_term + mean_term / float(self.n_batch)
+            if mask_b is not None:
+                lkl_back_pro_full = torch.where(mask_b, lkl_back_pro_full, torch.zeros_like(lkl_back_pro_full))
+        else:
+            # Closed-form -log LogNormal(0, 1).log_prob(efficiency), bit-identical without host tensor allocs.
+            lkl_back_pro_full = log_efficiency + (log_efficiency**2 / 2 + math.log(math.sqrt(2 * math.pi)))
+            if mask_b is not None:
+                lkl_back_pro_full = torch.where(mask_b, lkl_back_pro_full, torch.zeros_like(lkl_back_pro_full))
+            if scale_global:
+                n_obs_b = self._batch_obs_counts(batch_index)
+                if n_obs_b is not None:
+                    denom = n_obs_b.unsqueeze(-1)
+                    while denom.ndim < lkl_back_pro_full.ndim:
+                        denom = denom.unsqueeze(0)
+                    lkl_back_pro_full = lkl_back_pro_full / denom
         kl_div_back_pro = (
             kl_div_back_pro_full.sum(dim=-1) + lkl_back_pro_full.sum(dim=-1) + lkl_protein_expressed.sum(dim=-1)
         )
@@ -1224,10 +1293,16 @@ class HDProVAE(TOTALVAE):
         parameter's prior weight grows with the batch's cell count.
         """
         has_sample_mask = not self._all_proteins_measured
+        use_custom_loss = (
+            inference_outputs[MODULE_KEYS.Z_KEY].ndim > 2
+            or self.protein_noise_model != "totalvi"
+            or has_sample_mask
+            or getattr(self, "efficiency_prior_mode", "independent") != "independent"
+            or getattr(self, "scale_global_priors_by_n_obs", False)
+            or "unstained_mask" in tensors
+        )
         kl_forked = None
-        if "eps" in inference_outputs and (
-            inference_outputs[MODULE_KEYS.Z_KEY].ndim > 2 or self.protein_noise_model != "totalvi" or has_sample_mask
-        ):
+        if "eps" in inference_outputs and use_custom_loss:
             kl_side = self._capture_kl_stream(tensors[REGISTRY_KEYS.X_KEY])
             kl_branch = None
             if kl_side is not None:
@@ -1497,6 +1572,7 @@ class HDProVAE(TOTALVAE):
         background_mixing_reg: float = 1e-3,
         nonspecific_nonnegative: bool = False,
         nonspecific_isotype_reg: float = 0.0,
+        nuisance_ortho_reg: float | None = None,
         *,
         ambient_efficiency: str = "scaled",
         sample_ambient_rates: np.ndarray | None = None,
@@ -1530,9 +1606,20 @@ class HDProVAE(TOTALVAE):
             raise ValueError("n_nuisance must be a positive whole number.")
         if not (np.isfinite(nonspecific_isotype_reg) and nonspecific_isotype_reg >= 0):
             raise ValueError("nonspecific_isotype_reg must be finite and >= 0.")
+        if nuisance_ortho_reg is None:
+            resolved_ortho = 1e-2 if int(n_nuisance) > 1 else 0.0
+        else:
+            if (
+                isinstance(nuisance_ortho_reg, bool)
+                or not np.isfinite(nuisance_ortho_reg)
+                or float(nuisance_ortho_reg) < 0.0
+            ):
+                raise ValueError("nuisance_ortho_reg must be None or finite and >= 0.")
+            resolved_ortho = float(nuisance_ortho_reg)
         self.background_mixing_reg = float(background_mixing_reg)
         self.nonspecific_nonnegative = bool(nonspecific_nonnegative)
         self.nonspecific_isotype_reg = float(nonspecific_isotype_reg)
+        self.nuisance_ortho_reg = resolved_ortho
         if ambient_efficiency not in {"observed", "scaled"}:
             raise ValueError(f"ambient_efficiency must be 'observed' or 'scaled'; got {ambient_efficiency!r}.")
         self.ambient_efficiency = ambient_efficiency
@@ -1623,12 +1710,27 @@ class HDProVAE(TOTALVAE):
                         "Pass protein_noise_model='totalvi' to fit without controls."
                     )
                 n_iso = int(mask.sum())
+                if int(n_nuisance) > 1 and n_iso < 4:
+                    import warnings
+
+                    warnings.warn(
+                        f"n_nuisance={int(n_nuisance)} with only {n_iso} isotype control(s) is weakly identified; "
+                        "provide >= 4 distinct isotype subclasses (e.g. IgG1/IgG2a/IgG2b/IgM) or use n_nuisance=1.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
                 target = (~mask).astype(np.float32)
                 self.register_buffer("isotype_index", torch.as_tensor(np.flatnonzero(mask), dtype=torch.long))
                 self.register_buffer("isotype_mask", torch.as_tensor(mask, dtype=torch.bool), persistent=False)
                 self.nuisance_eta = nn.Parameter(torch.zeros(max(self.n_batch, 1), P))
                 init_lam = math.log(math.expm1(0.1)) if self.nonspecific_nonnegative else 0.1
-                self.nuisance_lambda = nn.Parameter(torch.full((int(n_nuisance), P), init_lam))
+                lam_init = torch.full((int(n_nuisance), P), init_lam, dtype=torch.float32)
+                if int(n_nuisance) > 1:
+                    # Break exact row symmetry so cosine orthogonality gradients are non-zero at step 0.
+                    k_idx = torch.arange(1, int(n_nuisance) + 1, dtype=torch.float32).unsqueeze(1)
+                    p_idx = (torch.arange(P, dtype=torch.float32) + 0.5).unsqueeze(0)
+                    lam_init = lam_init + 0.05 * torch.cos(math.pi * k_idx * p_idx / max(float(P), 1.0))
+                self.nuisance_lambda = nn.Parameter(lam_init)
             self.register_buffer("target_mask", torch.as_tensor(target))
             self.nuisance_encoder = AmbientNuisanceEncoder(P, n_isotypes=n_iso, n_nuisance=int(n_nuisance))
 
@@ -1647,9 +1749,21 @@ class HDProVAE(TOTALVAE):
         return None
 
     def _nonspecific_isotype_penalty(self, batch_index: torch.Tensor) -> torch.Tensor | float:
-        reg = float(getattr(self, "nonspecific_isotype_reg", 0.0))
-        if reg <= 0.0 or getattr(self, "protein_noise_model", "totalvi") != "ambient_isotype":
+        if getattr(self, "protein_noise_model", "totalvi") != "ambient_isotype":
             return 0.0
+        reg = float(getattr(self, "nonspecific_isotype_reg", 0.0))
+        ortho_reg = float(getattr(self, "nuisance_ortho_reg", 0.0))
+        total_pen: torch.Tensor | float = 0.0
+        lam = self._effective_nuisance_lambda()
+        if ortho_reg > 0.0 and lam.shape[0] > 1:
+            row_norm = lam / lam.norm(dim=-1, keepdim=True).clamp_min(1e-8)
+            gram = row_norm @ row_norm.T
+            off_diag = gram - torch.diag_embed(torch.diagonal(gram))
+            # Unit-bounded cosine Gram penalty stays O(1) and is not divided by n_obs_total.
+            ortho_pen = ortho_reg * off_diag.square().sum()
+            total_pen = total_pen + ortho_pen
+        if reg <= 0.0:
+            return total_pen
         iso_idx = self.isotype_index
         target_mask = self.target_mask
         n_target = target_mask.sum().clamp_min(1.0)
@@ -1658,7 +1772,6 @@ class HDProVAE(TOTALVAE):
         # One-sided upper bound: prevents target nonspecific intercept from exceeding the
         # isotype background floor (stealing native signal) without pulling low-count markers up.
         eta_pen = ((F.relu(eta_b - eta_iso_mean) ** 2) * target_mask).sum(dim=-1) / n_target
-        lam = self._effective_nuisance_lambda()
         lam_iso_mean = lam.index_select(-1, iso_idx).mean(dim=-1, keepdim=True).detach()
         lam_pen = ((F.relu(lam - lam_iso_mean) ** 2) * target_mask).sum() / (n_target * lam.shape[0])
         if getattr(self, "scale_global_priors_by_n_obs", False):
@@ -1676,7 +1789,7 @@ class HDProVAE(TOTALVAE):
             )
             if n_obs_total is not None:
                 lam_pen = lam_pen / n_obs_total
-        return reg * (eta_pen + lam_pen)
+        return total_pen + reg * (eta_pen + lam_pen)
 
     def _context_rows(self, table: torch.Tensor, batch_index: torch.Tensor | None) -> torch.Tensor:
         if table.shape[0] == 1 or batch_index is None:
@@ -1724,6 +1837,8 @@ class HDProVAE(TOTALVAE):
 
     def _get_generative_input(self, tensors, inference_outputs):
         base = super()._get_generative_input(tensors, inference_outputs)
+        if "unstained_mask" in tensors:
+            base["unstained_mask"] = tensors["unstained_mask"]
         if (
             getattr(self, "protein_background_source", "z") == "z_base"
             or getattr(self, "protein_noise_model", "totalvi") != "totalvi"
@@ -1767,6 +1882,7 @@ class HDProVAE(TOTALVAE):
         rate_back = torch.exp(Normal(alpha, beta).rsample())
         return {"back_alpha": alpha, "back_beta": beta, "rate_back": rate_back}
 
+    @auto_move_data
     def generative(
         self,
         z,
@@ -1781,6 +1897,7 @@ class HDProVAE(TOTALVAE):
         log_c=None,
         h=None,
         sample_index=None,
+        unstained_mask=None,
     ):
         """TOTALVAE generative step, extended by the opt-in protein model."""
         mode = getattr(self, "protein_noise_model", "totalvi")
@@ -1801,9 +1918,25 @@ class HDProVAE(TOTALVAE):
             for bn, saved in bn_state:
                 for name, value in saved.items():
                     getattr(bn, name).copy_(value)
-        if mode == "totalvi" and source == "z":
-            return out
+        # Smooth dispersion floor: theta_g = floor + exp(px_r) > floor with non-zero gradient everywhere,
+        # consistent across training loss, get_rna_posterior(), and posterior predictive sampling.
+        rna_floor = getattr(self, "rna_dispersion_floor", None)
+        if rna_floor is not None:
+            out["px_"]["r"] = out["px_"]["r"] + rna_floor
         py_ = out["py_"]
+        margin = float(getattr(self, "fore_scale_min_margin", 0.0))
+        if margin > 0.0:
+            py_["fore_scale"] = py_["fore_scale"] + margin
+        if mode == "totalvi" and source == "z":
+            if margin > 0.0 or unstained_mask is not None:
+                eff = out["per_batch_efficiency"]
+                py_["rate_fore"] = py_["rate_back"] * py_["fore_scale"]
+                if unstained_mask is not None:
+                    unst = unstained_mask.reshape(-1).bool()
+                    unst = unst.view(1, -1, 1) if py_["rate_fore"].ndim == 3 else unst.view(-1, 1)
+                    py_["rate_fore"] = torch.where(unst, py_["rate_back"], py_["rate_fore"])
+                out["py_norm_"] = {**py_, "rate_back": eff * py_["rate_back"], "rate_fore": eff * py_["rate_fore"]}
+            return out
         if source == "z_base":
             if z_base is None:
                 raise NotImplementedError("protein_background_source='z_base' needs z_base from inference.")
@@ -1814,9 +1947,16 @@ class HDProVAE(TOTALVAE):
         back_mean = torch.exp(py_["back_alpha"] + 0.5 * py_["back_beta"].square())
         b_idx = batch_index if transform_batch is None else torch.full_like(batch_index, int(transform_batch))
         zeros = torch.zeros_like(fore_scale)
+        unst: torch.Tensor | None = None
+        if unstained_mask is not None:
+            unst_raw = unstained_mask.reshape(-1).bool()
+            unst = unst_raw.view(1, -1, 1) if fore_scale.ndim == 3 else unst_raw.view(-1, 1)
         if mode == "totalvi":
             py_["rate_fore"] = py_["rate_back"] * fore_scale
             ambient, nonspecific, native = zeros, back_mean, back_mean * (fore_scale - 1.0)
+            if unst is not None:
+                native = torch.where(unst, zeros, native)
+                py_["rate_fore"] = torch.where(unst, py_["rate_back"], py_["rate_fore"])
         else:
             if log_c is None:
                 raise NotImplementedError(f"protein_noise_model={mode!r} needs the ambient burden from inference.")
@@ -1841,6 +1981,9 @@ class HDProVAE(TOTALVAE):
                 py_["rate_back"] = ambient + raw_back
                 py_["rate_fore"] = ambient + raw_back * fore_scale
                 nonspecific, native = back_mean, back_mean * (fore_scale - 1.0)
+                if unst is not None:
+                    native = torch.where(unst, zeros, native)
+                    py_["rate_fore"] = torch.where(unst, py_["rate_back"], py_["rate_fore"])
             else:
                 if h is None:
                     raise NotImplementedError("protein_noise_model='ambient_isotype' needs h from inference.")
@@ -1848,18 +1991,27 @@ class HDProVAE(TOTALVAE):
                 nonspecific = F.softplus(eta + h @ self._effective_nuisance_lambda())
                 if sample_index is not None and hasattr(self, "sample_protein_mask") and hasattr(self, "isotype_mask"):
                     s_idx = sample_index.reshape(-1).to(torch.long)
-                    has_iso = (self.sample_protein_mask[s_idx] & self.isotype_mask.unsqueeze(0)).any(
-                        dim=-1, keepdim=True
-                    )
+                    s_mask = self.sample_protein_mask[s_idx]
+                    has_iso = (s_mask & self.isotype_mask.unsqueeze(0)).any(dim=-1, keepdim=True)
+                    has_any_prot = s_mask.any(dim=-1, keepdim=True)
                     if nonspecific.ndim > has_iso.ndim:
                         has_iso = has_iso.unsqueeze(0)
-                    nonspecific = torch.where(has_iso, nonspecific, torch.zeros_like(nonspecific))
+                        has_any_prot = has_any_prot.unsqueeze(0)
+                    # Partial-panel samples with targets and 0 measured isotypes inherit the batch
+                    # baseline softplus(eta) (h=0); completely RNA-only samples stay at 0.
+                    eta_base = F.softplus(eta)
+                    if nonspecific.ndim > eta_base.ndim:
+                        eta_base = eta_base.unsqueeze(0)
+                    fallback_ns = torch.where(has_any_prot, eta_base.expand_as(nonspecific), zeros)
+                    nonspecific = torch.where(has_iso, nonspecific, fallback_ns)
                 # S = exp(alpha) f (f >= 1, so S never vanishes); torch.where avoids inf * 0 = NaN on isotypes.
-                native = torch.where(
-                    self.target_mask.bool(),
-                    torch.exp(py_["back_alpha"].clamp(max=20.0)) * fore_scale,
-                    zeros,
-                )
+                raw_native = torch.exp(py_["back_alpha"].clamp(max=20.0)) * fore_scale
+                if margin > 0.0:
+                    # Enforce explicit foreground separation above background so back_alpha cannot absorb margin.
+                    raw_native = torch.maximum(raw_native, margin * (ambient + nonspecific))
+                native = torch.where(self.target_mask.bool(), raw_native, zeros)
+                if unst is not None:
+                    native = torch.where(unst, zeros, native)
                 py_["rate_back"] = ambient + nonspecific
                 py_["rate_fore"] = ambient + nonspecific + native
         py_["ambient_mean"] = ambient
@@ -1951,11 +2103,16 @@ class HDProVAE(TOTALVAE):
         eff = gen_out["per_batch_efficiency"]
         if "native_mean" not in py_:
             back_mean = torch.exp(py_["back_alpha"] + 0.5 * py_["back_beta"].square())
+            native_fallback = back_mean * (py_["fore_scale"] - 1.0)
+            if "unstained_mask" in tensors:
+                u_m = tensors["unstained_mask"].reshape(-1).bool()
+                u_m = u_m.view(1, -1, 1) if native_fallback.ndim == 3 else u_m.view(-1, 1)
+                native_fallback = torch.where(u_m, torch.zeros_like(native_fallback), native_fallback)
             py_ = {
                 **py_,
                 "ambient_mean": torch.zeros_like(back_mean),
                 "nonspecific_mean": back_mean,
-                "native_mean": back_mean * (py_["fore_scale"] - 1.0),
+                "native_mean": native_fallback,
             }
         fg = 1.0 - torch.sigmoid(py_["mixing"])
         pos_prob = self._bayes_posterior_positivity(
@@ -1967,6 +2124,16 @@ class HDProVAE(TOTALVAE):
             mixing_logits=py_["mixing"],
             outlier_bg_prob=outlier_bg_prob,
         )
+        if "unstained_mask" in tensors:
+            unst_c = tensors["unstained_mask"].reshape(-1).bool()
+            unst_c = unst_c.view(1, -1, 1) if fg.ndim == 3 else unst_c.view(-1, 1)
+            fg = torch.where(unst_c, torch.zeros_like(fg), fg)
+            target_cols = (
+                self.target_mask.bool()
+                if self.protein_noise_model == "ambient_isotype" and hasattr(self, "target_mask")
+                else torch.ones(fg.shape[-1], dtype=torch.bool, device=fg.device)
+            )
+            pos_prob = torch.where(unst_c & target_cols, torch.zeros_like(pos_prob), pos_prob)
         pos_safe = torch.nan_to_num(pos_prob, nan=0.0)
         if native_posterior_mode == "gamma_poisson":
             mu_fg = (eff * py_["rate_fore"]).clamp_min(1e-8)
@@ -2282,6 +2449,7 @@ class HDProVAE(TOTALVAE):
             )
             + 1
             + 1e-8
+            + float(getattr(self, "fore_scale_min_margin", 0.0))
         )
 
         mixing_hidden = decoder.sigmoid_decoder(

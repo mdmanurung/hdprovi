@@ -269,8 +269,12 @@ class _IOMixin:
             The populated object (in-place unless ``copy=True``).
         """
         self._check_if_trained(warn=False)
-        validated = self._validate_anndata(adata)
-        target = validated.copy() if copy else validated
+        if copy and adata is not None and adata is not self.adata:
+            target = adata.copy()
+            validated = self._validate_anndata(target)
+        else:
+            validated = self._validate_anndata(adata)
+            target = validated.copy() if copy else validated
         u = self.get_latent_representation(validated, give_mean=True, give_z=False, batch_size=batch_size)
         z = self.get_latent_representation(validated, give_mean=True, give_z=True, batch_size=batch_size)
         decomp = self.get_protein_noise_decomposition(
@@ -617,7 +621,7 @@ class _IOMixin:
             or not (0.0 < float(prior_conflict_alpha) < 0.5)
         ):
             raise ValueError(f"prior_conflict_alpha must lie in (0, 0.5); got {prior_conflict_alpha!r}.")
-        from scipy.stats import nbinom
+        from scipy.special import betainc
 
         adata = self._validate_anndata(adata)
         indices = _as_indices(adata, indices)
@@ -648,7 +652,9 @@ class _IOMixin:
                 prior_mean = px_["rate"][..., keep].clamp_min(1e-10)
                 if prior_mean.ndim == 2:
                     prior_mean = prior_mean.unsqueeze(0)
-                theta = px_["r"].expand(*px_["r"].shape[:-1], genes.size)[..., keep].expand_as(prior_mean)
+                theta = (
+                    px_["r"].expand(*px_["r"].shape[:-1], genes.size)[..., keep].expand_as(prior_mean).clamp_min(1e-8)
+                )
                 shape, inverse_scale = theta + x_keep, theta / prior_mean + 1
                 per_count = torch.ones_like(x[:, :1])
                 if library_size is not None:
@@ -657,12 +663,29 @@ class _IOMixin:
                 bounds = torch.quantile(rates, tails, dim=0) * per_count
                 log_rate = torch.digamma(shape) - inverse_scale.log()
                 log_var = torch.polygamma(1, shape).mean(0) + log_rate.var(0, unbiased=False)
-                mu_bar = prior_mean.mean(0).cpu().numpy().astype(np.float64)
-                theta_bar = theta.mean(0).clamp_min(1e-8).cpu().numpy().astype(np.float64)
+                # Exact MC mixture tail probability accumulated per draw (avoids 3D float64 RAM blowup
+                # and short-circuits x == 0 where sf(-1) == 1 and cdf(0) == p^theta).
                 x_np = np.floor(np.maximum(x_keep.cpu().numpy().astype(np.float64), 0.0))
-                nb_p = np.clip(theta_bar / (theta_bar + mu_bar), 1e-15, 1.0 - 1e-15)
-                p_upper = nbinom.sf(x_np - 1.0, theta_bar, nb_p)
-                p_lower = nbinom.cdf(x_np, theta_bar, nb_p)
+                pos_x = x_np > 0.0
+                p_upper_acc = np.zeros_like(x_np, dtype=np.float64)
+                p_lower_acc = np.zeros_like(x_np, dtype=np.float64)
+                n_mc = int(prior_mean.shape[0])
+                for d_idx in range(n_mc):
+                    mu_d = prior_mean[d_idx].cpu().numpy().astype(np.float64)
+                    th_d = theta[d_idx].cpu().numpy().astype(np.float64)
+                    nb_p = np.clip(th_d / (th_d + mu_d), 1e-15, 1.0 - 1e-15)
+                    pu = np.ones_like(x_np, dtype=np.float64)
+                    pl = np.exp(th_d * np.log(nb_p))
+                    if pos_x.any():
+                        xv = x_np[pos_x]
+                        tv = th_d[pos_x]
+                        pv = nb_p[pos_x]
+                        pu[pos_x] = betainc(xv, tv, 1.0 - pv)
+                        pl[pos_x] = betainc(tv, xv + 1.0, pv)
+                    p_upper_acc += pu
+                    p_lower_acc += pl
+                p_upper = p_upper_acc / n_mc
+                p_lower = p_lower_acc / n_mc
                 conflict = (p_upper < half_alpha) | (p_lower < half_alpha)
                 values = {
                     "mean": (shape / inverse_scale).mean(0) * per_count,

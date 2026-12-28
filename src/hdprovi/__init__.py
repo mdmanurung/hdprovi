@@ -28,7 +28,13 @@ from .model._cohort_v2 import decompose_sample_divergence, sample_group_test
 from .model._hdprovi import HDProVI
 from .model._protein_intervals import calibrate_protein_intervals, protein_native_intervals
 from .module._hdprovae import HDProVAE
-from .preprocessing import AmbientProfile, LaneAmbientInput, estimate_adt_ambient, estimate_adt_ambient_per_sample
+from .preprocessing import (
+    AmbientProfile,
+    LaneAmbientInput,
+    compute_lane_rna_profiles,
+    estimate_adt_ambient,
+    estimate_adt_ambient_per_sample,
+)
 
 try:
     __version__ = version("hdprovi")
@@ -53,6 +59,7 @@ __all__ = [
     "calibrate_protein_intervals",
     "check_design",
     "combine_hdprovi_seed_results",
+    "compute_lane_rna_profiles",
     "decompose_sample_divergence",
     "estimate_adt_ambient",
     "estimate_adt_ambient_per_sample",

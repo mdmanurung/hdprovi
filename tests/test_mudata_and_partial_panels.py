@@ -120,12 +120,14 @@ def test_setup_mudata_mixed_panel_end_to_end(synthetic_mixed_panel_mudata, tmp_p
     assert decomp_masked["native"].loc[is_cohort_c].isna().all().all()
     assert decomp_masked["native"].loc[is_cohort_b, cohort_b_unmeasured_bio].isna().all().all()
     assert decomp_masked["native"].loc[is_cohort_b, cohort_b_measured_bio].notna().all().all()
-    # Cohort B lacks isotypes -> nonspecific binding is clamped to 0 on measured proteins
-    np.testing.assert_allclose(
-        decomp_masked["nonspecific"].loc[is_cohort_b, cohort_b_measured_bio].to_numpy(),
-        0.0,
-        atol=1e-7,
-    )
+    # Cohort B lacks isotypes -> nonspecific binding falls back to batch baseline eff * softplus(nuisance_eta) (h=0)
+    ns_b = decomp_masked["nonspecific"].loc[is_cohort_b, cohort_b_measured_bio].to_numpy()
+    assert np.isfinite(ns_b).all() and (ns_b > 0.0).all()
+    # Constant within each batch because h is excluded (depends only on batch-level eta and efficiency)
+    b_codes_b = mdata.mod["rna"].obs.loc[is_cohort_b, "batch"].astype(str).to_numpy()
+    for bv in np.unique(b_codes_b):
+        sub_ns = ns_b[b_codes_b == bv]
+        np.testing.assert_allclose(sub_ns, np.broadcast_to(sub_ns[:1], sub_ns.shape), rtol=1e-5, atol=1e-5)
 
     # Unmasked decomposition (explicit imputation): finite native predictions for RNA-only & partial panels
     decomp_imputed = model.get_protein_noise_decomposition(mdata, n_draws=5, impute_unmeasured=True)
@@ -312,7 +314,13 @@ def test_audit_regressions_mudata_alignment_ambient_and_masking(synthetic_multid
     m_batch_amb.train(max_epochs=2, accelerator="cpu", batch_size=32)
     dec = m_batch_amb.get_protein_noise_decomposition(sub, n_draws=2, impute_unmeasured=True)
     s1_rows = sub.obs["sample"].astype(str).to_numpy() == "S_1"
-    np.testing.assert_allclose(dec["nonspecific"].to_numpy()[s1_rows], 0.0, atol=1e-7)
+    ns_s1 = dec["nonspecific"].to_numpy()[s1_rows]
+    assert np.isfinite(ns_s1).all() and (ns_s1 > 0.0).all()
+    # Constant within each batch because S_1 has 0 measured isotypes (inherits batch baseline eff * softplus(eta))
+    b_s1 = sub.obs["batch"].astype(str).to_numpy()[s1_rows]
+    for bv in np.unique(b_s1):
+        sub_ns = ns_s1[b_s1 == bv]
+        np.testing.assert_allclose(sub_ns, np.broadcast_to(sub_ns[:1], sub_ns.shape), rtol=1e-5, atol=1e-5)
 
     # Sparse protein matrix size_factor="total_adt" works
     sub_sp = sub.copy()
