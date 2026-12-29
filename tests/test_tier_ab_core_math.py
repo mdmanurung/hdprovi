@@ -105,6 +105,7 @@ def test_batch_indexed_prior_scaling_uses_batch_cell_counts():
         ambient_profile=profile,
         isotype_names=ISOTYPES,
         scale_global_priors_by_n_obs=True,
+        efficiency_prior_mode="independent",
     )
     m_unscaled = HDProVI(
         adata,
@@ -113,6 +114,7 @@ def test_batch_indexed_prior_scaling_uses_batch_cell_counts():
         ambient_profile=profile,
         isotype_names=ISOTYPES,
         scale_global_priors_by_n_obs=False,
+        efficiency_prior_mode="independent",
     )
     n_b0 = 12.0
     n_b1 = float(adata.n_obs - 12)
@@ -316,7 +318,7 @@ def test_device_cache_toggle_disables_device_copy_and_trains():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("flag", ["scale_global_priors_by_n_obs", "scale_observations"])
+@pytest.mark.parametrize("flag", ["scale_global_priors_by_n_obs"])
 def test_load_query_data_expands_n_obs_per_sample(tmp_path, flag):
     adata, _, _ = simulate_citeseq(seed=7, cells_per_donor=20, n_empty=200)
     HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")

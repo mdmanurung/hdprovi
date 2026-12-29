@@ -19,101 +19,14 @@ if TYPE_CHECKING:
     from anndata import AnnData
 
 
-_VALID_U_PRIORS = frozenset({"standard", "mog", "vamp"})
-_VALID_U_PRIOR_SUPERVISION = frozenset({"none", "labels"})
+_VALID_U_PRIORS = frozenset({"standard", "mog"})
 
 
-def resolve_u_prior(u_prior: str, legacy_mixture: bool | None) -> tuple[str, bool]:
-    """Resolve the 0.2 prior enum and its narrow deprecated boolean migration."""
+def validate_u_prior(u_prior: str) -> str:
+    """Validate the ``u_prior`` enum (``'standard'`` or ``'mog'``)."""
     if u_prior not in _VALID_U_PRIORS:
-        raise ValueError("u_prior must be exactly one of {'standard', 'mog', 'vamp'}.")
-    if legacy_mixture is not None and not isinstance(legacy_mixture, bool):
-        raise TypeError("u_prior_mixture must be a bool or None.")
-
-    allowed_legacy = {
-        ("standard", False),
-        ("mog", True),
-        ("vamp", True),
-    }
-    if legacy_mixture is not None:
-        if (u_prior, legacy_mixture) not in allowed_legacy:
-            raise ValueError(
-                "Contradictory u prior configuration: the only supported legacy "
-                "combinations are ('standard', False), ('mog', True), and "
-                "('vamp', True). Remove u_prior_mixture and use u_prior alone."
-            )
-        warnings.warn(
-            "u_prior_mixture is deprecated and is accepted only as a checkpoint "
-            "migration input; save again to persist the resolved u_prior enum.",
-            DeprecationWarning,
-            stacklevel=3,
-        )
-    return u_prior, u_prior != "standard"
-
-
-def resolve_u_prior_supervision(
-    supervision: str | None,
-    weight: float,
-    *,
-    has_registered_labels: bool,
-    legacy_checkpoint_hint: bool,
-    resolved_prior: str,
-) -> tuple[str, float]:
-    """Resolve explicit supervision while retaining a narrow old-checkpoint migration."""
-    try:
-        resolved_weight = float(weight)
-    except (TypeError, ValueError) as exc:
-        raise TypeError("u_prior_label_weight must be a finite number.") from exc
-    if not np.isfinite(resolved_weight):
-        raise ValueError("u_prior_label_weight must be finite.")
-
-    if supervision is None:
-        if resolved_weight == 0.0:
-            supervision = "none"
-        elif legacy_checkpoint_hint and resolved_weight > 0.0:
-            # Historical label offsets existed only on the MoG path. Vamp
-            # always used one global categorical distribution, and standard
-            # has no mixture weights. Preserve that effective objective.
-            if has_registered_labels and resolved_prior == "mog":
-                supervision = "labels"
-                warnings.warn(
-                    "Missing u_prior_supervision metadata with a positive historical "
-                    "u_prior_label_weight is migrated to explicit label supervision. "
-                    "Save again to persist the resolved metadata.",
-                    DeprecationWarning,
-                    stacklevel=3,
-                )
-            else:
-                supervision = "none"
-                resolved_weight = 0.0
-                warnings.warn(
-                    "Missing u_prior_supervision metadata in a historical checkpoint "
-                    "is migrated to u_prior_supervision='none' and "
-                    "u_prior_label_weight=0.0 because its historical effective "
-                    "objective was unconditioned. Save again to persist the resolved metadata.",
-                    DeprecationWarning,
-                    stacklevel=3,
-                )
-        else:
-            raise ValueError("A nonzero u_prior_label_weight requires explicit u_prior_supervision='labels'.")
-    if supervision not in _VALID_U_PRIOR_SUPERVISION:
-        raise ValueError("u_prior_supervision must be exactly one of {'none', 'labels'}.")
-
-    if supervision == "none":
-        if resolved_weight != 0.0:
-            raise ValueError("u_prior_supervision='none' requires u_prior_label_weight=0.0.")
-        return "none", 0.0
-
-    if not has_registered_labels:
-        raise ValueError("u_prior_supervision='labels' requires labels_key to be registered.")
-    if resolved_weight <= 0.0:
-        raise ValueError("u_prior_supervision='labels' requires a finite positive u_prior_label_weight.")
-    if resolved_prior == "standard":
-        raise ValueError(
-            "u_prior_supervision='labels' requires u_prior='mog' or 'vamp'; "
-            "a standard Gaussian has no label-conditioned mixture weights."
-        )
-    return "labels", resolved_weight
+        raise ValueError("u_prior must be exactly one of {'standard', 'mog'}.")
+    return u_prior
 
 
 def ordered_indices_sha256(indices: Sequence[int] | np.ndarray) -> str:

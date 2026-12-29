@@ -173,8 +173,8 @@ class _DiagnosticsMixin:
         drop_isotypes: bool = True,
         quantiles: Sequence[float] | None = None,
         random_state: int = 0,
-        native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "prior_mean",
-        outlier_bg_prob: float = 0.0,
+        native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "gamma_poisson",
+        outlier_bg_prob: float = 0.01,
     ) -> dict[str, pd.DataFrame]:
         """Expected protein components on the raw count scale plus Bayes posterior positivity.
 
@@ -215,11 +215,11 @@ class _DiagnosticsMixin:
         random_state
             Seed of the interval draws.
         native_posterior_mode
-            ``"prior_mean"`` (default) uses ``P(fg | y) * native_mean``. ``"gamma_poisson"``
-            uses the conjugate Gamma-Poisson foreground posterior conditioned on ``y``.
+            ``"gamma_poisson"`` (default) uses the conjugate Gamma-Poisson foreground posterior
+            conditioned on ``y``. ``"prior_mean"`` uses ``P(fg | y) * native_mean``.
         outlier_bg_prob
             Probability weight in ``[0, 0.5)`` for a heavy-tailed aggregate-contaminant
-            component mixed into the background likelihood of ``positive_probability``.
+            component mixed into the background likelihood of ``positive_probability`` (default ``0.01``).
         """
         self._check_if_trained(warn=False)
         if isinstance(n_draws, bool) or not isinstance(n_draws, (int, np.integer)) or n_draws < 1:
@@ -281,8 +281,8 @@ class _DiagnosticsMixin:
         min_fold_over_background: float | None = None,
         n_draws: int = 25,
         batch_size: int = 256,
-        native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "prior_mean",
-        outlier_bg_prob: float = 0.0,
+        native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "gamma_poisson",
+        outlier_bg_prob: float = 0.01,
     ) -> pd.DataFrame:
         """Call binary protein positivity from Bayes posterior ``positive_probability >= threshold``.
 
@@ -310,11 +310,11 @@ class _DiagnosticsMixin:
         batch_size
             Cells per minibatch. It changes speed and memory only.
         native_posterior_mode
-            ``"prior_mean"`` (default) uses ``P(fg | y) * native_mean``. ``"gamma_poisson"``
-            uses the conjugate Gamma-Poisson foreground posterior conditioned on ``y``.
+            ``"gamma_poisson"`` (default) uses the conjugate Gamma-Poisson foreground posterior
+            conditioned on ``y``. ``"prior_mean"`` uses ``P(fg | y) * native_mean``.
         outlier_bg_prob
             Probability weight in ``[0, 0.5)`` for a heavy-tailed aggregate-contaminant
-            component mixed into the background likelihood of ``positive_probability``.
+            component mixed into the background likelihood of ``positive_probability`` (default ``0.01``).
         """
         if isinstance(threshold, bool) or not np.isfinite(threshold) or not (0.0 <= float(threshold) <= 1.0):
             raise ValueError(f"threshold must lie in [0, 1]; got {threshold!r}.")
@@ -546,8 +546,8 @@ class _DiagnosticsMixin:
         drop_isotypes=True,
         size_factor=None,
         impute_unmeasured=False,
-        native_posterior_mode: str = "prior_mean",
-        outlier_bg_prob: float = 0.0,
+        native_posterior_mode: str = "gamma_poisson",
+        outlier_bg_prob: float = 0.01,
     ) -> dict[str, pd.DataFrame]:
         """Body of :meth:`get_protein_noise_decomposition`, without the trained-model check."""
         adata = self._validate_anndata(adata)

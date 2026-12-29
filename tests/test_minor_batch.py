@@ -15,7 +15,6 @@ import xarray as xr
 from torch.distributions import Categorical, Independent, MixtureSameFamily, Normal
 
 from hdprovi import HDProVI
-from hdprovi._datamodule import _InMemoryProteinMappedDataset
 from hdprovi._ensemble import combine_hdprovi_seed_results
 from hdprovi.model._cohort import (
     _knn_log_density,
@@ -216,19 +215,6 @@ def test_own_sample_pairs_fail_about_quantile_by_design():
     assert 0.9 <= own.mean() <= 0.99
 
 
-# --- rank 21: singular X^T M X -------------------------------------------------------------
-
-
-def test_sqrtm_batch_is_finite_for_singular_matrices():
-    from hdprovi.model._cohort import _sqrtm_batch
-
-    batch = torch.zeros(2, 3, 3)
-    batch[1] = torch.eye(3) * 4
-    root = _sqrtm_batch(batch)
-    assert torch.isfinite(root).all()
-    assert torch.allclose(root[1], torch.eye(3) * 2)
-
-
 # --- rank 22: MC loss shapes ---------------------------------------------------------------
 
 
@@ -284,8 +270,6 @@ def _registered_with_empty_donor():
 
 
 def test_fresh_model_with_an_empty_donor(trained):
-    with pytest.raises(ValueError, match="scale_observations"):
-        _fresh_registered(_registered_with_empty_donor(), scale_observations=True)
     model = _fresh_registered(_registered_with_empty_donor())
     with pytest.raises(ValueError, match="no cells"):
         model.train(max_epochs=1, accelerator="cpu")
@@ -315,27 +299,6 @@ def test_seed_combiner_warns_on_degenerate_inputs():
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
         combine_hdprovi_seed_results({0: _seed_ds(0.0), 1: _seed_ds(1.0)})
-
-
-# --- rank 30: validation encoders reuse the training codes ---------------------------------------
-
-
-def test_validation_dataset_reuses_training_codes():
-    from tests.test_datamodule import _make_adata as make_dm_adata
-
-    train = make_dm_adata(seed=1)
-    valid = make_dm_adata(seed=2)
-    valid = valid[valid.obs["sample"] != "donor_0"].copy()  # donor_0 has training code 0
-    kw = {"protein_expression_obsm_key": "protein_expression", "require_protein_names": False}
-    train_ds = _InMemoryProteinMappedDataset([train], ["sample"], **kw)
-    plain = _InMemoryProteinMappedDataset([valid], ["sample"], **kw)
-    shared = _InMemoryProteinMappedDataset([valid], ["sample"], encoders=train_ds.encoders, **kw)
-    first = valid.obs["sample"].iloc[0]
-    assert plain.encoders["sample"][first] != train_ds.encoders["sample"][first]
-    assert shared.encoders["sample"][first] == train_ds.encoders["sample"][first]
-    valid.obs.loc[valid.obs_names[0], "sample"] = "donor_new"
-    with pytest.raises(ValueError, match="training"):
-        _InMemoryProteinMappedDataset([valid], ["sample"], encoders=train_ds.encoders, **kw)
 
 
 def _fresh_registered(adata, **kwargs):

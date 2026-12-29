@@ -28,33 +28,18 @@ def fitted():
         sample_key="sample",
         n_latent=3,
         n_latent_u=2,
-        hierarchy_mode="centered_v2",
-        u_encoder_mode="sample_blind",
     )
     with pytest.warns(UserWarning, match="no training cells"):
         model.train(max_epochs=1, accelerator="cpu", train_size=0.5, validation_size=0.25, batch_size=8)
     return model, adata
 
 
-def test_counts_match_split_and_donor_is_flagged(fitted, monkeypatch):
+def test_counts_match_split_and_donor_is_flagged(fitted):
     model, adata = fitted
     codes = adata.obs["_scvi_sample"].to_numpy()
     expected = np.bincount(codes[model.train_indices_], minlength=3)
     assert model.n_train_cells_per_sample_.tolist() == expected.tolist()
     assert 0 in expected
-    monkeypatch.setattr(model, "allow_untrained_samples", True)
-    result = model.get_counterfactual_latent(
-        adata=adata,
-        indices=np.asarray(model.train_indices_[:2]),
-        target_samples=list(model.sample_order),
-        n_draws=1,
-    )
-    flag = result["train_support"].to_numpy()
-    assert flag.dtype == np.bool_
-    assert flag[0].tolist() == (expected > 0).tolist()
-    # target_support is a separate quantity and still counts validation/test cells.
-    empty = int(np.flatnonzero(expected == 0)[0])
-    assert result["target_support"].to_numpy()[:, empty].all()
 
 
 def test_checkpoint_round_trip_and_old_checkpoint_unknown(fitted, tmp_path):
@@ -69,11 +54,6 @@ def test_checkpoint_round_trip_and_old_checkpoint_unknown(fitted, tmp_path):
     torch.save(state, path)
     old = HDProVI.load(tmp_path / "new", adata=adata)
     assert old.n_train_cells_per_sample_ is None
-    result = old.get_counterfactual_latent(
-        adata=adata, indices=np.arange(2), target_samples=list(old.sample_order), n_draws=1
-    )
-    assert "train_support" not in result
-    assert result.attrs["train_support"] == "unknown"
 
 
 def test_no_warning_when_every_donor_has_training_cells():
@@ -93,17 +73,15 @@ def test_untrained_target_is_refused_unless_allowed(fitted, monkeypatch):
     trained = [str(s) for s, n in zip(model.sample_order, model.n_train_cells_per_sample_, strict=True) if n > 0]
     cells = np.asarray(model.train_indices_[:2])
     with pytest.raises(ValueError, match="had no training cells"):
-        model.get_counterfactual_latent(adata=adata, indices=cells, target_samples=[empty], n_draws=1)
+        model.sample_counterfactual_expression(adata=adata, indices=cells, target_samples=[empty], n_draws=1)
     with pytest.raises(ValueError, match="had no training cells"):
-        model.get_counterfactual_latent(adata=adata, indices=cells, n_draws=1)  # all targets
-    with pytest.raises(ValueError, match="had no training cells"):
-        model.get_counterfactual_expression(adata=adata, indices=cells, target_samples=[empty], n_draws=1)
+        model.sample_counterfactual_expression(adata=adata, indices=cells, n_draws=1)  # all targets
     # Trained targets alone still work, and the override computes the untrained one.
-    ok = model.get_counterfactual_latent(adata=adata, indices=cells, target_samples=trained, n_draws=1)
+    ok = model.sample_counterfactual_expression(adata=adata, indices=cells, target_samples=trained, n_draws=1)
     assert list(ok["target_sample"].values) == trained
     monkeypatch.setattr(model, "allow_untrained_samples", True)
-    forced = model.get_counterfactual_latent(adata=adata, indices=cells, target_samples=[empty], n_draws=1)
-    assert not forced["train_support"].to_numpy().any()
+    forced = model.sample_counterfactual_expression(adata=adata, indices=cells, target_samples=[empty], n_draws=1)
+    assert list(forced["target_sample"].values) == [empty]
 
 
 def test_local_sample_methods_refuse_untrained_donor(fitted, monkeypatch):

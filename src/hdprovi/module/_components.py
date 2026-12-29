@@ -211,21 +211,11 @@ class NormalDistOutputNN(nn.Module):
 def init_u_prior(
     module: nn.Module,
     n_latent_u: int,
-    n_labels: int = 0,
-    u_prior_scale: float = 0.0,
-    u_prior_mixture: bool = True,
     u_prior_mixture_k: int = 20,
-    u_prior_label_weight: float = 10.0,
     u_prior_type: str = "mog",
-    u_prior_supervision: str | None = None,
     u_vamp_pseudo_dim: int | None = None,
-    prior_centroids: torch.Tensor | None = None,
-    freeze_prior_after_init: bool = False,
 ) -> None:
     """Register the MrVI-style prior over ``u`` on ``module``.
-
-    The parameters are kept directly on the parent module so state dicts and
-    debugging match TorchMRVI's naming.
 
     Parameters
     ----------
@@ -234,31 +224,9 @@ def init_u_prior(
         a VampPrior where ``K`` pseudoinputs in the encoder input space are
         mapped through the **shared** ``module.qu`` to obtain component
         distributions, or ``"standard"`` for an isotropic Gaussian.
-    u_prior_supervision
-        ``"none"`` ignores registered labels and preserves the configured
-        component count. ``"labels"`` uses one component per registered label
-        and label-conditioned mixture weights. ``None`` retains the historical
-        behavior for the shared MrMultiVI helper.
     u_vamp_pseudo_dim
         Width of each VampPrior pseudoinput vector (required when
         ``u_prior_type="vamp"``).
-    prior_centroids
-        Optional ``(K, dim)`` float tensor of cluster centroids for data-driven
-        initialization. For VampPrior: centroids should already be in
-        pre-activation space (i.e. softplus-inverse of the raw data values).
-        For MoG: centroids should be in latent space. Ignored when ``None``.
-    freeze_prior_after_init
-        If ``True``, freeze the location/shape prior parameters after
-        initialization.
-        For VampPrior this freezes ``u_vamp_pseudo`` only: the components are
-        ``qu`` applied to the pseudo-inputs, and ``qu`` keeps training, so the
-        VampPrior landscape still moves. For MoG it freezes ``u_prior_means``
-        and ``u_prior_scales``. ``u_prior_logits`` (mixture weights) remains
-        trainable in all cases.
-
-        Freezing preserves the initialized prior landscape. Any effect on
-        cross-seed differential-abundance stability remains unvalidated and
-        requires an immutable benchmark.
     """
     prior_names = (
         "u_prior_logits",
@@ -272,87 +240,43 @@ def init_u_prior(
             delattr(module, name)
 
     module.n_latent_u = int(n_latent_u)
-    module.n_labels = int(n_labels or 0)
     module.u_prior_mixture_k = int(u_prior_mixture_k)
-    module.u_prior_label_weight = float(u_prior_label_weight)
     module.u_prior_type = u_prior_type
-    module.u_prior_supervision = u_prior_supervision
-    use_label_components = u_prior_supervision != "none" and module.n_labels > 1
 
     if u_prior_type == "vamp":
         if u_vamp_pseudo_dim is None:
             raise ValueError("u_vamp_pseudo_dim is required when u_prior_type='vamp'")
-        resolved_k = module.n_labels if use_label_components else u_prior_mixture_k
-        module.resolved_u_prior_mixture_k = int(resolved_k)
+        resolved_k = int(u_prior_mixture_k)
+        module.resolved_u_prior_mixture_k = resolved_k
         module.u_prior_logits = nn.Parameter(torch.zeros(resolved_k))
-        if prior_centroids is not None and prior_centroids.shape[0] == resolved_k:
-            # Centroids are already in softplus-inverse pre-activation space.
-            module.u_vamp_pseudo = nn.Parameter(prior_centroids.float().clone())
-        else:
-            # Small-scale init; Softplus applied in _vamp_component_dist keeps TotalVI input ≥ 0.
-            module.u_vamp_pseudo = nn.Parameter(torch.randn(resolved_k, u_vamp_pseudo_dim) * 0.01)
-        module.u_prior_mixture = True  # enables MC KL path in kl_u
-    elif u_prior_mixture:
-        module.u_prior_mixture = True
-        resolved_k = module.n_labels if use_label_components else u_prior_mixture_k
-        module.resolved_u_prior_mixture_k = int(resolved_k)
+        # Small-scale init; Softplus applied in _vamp_component_dist keeps TotalVI input >= 0.
+        module.u_vamp_pseudo = nn.Parameter(torch.randn(resolved_k, u_vamp_pseudo_dim) * 0.01)
+    elif u_prior_type == "mog":
+        resolved_k = int(u_prior_mixture_k)
+        module.resolved_u_prior_mixture_k = resolved_k
         module.u_prior_logits = nn.Parameter(torch.zeros(resolved_k))
-        if prior_centroids is not None and prior_centroids.shape[0] == resolved_k:
-            # Data-driven init: centroids in latent space
-            module.u_prior_means = nn.Parameter(prior_centroids.float().clone())
-        else:
-            module.u_prior_means = nn.Parameter(torch.randn(resolved_k, n_latent_u))
-        module.u_prior_scales = nn.Parameter(torch.full((resolved_k, n_latent_u), float(u_prior_scale)))
+        module.u_prior_means = nn.Parameter(torch.randn(resolved_k, n_latent_u))
+        module.u_prior_scales = nn.Parameter(torch.zeros(resolved_k, n_latent_u))
     else:
-        module.u_prior_mixture = False
         module.resolved_u_prior_mixture_k = 0
-        module.register_buffer("u_prior_scale", torch.tensor(float(u_prior_scale)))
-
-    if freeze_prior_after_init:
-        for attr in ("u_vamp_pseudo", "u_prior_means", "u_prior_scales"):
-            p = getattr(module, attr, None)
-            if isinstance(p, nn.Parameter):
-                p.requires_grad_(False)
+        module.register_buffer("u_prior_scale", torch.tensor(0.0))
 
 
 def build_u_prior(
     module: nn.Module,
     u: torch.Tensor,
-    label_index: torch.Tensor | None = None,
 ) -> Normal | MixtureSameFamily:
     """Construct the prior distribution over ``u`` for the current minibatch."""
-    logits = getattr(module, "u_prior_logits", None)
-    supervision = getattr(module, "u_prior_supervision", None)
     prior_type = getattr(module, "u_prior_type", "mog")
-    # ``None`` is the compatibility sentinel used by MrMultiVI, which
-    # historically label-conditioned MoG weights but never Vamp weights.
-    # HDProVI resolves all new calls to the explicit "none"/"labels" enum.
-    label_conditioned = supervision == "labels" or (supervision is None and prior_type != "vamp")
-    if (
-        logits is not None
-        and label_conditioned
-        and label_index is not None
-        and module.n_labels > 1
-        and module.resolved_u_prior_mixture_k == module.n_labels
-    ):
-        labels = label_index.to(torch.int64).flatten()
-        offset = module.u_prior_label_weight * F.one_hot(
-            labels,
-            num_classes=module.n_labels,
-        ).to(dtype=logits.dtype, device=logits.device)
-        logits = logits + offset
 
     if prior_type == "vamp":
-        # VampPrior: route K pseudoinputs through the shared qu encoder.
-        # _vamp_component_dist() is implemented per-module to handle the
-        # TotalVI vs MultiVI input-space difference.
         comp_dist = module._vamp_component_dist()  # Normal(K, n_latent_u)
-        cats = Categorical(logits=logits)
+        cats = Categorical(logits=module.u_prior_logits)
         components = Independent(comp_dist, 1)
         return MixtureSameFamily(cats, components)
 
-    if module.u_prior_mixture:
-        cats = Categorical(logits=logits)
+    if prior_type == "mog":
+        cats = Categorical(logits=module.u_prior_logits)
         components = Independent(
             Normal(module.u_prior_means, torch.exp(module.u_prior_scales)),
             1,
@@ -368,11 +292,10 @@ def kl_u(
     module: nn.Module,
     qu: Normal,
     sampled_u: torch.Tensor,
-    label_index: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Compute ``KL(q(u|x,s) || p(u))`` with MoG or Gaussian prior semantics."""
-    pu = build_u_prior(module, sampled_u, label_index)
-    if module.u_prior_mixture:
+    """Compute ``KL(q(u|x,s) || p(u))`` with MoG, Vamp, or Gaussian prior semantics."""
+    pu = build_u_prior(module, sampled_u)
+    if getattr(module, "u_prior_type", "mog") != "standard":
         kl = qu.log_prob(sampled_u).sum(-1) - pu.log_prob(sampled_u)
     else:
         kl = kl_divergence(qu, pu).sum(-1)
@@ -517,10 +440,6 @@ class EncoderXU_TotalVI(nn.Module):
         Dimensionality of the output latent space.
     n_sample
         Number of donors/samples.
-    u_encoder_mode
-        ``"sample_conditioned"`` applies sample-specific normalization affine
-        terms and the explicit sample embedding. ``"sample_blind"`` retains the
-        normalization layers but bypasses all sample-specific parameters.
     n_hidden
         Number of hidden units in each linear layer.
     n_layers
@@ -535,7 +454,6 @@ class EncoderXU_TotalVI(nn.Module):
         n_input_proteins: int,
         n_latent: int,
         n_sample: int,
-        u_encoder_mode: Literal["sample_conditioned", "sample_blind"] = "sample_conditioned",
         n_batch: int = 0,
         n_continuous_cov: int = 0,
         n_cats_per_cov: Iterable[int] | None = None,
@@ -546,10 +464,7 @@ class EncoderXU_TotalVI(nn.Module):
         use_protein_mask_channels: bool = False,
     ):
         super().__init__()
-        if u_encoder_mode not in {"sample_conditioned", "sample_blind"}:
-            raise ValueError("u_encoder_mode must be one of {'sample_conditioned', 'sample_blind'}.")
         self.activation = activation
-        self.u_encoder_mode = u_encoder_mode
         self.n_batch = int(n_batch)
         self.n_continuous_cov = int(n_continuous_cov)
         self.n_cats_per_cov = list(n_cats_per_cov or [])
@@ -588,7 +503,7 @@ class EncoderXU_TotalVI(nn.Module):
         cat_covs: torch.Tensor | None = None,
         protein_mask: torch.Tensor | None = None,
     ) -> Normal:
-        """Compute the configured sample-conditioned or sample-blind ``u`` distribution.
+        """Compute the sample-conditioned ``u`` distribution.
 
         Parameters
         ----------
@@ -626,169 +541,6 @@ class EncoderXU_TotalVI(nn.Module):
             x = torch.log1p(torch.cat([x_rna, x_protein], dim=-1))
         x = _append_covariates(
             x,
-            batch_index=batch_index,
-            cont_covs=cont_covs,
-            cat_covs=cat_covs,
-            n_batch=self.n_batch,
-            n_continuous_cov=self.n_continuous_cov,
-            n_cats_per_cov=self.n_cats_per_cov,
-            encode_covariates=self.encode_covariates,
-        )
-        x = self.fc1(x)
-        if self.u_encoder_mode == "sample_blind":
-            x = self.cond_norm1.norm_layer(x)
-        else:
-            x = self.cond_norm1(x, sample_covariate)
-        x = self.activation(x)
-        x = self.fc2(x)
-        if self.u_encoder_mode == "sample_blind":
-            x = self.cond_norm2.norm_layer(x)
-        else:
-            x = self.cond_norm2(x, sample_covariate)
-        x = self.activation(x)
-        if self.u_encoder_mode == "sample_blind":
-            return self.output_nn(x)
-        sample_effect = self.sample_embed(sample_covariate.squeeze(-1).to(torch.int64))
-        return self.output_nn(x + sample_effect)
-
-
-class EncoderXU_MultiVI(nn.Module):
-    """Sample-conditioned u-encoder for MultiVI (multimodal latent input).
-
-    Mirrors MrVI's ``EncoderXU`` but accepts the mixed multimodal latent from
-    MULTIVAE's ``mix_modalities`` step rather than raw count data.  Since the
-    input is already a continuous latent vector, no ``log1p`` is applied.
-    Each hidden layer is conditioned on donor identity via
-    :class:`~ConditionalNormalization`.
-
-    Architecture:
-
-    .. code-block::
-
-        x = fc1(u0)              # u0: MULTIVAE mixed latent
-        x = ConditionalNorm1(x, sample) → activation
-        x = fc2(x)
-        x = ConditionalNorm2(x, sample) → activation
-        u ~ NormalDistOutputNN(x + sample_embed[sample])
-
-    Parameters
-    ----------
-    n_input
-        Dimensionality of the MULTIVAE mixed latent (= n_latent).
-    n_latent
-        Dimensionality of the output latent space.
-    n_sample
-        Number of donors/samples.
-    n_hidden
-        Number of hidden units in each linear layer.
-    n_layers
-        Number of resnet blocks in :class:`~NormalDistOutputNN`.
-    activation
-        Activation function applied after each :class:`~ConditionalNormalization`.
-    """
-
-    def __init__(
-        self,
-        n_input: int,
-        n_latent: int,
-        n_sample: int,
-        n_batch: int = 0,
-        n_continuous_cov: int = 0,
-        n_cats_per_cov: Iterable[int] | None = None,
-        encode_covariates: bool = False,
-        n_input_proteins: int = 0,
-        n_hidden: int = 128,
-        n_layers: int = 1,
-        activation: Callable[[torch.Tensor], torch.Tensor] = _gelu,
-        protein_encoder_mode: str = "log1p",
-        protein_encoder_proj_dim: int | None = None,
-    ):
-        super().__init__()
-        self.activation = activation
-        self.n_batch = int(n_batch)
-        self.n_continuous_cov = int(n_continuous_cov)
-        self.n_cats_per_cov = list(n_cats_per_cov or [])
-        self.encode_covariates = bool(encode_covariates)
-        self.n_input_proteins = int(n_input_proteins)
-
-        valid_modes = {"log1p", "layernorm", "project"}
-        if protein_encoder_mode not in valid_modes:
-            raise ValueError(f"protein_encoder_mode must be one of {valid_modes}, got {protein_encoder_mode!r}")
-        self.protein_encoder_mode = protein_encoder_mode
-
-        # Effective protein contribution to fc1 input width
-        prot_dim = 0
-        if n_input_proteins > 0:
-            if protein_encoder_mode == "layernorm":
-                self.protein_layernorm = nn.LayerNorm(n_input_proteins)
-                prot_dim = n_input_proteins
-            elif protein_encoder_mode == "project":
-                proj_dim = protein_encoder_proj_dim or max(1, n_input_proteins // 4)
-                self.protein_proj = nn.Linear(n_input_proteins, proj_dim)
-                prot_dim = proj_dim
-            else:  # "log1p"
-                prot_dim = n_input_proteins
-
-        n_input_fc1 = (
-            n_input
-            + prot_dim
-            + _covariate_n_input(
-                self.n_batch,
-                self.n_continuous_cov,
-                self.n_cats_per_cov,
-                self.encode_covariates,
-            )
-        )
-
-        self.fc1 = nn.Linear(n_input_fc1, n_hidden)
-        self.cond_norm1 = ConditionalNormalization(n_hidden, n_sample)
-        self.fc2 = nn.Linear(n_hidden, n_hidden)
-        self.cond_norm2 = ConditionalNormalization(n_hidden, n_sample)
-
-        self.sample_embed = nn.Embedding(n_sample, n_hidden)
-        init.normal_(self.sample_embed.weight, std=0.1)
-
-        self.output_nn = NormalDistOutputNN(n_hidden, n_latent, n_hidden, n_layers)
-
-    @auto_move_data
-    def forward(
-        self,
-        u0: torch.Tensor,
-        sample_covariate: torch.Tensor,
-        batch_index: torch.Tensor | None = None,
-        cont_covs: torch.Tensor | None = None,
-        cat_covs: torch.Tensor | None = None,
-        y_protein: torch.Tensor | None = None,
-    ) -> Normal:
-        """Compute the sample-conditioned u distribution.
-
-        Parameters
-        ----------
-        u0
-            MULTIVAE mixed latent, shape ``(batch, n_input)``.
-        sample_covariate
-            Integer donor index, shape ``(batch,)`` or ``(batch, 1)``.
-        y_protein
-            Raw protein counts, shape ``(batch, n_input_proteins)``.
-            When provided and ``n_input_proteins > 0``, concatenated as
-            ``log1p(y_protein)`` to ``u0`` before the first linear layer.
-
-        Returns
-        -------
-        :class:`~torch.distributions.Normal`
-            Distribution over ``u`` with parameters of shape ``(batch, n_latent)``.
-        """
-        if self.n_input_proteins > 0 and y_protein is not None:
-            mode = getattr(self, "protein_encoder_mode", "log1p")
-            if mode == "layernorm":
-                prot_feat = self.protein_layernorm(torch.log1p(y_protein))
-            elif mode == "project":
-                prot_feat = self.protein_proj(torch.log1p(y_protein))
-            else:  # "log1p"
-                prot_feat = torch.log1p(y_protein)
-            u0 = torch.cat([u0, prot_feat], dim=-1)
-        x = _append_covariates(
-            u0,
             batch_index=batch_index,
             cont_covs=cont_covs,
             cat_covs=cat_covs,
@@ -1013,12 +765,6 @@ class EncoderUZ(nn.Module):
         Whether to stop gradients through ``u`` before attention.
     stop_gradients_mlp
         Whether to stop gradients through the MLP in the attention block.
-    use_map
-        If ``True``, use the MAP (deterministic) estimate: attention produces one
-        residual directly and ``kl_z = -log p(eps)`` is the correct ELBO term.
-        If ``False``, the attention output is split into mean and log-scale of a
-        Normal; ``forward()`` returns the distribution so the caller can compute
-        the proper analytic ``KL(q(eps) || p(eps))`` including the entropy term.
     n_hidden
         Number of hidden units in the MLP.
     n_layers
@@ -1038,7 +784,6 @@ class EncoderUZ(nn.Module):
         dropout_rate: float = 0.0,
         stop_gradients: bool = False,
         stop_gradients_mlp: bool = False,
-        use_map: bool = True,
         n_hidden: int = 32,
         n_layers: int = 1,
         activation: Callable[[torch.Tensor], torch.Tensor] = _gelu,
@@ -1053,7 +798,6 @@ class EncoderUZ(nn.Module):
         self.dropout_rate = dropout_rate
         self.stop_gradients = stop_gradients
         self.stop_gradients_mlp = stop_gradients_mlp
-        self.use_map = use_map
         self.n_hidden = n_hidden
         self.n_layers = n_layers
         self.activation = activation
@@ -1064,11 +808,10 @@ class EncoderUZ(nn.Module):
         init.normal_(self.embedding.weight, std=0.1)
         self.layer_norm_embed = nn.LayerNorm(self.n_latent_sample, eps=1e-6)
 
-        n_outs = 1 if self.use_map else 2
         self.attention_block = AttentionBlock(
             query_dim=self.n_latent_u,
             kv_dim=self.n_latent_sample,
-            out_dim=n_outs * self.n_latent,
+            out_dim=self.n_latent,
             outerprod_dim=self.n_latent_sample,
             n_channels=self.n_channels,
             n_heads=self.n_heads,
@@ -1079,7 +822,7 @@ class EncoderUZ(nn.Module):
             activation=self.activation,
         )
 
-        # Projection from n_latent_u → n_latent only when dims are NOT isomorphic
+        # Projection from n_latent_u -> n_latent only when dims are NOT isomorphic
         if n_latent_u is not None:
             self.fc = nn.Linear(self.n_latent_u, self.n_latent)
         else:
@@ -1090,9 +833,9 @@ class EncoderUZ(nn.Module):
         self,
         u: torch.Tensor,
         sample_covariate: torch.Tensor,
-        deterministic: bool = False,
-    ) -> tuple[torch.Tensor, torch.Tensor, Normal | None]:
-        """Compute z_base and eps from u and sample covariate.
+        deterministic: bool = True,
+    ) -> tuple[torch.Tensor, torch.Tensor, None]:
+        """Compute deterministic MAP ``z_base`` and ``eps`` from ``u`` and sample covariate.
 
         Parameters
         ----------
@@ -1102,8 +845,7 @@ class EncoderUZ(nn.Module):
         sample_covariate
             Integer sample index of shape ``(batch,)`` or ``(batch, 1)``.
         deterministic
-            With ``use_map=False``, return the posterior mean of ``q(eps)`` instead
-            of a reparameterised draw. No effect when ``use_map=True``.
+            Retained for call-site compatibility (residual is always deterministic MAP).
 
         Returns
         -------
@@ -1112,11 +854,10 @@ class EncoderUZ(nn.Module):
             ``(mc_samples, batch, n_latent)``.
         eps : torch.Tensor
             Sample-specific residual: same shape as ``z_base``.
-        eps_dist : Normal or None
-            When ``use_map=False``, the posterior ``q(eps) = Normal(eps_mean, eps_scale)``
-            used to draw ``eps``; enables analytic KL in the loss.  ``None`` when
-            ``use_map=True`` (deterministic point estimate).
+        eps_dist : None
+            Always ``None`` (deterministic MAP residual).
         """
+        del deterministic
         sample_covariate = sample_covariate.to(torch.int64).flatten()
         has_mc_samples = u.ndim == 3
         u_stop = u if not self.stop_gradients else u.detach()
@@ -1129,23 +870,10 @@ class EncoderUZ(nn.Module):
 
         residual = self.attention_block(query_embed=u_, kv_embed=sample_embed)
 
-        eps_dist = None
-        if not self.use_map:
-            # Stochastic eps: split 2*n_latent into mean/log-scale; clamp before exp (M1).
-            # The lower bound keeps the scale at or above 1e-3. The value matches upstream
-            # MrVI (softplus + 1e-3); the clamp-then-exp form does not. Without it float32
-            # gave an infinite KL below about log-scale -52 and a zero scale below -104.
-            eps_mean, eps_log_scale = residual.chunk(2, dim=-1)
-            eps_scale = eps_log_scale.clamp(min=_EPS_LOG_SCALE_MIN, max=10.0).exp()
-            eps_dist = Normal(eps_mean, eps_scale)
-            residual = eps_dist.loc if deterministic else eps_dist.rsample()
-
         if self.fc is not None:
             z_base = self.fc(u_stop)
-            return z_base, residual, eps_dist
-        else:
-            # Isomorphic: z_base = u (preserves decoder input unchanged)
-            return u, residual, eps_dist
+            return z_base, residual, None
+        return u, residual, None
 
 
 class AmbientNuisanceEncoder(nn.Module):

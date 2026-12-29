@@ -12,7 +12,7 @@ from anndata import AnnData
 from scvi import REGISTRY_KEYS, settings
 
 from hdprovi import AmbientProfile, HDProVI
-from hdprovi._exceptions import CheckpointMigrationError, FeatureMismatchError
+from hdprovi._exceptions import FeatureMismatchError
 
 GENES = [f"G_{i}" for i in range(12)]
 PROT = [f"P_{i}" for i in range(4)] + ["IgG1", "IgG2"]
@@ -342,28 +342,7 @@ def test_prepared_mudata_uses_reference_modality_names_and_obs_placement():
     assert len(q_model.get_query_ood_diagnostics(prepared)) == q_ad.n_obs
 
 
-# Migration and save/load -------------------------------------------------------------------------------------------
-
-
-def test_convert_refuses_an_ambient_profile_that_differs_from_the_weights(ref_amb, tmp_path):
-    """public #8 and case 8: the override would leave the weights' profile in place or an unloadable folder."""
-    ref_amb.save(tmp_path / "src")
-    with pytest.raises(CheckpointMigrationError, match="differs from the one the model was trained with"):
-        HDProVI.convert_legacy_save(tmp_path / "src", tmp_path / "dst", ambient_profile=_profile(seed=5))
-    assert not (tmp_path / "dst").exists()
-    HDProVI.convert_legacy_save(tmp_path / "src", tmp_path / "same", ambient_profile=ref_amb._ambient_profile)
-
-
-def test_removed_constructor_options_raise_a_migration_error(ref_str, tmp_path):
-    """public R2 and Part 2 #26: a pre-release option names the problem in convert and load."""
-    ref_str.save(tmp_path / "rc")
-    payload = torch.load(tmp_path / "rc" / "model.pt", map_location="cpu", weights_only=False)
-    payload["attr_dict"]["init_params_"]["kwargs"]["model_kwargs"]["sample_embedding_prior_scale"] = 1.0
-    torch.save(payload, tmp_path / "rc" / "model.pt")
-    with pytest.raises(CheckpointMigrationError, match="sample_embedding_prior_scale"):
-        HDProVI.convert_legacy_save(tmp_path / "rc", tmp_path / "out")
-    with pytest.raises(CheckpointMigrationError, match="sample_embedding_prior_scale"):
-        HDProVI.load(tmp_path / "rc", adata=ref_str.adata.copy())
+# Save/load checks --------------------------------------------------------------------------------------------------
 
 
 def test_save_drops_a_stale_data_file_and_load_checks_the_stored_u(ref_str, tmp_path):

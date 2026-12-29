@@ -167,7 +167,7 @@ def test_calibrate_accepts_entry_mask():
         calibrate_protein_intervals(intervals, mask.iloc[:5])
 
 
-def _reference_native_mean(model, adata, idx, n_draws, mode):
+def _reference_native_mean(model, adata, idx, n_draws, mode, *, outlier_bg_prob=0.01):
     """E[native count] per cell and protein, from the module's outputs and each mode's own
     definition of the native share (not the code under test)."""
     from scvi import REGISTRY_KEYS
@@ -183,7 +183,13 @@ def _reference_native_mean(model, adata, idx, n_draws, mode):
     y = tensors[REGISTRY_KEYS.PROTEIN_EXP_KEY].float()
     pos = torch.nan_to_num(
         mod._bayes_posterior_positivity(
-            y, eff * py_["rate_back"], eff * py_["rate_fore"], None, py_["r"], mixing_logits=py_["mixing"]
+            y,
+            eff * py_["rate_back"],
+            eff * py_["rate_fore"],
+            None,
+            py_["r"],
+            mixing_logits=py_["mixing"],
+            outlier_bg_prob=outlier_bg_prob,
         )
     )
     if mode == "totalvi":

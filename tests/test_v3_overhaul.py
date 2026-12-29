@@ -390,6 +390,47 @@ def test_hierarchical_efficiency_prior_and_fore_scale_margin():
         inf_out = model.module.inference(**model.module._get_inference_input(tensors))
         gen_out = model.module.generative(**model.module._get_generative_input(tensors, inf_out))
     assert float(gen_out["py_"]["fore_scale"].min().item()) >= 1.05 - 1e-6
+    # Hierarchical efficiency is zero-sum centered across batches (prod_b e_{bp} == 1)
+    eff_log = model.module._effective_log_per_batch_efficiency()
+    assert float(eff_log.mean(dim=1).abs().max().item()) < 1e-6
+
+
+def test_hierarchical_efficiency_single_batch_is_unit_and_multibatch_centered():
+    # Single-batch cohorts fix e_{0p} == 1.0 identically; multi-batch cohorts enforce mean_b(log e_{bp}) == 0.
+    adata1, amb1, iso1 = _make_toy_adata(n_cells=60, n_samples=2, n_batches=1, seed=41)
+    HDProVI.setup_anndata(adata1, protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch")
+    m1 = HDProVI(
+        adata1,
+        sample_key="sample",
+        protein_noise_model="ambient_isotype",
+        ambient_profile=amb1,
+        isotype_names=iso1,
+        efficiency_prior_mode="hierarchical",
+    )
+    with torch.no_grad():
+        m1.module.log_per_batch_efficiency.fill_(1.5)
+    t1 = next(iter(m1._make_data_loader(adata=adata1, batch_size=32)))
+    with torch.no_grad():
+        inf1 = m1.module.inference(**m1.module._get_inference_input(t1))
+        gen1 = m1.module.generative(**m1.module._get_generative_input(t1, inf1))
+    torch.testing.assert_close(gen1["per_batch_efficiency"], torch.ones_like(gen1["per_batch_efficiency"]))
+
+    adata2, amb2, iso2 = _make_toy_adata(n_cells=80, n_samples=4, n_batches=2, seed=42)
+    HDProVI.setup_anndata(adata2, protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch")
+    m2 = HDProVI(
+        adata2,
+        sample_key="sample",
+        protein_noise_model="ambient_isotype",
+        ambient_profile=amb2,
+        isotype_names=iso2,
+        efficiency_prior_mode="hierarchical",
+    )
+    with torch.no_grad():
+        m2.module.log_per_batch_efficiency[:, 0].fill_(0.8)
+        m2.module.log_per_batch_efficiency[:, 1].fill_(0.2)
+    eff_log2 = m2.module._effective_log_per_batch_efficiency()
+    torch.testing.assert_close(eff_log2[:, 0], torch.full_like(eff_log2[:, 0], 0.3))
+    torch.testing.assert_close(eff_log2[:, 1], torch.full_like(eff_log2[:, 1], -0.3))
 
 
 # ---------------------------------------------------------------------------

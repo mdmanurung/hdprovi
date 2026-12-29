@@ -8,13 +8,11 @@ from ._cohort_v2 import (
     sample_group_test,
 )
 from ._hdprovi import HDProVI
-from ._migration import convert_legacy_save
 from ._pseudobulk import export_pseudobulk
 
 __all__ = [
     "HDProVI",
     "audit_sample_effects",
-    "convert_legacy_save",
     "decompose_sample_divergence",
     "export_pseudobulk",
     "generate_design_permutations",

@@ -1,4 +1,4 @@
-"""Registry keys and checkpoint metadata constants for HDProVI v2.0."""
+"""Registry keys and checkpoint metadata constants for HDProVI."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from scvi import REGISTRY_KEYS as SCVI_REGISTRY_KEYS
 
 
 class HDPROVI_REGISTRY_KEYS:
-    """Canonical ``AnnDataManager`` registry keys used across HDProVI v2.0."""
+    """Canonical ``AnnDataManager`` registry keys used across HDProVI."""
 
     X_KEY: Final[str] = SCVI_REGISTRY_KEYS.X_KEY
     PROTEIN_EXP_KEY: Final[str] = SCVI_REGISTRY_KEYS.PROTEIN_EXP_KEY
@@ -27,7 +27,7 @@ STATE_PROTEIN_MASK_KEY: Final[str] = "hdprovi_sample_protein_mask"
 STATE_ISOTYPE_MASK_KEY: Final[str] = "hdprovi_isotype_mask"
 STATE_FEATURE_DIGEST_KEY: Final[str] = "hdprovi_protein_feature_digest"
 STATE_CHECKPOINT_VERSION_KEY: Final[str] = "hdprovi_checkpoint_version"
-CHECKPOINT_VERSION: Final[str] = "2.0"
+CHECKPOINT_VERSION: Final[str] = "3.0"
 
 __all__ = [
     "CHECKPOINT_VERSION",

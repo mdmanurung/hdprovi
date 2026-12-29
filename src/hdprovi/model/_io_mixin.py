@@ -219,8 +219,8 @@ class _IOMixin:
         batch_size: int = 256,
         drop_isotypes: bool = True,
         impute_unmeasured: bool = False,
-        native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "prior_mean",
-        outlier_bg_prob: float = 0.0,
+        native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "gamma_poisson",
+        outlier_bg_prob: float = 0.01,
         copy: bool = False,
     ) -> AnnData | MuData:
         """Write HDProVI latent embeddings and protein posteriors onto an AnnData or MuData object.
@@ -255,11 +255,11 @@ class _IOMixin:
             When ``True``, unmeasured protein entries (where no count ``y`` was observed) are filled with
             their latent-conditioned prior predictions (``native`` and ``foreground_probability``).
         native_posterior_mode
-            ``"prior_mean"`` (default) uses ``P(fg | y) * native_mean``. ``"gamma_poisson"``
-            uses the conjugate Gamma-Poisson foreground posterior conditioned on ``y``.
+            ``"gamma_poisson"`` (default) uses the conjugate Gamma-Poisson foreground posterior
+            conditioned on ``y``. ``"prior_mean"`` uses ``P(fg | y) * native_mean``.
         outlier_bg_prob
             Probability weight in ``[0, 0.5)`` for a heavy-tailed aggregate-contaminant
-            component mixed into the background likelihood of ``positive_probability``.
+            component mixed into the background likelihood of ``positive_probability`` (default ``0.01``).
         copy
             When ``True``, write onto a copy of ``adata`` and return it instead of mutating in place.
 
@@ -961,8 +961,6 @@ class _IOMixin:
             representation for cell maps and clustering. If ``True``, returns the
             sample-aware ``z = z_base + eps`` using the cell's actual donor index;
             ``z`` separates donors strongly and is meant for per-cell sample comparisons.
-            Under the legacy default encoder, ``u`` is sample-conditioned; it
-            is sample-blind only when explicitly configured as such.
 
         Returns
         -------
@@ -1009,19 +1007,12 @@ class _IOMixin:
                         sample_index = inf_inputs["sample_index"]
                         u_mean = out["qz"].loc
                         with torch.inference_mode():
-                            if self.hierarchy_mode == "centered_v2":
-                                _, _, _, z_all = self.module._all_sample_residuals(u_mean)
-                                rep = self.module._gather_sample(
-                                    z_all,
-                                    sample_index,
-                                )
-                            else:
-                                z_base, eps, _ = self.module.qz(
-                                    u_mean,
-                                    sample_index,
-                                    deterministic=True,
-                                )
-                                rep = z_base + eps
+                            z_base, eps, _ = self.module.qz(
+                                u_mean,
+                                sample_index,
+                                deterministic=True,
+                            )
+                            rep = z_base + eps
                     else:
                         rep = out[MODULE_KEYS.Z_KEY]
 

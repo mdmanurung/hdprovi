@@ -59,19 +59,15 @@ def _extract_reference_spec(reference_model: str | Path | HDProVI) -> dict[str, 
             "modalities": setup_args.get("modalities"),
             "is_mudata": hasattr(reference_model.adata, "mod"),
             "registry": mgr.registry,
-            "u_prior_supervision": getattr(reference_model, "u_prior_supervision", "none"),
         }
 
     _check_unprefixed_folder(reference_model)
     meta, _, _ = read_v2_sidecars(reference_model)
     if meta is not None:
         from hdprovi._scvi_compat import _load_saved_files
-        from hdprovi.model._migration import _legacy_module_aliases
 
-        with _legacy_module_aliases():
-            attr_dict, _, _, _ = _load_saved_files(str(reference_model), False, map_location="cpu")
+        attr_dict, _, _, _ = _load_saved_files(str(reference_model), False, map_location="cpu")
         setup_args = dict(attr_dict["registry_"]["setup_args"])
-        non_kwargs = (attr_dict.get("init_params_") or {}).get("non_kwargs") or {}
         return {
             "genes": [str(g) for g in meta["gene_names"]],
             "proteins": [str(p) for p in meta["protein_names"]],
@@ -84,11 +80,10 @@ def _extract_reference_spec(reference_model: str | Path | HDProVI) -> dict[str, 
             "modalities": setup_args.get("modalities"),
             "is_mudata": "modalities" in setup_args and setup_args["modalities"] is not None,
             "registry": attr_dict["registry_"],
-            "u_prior_supervision": non_kwargs.get("u_prior_supervision") or "none",
         }
     raise FeatureMismatchError(
-        f"Reference checkpoint {reference_model!r} lacks v2.0 metadata (hdprovi_meta.json); "
-        "migrate it first with HDProVI.convert_legacy_save() or pass a loaded HDProVI instance."
+        f"Reference checkpoint {reference_model!r} lacks checkpoint metadata (hdprovi_meta.json); "
+        "pass a v2.x/v3.x checkpoint folder or a loaded HDProVI instance."
     )
 
 
@@ -123,14 +118,12 @@ def _reference_coded_columns(
     obs: pd.DataFrame,
     registry: Mapping[str, Any],
     *,
-    u_prior_supervision: str = "none",
     stacklevel: int = 3,
 ) -> dict[tuple[str, str], pd.Categorical]:
     """Query obs columns coded with the reference categories, keyed by ``(setup argument, column)``.
 
-    Sample ids become strings. A missing or unknown batch or panel takes the first reference one, with a
-    warning. Categorical covariates must use reference levels. Labels must use reference labels when the
-    reference supervises its prior with them; otherwise an unknown label takes the first reference label.
+    Sample ids become strings. A missing or unknown batch, panel, or label takes the first
+    reference category, with a warning. Categorical covariates must use reference levels.
     """
     setup_args = registry.get("setup_args", {})
     fields = registry.get("field_registries", {})
@@ -180,17 +173,10 @@ def _reference_coded_columns(
             matched, unseen, n_missing = np.full(n_obs, None, dtype=object), ["<no column>"], n_obs
         unmatched = np.array([m is None for m in matched], dtype=bool)
         if unmatched.any():
-            if u_prior_supervision == "labels":
-                raise ValueError(
-                    f"Query obs[{labels_key!r}] holds labels the reference does not have ({unseen[:5]}; "
-                    f"{n_missing} missing), and the reference prior is supervised by labels. Use the reference "
-                    f"labels {ref_labels}."
-                )
             warnings.warn(
                 f"Query obs[{labels_key!r}] holds labels the reference does not have ({unseen[:5]}; {n_missing} "
-                f"missing). The reference does not use labels in training (u_prior_supervision='none'), so the "
-                f"query model codes them as {ref_labels[0]!r}. A prepared query keeps its own labels in "
-                f"obs[{labels_key + '_query'!r}].",
+                f"missing). The query model codes them as {ref_labels[0]!r}. A prepared query keeps its own "
+                f"labels in obs[{labels_key + '_query'!r}].",
                 UserWarning,
                 stacklevel=stacklevel,
             )
@@ -373,9 +359,7 @@ def prepare_query_anndata(
     _check_overlap(present_genes, ref_genes, n_query_proteins=n_query_prots, measured_proteins=measured_prots)
     measured_prots = _keep_previous_measured(measured_prots, adata.uns)
 
-    coded = _reference_coded_columns(
-        prepared.obs, spec["registry"], u_prior_supervision=spec["u_prior_supervision"], stacklevel=3
-    )
+    coded = _reference_coded_columns(prepared.obs, spec["registry"], stacklevel=3)
     for (arg_name, col), values in coded.items():
         if arg_name in ("batch_key", "panel_key", "labels_key"):
             _write_coded_column(prepared.obs, col, values)
@@ -481,9 +465,7 @@ def prepare_query_mudata(
         for col in src.columns:
             if col not in query_obs.columns:
                 query_obs[col] = src[col].reindex(prepared.obs_names)
-    coded = _reference_coded_columns(
-        query_obs, spec["registry"], u_prior_supervision=spec["u_prior_supervision"], stacklevel=3
-    )
+    coded = _reference_coded_columns(query_obs, spec["registry"], stacklevel=3)
     for (arg_name, col), values in coded.items():
         target_mod = modalities.get(arg_name)
         keep = arg_name in ("batch_key", "panel_key", "labels_key")
@@ -648,7 +630,7 @@ def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
     """
     from hdprovi._scvi_compat import _load_saved_files
     from hdprovi.model._hdprovi import HDProVI
-    from hdprovi.model._migration import REF_U_FILENAME, _legacy_module_aliases, read_v2_sidecars
+    from hdprovi.model._migration import REF_U_FILENAME, read_v2_sidecars
 
     if isinstance(reference_model, HDProVI):
         with tempfile.TemporaryDirectory() as folder:
@@ -657,9 +639,8 @@ def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
 
     _check_unprefixed_folder(reference_model)
     meta, ambient, mask = read_v2_sidecars(reference_model)
-    meta = meta or {}  # 1.0.0 folders have no sidecars
-    with _legacy_module_aliases():
-        attrs, _, state, _ = _load_saved_files(str(reference_model), False, map_location="cpu")
+    meta = meta or {}
+    attrs, _, state, _ = _load_saved_files(str(reference_model), False, map_location="cpu")
     if not attrs.get("is_trained_", True):
         raise RuntimeError("Query mapping onto an untrained model is not possible; train the reference first.")
     registry = attrs["registry_"]
@@ -729,9 +710,7 @@ def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
         "ambient_log_scale": log_scale,
         "use_mask_channels": bool((non_kwargs.get("qu_kwargs") or {}).get("use_protein_mask_channels", False)),
         "u_posterior": np.load(ref_u_path, allow_pickle=False) if ref_u_path.exists() else None,
-        "vamp_sha": attrs.get("vamp_training_indices_sha256_"),
         "use_adversarial": bool(use_adversarial),
-        "u_prior_supervision": non_kwargs.get("u_prior_supervision") or "none",
         "n_train_cells": (
             np.asarray(counts, dtype=np.int64).copy()
             if counts is not None and len(counts) == len(samples)
@@ -971,9 +950,7 @@ def load_query_data(
     batch_key = setup_args.get("batch_key")
     sample_cat = pd.Categorical(query_sample_vals, categories=combined_samples)
     # Batch, panel, labels and categorical covariates take the reference codes, never the query's own.
-    coded = _reference_coded_columns(
-        query_obs, ref_registry, u_prior_supervision=ref["u_prior_supervision"], stacklevel=4
-    )
+    coded = _reference_coded_columns(query_obs, ref_registry, stacklevel=4)
     coded[("sample_key", ref_sample_key)] = sample_cat
 
     ref_unstained_key = setup_args.get("unstained_key")
@@ -1059,9 +1036,6 @@ def load_query_data(
     non_kwargs["measured_proteins_by_sample"] = {
         sid: [ref_prot_names[j] for j in np.flatnonzero(combined_mask[i])] for i, sid in enumerate(combined_samples)
     }
-    # Never re-initialize or overwrite a frozen reference Vamp prior during query training!
-    non_kwargs["init_prior_from_data"] = False
-    non_kwargs["freeze_prior_after_init"] = False
     model_kwargs["override_missing_proteins"] = True
 
     token = _LOADING_CHECKPOINT.set(True)
@@ -1146,7 +1120,6 @@ def load_query_data(
     query_model._ref_u_posterior_loc = ref["u_posterior"]
     if query_model.ambient_log_scale_by_sample_ is not None:
         query_model.ambient_log_scale_by_sample_ = query_model.module.sample_ambient_log_scale.tolist()
-    query_model.vamp_training_indices_sha256_ = ref["vamp_sha"]
     query_model._use_adversarial_classifier = ref["use_adversarial"]
     query_model.use_adversarial_classifier_ = ref["use_adversarial"]
     query_model.is_trained_ = False

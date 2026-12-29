@@ -20,7 +20,6 @@ from hdprovi._constants import (
 from hdprovi._contracts import check_design
 from hdprovi._exceptions import (
     AmbientProfileError,
-    CheckpointMigrationError,
     FeatureMismatchError,
     HDProVIError,
     MaskConfigurationError,
@@ -38,7 +37,7 @@ def test_v2_constants_and_exception_hierarchy():
     assert HDPROVI_REGISTRY_KEYS.SIZE_FACTOR_KEY == REGISTRY_KEYS.SIZE_FACTOR_KEY
     assert HDPROVI_REGISTRY_KEYS.INDICES_KEY == REGISTRY_KEYS.INDICES_KEY == "ind_x"
     assert HDPROVI_REGISTRY_KEYS.IND_X_KEY == REGISTRY_KEYS.INDICES_KEY == "ind_x"
-    assert CHECKPOINT_VERSION == "2.0"
+    assert CHECKPOINT_VERSION == "3.0"
     assert (
         len(
             {
@@ -56,7 +55,6 @@ def test_v2_constants_and_exception_hierarchy():
         FeatureMismatchError,
         AmbientProfileError,
         MaskConfigurationError,
-        CheckpointMigrationError,
     ):
         assert issubclass(exc_cls, HDProVIError)
         assert issubclass(exc_cls, Exception)

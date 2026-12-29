@@ -54,13 +54,7 @@ def _collect_latent_components(
             u_loc = inf_out["qu"].loc
             # Deterministic posterior mean of z_base and eps given u_loc
             sample_idx = tensors[REGISTRY_KEYS.SAMPLE_KEY]
-            if model.module.hierarchy_mode == "centered_v2":
-                z_base, _, eps_centered_all, _ = model.module._all_sample_residuals(u_loc)
-                s_idx = sample_idx.long().reshape(-1)
-                row_idx = torch.arange(s_idx.shape[0], device=u_loc.device)
-                eps = eps_centered_all[row_idx, s_idx]
-            else:
-                z_base, eps, _ = model.module.qz(u_loc, sample_idx, deterministic=True)
+            z_base, eps, _ = model.module.qz(u_loc, sample_idx, deterministic=True)
             z = z_base + eps
             us.append(u_loc.detach().cpu().numpy())
             z_bases.append(z_base.detach().cpu().numpy())

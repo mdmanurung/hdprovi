@@ -228,10 +228,6 @@ class AmbientProfile:
             n_empty_droplets=None if self.n_empty_droplets is None else dict(self.n_empty_droplets),
         )
 
-    def aligned(self, names: Sequence[Any]) -> AmbientProfile:
-        """Alias for :meth:`align_to_features` (v1.0 compatibility)."""
-        return self.align_to_features(names)
-
     def align_to_samples(
         self,
         sample_names: Sequence[Any],
@@ -698,11 +694,11 @@ def estimate_adt_ambient_per_sample(
     umi_bounds: tuple[int, int] | None = None,
     max_adt_umi: int | float | None = None,
     shrinkage: Literal["none", "empirical_bayes"] = "none",
-    eb_prior_strength: float = 100.0,
+    eb_prior_strength: float = 50.0,
     min_empty_droplets: int = MIN_CELL_FREE_DROPLETS,
     missing_lane_fallback: Literal["error", "pooled", "rna_weighted"] = "error",
     lane_rna_profiles: Mapping[Any, np.ndarray] | pd.DataFrame | None = None,
-    rna_weight_temperature: float = 0.1,
+    rna_weight_temperature: float = 0.01,
 ) -> AmbientProfile:
     """Estimate a sample- or lane-indexed ambient ADT profile across multiple capture lanes.
 
@@ -726,7 +722,7 @@ def estimate_adt_ambient_per_sample(
         shrinks each lane's composition toward the pooled cohort composition with
         Dirichlet prior strength ``eb_prior_strength``.
     eb_prior_strength
-        Total prior pseudo-counts for ``shrinkage="empirical_bayes"`` (must be > 0).
+        Total prior pseudo-counts for ``shrinkage="empirical_bayes"`` (must be > 0; default ``50.0``).
     max_adt_umi
         Passed to :func:`estimate_adt_ambient` for each lane.
     missing_lane_fallback
@@ -741,7 +737,7 @@ def estimate_adt_ambient_per_sample(
         when ``missing_lane_fallback="rna_weighted"``.
     rna_weight_temperature
         Positive softmax temperature for cosine similarities under
-        ``missing_lane_fallback="rna_weighted"`` (default ``0.1``).
+        ``missing_lane_fallback="rna_weighted"`` (default ``0.01``).
 
     Returns
     -------

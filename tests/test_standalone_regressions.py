@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import numpy as np
-import pandas as pd
 import pytest
 import torch
 import xarray as xr
 
 import hdprovi
-from hdprovi import HDProVI, combine_hdprovi_seed_results
-from hdprovi.model._cohort import _construct_design_matrix, collect_u_posterior
+from hdprovi import combine_hdprovi_seed_results
+from hdprovi.model._cohort import collect_u_posterior
 from tests.test_hdprovi import _make_adata, _setup_and_train
-from tests.test_hdprovi_v2 import _make_v2_model
 
 
 @pytest.fixture(scope="module")
@@ -25,33 +23,15 @@ def test_package_exposes_version():
     assert isinstance(hdprovi.__version__, str) and hdprovi.__version__
 
 
-def test_design_matrix_treats_pandas_string_dtype_as_categorical():
-    """pandas >= 3 stores strings as "str", not object; they must become dummies."""
-    info = pd.DataFrame(
-        {"timepoint": pd.array(["W00", "W22", "W00", "W22"], dtype="string")},
-        index=pd.Index(["s0", "s1", "s2", "s3"], name="sample"),
-    )
-    xmat, names, n_fixed = _construct_design_matrix(info, ["timepoint"])
-    assert list(names) == ["timepoint_W22"]
-    assert n_fixed == 1
-    np.testing.assert_array_equal(xmat[:, 0].numpy(), [0.0, 1.0, 0.0, 1.0])
-
-
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
-def test_centered_v2_mean_latent_works_on_gpu():
+def test_mean_latent_works_on_gpu():
     """The sample index used to gather z must follow the model onto the GPU."""
-    model, adata = _make_v2_model()
+    adata = _make_adata()
+    model = _setup_and_train(adata, max_epochs=2)
     model.to_device("cuda")
     z = model.get_latent_representation(adata, give_z=True, give_mean=True)
     assert z.shape == (adata.n_obs, model.module.n_latent)
     assert np.isfinite(z).all()
-
-
-def test_learned_eps_prior_scale_starts_at_requested_value():
-    adata = _make_adata()
-    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein_expression", sample_key="sample")
-    model = HDProVI(adata, sample_key="sample", z_u_prior_scale=-2.0, learn_z_u_prior_scale=True)
-    torch.testing.assert_close(model.module.pz_scale.detach(), torch.full_like(model.module.pz_scale, -2.0))
 
 
 def test_local_sample_distances_match_direct_computation(trained_legacy):
@@ -79,25 +59,6 @@ def test_outlier_pairs_exclude_each_cells_own_component(trained_legacy):
     log_p.fill_diagonal_(-float("inf"))
     expected = log_p.max(dim=1).values.numpy()
     np.testing.assert_allclose(out["log_probs"].sel(sample=sample).values[members], expected, rtol=1e-4, atol=1e-4)
-
-
-def test_counterfactual_expression_unchanged_by_row_chunked_decode(monkeypatch):
-    """Forcing many tiny decode chunks gives the same result as one chunk."""
-    model, _ = _make_v2_model()
-    kwargs = {"batch_policy": "observed", "library_policy": "observed"}
-    reference = model.get_counterfactual_expression(**kwargs)
-    original = model.module._deterministic_decoder_parameters
-    calls = []
-
-    def counting(*args, **kwargs):
-        calls.append(args[0].shape[0])
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(model.module, "_deterministic_decoder_parameters", counting)
-    monkeypatch.setattr(model.module, "n_input_genes", 10**8)  # forces 1-row chunks
-    chunked = model.get_counterfactual_expression(**kwargs)
-    assert max(calls) == 1 and len(calls) > 1
-    xr.testing.assert_allclose(reference, chunked)
 
 
 def test_seed_combiner_skips_between_seed_summary_for_latent_coordinates():

@@ -12,21 +12,7 @@ import xarray as xr
 from scvi import REGISTRY_KEYS
 from tqdm import tqdm
 
-from hdprovi._contracts import validate_sample_metadata
-
 from ._cohort import _loader_order
-from ._counterfactual import (
-    _refuse_untrained_targets,
-)
-from ._counterfactual import (
-    get_counterfactual_expression as _get_counterfactual_expression,
-)
-from ._counterfactual import (
-    get_counterfactual_latent as _get_counterfactual_latent,
-)
-from ._counterfactual import (
-    local_sample_enrichment as _local_sample_enrichment,
-)
 from ._v2_counterfactual import (
     attribute_sample_shifts as _attribute_sample_shifts,
 )
@@ -51,294 +37,24 @@ if TYPE_CHECKING:
     from mudata import MuData
 
 
+def _refuse_untrained_targets(model, target_indices: np.ndarray) -> None:
+    """Raise when a requested target donor had no training cells, unless explicitly allowed."""
+    n_train = getattr(model, "n_train_cells_per_sample_", None)
+    if model.allow_untrained_samples or n_train is None:
+        return
+    untrained = np.asarray([str(v) for v in model.sample_order])[target_indices][
+        np.asarray(n_train)[target_indices] == 0
+    ]
+    if untrained.size:
+        raise ValueError(
+            f"Target sample(s) {untrained.tolist()} had no training cells, so their counterfactual "
+            "outputs are not backed by training data. Drop them from target_samples, or "
+            "set model.allow_untrained_samples = True to compute them anyway."
+        )
+
+
 class _CounterfactualMixin:
     """Internal mixin providing counterfactual, local-sample, and differential-expression methods."""
-
-    def get_counterfactual_latent(
-        self,
-        adata: AnnData | MuData | None = None,
-        indices: npt.ArrayLike | None = None,
-        *,
-        target_samples=None,
-        inference_mode="latent_mean",
-        n_draws=1,
-        quantiles=(0.025, 0.5, 0.975),
-        reference_indices=None,
-        support_quantile=0.05,
-        admissibility_threshold=0.0,
-        batch_size=256,
-        target_chunk_size=None,
-        random_state=0,
-    ) -> xr.Dataset:
-        """Return centered latent transformations for registered samples.
-
-        A target donor with no training cells raises a ``ValueError`` unless
-        ``model.allow_untrained_samples = True``; its outputs are not backed by training data.
-
-        The returned dataset contains raw posterior draws for ``u``, ``z_base``,
-        ``eps_raw``, ``eps_centered``, and ``z``, plus separate support and
-        admissibility indicators. ``posterior_mc`` also adds posterior means and
-        quantiles without dropping the ``draw`` dimension.
-
-        Parameters
-        ----------
-        adata
-            AnnData or MuData to use. Defaults to the object the model was set up with.
-        indices
-            Positions of the cells to use. Defaults to all cells.
-        target_samples
-            Names of the registered samples to predict for. Defaults to all.
-        inference_mode
-            ``"latent_mean"`` uses the posterior mean of ``u``. ``"posterior_mc"`` draws from its posterior.
-        n_draws
-            Number of posterior draws. ``inference_mode="latent_mean"`` needs 1.
-        quantiles
-            Quantiles reported over the draws with ``inference_mode="posterior_mc"``.
-        reference_indices
-            Cells that define each sample's support. Defaults to all cells.
-        support_quantile
-            Quantile of a sample's own support scores used as its cut-off.
-        admissibility_threshold
-            Margin a score must exceed that cut-off by.
-        batch_size
-            Cells per minibatch. It changes speed and memory only.
-        target_chunk_size
-            Target samples processed at once. ``None`` takes all. Smaller values use less memory.
-        random_state
-            Seed of the posterior draws.
-
-        Notes
-        -----
-        This method requires ``hierarchy_mode="centered_v2"``. Centering always
-        uses the full registered sample universe, even when ``target_samples``
-        requests a subset. Targets cannot extrapolate to unregistered samples,
-        and outputs are model transformations rather than causal interventions.
-        Requests estimated above 512 MiB raise; subset cells, targets or
-        features to stay below it.
-        """
-        return _get_counterfactual_latent(
-            self,
-            adata=adata,
-            indices=indices,
-            target_samples=target_samples,
-            inference_mode=inference_mode,
-            n_draws=n_draws,
-            quantiles=quantiles,
-            reference_indices=reference_indices,
-            support_quantile=support_quantile,
-            admissibility_threshold=admissibility_threshold,
-            batch_size=batch_size,
-            target_chunk_size=target_chunk_size,
-            random_state=random_state,
-            zarr_path=None,
-            zarr_chunks=None,
-        )
-
-    def get_counterfactual_expression(
-        self,
-        adata: AnnData | MuData | None = None,
-        indices: npt.ArrayLike | None = None,
-        *,
-        target_samples=None,
-        gene_list=None,
-        protein_list=None,
-        inference_mode="latent_mean",
-        n_draws=1,
-        quantiles=(0.025, 0.5, 0.975),
-        batch_policy="observed",
-        specified_batch=None,
-        panel_policy="observed",
-        specified_panel=None,
-        library_policy="observed",
-        specified_library_size=None,
-        marginal_reference_indices=None,
-        batch_size=256,
-        target_chunk_size=None,
-        feature_chunk_size=None,
-        random_state=0,
-    ) -> xr.Dataset:
-        """Return deterministic RNA and protein expectations by registered sample (v1 policy/Zarr API).
-
-        For ambient-clean native protein counterfactual sampling under ``ambient_isotype``
-        or ``ambient`` noise models, prefer :meth:`sample_counterfactual_expression`.
-
-        A target donor with no training cells raises a ``ValueError`` unless
-        ``model.allow_untrained_samples = True``; its outputs are not backed by training data.
-
-        ``batch_policy``, ``panel_policy``, and ``library_policy`` make the
-        decoder context explicit. ``observed`` holds the factual context fixed;
-        ``specified`` requires registered labels or positive library sizes; and
-        ``sample_balanced_marginal`` weights biological samples equally while
-        retaining empirical joint technical contexts within each sample.
-
-        Protein component means use decoder parameters analytically and never
-        use the decoder's stochastic background-rate sample. Unavailable
-        proteins are marked by ``protein_available=False`` and all associated
-        protein estimands are ``NaN``.
-
-        Parameters
-        ----------
-        adata
-            AnnData or MuData to use. Defaults to the object the model was set up with.
-        indices
-            Positions of the cells to use. Defaults to all cells.
-        target_samples
-            Names of the registered samples to predict for. Defaults to all.
-        gene_list
-            Genes to return. Defaults to all.
-        protein_list
-            Proteins to return. Defaults to all.
-        inference_mode
-            ``"latent_mean"`` uses the posterior mean of ``u``. ``"posterior_mc"`` draws from its posterior.
-        n_draws
-            Number of posterior draws. ``inference_mode="latent_mean"`` needs 1.
-        quantiles
-            Quantiles reported over the draws with ``inference_mode="posterior_mc"``.
-        batch_policy
-            ``"observed"``, ``"specified"`` or ``"sample_balanced_marginal"``; see above.
-        specified_batch
-            Batch name for ``batch_policy="specified"``.
-        panel_policy
-            As ``batch_policy``, for the antibody panel.
-        specified_panel
-            Panel name for ``panel_policy="specified"``.
-        library_policy
-            As ``batch_policy``, for the RNA library size.
-        specified_library_size
-            One size, or one per cell, for ``library_policy="specified"``.
-        marginal_reference_indices
-            Cells whose contexts are averaged by the marginal policies. Defaults to all cells.
-        batch_size
-            Cells per minibatch. It changes speed and memory only.
-        target_chunk_size
-            Target samples processed at once. ``None`` takes all. Smaller values use less memory.
-        feature_chunk_size
-            Genes or proteins processed at once. ``None`` takes all.
-        random_state
-            Seed of the posterior draws.
-
-        Notes
-        -----
-        This method requires ``hierarchy_mode="centered_v2"`` and is limited to
-        registered target samples. It returns non-causal model transformations.
-        Requests estimated above 512 MiB raise; subset cells, targets or
-        features to stay below it.
-        """
-        return _get_counterfactual_expression(
-            self,
-            adata=adata,
-            indices=indices,
-            target_samples=target_samples,
-            gene_list=gene_list,
-            protein_list=protein_list,
-            inference_mode=inference_mode,
-            n_draws=n_draws,
-            quantiles=quantiles,
-            batch_policy=batch_policy,
-            specified_batch=specified_batch,
-            panel_policy=panel_policy,
-            specified_panel=specified_panel,
-            library_policy=library_policy,
-            specified_library_size=specified_library_size,
-            marginal_reference_indices=marginal_reference_indices,
-            batch_size=batch_size,
-            target_chunk_size=target_chunk_size,
-            feature_chunk_size=feature_chunk_size,
-            random_state=random_state,
-            zarr_path=None,
-            zarr_chunks=None,
-        )
-
-    def local_sample_enrichment(
-        self,
-        adata: AnnData | MuData | None = None,
-        indices: npt.ArrayLike | None = None,
-        *,
-        target_samples=None,
-        reference_adata=None,
-        reference_indices=None,
-        inference_mode="latent_mean",
-        n_draws=1,
-        quantiles=(0.025, 0.5, 0.975),
-        group_key=None,
-        contrast=None,
-        donor_key=None,
-        max_reference_cells_per_sample=None,
-        batch_size=256,
-        reference_chunk_size=None,
-        random_state=0,
-    ) -> xr.Dataset:
-        """Return descriptive local densities over registered samples.
-
-        A target donor with no training cells raises a ``ValueError`` unless
-        ``model.allow_untrained_samples = True``; its outputs are not backed by training data.
-
-        Each target density is an equal-component mixture of reference
-        posteriors over ``u``. A query cell is removed only from its factual
-        sample mixture. ``group_key`` aggregates sample densities with
-        equal-sample ``logmeanexp``; ``contrast`` is numerator minus denominator;
-        and ``donor_key`` requires exact numerator/denominator pairing.
-
-        These outputs are descriptive and non-inferential. A factual singleton
-        has zero retained references, ``finite_support=False``, and ``NaN``
-        density. A ``NaN`` sample carries no weight in ``group_log_density``
-        or in the donor mean and median; only a group or cell with no usable
-        sample is ``NaN``.
-
-        With ``max_reference_cells_per_sample`` the retained reference cells are fixed by
-        a hash of the cell names; they do not follow ``random_state``.
-
-        Parameters
-        ----------
-        adata
-            AnnData or MuData to use. Defaults to the object the model was set up with.
-        indices
-            Positions of the cells to use. Defaults to all cells.
-        target_samples
-            Names of the registered samples to score. Defaults to all.
-        reference_adata
-            Data that hold the reference cells. Defaults to ``adata``.
-        reference_indices
-            Positions of the reference cells. Defaults to all.
-        inference_mode
-            ``"latent_mean"`` uses the posterior mean of ``u``. ``"posterior_mc"`` draws from its posterior.
-        n_draws
-            Number of posterior draws. ``inference_mode="latent_mean"`` needs 1.
-        quantiles
-            Quantiles reported over the draws with ``inference_mode="posterior_mc"``.
-        group_key
-            Sample-level column to average the densities by.
-        contrast
-            Two levels of ``group_key``: numerator, denominator.
-        donor_key
-            Column that pairs one numerator sample with one denominator sample per donor.
-        max_reference_cells_per_sample
-            Largest number of reference cells per sample. ``None`` uses all.
-        batch_size
-            Cells per minibatch. It changes speed and memory only.
-        reference_chunk_size
-            Reference cells processed at once. ``None`` uses ``batch_size``.
-        random_state
-            Seed of the posterior draws.
-        """
-        return _local_sample_enrichment(
-            self,
-            adata=adata,
-            indices=indices,
-            target_samples=target_samples,
-            reference_adata=reference_adata,
-            reference_indices=reference_indices,
-            inference_mode=inference_mode,
-            n_draws=n_draws,
-            quantiles=quantiles,
-            group_key=group_key,
-            contrast=contrast,
-            donor_key=donor_key,
-            max_reference_cells_per_sample=max_reference_cells_per_sample,
-            batch_size=batch_size,
-            reference_chunk_size=reference_chunk_size,
-            random_state=random_state,
-        )
 
     def sample_counterfactual_expression(
         self,
@@ -354,12 +70,10 @@ class _CounterfactualMixin:
         random_state: int = 0,
         impute_unmeasured: bool = False,
     ) -> xr.Dataset:
-        """Draw MC ambient-clean counterfactual RNA and native protein predictions (v2 primary API).
+        """Draw MC ambient-clean counterfactual RNA and native protein predictions.
 
         Supports ``ambient_isotype``, ``ambient``, and ``totalvi`` noise models, masking
         unmeasured sample-protein entries to ``NaN`` unless ``impute_unmeasured=True``.
-        For v1 policy-based deterministic expectations or Zarr streaming under ``totalvi``,
-        see :meth:`get_counterfactual_expression`.
 
         Parameters
         ----------
@@ -556,7 +270,6 @@ class _CounterfactualMixin:
         protein_pseudocount: float = 0.5,
         min_group_mean: float = 0.0,
         random_state: int = 0,
-        use_vmap: bool = False,
         impute_unmeasured: bool = False,
         n_permutations: int = 0,
     ) -> dict[str, pd.DataFrame]:
@@ -617,15 +330,11 @@ class _CounterfactualMixin:
             Leave out genes whose mean is below this in both groups.
         random_state
             Seed of the bootstrap and the permutations.
-        use_vmap
-            Not supported: ``True`` raises.
         impute_unmeasured
             Return the model's prediction for proteins a sample did not measure. By default they are ``NaN``.
         n_permutations
             Donor-label permutations. ``0`` skips them.
         """
-        if use_vmap:
-            raise NotImplementedError("use_vmap=True is not implemented for HDProVI statistics.")
         if group1 is None or group2 is None:
             raise RuntimeError(
                 "HDProVI.differential_expression() requires explicit donor groups (group1 and group2) "
@@ -657,122 +366,6 @@ class _CounterfactualMixin:
             impute_unmeasured=impute_unmeasured,
             n_permutations=n_permutations,
         )
-
-    def _legacy_differential_expression_for_reproducibility(
-        self,
-        adata: AnnData | None = None,
-        sample_cov_keys: list[str] | None = None,
-        sample_subset: list[str] | None = None,
-        indices: npt.ArrayLike | None = None,
-        batch_size: int = 128,
-        normalize_design_matrix: bool = True,
-        mc_samples: int = 50,
-        filter_inadmissible_samples: bool = False,
-        store_lfc: bool = False,
-        donor_key: str | None = None,
-        delta: float | None = 0.3,
-        lambd: float = 0.0,
-        store_baseline: bool = False,
-        eps_lfc: float = 1e-6,
-        use_vmap: bool = False,
-        **filter_samples_kwargs,
-    ) -> xr.Dataset:
-        """Run the historical non-inferential estimator for private reproduction.
-
-        Fits a per-cell weighted least-squares linear model on the sample-
-        specific residual ``eps_d = z_d - z_base`` (the donor latent shift),
-        following Boyeau et al. (2023).
-
-        Parameters
-        ----------
-        adata
-            AnnData to compute DE on.  Defaults to the training data.
-        sample_cov_keys
-            Sample-level covariate column names in ``adata.obs``.
-        sample_subset
-            Restrict DE to these sample names only.
-        indices
-            Cell indices to process (default: all cells).
-        batch_size
-            Dataloader batch size.
-        normalize_design_matrix
-            Min-max normalize each covariate column to [0, 1].
-        mc_samples
-            Monte-Carlo draws from ``q(u)``; ``1`` uses the posterior mean.
-        filter_inadmissible_samples
-            Weight out outlier cell-sample pairs via aggregated-posterior
-            admissibility scores (see :meth:`get_outlier_cell_sample_pairs`).
-        store_lfc
-            If ``True``, compute gene/protein log2-fold-changes (LFC) and store
-            ``lfc``, ``lfc_std``, and optionally ``pde`` / ``baseline_expression``
-            in the returned dataset.  Feature axis is split into ``gene`` and
-            ``protein`` coordinates by this wrapper.
-        donor_key
-            Column in ``adata.obs`` identifying the donor.  Adds donor dummy
-            columns as nuisance covariates (repeated-measures approximation).
-        delta
-            Effect-size threshold for PDE (``P(|lfc| >= delta)``).  Used only
-            when ``store_lfc=True``.  Pass ``None`` to skip PDE.
-        lambd
-            L2 regularisation for ``X^T M X`` inversion.
-        store_baseline
-            When ``store_lfc=True``, also store the batch-marginalized baseline
-            expression (null decode) as ``baseline_expression``.
-        eps_lfc
-            Small offset added before log2 to avoid log(0).  Default ``1e-6``.
-        use_vmap
-            ``True`` is unsupported and fails before validation or inference.
-        **filter_samples_kwargs
-            Forwarded to :meth:`get_outlier_cell_sample_pairs`.
-        """
-        if use_vmap:
-            raise NotImplementedError("use_vmap=True is not implemented for HDProVI statistics.")
-        if self.hierarchy_mode == "centered_v2":
-            raise RuntimeError(
-                "The historical differential-expression implementation is not available for centered_v2 models."
-            )
-        adata = self._validate_anndata(adata)
-        obs = self._get_obs_df(adata)
-        selected_samples, _ = validate_sample_metadata(
-            obs,
-            sample_key=self.sample_key,
-            covariate_keys=list(sample_cov_keys or []),
-            donor_key=donor_key,
-            sample_subset=sample_subset,
-            authoritative_order=self.sample_order,
-        )
-        from . import _hdprovi as _hdprovi_mod
-
-        ds = _hdprovi_mod._differential_expression(
-            self,
-            adata=adata,
-            sample_cov_keys=list(sample_cov_keys) if sample_cov_keys else [],
-            sample_subset=sample_subset,
-            indices=indices,
-            batch_size=batch_size,
-            normalize_design_matrix=normalize_design_matrix,
-            mc_samples=mc_samples,
-            filter_inadmissible_samples=filter_inadmissible_samples,
-            store_lfc=store_lfc,
-            donor_key=donor_key,
-            delta=delta,
-            lambd=lambd,
-            store_baseline=store_baseline,
-            eps_lfc=eps_lfc,
-            use_vmap=use_vmap,
-            validated_sample_order=selected_samples,
-            **filter_samples_kwargs,
-        )
-        if store_lfc and "feature" in ds.coords:
-            n_genes = self.summary_stats.n_vars
-            ds = ds.assign_coords(feature=(["gene"] * n_genes + ["protein"] * (ds.sizes["feature"] - n_genes)))
-        ds.attrs.update(
-            {
-                "interpretation": "historical_private_non_inferential",
-                "biological_inference_supported": False,
-            }
-        )
-        return ds
 
     def _iter_cf_representations(
         self,
@@ -820,23 +413,18 @@ class _CounterfactualMixin:
                     n_cells = u.shape[0]
                     dev = u.device
 
-                    if self.hierarchy_mode == "centered_v2":
-                        _, _, _, z_all = self.module._all_sample_residuals(u)
-                        batch_reps = z_all.detach().cpu().numpy()
-                    else:
-                        # Preserve the legacy counterfactual path exactly.
-                        cf_zs = []
-                        for d in range(n_sample):
-                            cf_sample = torch.full(
-                                (n_cells, 1),
-                                d,
-                                dtype=torch.long,
-                                device=dev,
-                            )
-                            z_base, eps, _ = self.module.qz(u, cf_sample, deterministic=give_mean)
-                            cf_zs.append((z_base + eps).detach().cpu())
+                    cf_zs = []
+                    for d in range(n_sample):
+                        cf_sample = torch.full(
+                            (n_cells, 1),
+                            d,
+                            dtype=torch.long,
+                            device=dev,
+                        )
+                        z_base, eps, _ = self.module.qz(u, cf_sample, deterministic=give_mean)
+                        cf_zs.append((z_base + eps).detach().cpu())
 
-                        batch_reps = torch.stack(cf_zs, dim=0).permute(1, 0, 2).numpy()
+                    batch_reps = torch.stack(cf_zs, dim=0).permute(1, 0, 2).numpy()
                     yield batch_reps, cell_idx.numpy()
         finally:
             self.module.train(was_training)

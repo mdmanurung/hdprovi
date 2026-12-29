@@ -92,20 +92,16 @@ ood = q_model.get_query_ood_diagnostics(prepared)
 Surgical query mapping of held-out Mulè PBMC donors (`d201`, `d256`) onto an 18-donor reference trained with default modality dropout (`protein_dropout_rate=0.15`). Left: query cells projected into the reference cell-state space `u`, colored by `support_tier` (`in_support`, `moderate_shift`, `severe_ood`). Right: `distance_ratio` (`knn_distance_to_ref / ref_threshold`) distributions for the exact same held-out cells mapped as full CITE-seq (`92.8%` `in_support`, `6.2%` `moderate_shift`, `1.0%` `severe_ood`; `7.2%` total `is_ood`) vs. RNA-only (`90.3%` `in_support`, `8.3%` `moderate_shift`, `1.4%` `severe_ood`; `9.7%` total `is_ood`), closely aligned against the `1.0` (`in_support`) and `1.5` (`severe_ood`) cutoffs.
 ```
 
-## 4. Save, load & migrate legacy checkpoints
+## 4. Save and load checkpoints
 
-{meth}`~hdprovi.HDProVI.save` writes v2.0 sidecar metadata (`hdprovi_meta.json`, `ambient_profile.json`, `sample_protein_mask.npz`, and `ref_u_posterior.npy`), so query mapping and OOD diagnostics give identical results from an in-memory reference or from a saved folder:
+{meth}`~hdprovi.HDProVI.save` writes v3.0 sidecar metadata (`hdprovi_meta.json`, `ambient_profile.json`, `sample_protein_mask.npz`, and `ref_u_posterior.npy`), so query mapping and OOD diagnostics give identical results from an in-memory reference or from a saved folder. Standard v2.x checkpoints load directly via {meth}`~hdprovi.HDProVI.load`:
 
 ```python
 model.save("my_hdprovi_model", overwrite=True, save_anndata=True)
 reloaded = HDProVI.load("my_hdprovi_model")
-
-# Upgrade a v1.0 or legacy checkpoint to v2.0 sidecar format
-HDProVI.convert_legacy_save("old_v1_dir", "upgraded_v2_dir", overwrite=True)
 ```
 
 ## Practical caveats
 
 - **Comparing `is_ood` across modalities**: `is_ood` marks query cells farther from the reference in `u` than 95% of reference cells are from each other, while `distance_ratio` (`knn_distance_to_ref / ref_threshold`) and `support_tier` (`"in_support"`, `"moderate_shift"`, `"severe_ood"`) distinguish mild cross-study protocol shift from true out-of-distribution cells. Even with `protein_dropout_rate=0.15` shrinking the CITE-seq vs. RNA-only `u` gap (by `35-49%` across two query refits of one reference seed), inspect OOD distances within each modality separately.
 - **Unseen batch, panel, or label values**: Unseen query categories are mapped cleanly to a reference fallback with a warning while preserving the original query values in `obs[col + "_query"]`.
-- **Legacy v1.0 folders**: A folder saved by `1.0.0` lacks `ref_u_posterior.npy`; migrate it with `HDProVI.convert_legacy_save()` or load it with its training data before calling `load_query_data()`.

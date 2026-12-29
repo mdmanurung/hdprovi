@@ -57,22 +57,6 @@ def _protein_names(model):
 
 
 # ----------------------------------------------------------------------------
-# A1 - z_base background head
-# ----------------------------------------------------------------------------
-
-
-def test_a1_zbase_background_head_trains(sim):
-    model, _ = _model(
-        sim,
-        protein_noise_model="ambient",
-        protein_background_source="z_base",
-    )
-    model.train(max_epochs=1, accelerator="cpu", batch_size=64)
-    native = model.get_protein_noise_decomposition(n_draws=2)["native"]
-    assert np.isfinite(native.to_numpy()).all()
-
-
-# ----------------------------------------------------------------------------
 # A2, A3 - protein_list with the DataFrame return
 # ----------------------------------------------------------------------------
 
@@ -169,12 +153,24 @@ def test_b1_include_protein_background_is_the_count_scale_total(sim, mode, isoty
     # Independent expectation: the three count-scale components of the decomposition, same draws.
     expected = parts["native"] + parts["ambient"] + parts["nonspecific"]
     np.testing.assert_allclose(total[proteins].to_numpy(), expected[proteins].to_numpy(), rtol=1e-5)
-    # The total carries the batch efficiency (default ambient_efficiency="scaled"): doubling every
-    # efficiency doubles it.
+    # In default hierarchical mode, cross-batch centering makes uniform shifts invariant while
+    # a zero-sum batch contrast (+log 2 on batch 0, -log 2 on batch 1) scales each batch accordingly.
     model.module.log_per_batch_efficiency.data.add_(float(np.log(2.0)))
     scvi.settings.seed = 0
-    _, doubled = model.get_normalized_expression(n_samples=3, include_protein_background=True)
-    np.testing.assert_allclose(doubled[proteins].to_numpy(), 2.0 * total[proteins].to_numpy(), rtol=1e-4)
+    _, shifted_uniform = model.get_normalized_expression(n_samples=3, include_protein_background=True)
+    np.testing.assert_allclose(shifted_uniform[proteins].to_numpy(), total[proteins].to_numpy(), rtol=1e-4)
+
+    n_b = model.module.n_batch
+    assert n_b >= 2
+    model.module.log_per_batch_efficiency.data[:, 0].add_(float(np.log(2.0)))
+    model.module.log_per_batch_efficiency.data[:, 1].sub_(float(np.log(2.0)))
+    scvi.settings.seed = 0
+    _, contrasted = model.get_normalized_expression(n_samples=3, include_protein_background=True)
+    b_codes = model.adata.obs["batch"].cat.codes.to_numpy()
+    b0 = b_codes == 0
+    b1 = b_codes == 1
+    np.testing.assert_allclose(contrasted[proteins].to_numpy()[b0], 2.0 * total[proteins].to_numpy()[b0], rtol=1e-4)
+    np.testing.assert_allclose(contrasted[proteins].to_numpy()[b1], 0.5 * total[proteins].to_numpy()[b1], rtol=1e-4)
 
 
 @pytest.mark.parametrize("flag", [False, True])
@@ -387,95 +383,14 @@ def test_c1_duplicate_adt_features_raise(sim):
 
 
 # ----------------------------------------------------------------------------
-# C2 - specified_* without the matching policy
 # ----------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("kwargs", "match"),
-    [
-        ({"specified_batch": "batch_0"}, "specified_batch.*batch_policy"),
-        ({"specified_panel": "batch_0"}, "specified_panel.*panel_policy"),
-        ({"specified_library_size": 100.0}, "specified_library_size.*library_policy"),
-    ],
-)
-def test_c2_specified_value_needs_specified_policy(kwargs, match):
-    model, adata = _make_v2_model()
-    with pytest.raises(ValueError, match=match):
-        model.get_counterfactual_expression(adata=adata, indices=[0, 1], **kwargs)
-
-
-# ----------------------------------------------------------------------------
-# C3 - reference subsample independent of random_state in latent_mean mode
-# ----------------------------------------------------------------------------
-
-
-def _enrichment_model():
-    adata = scvi.data.synthetic_iid(batch_size=30, n_genes=5, n_proteins=3, n_regions=2, n_batches=2, n_labels=2)
-    adata.obs["sample"] = np.asarray([f"sample_{index % 4}" for index in range(adata.n_obs)])
-    HDProVI.setup_anndata(
-        adata, protein_expression_obsm_key="protein_expression", sample_key="sample", batch_key="batch"
-    )
-    model = HDProVI(
-        adata,
-        sample_key="sample",
-        n_latent=3,
-        n_latent_u=2,
-        hierarchy_mode="centered_v2",
-        u_encoder_mode="sample_blind",
-    )
-    model.is_trained_ = True
-    return model, adata
-
-
-def test_c3_latent_mean_reference_subsample_ignores_random_state():
-    model, adata = _enrichment_model()
-    runs = [
-        model.local_sample_enrichment(
-            adata=adata, indices=[0, 1, 2, 3], max_reference_cells_per_sample=3, random_state=state
-        )
-        for state in (0, 1, 2, 3, 4)
-    ]
-    assert (runs[0]["n_reference_cells"] <= 3).all()
-    for other in runs[1:]:
-        np.testing.assert_array_equal(other["log_density"].to_numpy(), runs[0]["log_density"].to_numpy())
-
-
-# ----------------------------------------------------------------------------
-# C4 - bare strings and numpy integers
+# C4 - bare strings
 # ----------------------------------------------------------------------------
 
 
 def test_c4_isotype_names_string_raises(sim):
     with pytest.raises(TypeError, match="list"):
         _model(sim, protein_noise_model="ambient_isotype", isotype_names="IgG1_iso")
-
-
-@pytest.mark.parametrize(
-    "kwargs",
-    [{"target_samples": "sample_0"}, {"gene_list": "gene_1"}, {"protein_list": "protein_1"}],
-)
-def test_c4_bare_string_feature_and_target_lists_raise(kwargs):
-    model, adata = _make_v2_model()
-    with pytest.raises(TypeError, match="list"):
-        model.get_counterfactual_expression(adata=adata, indices=[0, 1], **kwargs)
-
-
-def test_c4_bare_target_string_raises_in_enrichment():
-    model, adata = _make_v2_model()
-    with pytest.raises(TypeError, match="list"):
-        model.local_sample_enrichment(adata=adata, indices=[0, 1], target_samples="sample_0")
-
-
-def test_c4_numpy_integers_are_accepted_for_n_draws_and_batch_size():
-    model, adata = _make_v2_model()
-    by_int = model.local_sample_enrichment(adata=adata, indices=[0, 1], n_draws=1, batch_size=2)
-    by_np = model.local_sample_enrichment(adata=adata, indices=[0, 1], n_draws=np.int64(1), batch_size=np.int32(2))
-    np.testing.assert_array_equal(by_np["log_density"].to_numpy(), by_int["log_density"].to_numpy())
-    latent = model.get_counterfactual_latent(adata=adata, indices=[0, 1], n_draws=np.int64(1), batch_size=np.int64(2))
-    assert latent.sizes["cell_name"] == 2
-    with pytest.raises(ValueError, match="n_draws"):
-        model.local_sample_enrichment(adata=adata, indices=[0, 1], n_draws=True)
 
 
 # ----------------------------------------------------------------------------

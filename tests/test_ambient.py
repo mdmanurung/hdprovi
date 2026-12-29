@@ -58,8 +58,8 @@ def test_adt_only_selection_fails_closed(sim):
 def test_profile_rejects_mismatched_feature_names(sim):
     _, _, _, profile = sim
     with pytest.raises(ValueError, match="do not match"):
-        profile.aligned(list(profile.feature_names[:-1]) + ["not_a_protein"])
-    reordered = profile.aligned(profile.feature_names[::-1])
+        profile.align_to_features(list(profile.feature_names[:-1]) + ["not_a_protein"])
+    reordered = profile.align_to_features(profile.feature_names[::-1])
     np.testing.assert_allclose(reordered.profile, profile.profile[::-1])
 
 
@@ -75,7 +75,7 @@ def test_profile_keeps_the_summed_droplet_counts(sim):
     # Independent expectation: the profile is the normalised sum, so sum * profile = counts.
     assert profile.droplet_counts is not None
     np.testing.assert_allclose(profile.droplet_counts / profile.droplet_counts.sum(), profile.profile)
-    rev = profile.aligned(profile.feature_names[::-1])
+    rev = profile.align_to_features(profile.feature_names[::-1])
     np.testing.assert_allclose(rev.droplet_counts, profile.droplet_counts[::-1])
 
 
@@ -94,7 +94,6 @@ def test_unknown_isotype_name_fails(sim):
     [
         {"protein_noise_model": "ambient"},
         {"protein_noise_model": "ambient_isotype", "isotype_names": ISOTYPES},
-        {"protein_background_source": "z_base"},
     ],
 )
 def test_opt_in_modes_train_and_decompose(sim, kwargs):
@@ -133,21 +132,6 @@ def test_counterfactual_decoding_succeeds_ambient_clean_in_opt_in_modes(sim):
     target_cols = [i for i in range(model.module.n_input_proteins) if i not in set(iso.tolist())]
     assert torch.isfinite(out["protein_native"][:, target_cols]).all()
     assert (out["protein_native"][:, target_cols] >= 0).all()
-
-
-def test_zbase_background_ignores_sample_switch(sim):
-    model, adata = _model(sim, protein_background_source="z_base")
-    tensors = next(iter(model._make_data_loader(adata=adata, batch_size=16)))
-    module = model.module
-    module.eval()
-    with torch.no_grad():
-        inf = module.inference(**module._get_inference_input(tensors))
-        gen_in = module._get_generative_input(tensors, inf)
-        a = module.generative(**gen_in)["py_"]["back_alpha"]
-        # A different z with the same z_base: the background must not move.
-        gen_in["z"] = gen_in["z"] + 1.0
-        b = module.generative(**gen_in)["py_"]["back_alpha"]
-    torch.testing.assert_close(a, b)
 
 
 def test_per_batch_profiles_stack_in_registry_order():
@@ -235,7 +219,6 @@ def test_per_batch_profiles_accept_numeric_batch_keys():
     [
         {"protein_noise_model": "ambient"},
         {"protein_noise_model": "ambient_isotype", "isotype_names": ISOTYPES},
-        {"protein_background_source": "z_base"},
     ],
 )
 def test_observed_equals_the_likelihood_mixture_mean(sim, kwargs):

@@ -74,7 +74,7 @@ def _frame_protein_model():
     HDProVI.setup_anndata(
         adata, protein_expression_obsm_key="protein_expression", sample_key="sample", batch_key="batch"
     )
-    model = HDProVI(adata, sample_key="sample", n_latent=3, n_latent_u=2, hierarchy_mode="centered_v2")
+    model = HDProVI(adata, sample_key="sample", n_latent=3, n_latent_u=2)
     model.is_trained_ = True
     return model, adata
 
@@ -129,11 +129,11 @@ def test_load_flag_does_not_leak_to_other_threads_or_after_load(tmp_path):
         thread = threading.Thread(target=lambda: HDProVI.load(path, adata=adata))
         thread.start()
         assert inside.wait(30)
-        fresh = HDProVI(adata, sample_key="sample", n_latent=3, n_latent_u=2, hierarchy_mode="centered_v2")
+        fresh = HDProVI(adata, sample_key="sample", n_latent=3, n_latent_u=2)
         proceed.set()
         thread.join()
     finally:
         TOTALVI.load = classmethod(original)
-    assert fresh.init_params_["non_kwargs"]["spec_defaults"] is True
-    after = HDProVI(adata, sample_key="sample", n_latent=3, n_latent_u=2, hierarchy_mode="centered_v2")
-    assert after.init_params_["non_kwargs"]["spec_defaults"] is True
+    assert fresh.module.qz.dropout_rate == 0.03
+    after = HDProVI(adata, sample_key="sample", n_latent=3, n_latent_u=2)
+    assert after.module.qz.dropout_rate == 0.03
