@@ -43,7 +43,7 @@ These are the ranges of the ten benchmark data sets. They show where evidence ex
 | **Whole-transcriptome ambient RNA denoising** | Yes (opt-in RT-coupled + `p >= 0.5`) | No | No | No | Yes | Yes (CellBender also calls cells) | No |
 | **Whole-transcriptome non-HVG denoising (sparse CSR)** | Yes (post-fit frozen-`z` `WholeTranscriptomeDecoder`, `O(nnz)` CSR) | No (retrain all genes) | No | N/A | Yes (all genes) | Yes (all genes) | No |
 | **Sparsity-preserving batch-corrected counts (RNA + ADT)** | Yes (`mode="ratio"` CSR RNA + ADT; `mode="decoder"` dense) | Dense decoder only | Dense decoder only | No (per-batch only) | No | No | No (dense / PCs) |
-| **Partial-panel & RNA-only query mapping + OOD tiers** | Yes (`protein_dropout_rate=0.15`, `sample_protein_mask`, OOD tiers) | Partial (no RNA-only dropout/OOD) | RNA only | No | No | No | TransferAnchors (no generative protein noise model) |
+| **Partial-panel & RNA-only query mapping + OOD tiers** | Yes (15% modality dropout, `sample_protein_mask`, OOD tiers) | Partial (no RNA-only dropout/OOD) | RNA only | No | No | No | TransferAnchors (no generative protein noise model) |
 | **Sample-level cohort tests (`Wd_star` PERMANOVA, composition vs state)** | Yes | No | Partial (distances/DA, no `Wd_star`/multimodal) | No | No | No | External (`Milo` / `crumblr`) |
 | **Built-in failure diagnostics & seed-interval calibration** | Yes (two-tier `WARN`/`FAIL`, PPC, clonal `prior_conflict`) | No | No | No | No | Basic QC only | No |
 

@@ -28,6 +28,8 @@ lanes = {
 
 # index_key="sample" for one lane per donor, or index_key="lane" for hashed multi-donor lanes.
 # method="scar" (default) uses whole-transcriptome droplets; use method="umi_window" for ADT-only matrices.
+# If some lanes lack raw droplet files, compute_lane_rna_profiles(adata, "lane") enables
+# missing_lane_fallback="rna_weighted" (or "pooled").
 ambient = estimate_adt_ambient_per_sample(
     lanes,
     adt_features=adt_names,
@@ -71,7 +73,7 @@ decomp_imputed = model.get_protein_noise_decomposition(mdata, n_draws=10, impute
 
 ## 3. Surgical query mapping & OOD diagnostics
 
-Use surgical query-to-reference mapping (`ArchesMixin`) to project new donors — full CITE-seq, partial antibody panel, or RNA-only — onto a trained HDProVI reference without altering reference weights or reference sample embeddings. Because references train with **modality dropout (`protein_dropout_rate=0.15` default)** on `qu`, RNA-only and CITE-seq queries land on the same `u` manifold with similar OOD distances (in the run below, `7.2%` vs. `9.7%` `is_ood`; the gap between modalities moved between query refits of one reference):
+Use surgical query-to-reference mapping (`ArchesMixin`) to project new donors — full CITE-seq, partial antibody panel, or RNA-only — onto a trained HDProVI reference without altering reference weights or reference sample embeddings. Because references train with **15% modality dropout** on `qu`, RNA-only and CITE-seq queries land on the same `u` manifold with similar OOD distances (in the run below, `7.2%` vs. `9.7%` `is_ood`; the gap between modalities moved between query refits of one reference):
 
 ```python
 # Use prepare_query_mudata(q_mdata, ref_model, rna_mod="rna", prot_mod="prot") for MuData
@@ -89,12 +91,12 @@ ood = q_model.get_query_ood_diagnostics(prepared)
 :alt: Held-out Mulè PBMC query donors projected onto reference u PCA colored by support_tier on the left, and distance_ratio boxplots comparing CITE-seq vs RNA-only queries on the right.
 :width: 100%
 
-Surgical query mapping of held-out Mulè PBMC donors (`d201`, `d256`) onto an 18-donor reference trained with default modality dropout (`protein_dropout_rate=0.15`). Left: query cells projected into the reference cell-state space `u`, colored by `support_tier` (`in_support`, `moderate_shift`, `severe_ood`). Right: `distance_ratio` (`knn_distance_to_ref / ref_threshold`) distributions for the exact same held-out cells mapped as full CITE-seq (`92.8%` `in_support`, `6.2%` `moderate_shift`, `1.0%` `severe_ood`; `7.2%` total `is_ood`) vs. RNA-only (`90.3%` `in_support`, `8.3%` `moderate_shift`, `1.4%` `severe_ood`; `9.7%` total `is_ood`), closely aligned against the `1.0` (`in_support`) and `1.5` (`severe_ood`) cutoffs.
+Surgical query mapping of held-out Mulè PBMC donors (`d201`, `d256`) onto an 18-donor reference trained with built-in 15% modality dropout. Left: query cells projected into the reference cell-state space `u`, colored by `support_tier` (`in_support`, `moderate_shift`, `severe_ood`). Right: `distance_ratio` (`knn_distance_to_ref / ref_threshold`) distributions for the exact same held-out cells mapped as full CITE-seq (`92.8%` `in_support`, `6.2%` `moderate_shift`, `1.0%` `severe_ood`; `7.2%` total `is_ood`) vs. RNA-only (`90.3%` `in_support`, `8.3%` `moderate_shift`, `1.4%` `severe_ood`; `9.7%` total `is_ood`), closely aligned against the `1.0` (`in_support`) and `1.5` (`severe_ood`) cutoffs.
 ```
 
 ## 4. Save and load checkpoints
 
-{meth}`~hdprovi.HDProVI.save` writes v3.0 sidecar metadata (`hdprovi_meta.json`, `ambient_profile.json`, `sample_protein_mask.npz`, and `ref_u_posterior.npy`), so query mapping and OOD diagnostics give identical results from an in-memory reference or from a saved folder. Standard v2.x checkpoints load directly via {meth}`~hdprovi.HDProVI.load`:
+{meth}`~hdprovi.HDProVI.save` writes v3.0 sidecar metadata (`hdprovi_meta.json`, `ambient_profile.json`, optional `rna_ambient_profile.json`, `sample_protein_mask.npz`, and `ref_u_posterior.npy`), so query mapping and OOD diagnostics give identical results from an in-memory reference or from a saved folder. Standard v2.x and v3.0 checkpoints load directly via {meth}`~hdprovi.HDProVI.load`, and post-fit {class}`~hdprovi.WholeTranscriptomeDecoder` checkpoints save/load independently via `.save()`/`.load()`:
 
 ```python
 model.save("my_hdprovi_model", overwrite=True, save_anndata=True)
@@ -103,5 +105,5 @@ reloaded = HDProVI.load("my_hdprovi_model")
 
 ## Practical caveats
 
-- **Comparing `is_ood` across modalities**: `is_ood` marks query cells farther from the reference in `u` than 95% of reference cells are from each other, while `distance_ratio` (`knn_distance_to_ref / ref_threshold`) and `support_tier` (`"in_support"`, `"moderate_shift"`, `"severe_ood"`) distinguish mild cross-study protocol shift from true out-of-distribution cells. Even with `protein_dropout_rate=0.15` shrinking the CITE-seq vs. RNA-only `u` gap (by `35-49%` across two query refits of one reference seed), inspect OOD distances within each modality separately.
+- **Comparing `is_ood` across modalities**: `is_ood` marks query cells farther from the reference in `u` than 95% of reference cells are from each other, while `distance_ratio` (`knn_distance_to_ref / ref_threshold`) and `support_tier` (`"in_support"`, `"moderate_shift"`, `"severe_ood"`) distinguish mild cross-study protocol shift from true out-of-distribution cells. Even with built-in 15% modality dropout shrinking the CITE-seq vs. RNA-only `u` gap (by `35-49%` across two query refits of one reference seed), inspect OOD distances within each modality separately.
 - **Unseen batch, panel, or label values**: Unseen query categories are mapped cleanly to a reference fallback with a warning while preserving the original query values in `obs[col + "_query"]`.

@@ -28,7 +28,7 @@ $$
 :alt: Plate diagram of the ambient_isotype protein model. The sample-aware latent z and the batch give the background weight pi and the native signal S. The ambient part A is a per-cell burden times the empty-droplet profile. The nonspecific part N comes from a per-cell factor h, a per-batch offset and a per-protein loading. The count y is a mixture of two negative binomials scaled by the efficiency e, with dispersion theta. Three encoders infer z, the burden and h.
 :width: 100%
 
-Generative model for the count $y_{cp}$ of protein $p$ in cell $c$. Arrows run from parent to child. Plates repeat what they hold: over cells ($c$), proteins ($p$) and batch or lane/sample by protein ($b/s, p$). Dashed circles are functions of their parents, and the efficiency $e$ carries a LogNormal(0, 1) penalty. The panel below the diagram lists the three encoders that give the approximate posteriors of $z$ (with `protein_dropout_rate=0.15` and partial-panel mask $M_{s,p}$), $\log c$ and $h$.
+Generative model for the count $y_{cp}$ of protein $p$ in cell $c$. Arrows run from parent to child. Plates repeat what they hold: over cells ($c$), proteins ($p$) and batch or lane/sample by protein ($b/s, p$). Dashed circles are functions of their parents, and the efficiency $e_{bp}$ uses a zero-sum cross-batch centered hierarchical Gaussian prior scaled by $1 / N_{b(c)}$. The panel below the diagram lists the three encoders that give the approximate posteriors of $z$ (with 15% modality dropout and partial-panel mask $M_{s,p}$), $\log c$ and $h$.
 ```
 
 ## Symbols
@@ -88,16 +88,16 @@ $$
 2. **Native signal is the excess of the foreground over the background.** Only $S$ is native. $A$ and $N$ are removed.
 3. **The native signal of a target protein is positive.** Both $e^{\alpha_{cp}} > 0$ and $f_{cp} \ge 1$, so the fit can make $S_{cp}$ small but not zero.
 
-The prior on $\log c$ defaults to `ambient_burden_prior=(0.0, 2.0)`. With `droplet_counts`, it centers its mean on $\mu^{\text{emp}}_{b(c)}$. The factor $h$ has one dimension by default (`n_nuisance=1`). The efficiency $e_{bp}$ has a log-normal prior with parameters 0 and 1, as in totalVI, and scales all three terms. Native protein can absorb ambient, more so on longer fits; see the known limits in the changelog.
+The prior on $\log c$ is $\mathcal{N}(\mu^{\text{emp}}_{b(c)}, 2^2)$, centered on $\mu^{\text{emp}}_{b(c)}$ whenever `droplet_counts` are present (or $(0, 2^2)$ otherwise). The factor $h$ has one dimension by default (`n_nuisance=1`; setting `n_nuisance > 1` activates orthogonality regularization across nuisance loadings). The batch efficiency $e_{bp}$ uses a zero-sum cross-batch centered hierarchical Gaussian prior ($\text{mean}_b \log e_{bp} = 0$, fixing $e_{0p} = 1$ on single-batch cohorts while leaving batch-to-batch titration ratios free) with $1/N_{b(c)}$ batch-size prior scaling, and foreground separation enforces a minimum margin of $0.3$ above $1.0$. Native protein can absorb ambient, more so on longer fits; see the known limits in the changelog.
 
 ## How it is fitted
 
-Two small encoders sit next to the HDProVI encoder (`qu` is trained with default `protein_dropout_rate=0.15` and masked by $M_{s(c),p}$), as the panel under the diagram shows:
+Two small encoders sit next to the HDProVI encoder (`qu` is trained with 15% modality dropout and masked by $M_{s(c),p}$), as the panel under the diagram shows:
 
 - A **burden encoder** reads the log1p protein counts and the log total of the cell and gives $q(\log c_c \mid y_c)$.
 - An **isotype encoder** reads the isotype control counts and the log total ADT count of the cell and gives $q(h_c \mid \text{isotypes}, \log \textstyle\sum_p y_{cp})$.
 
-Training maximises the HDProVI evidence lower bound. In this mode the loss gains two terms, $\mathrm{KL}\big(q(\log c)\,\|\,\mathcal{N}(\mu^{\text{emp}}_{b(c)}, 2^2)\big)$ and $\mathrm{KL}\big(q(h)\,\|\,\mathcal{N}(0, I)\big)$, and the totalVI prior on the background level is not used. A small penalty (`background_mixing_reg`, $10^{-3}$) pulls the mixing logit toward the background, as in totalVI.
+Training maximises the HDProVI evidence lower bound. In this mode the loss gains two terms, $\mathrm{KL}\big(q(\log c)\,\|\,\mathcal{N}(\mu^{\text{emp}}_{b(c)}, 2^2)\big)$ and $\mathrm{KL}\big(q(h)\,\|\,\mathcal{N}(0, I)\big)$, and the totalVI prior on the background level is not used. A small $10^{-3}$ penalty pulls the mixing logit toward the background, as in totalVI.
 
 ## What you read out
 
@@ -138,11 +138,11 @@ Single-level joint multimodal VAEs such as `totalVI` can induce synthetic double
 3. **Unmodeled per-cell Fc/ambient coupling**: Without empty-droplet `AmbientProfile` anchoring or an isotype-anchored nonspecific factor $h_c$, correlated technical background (e.g., debris or Fc-sticky monocytes) is absorbed into `z`, generating diagonal cross-lineage streaks (`CD19+CD14+`, `CD3+CD14+`).
 4. **Prior-only decoding**: Prior-only $1 - \pi_{cp}(z_c)$ assigns nonzero protein signal whenever a cell's latent neighborhood sits near positive cells, even when observed $y_{cp}$ is at background.
 
-`HDProVI` breaks this chain by (i) additively subtracting empty-droplet ambient $A_{cp}$ and isotype-anchored nonspecific binding $N_{cp}$, (ii) training `qu` with `protein_dropout_rate=0.15`, (iii) conditioning on observed counts via exact Bayes `native_posterior`, and (iv) applying compound effect-size gating (`gate_proteins(..., min_native_counts=3.0, min_fold_over_background=2.0)`), reducing Mulè `CD4+CD8+` (`≥ 3` counts) from `68.5%` in `totalVI` (`73.9%` within T cells) to `1.3%` (`1.6%` within T cells) while preserving true `CD19+CD20+` B-cell coexpression (`11.0%` vs. `11.7%`).
+`HDProVI` breaks this chain by (i) additively subtracting empty-droplet ambient $A_{cp}$ and isotype-anchored nonspecific binding $N_{cp}$, (ii) training `qu` with 15% modality dropout, (iii) conditioning on observed counts via conjugate Gamma-Poisson `native_posterior` and robust Bayes positivity, and (iv) applying compound effect-size gating (`gate_proteins(..., min_native_counts=3.0, min_fold_over_background=2.0)`), reducing Mulè `CD4+CD8+` (`≥ 3` counts) from `68.5%` in `totalVI` (`73.9%` within T cells) to `1.3%` (`1.6%` within T cells) while preserving true `CD19+CD20+` B-cell coexpression (`11.0%` vs. `11.7%`).
 
 ## Limits
 
 - Where the fit cannot tell $S$ from $N$, native and nonspecific are not separately identified.
-- When `droplet_counts` are present on `AmbientProfile`, HDProVI automatically centers the $\log c$ prior on the empty-droplet mean ADT UMI count across pooled, per-batch, and per-sample/lane profiles; if a hand-constructed `AmbientProfile` omits `droplet_counts`, the prior remains centered at `ambient_burden_prior=(0.0, 2.0)`.
+- When `droplet_counts` are present on `AmbientProfile`, HDProVI automatically centers the $\log c$ prior on the empty-droplet mean ADT UMI count across pooled, per-batch, and per-sample/lane profiles; if a hand-constructed `AmbientProfile` omits `droplet_counts`, the prior remains centered at $(0.0, 2.0)$.
 - Always inspect `model.run_diagnostics()` and `model.get_decontamination_diff()` on proteins with very low counts or high upper-tail aggregate UMI droplets (`estimate_adt_ambient(..., max_adt_umi=...)`).
 - When a donor in a multi-cohort panel measures target proteins without isotype controls, HDProVI falls back to the batch-level nonspecific baseline `softplus(nuisance_eta)` (`h = 0`) rather than hard-zeroing nonspecific binding (RNA-only donors stay at `0`) and logs the resolved per-sample mode in `model.sample_noise_modes_`.

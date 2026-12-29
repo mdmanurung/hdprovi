@@ -758,3 +758,66 @@ def test_rna_ambient_cuda_graph_capture_and_wt_decoder_gpu():
     pred = wt_dec.predict(bundle["adata_wt"], genes=[f"G_{i}" for i in range(70, 80)], compute_batch_corrected=True)
     assert sp.isspmatrix_csr(pred["bc_ratio"])
     assert np.all(np.isfinite(pred["bc_ratio"].data))
+
+
+def test_wt_decoder_subset_and_save_load_determinism_with_rna_ambient(tmp_path):
+    """Predicting on a cell subset or reloaded WT decoder must match full-cohort predictions with rna_ambient."""
+    bundle = _make_multibatch_citeseq_with_raw(seed=107, n_cells_per_batch=96)
+    rna_amb_wt = estimate_rna_ambient_per_sample(
+        bundle["raw_lanes"],
+        index_key="batch",
+        min_empty_counts=10,
+        min_empty_droplets=30,
+    )
+    adata_hvg = bundle["adata_hvg"].copy()
+    HDProVI.setup_anndata(
+        adata_hvg,
+        layer="counts",
+        protein_expression_obsm_key="protein",
+        sample_key="sample",
+        batch_key="batch",
+    )
+    model = HDProVI(
+        adata_hvg,
+        sample_key="sample",
+        n_latent=6,
+        n_latent_u=4,
+        n_latent_sample=4,
+        protein_noise_model="ambient_isotype",
+        ambient_profile=bundle["prot_amb"],
+        isotype_names=bundle["isotypes"],
+        rna_ambient_profile=rna_amb_wt,
+    )
+    model.train(
+        max_epochs=3,
+        n_epochs_kl_warmup=2,
+        batch_size=64,
+        accelerator="cpu",
+        early_stopping=False,
+        enable_progress_bar=False,
+    )
+    wt = model.fit_whole_transcriptome_decoder(
+        bundle["adata_wt"],
+        layer="counts",
+        rna_ambient_profile=rna_amb_wt,
+        min_cells=5,
+        epochs=5,
+        batch_size=64,
+        seed=0,
+        accelerator="cpu",
+    )
+    pred_full_1 = wt.predict(bundle["adata_wt"], layer="counts", compute_batch_corrected=True)
+    pred_full_2 = wt.predict(bundle["adata_wt"], layer="counts", compute_batch_corrected=True)
+    for key in ("counts_denoised", "ambient_clean", "bc_ratio"):
+        diff_rep = float(np.abs((pred_full_1[key] - pred_full_2[key]).data).max(initial=0.0))
+        assert diff_rep < 1e-5, f"Non-deterministic repeat predict() for {key}: {diff_rep}"
+
+    sub_idx = np.array([5, 17, 42, 100, 150, 180])
+    adata_sub = bundle["adata_wt"][sub_idx].copy()
+    wt_dir = tmp_path / "wt_sub"
+    wt.save(wt_dir, overwrite=True)
+    wt_loaded = WholeTranscriptomeDecoder.load(wt_dir, accelerator="cpu", parent_model=model)
+    pred_sub = wt_loaded.predict(adata_sub, layer="counts", compute_batch_corrected=True)
+    for key in ("counts_denoised", "ambient_clean", "bc_ratio"):
+        diff_sub = float(np.abs((pred_full_1[key][sub_idx] - pred_sub[key]).data).max(initial=0.0))
+        assert diff_sub < 1e-4, f"Subset / reloaded WT predict() drifted for {key}: {diff_sub}"

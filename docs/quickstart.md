@@ -9,7 +9,7 @@ HDProVI models CITE-seq RNA and protein counts jointly in a two-level sample-awa
 :alt: Schematic of the HDProVI architecture, from counts and sample label through u and z to the RNA and protein likelihoods.
 :width: 100%
 
-The encoder reads RNA counts, protein counts (masked by `M_{s,p}` for partial panels/`MuData` and trained with default `protein_dropout_rate=0.15`), and the sample label to produce `u`. An attention block over `u` and a learned sample embedding gives the residual `eps`. The totalVI decoder reads `z`, batch, and library size. The default protein model is `ambient_isotype`, returning Bayes `native_posterior` counts and `gate_proteins()` positivity calls.
+The encoder reads RNA counts, protein counts (masked by `M_{s,p}` for partial panels/`MuData` and trained with 15% modality dropout), and the sample label to produce `u`. An attention block over `u` and a learned sample embedding gives the residual `eps`. The totalVI decoder reads `z`, batch, and library size. The default protein model is `ambient_isotype`, returning conjugate Gamma-Poisson `native_posterior` counts and `gate_proteins()` positivity calls.
 ```
 
 ## Choose your protein noise model
@@ -80,19 +80,20 @@ HDProVI.setup_anndata(
 model = HDProVI(adata, sample_key="sample", ambient_profile=ambient, isotype_names=isotypes)
 model.train()  # 150 epochs, KL warm-up over the first 100
 
-# 5. Extract latents and denoised native protein counts
-u = model.get_latent_representation()  # cell state (default)
-z = model.get_latent_representation(give_z=True)  # donor-aware
-# native_posterior weights native signal by exact Bayes P(fg | y, z, c, h); decomp["native"] gives the prior-weighted mean
-native = model.get_protein_noise_decomposition(n_draws=10)["native_posterior"]
+# 5. Populate latents & denoised protein posteriors (or fetch individually)
+model.populate_adata(adata)  # writes X_hdprovi_u, X_hdprovi_z, native_posterior, positive_probability
+u = adata.obsm["X_hdprovi_u"]  # cell state
+z = adata.obsm["X_hdprovi_z"]  # donor-aware
+native = adata.obsm["native_posterior"]
 ```
 
 On this dataset, denoised `native` counts stay high in RNA-positive cells (median 505 for CD3 and 404 for CD19) and drop near zero in RNA-negative cells (8 for CD3 and 0 for CD19). The script sets `scvi.settings.seed`, and two runs on the same GPU type gave the same medians. Other seeds gave 497 and 542 for CD3, and 385 and 519 for CD19. Run the full script with `python docs/examples/first_fit.py data/`; it takes about 10 minutes on one CPU thread.
 
 ## Next steps
 
-- **[Scope and limits](scope.md)**: The data the package was tested on, and when not to use it.
+- **[Scope and limits](scope.md)**: The data the package was tested on, package comparisons, and when not to use it.
 - **[Reading the outputs](guides/outputs.md)**: Which output to use, and what to do when a diagnostic fails.
 - **[PBMC cohort showcase](guides/pbmc_showcase.md)**: Multi-donor denoising, Bayes gating, and diagnostics on the 53,974-cell Mulè et al. (2022) PBMC cohort.
+- **[RNA denoising & batch correction](guides/rna_and_batch_correction.md)**: Whole-transcriptome ambient RNA removal, sparse `WholeTranscriptomeDecoder`, sparsity-preserving batch correction, and RNA dispersion diagnostics.
 - **[Cohort statistics & DE](guides/cohort_and_de.md)**: Donor-aware differential abundance, sample-cloud MDS, counterfactual DE, and multi-seed stability.
 - **[MuData, partial panels & query mapping](guides/mudata_and_query.md)**: Multi-lane ambient profiling, `MuData`, RNA-only donors, and surgical query mapping.

@@ -6,9 +6,9 @@ This walkthrough demonstrates HDProVI's core denoising and quality-control workf
 - **4,000 highly variable genes** and **87 surface proteins** (83 biological antibodies + 4 isotype controls).
 - Donor clinical metadata: `sex`, `age_group` (`young` vs. `old`), and `responder` (influenza vaccine high/low).
 
-## 1. Fit `ambient_isotype` with v2 defaults
+## 1. Fit `ambient_isotype`
 
-Estimate the ambient profile from empty droplets with {func}`~hdprovi.preprocessing.estimate_adt_ambient` (or {func}`~hdprovi.preprocessing.estimate_adt_ambient_per_sample` for per-lane soup), register `AnnData` (or `MuData`), and train. HDProVI automatically enables **modality dropout** (`0.15`) on the cell-state encoder `qu` (improving both CITE-seq denoising and RNA-only query alignment) and **KL-warm-up-gated early stopping**:
+Estimate the ambient profile from empty droplets with {func}`~hdprovi.preprocessing.estimate_adt_ambient` (or {func}`~hdprovi.preprocessing.estimate_adt_ambient_per_sample` for per-lane soup), register `AnnData` (or `MuData`, optionally passing `unstained_key=...` if known unstained control cells are present), and train. HDProVI automatically enables **modality dropout** (`0.15`) on the cell-state encoder `qu` (improving both CITE-seq denoising and RNA-only query alignment) and **KL-warm-up-gated early stopping**:
 
 ```python
 from hdprovi import HDProVI
@@ -38,7 +38,7 @@ model.train()  # 150 epochs, KL warm-up over the first 100
 
 ## 2. Extract cell-state latents and posterior denoised protein counts
 
-{meth}`~hdprovi.HDProVI.get_latent_representation` returns the shared cell-state representation `u` by default. {meth}`~hdprovi.HDProVI.get_protein_noise_decomposition` splits every biological protein's expected count into `native` (prior-weighted), **`native_posterior`** (exact Bayes posterior expectation $P(\text{fg} \mid y, z, c, h) \cdot e_{bp} S_{cp}$, recommended for downstream visualization and ranking), `ambient`, and `nonspecific` parts alongside `positive_probability`. {meth}`~hdprovi.HDProVI.gate_proteins` thresholds `positive_probability` into nullable boolean calls and supports optional biological effect-size guards (`min_native_counts`, `min_fold_over_background`) to suppress trace-excess off-lineage calls:
+{meth}`~hdprovi.HDProVI.get_latent_representation` returns the shared cell-state representation `u` by default, or call {meth}`~hdprovi.HDProVI.populate_adata` to write `X_hdprovi_u`, `X_hdprovi_z`, `native_posterior`, and `positive_probability` onto `adata` in one step. {meth}`~hdprovi.HDProVI.get_protein_noise_decomposition` splits every biological protein's expected count into `native` (prior-weighted), **`native_posterior`** (conjugate Gamma-Poisson foreground posterior conditioned on observed count $y_{cp}$ and weighted by robust Bayes positivity $P(\text{fg} \mid y, z, c, h)$, recommended for downstream visualization and ranking), `ambient`, and `nonspecific` parts alongside `positive_probability`. {meth}`~hdprovi.HDProVI.gate_proteins` thresholds `positive_probability` into nullable boolean calls and supports optional biological effect-size guards (`min_native_counts`, `min_fold_over_background`) to suppress trace-excess off-lineage calls:
 
 ```python
 u = model.get_latent_representation(adata)

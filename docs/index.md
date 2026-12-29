@@ -18,6 +18,7 @@ scope.md
 
 user_guide.md
 guides/pbmc_showcase.md
+guides/rna_and_batch_correction.md
 guides/outputs.md
 guides/cohort_and_de.md
 guides/mudata_and_query.md

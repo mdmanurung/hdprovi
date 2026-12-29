@@ -1,18 +1,21 @@
-"""End-to-end HDProVI v2.0 multi-donor CITE-seq workflow.
+"""End-to-end HDProVI multi-donor CITE-seq workflow.
 
-Demonstrates the complete v2.0 feature set in one self-contained script:
+Demonstrates the complete HDProVI feature set in one self-contained script:
   1. Per-sample ambient ADT profiling (``estimate_adt_ambient_per_sample``)
   2. Native ``MuData`` setup with partial-panel and RNA-only donors
-  3. ``ambient_isotype`` fit, Bayes posterior protein gating, and decontamination diffs
-  4. Unified executable diagnostics (``run_diagnostics``) and summary plots
-  5. Design auditing (``check_design``), donor-aware DA, PERMANOVA/PERMDISP,
+  3. ``ambient_isotype`` fit, ``populate_adata``, Bayes posterior protein gating,
+     and decontamination diffs
+  4. RNA posterior intervals, sparsity-preserving batch-corrected counts,
+     RNA dispersion diagnostics, and post-fit sparse ``WholeTranscriptomeDecoder``
+  5. Unified executable diagnostics (``run_diagnostics``) and summary plots
+  6. Design auditing (``check_design``), donor-aware DA, PERMANOVA/PERMDISP,
      divergence decomposition, and half-sample null-floor audit
-  6. Ambient-clean shift attribution, sample covariate effects, donor-bootstrapped DE,
+  7. Ambient-clean shift attribution, sample covariate effects, donor-bootstrapped DE,
      and pseudobulk export for PyDESeq2 / edgeR / dreamlet
-  7. Surgical Arches query mapping of an unseen RNA-only donor + OOD diagnostics
+  8. Surgical Arches query mapping of an unseen RNA-only donor + OOD diagnostics
 
 Run:
-    python docs/examples/v2_multidonor_workflow.py [--epochs 150] [--out-dir ./hdprovi_v2_demo]
+    python docs/examples/v2_multidonor_workflow.py [--epochs 150] [--out-dir ./hdprovi_demo]
 """
 
 from __future__ import annotations
@@ -179,11 +182,29 @@ def main() -> None:
     )
     model.train(max_epochs=args.epochs, accelerator=args.accelerator, batch_size=64)
 
-    # 3. Denoise, gate proteins, run executable diagnostics & decontamination diffs
+    # 3. Populate latents/posteriors, gate proteins, inspect RNA/batch-corrected/WT readouts & diagnostics
+    model.populate_adata(mdata, n_draws=5)
     calls = model.gate_proteins(mdata, threshold=0.5, n_draws=5)
+    rna_post = model.get_rna_posterior(mdata, gene_list=["G_0", "G_5"], n_draws=5)
+    bc = model.get_batch_corrected_counts(mdata, mode="ratio", n_draws=5)
+    disp = model.get_rna_dispersion_diagnostics(mdata, min_mean=0.05)
+    wt_dec = model.fit_whole_transcriptome_decoder(
+        mdata,
+        layer="counts",
+        min_cells=5,
+        epochs=15,
+        batch_size=64,
+        accelerator=args.accelerator,
+    )
+    wt_pred = wt_dec.predict(mdata, layer="counts", compute_batch_corrected=True)
     report = model.run_diagnostics(mdata, cell_type_key="cell_type", marker_pairs={"P_0": "G_0"}, n_draws=5)
     diff = model.get_decontamination_diff(mdata, group_key="sample", n_draws=5)
-    print(f"Gated calls shape: {calls.shape}; Diagnostic flags: {[f.code for f in report.flags]}")
+    print(
+        f"Gated calls shape: {calls.shape} | BC RNA CSR nnz={bc['rna'].nnz} "
+        f"| WT CSR nnz={wt_pred['bc_ratio'].nnz} | RNA post keys={sorted(rna_post.keys())} "
+        f"| High-het genes={int(disp['high_heterogeneity_flag'].sum())} "
+        f"| Diagnostic flags: {[f.code for f in report.flags]}"
+    )
     print("Per-sample decontamination summary:")
     print(diff["sample_summary"].head(4).to_string())
     print("Top decontamination features (overall):")

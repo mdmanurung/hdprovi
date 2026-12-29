@@ -242,12 +242,13 @@ class WholeTranscriptomeDecoder:
         amb_log_tot: np.ndarray,
         gene_names_full: list[str],
         *,
+        indices: np.ndarray | None = None,
         batch_size: int = 256,
     ) -> np.ndarray:
-        """Estimate per-cell whole-transcriptome ambient fraction ``rho_full``."""
+        """Estimate deterministic per-cell whole-transcriptome ambient fraction ``rho_full``."""
         if getattr(model.module, "rna_ambient", False):
-            # Extract per-cell c_eff from the HVG model and divide by the soup mass fraction
-            # carried by the HVG model inside the whole-transcriptome gene axis.
+            # Extract per-cell posterior-mean c_eff from the HVG model and divide by the soup mass
+            # fraction carried by the HVG model inside the whole-transcriptome gene axis.
             rna_mod_ad = model.adata
             if hasattr(rna_mod_ad, "mod"):
                 rna_mod_name = model.adata_manager.registry["setup_args"]["modalities"]["rna_layer"]
@@ -258,20 +259,30 @@ class WholeTranscriptomeDecoder:
             if valid.any():
                 mass_hvg_in_full = amb_rates[:, full_idx[valid]].sum(axis=1)
                 mass_hvg_in_full = np.maximum(mass_hvg_in_full, 1e-6)
-                # Compute per-cell c_eff from model in one eval pass
+                # Compute deterministic per-cell posterior-mean c_eff in one eval pass
                 c_parts: list[np.ndarray] = []
                 mod = model.module
                 was_training = mod.training
                 mod.eval()
                 try:
+                    alpha = torch.sigmoid(mod.rna_rt_alpha_logit)
                     with torch.inference_mode():
-                        for tensors in model._make_data_loader(adata=adata_model, batch_size=batch_size):
+                        for tensors in model._make_data_loader(
+                            adata=adata_model, indices=indices, batch_size=batch_size
+                        ):
                             tensors = {
                                 k: v.to(model.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()
                             }
                             inf = mod.inference(**mod._get_inference_input(tensors), n_samples=1)
-                            px_ = mod.generative(**mod._get_generative_input(tensors, inf))["px_"]
-                            c_parts.append(px_["c_eff"].reshape(-1).cpu().numpy())
+                            lib_g = (
+                                inf["library_gene"]
+                                if getattr(mod, "use_observed_lib_size", True) or inf.get("ql") is None
+                                else torch.exp(inf["ql"].loc)
+                            )
+                            amb_idx = inf["rna_amb_index"]
+                            log_lib_ratio = torch.log(lib_g.clamp_min(1.0)) - mod.rna_log_lib_med[amb_idx]
+                            c_eff = torch.exp((inf["qc_rna"].loc + alpha * log_lib_ratio).clamp(max=20.0))
+                            c_parts.append(c_eff.reshape(-1).cpu().numpy())
                 finally:
                     mod.train(was_training)
                 c_hvg = np.concatenate(c_parts, axis=0)
@@ -655,6 +666,7 @@ class WholeTranscriptomeDecoder:
             )
 
         resolved_model = model if model is not None else (self._parent_ref() if self._parent_ref is not None else None)
+        rho_indices: np.ndarray | None = None
         if z is None:
             if resolved_model is None:
                 raise ValueError("Pass either `model` or explicit `z` (and `batch_codes`) to predict().")
@@ -680,7 +692,8 @@ class WholeTranscriptomeDecoder:
                     s_arr = np.asarray(
                         resolved_model.adata_manager.get_from_registry(REGISTRY_KEYS.SAMPLE_KEY), dtype=np.int64
                     ).ravel()[pos_in_model]
-                    adata_for_rho = None
+                    adata_for_rho = resolved_model.adata
+                    rho_indices = pos_in_model
                 else:
                     val_ad = resolved_model._validate_anndata(adata_full)
                     z_arr = resolved_model.get_latent_representation(val_ad, give_mean=True, give_z=True)
@@ -736,6 +749,7 @@ class WholeTranscriptomeDecoder:
                     amb_rates,
                     amb_log_tot,
                     self.gene_names,
+                    indices=rho_indices,
                 )
             else:
                 c_prior = np.exp(amb_log_tot)[g_arr]
