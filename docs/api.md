@@ -11,6 +11,7 @@
 
     HDProVI
     HDProVAE
+    WholeTranscriptomeDecoder
     check_design
     combine_hdprovi_seed_results
     summarize_protein_seed_stability
@@ -23,9 +24,13 @@
     latent_stability
     AmbientProfile
     LaneAmbientInput
+    RnaAmbientProfile
     compute_lane_rna_profiles
     estimate_adt_ambient
     estimate_adt_ambient_per_sample
+    estimate_rna_ambient
+    estimate_rna_ambient_level
+    estimate_rna_ambient_per_sample
     DiagnosticFlag
     DiagnosticReport
     DiagnosticThresholds
@@ -40,7 +45,7 @@
 
 ## Preprocessing
 
-{class}`~hdprovi.AmbientProfile` and {class}`~hdprovi.LaneAmbientInput` can also be imported from here.
+{class}`~hdprovi.AmbientProfile`, {class}`~hdprovi.LaneAmbientInput`, and {class}`~hdprovi.RnaAmbientProfile` can also be imported from here.
 
 ```{eval-rst}
 .. module:: hdprovi.preprocessing
@@ -49,11 +54,16 @@
 .. autosummary::
     :toctree: generated
 
+    DEFAULT_RNA_BURDEN_QUANTILE
+    DEFAULT_RNA_MIN_EMPTY_COUNTS
     DSB_PSEUDOCOUNT
     MIN_CELL_FREE_DROPLETS
     compute_lane_rna_profiles
     estimate_adt_ambient
     estimate_adt_ambient_per_sample
+    estimate_rna_ambient
+    estimate_rna_ambient_level
+    estimate_rna_ambient_per_sample
     feature_digest
 ```
 
@@ -86,7 +96,7 @@
 
 ## Model & Cohort Helpers
 
-{class}`~hdprovi.HDProVI` can also be imported from here.
+{class}`~hdprovi.HDProVI` and {class}`~hdprovi.WholeTranscriptomeDecoder` can also be imported from here.
 
 ```{eval-rst}
 .. module:: hdprovi.model

@@ -35,6 +35,8 @@ from ._components import (
 # Active-unit cut-off of Burda et al. (2016, ICLR): a latent dimension is active when the
 # variance of its posterior mean across cells exceeds 0.01.
 RESIDUAL_ACTIVE_THRESHOLD = 0.01
+MAX_RNA_AMBIENT_RHO = 0.90
+MAX_RNA_BURDEN_FEATS = 1024
 
 
 def residual_collapse_metrics(eps: torch.Tensor, z: torch.Tensor) -> dict[str, torch.Tensor]:
@@ -259,6 +261,9 @@ class HDProVAE(TOTALVAE):
         self.protein_noise_model = "totalvi"
         self.ambient_indexing = "batch"
         self.feature_digest = ""
+        self.rna_ambient = False
+        self.rna_ambient_by_sample = False
+        self.rna_prior_sd = 0.5
         n_samp_buf = max(int(n_sample or 1), 1)
         self.register_buffer(
             "sample_ambient_rates",
@@ -655,6 +660,20 @@ class HDProVAE(TOTALVAE):
                 out["h"] = h_draw
         out["eps"] = eps
         out["eps_dist"] = eps_dist  # None when use_map=True
+        if self.rna_ambient:
+            raw_idx = sample_index if self.rna_ambient_by_sample else batch_index
+            amb_idx = self._rna_group_index(raw_idx, x.shape[0], x.device)
+            amb_b = self.rna_profile[amb_idx]
+            x_sub = torch.index_select(x, dim=-1, index=self.rna_amb_feat_idx)
+            x_dot_a = (x * amb_b).sum(dim=-1, keepdim=True)
+            log_lib = torch.log1p(x.sum(dim=-1, keepdim=True))
+            feats = torch.cat([torch.log1p(x_sub), torch.log1p(x_dot_a), log_lib], dim=-1)
+            loc, raw_sd = self.rna_burden_net(feats).chunk(2, dim=-1)
+            prior_loc = self.rna_log_total[amb_idx]
+            qc_rna = Normal(prior_loc + loc, F.softplus(raw_sd) + 1e-4)
+            out["qc_rna"] = qc_rna
+            out["log_c_rna"] = qc_rna.rsample((n_samples,)) if n_samples > 1 else qc_rna.rsample()
+            out["rna_amb_index"] = amb_idx
         return out
 
     def build_u_prior(self, u: torch.Tensor):
@@ -1033,6 +1052,7 @@ class HDProVAE(TOTALVAE):
         use_custom_loss = (
             inference_outputs[MODULE_KEYS.Z_KEY].ndim > 2
             or self.protein_noise_model != "totalvi"
+            or getattr(self, "rna_ambient", False)
             or has_sample_mask
             or getattr(self, "efficiency_prior_mode", "independent") != "independent"
             or getattr(self, "scale_global_priors_by_n_obs", False)
@@ -1370,32 +1390,101 @@ class HDProVAE(TOTALVAE):
         """Ambient composition table ``(rows, proteins)``: the fixed profile."""
         return self.ambient_profile
 
-    def _nuisance_kl(self, inference_outputs, batch_index: torch.Tensor | None = None) -> torch.Tensor | float:
-        if getattr(self, "protein_noise_model", "totalvi") == "totalvi":
-            return 0.0
-        qc = inference_outputs["qc"]
-        prior_loc = torch.full_like(qc.loc, self.ambient_burden_prior_loc)
-        batch_log_scale = getattr(self, "batch_ambient_log_scale", None)
-        if batch_log_scale is not None and getattr(self, "ambient_indexing", "batch") == "batch":
-            b_offset = self._context_rows(batch_log_scale.unsqueeze(-1), batch_index)
-            prior_loc = prior_loc + b_offset
-        prior_c = Normal(
-            prior_loc,
-            torch.full_like(qc.scale, self.ambient_burden_prior_scale),
+    def configure_rna_ambient(
+        self,
+        profile: np.ndarray,
+        log_total: np.ndarray,
+        log_lib_med: np.ndarray,
+        prior_sd: float = 0.5,
+        *,
+        by_sample: bool = False,
+    ) -> None:
+        """Configure opt-in RT-coupled ambient RNA mixture with compact G-invariant burden network."""
+        prof = np.atleast_2d(np.asarray(profile, dtype=np.float32))
+        if prof.ndim != 2 or prof.shape[1] != self.n_input_genes:
+            raise ValueError(f"RNA ambient profile has shape {prof.shape}; expected (K, {self.n_input_genes}).")
+        if not np.all(np.isfinite(prof)) or prof.min() < 0.0:
+            raise ValueError("RNA ambient profile must be finite and non-negative.")
+        row_sums = prof.sum(axis=1, keepdims=True)
+        if not np.all(row_sums > 0.0):
+            raise ValueError("RNA ambient profile must have positive row sums.")
+        prof = prof / row_sums
+
+        n_groups = prof.shape[0]
+        log_tot = np.asarray(log_total, dtype=np.float32).reshape(-1)
+        log_lib = np.asarray(log_lib_med, dtype=np.float32).reshape(-1)
+        if log_tot.shape != (n_groups,) or not np.all(np.isfinite(log_tot)):
+            raise ValueError(f"log_total must be finite with shape ({n_groups},); got {log_tot.shape}.")
+        if log_lib.shape != (n_groups,) or not np.all(np.isfinite(log_lib)):
+            raise ValueError(f"log_lib_med must be finite with shape ({n_groups},); got {log_lib.shape}.")
+        if isinstance(prior_sd, bool) or not np.isfinite(prior_sd) or float(prior_sd) <= 0.0:
+            raise ValueError(f"rna_ambient_prior_sd must be finite and > 0; got {prior_sd!r}.")
+
+        dev = self.px_r.device
+        self.register_buffer("rna_profile", torch.as_tensor(prof, dtype=torch.float32, device=dev))
+        self.register_buffer("rna_log_total", torch.as_tensor(log_tot, dtype=torch.float32, device=dev).reshape(-1, 1))
+        self.register_buffer(
+            "rna_log_lib_med", torch.as_tensor(log_lib, dtype=torch.float32, device=dev).reshape(-1, 1)
         )
-        kl = kl_divergence(qc, prior_c).sum(dim=-1)
-        cell_mask = inference_outputs.get("cell_protein_mask")
-        if cell_mask is not None:
-            has_prot = cell_mask.any(dim=-1)
-            kl = torch.where(has_prot, kl, torch.zeros_like(kl))
-        qh = inference_outputs.get("qh")
-        if qh is not None:
-            kl_h = kl_divergence(qh, Normal(torch.zeros_like(qh.loc), torch.ones_like(qh.scale))).sum(dim=-1)
-            iso_idx = getattr(self, "isotype_index", None)
-            if cell_mask is not None and iso_idx is not None:
-                has_iso = cell_mask[..., iso_idx].any(dim=-1)
-                kl_h = torch.where(has_iso, kl_h, torch.zeros_like(kl_h))
-            kl = kl + kl_h
+        # Top-K highest-ambient genes keep the burden network O(1) in total gene count G.
+        k_feat = min(self.n_input_genes, MAX_RNA_BURDEN_FEATS)
+        top_idx = np.argsort(prof.mean(axis=0))[::-1][:k_feat].copy()
+        self.register_buffer("rna_amb_feat_idx", torch.as_tensor(top_idx, dtype=torch.long, device=dev))
+
+        self.rna_prior_sd = float(prior_sd)
+        self.rna_ambient_by_sample = bool(by_sample)
+        self.rna_rt_alpha_logit = nn.Parameter(torch.tensor(0.0, dtype=torch.float32, device=dev))
+        in_dim = k_feat + 2  # top-K log1p counts + log1p(x @ a_group) + log1p(lib)
+        self.rna_burden_net = nn.Sequential(
+            nn.Linear(in_dim, 64),
+            nn.GELU(),
+            nn.Linear(64, 2),
+        ).to(dev)
+        nn.init.zeros_(self.rna_burden_net[-1].weight)
+        nn.init.zeros_(self.rna_burden_net[-1].bias)
+        self.rna_ambient = True
+
+    def _rna_group_index(self, raw_idx: torch.Tensor | None, n_cells: int, device: torch.device) -> torch.Tensor:
+        if self.rna_profile.shape[0] == 1 or raw_idx is None:
+            return torch.zeros(n_cells, dtype=torch.long, device=device)
+        return raw_idx.reshape(-1).to(torch.long)
+
+    def _nuisance_kl(self, inference_outputs, batch_index: torch.Tensor | None = None) -> torch.Tensor | float:
+        kl: torch.Tensor | float = 0.0
+        if getattr(self, "protein_noise_model", "totalvi") != "totalvi":
+            qc = inference_outputs["qc"]
+            prior_loc = torch.full_like(qc.loc, self.ambient_burden_prior_loc)
+            batch_log_scale = getattr(self, "batch_ambient_log_scale", None)
+            if batch_log_scale is not None and getattr(self, "ambient_indexing", "batch") == "batch":
+                b_offset = self._context_rows(batch_log_scale.unsqueeze(-1), batch_index)
+                prior_loc = prior_loc + b_offset
+            prior_c = Normal(
+                prior_loc,
+                torch.full_like(qc.scale, self.ambient_burden_prior_scale),
+            )
+            kl_p = kl_divergence(qc, prior_c).sum(dim=-1)
+            cell_mask = inference_outputs.get("cell_protein_mask")
+            if cell_mask is not None:
+                has_prot = cell_mask.any(dim=-1)
+                kl_p = torch.where(has_prot, kl_p, torch.zeros_like(kl_p))
+            qh = inference_outputs.get("qh")
+            if qh is not None:
+                kl_h = kl_divergence(qh, Normal(torch.zeros_like(qh.loc), torch.ones_like(qh.scale))).sum(dim=-1)
+                iso_idx = getattr(self, "isotype_index", None)
+                if cell_mask is not None and iso_idx is not None:
+                    has_iso = cell_mask[..., iso_idx].any(dim=-1)
+                    kl_h = torch.where(has_iso, kl_h, torch.zeros_like(kl_h))
+                kl_p = kl_p + kl_h
+            kl = kl + kl_p
+        if getattr(self, "rna_ambient", False):
+            qc_rna = inference_outputs["qc_rna"]
+            amb_idx = inference_outputs.get(
+                "rna_amb_index",
+                self._rna_group_index(batch_index, qc_rna.loc.shape[0], qc_rna.loc.device),
+            )
+            prior_loc_rna = self.rna_log_total[amb_idx]
+            prior_rna = Normal(prior_loc_rna, torch.full_like(prior_loc_rna, self.rna_prior_sd))
+            kl = kl + kl_divergence(qc_rna, prior_rna).sum(dim=-1)
         return kl
 
     def _get_generative_input(self, tensors, inference_outputs):
@@ -1407,6 +1496,9 @@ class HDProVAE(TOTALVAE):
             base["h"] = inference_outputs.get("h")
             if REGISTRY_KEYS.SAMPLE_KEY in tensors:
                 base["sample_index"] = tensors[REGISTRY_KEYS.SAMPLE_KEY]
+        if getattr(self, "rna_ambient", False):
+            base["log_c_rna"] = inference_outputs.get("log_c_rna")
+            base["rna_amb_index"] = inference_outputs.get("rna_amb_index")
         return base
 
     def _effective_log_per_batch_efficiency(self) -> torch.Tensor:
@@ -1431,8 +1523,10 @@ class HDProVAE(TOTALVAE):
         h=None,
         sample_index=None,
         unstained_mask=None,
+        log_c_rna=None,
+        rna_amb_index=None,
     ):
-        """TOTALVAE generative step, extended by the protein noise model."""
+        """TOTALVAE generative step, extended by the protein and optional RNA ambient noise models."""
         mode = getattr(self, "protein_noise_model", "totalvi")
         self.decoder.skip_unread = mode == "ambient_isotype" and self.gene_likelihood == "nb"
         try:
@@ -1446,6 +1540,26 @@ class HDProVAE(TOTALVAE):
         rna_floor = getattr(self, "rna_dispersion_floor", None)
         if rna_floor is not None:
             out["px_"]["r"] = out["px_"]["r"] + rna_floor
+        if getattr(self, "rna_ambient", False):
+            if log_c_rna is None:
+                raise NotImplementedError("rna_ambient=True needs log_c_rna from inference.")
+            px_ = out["px_"]
+            amb_idx = (
+                rna_amb_index
+                if rna_amb_index is not None
+                else self._rna_group_index(batch_index, z.shape[-2], z.device)
+            )
+            amb_b = self.rna_profile[amb_idx]
+            alpha = torch.sigmoid(self.rna_rt_alpha_logit)
+            log_lib_ratio = torch.log(library_gene.clamp_min(1.0)) - self.rna_log_lib_med[amb_idx]
+            c_eff = torch.exp((log_c_rna + alpha * log_lib_ratio).clamp(max=20.0))
+            rho = (c_eff / library_gene.clamp_min(1.0)).clamp(max=MAX_RNA_AMBIENT_RHO)
+            px_["rate"] = library_gene * torch.lerp(px_["scale"], amb_b, rho)
+            if not self.training:
+                px_["c_eff"] = c_eff
+                px_["rho"] = rho
+                px_["ambient_rate"] = library_gene * rho * amb_b
+                px_["native_rate"] = library_gene * (1.0 - rho) * px_["scale"]
         eff_hier = getattr(self, "efficiency_prior_mode", "independent") == "hierarchical"
         b_idx = batch_index if transform_batch is None else torch.full_like(batch_index, int(transform_batch))
         if eff_hier:
@@ -1750,7 +1864,10 @@ class HDProVAE(TOTALVAE):
             if hasattr(self, "nuisance_encoder"):
                 for p in self.nuisance_encoder.parameters():
                     p.requires_grad_(False)
-            for attr in ("nuisance_eta", "nuisance_lambda"):
+            if hasattr(self, "rna_burden_net"):
+                for p in self.rna_burden_net.parameters():
+                    p.requires_grad_(False)
+            for attr in ("nuisance_eta", "nuisance_lambda", "rna_rt_alpha_logit"):
                 p = getattr(self, attr, None)
                 if isinstance(p, torch.nn.Parameter):
                     p.requires_grad_(False)

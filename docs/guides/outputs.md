@@ -9,10 +9,13 @@ This page says which output to use, what scale it is on, and what to do when a d
 | A map or clusters | `get_latent_representation()` | latent `u` |
 | Donor-aware cell state | `get_latent_representation(give_z=True)` | latent `z` |
 | Denoised protein for plots and ranking | `get_protein_noise_decomposition()["native_posterior"]` | counts |
-| RNA expression with error bars | `get_rna_posterior()` | counts, or per `library_size` |
+| RNA expression with error bars (and ambient removal) | `get_rna_posterior()` (`counts_denoised` / `ambient_clean` when `rna_ambient_profile` is set) | counts, or per `library_size` |
+| Whole-transcriptome (non-HVG) denoised RNA | `fit_whole_transcriptome_decoder(adata_full).predict(adata_full, genes=...)` | counts / relative scale |
+| Batch-corrected RNA and protein counts (for UMAPs, heatmaps, correlation) | `get_batch_corrected_counts(mode="ratio")` (default) or `mode="decoder"` | counts |
+| Bimodal / bursty RNA gene heterogeneity QC | `get_rna_dispersion_diagnostics()` | `theta_cell`, `bimodality_score` |
 | Positive or negative cells | `gate_proteins()` | true, false or missing |
 | Uncertainty of native counts | `protein_native_intervals()` on several seeds | counts |
-| Tests between donor groups | `export_pseudobulk()` (`X` for RNA; `protein_raw` + `batch`/`mean_log_ambient_burden` covariates for formal protein NB tests, `protein_native` for effect sizes) | raw counts |
+| Tests between donor groups | `export_pseudobulk()` (`X` for RNA, or `get_rna_posterior()["ambient_clean"]` + `batch` when RNA ambient is confounded with condition; `protein_raw` + `batch`/`mean_log_ambient_burden` covariates for formal protein NB tests, `protein_native` for effect sizes) | raw / ambient-clean counts |
 
 ## Scale of each output
 
@@ -22,7 +25,10 @@ This page says which output to use, what scale it is on, and what to do when a d
 | --- | --- | --- | --- |
 | `get_latent_representation` | `u`, or `z` with `give_z=True` | latent | `C x L` |
 | `get_normalized_expression`, RNA | decoded expression | share of the total, times `library_size` | `C x G` |
-| `get_rna_posterior` | `mean`, `lower`, `upper`, `log_mean`, `log_sd` of each cell's realized Gamma-Poisson rate given its own count, plus boolean `prior_conflict` | counts, or per `library_size` | `C x G` each |
+| `get_rna_posterior` | `mean`, `lower`, `upper`, `log_mean`, `log_sd` of each cell's realized Gamma-Poisson rate given its own count, plus boolean `prior_conflict`; when `rna_ambient_profile` is set, also `counts_denoised` (`p >= 0.5` gated), `ambient_clean`, `native_share`, `ambient_burden`, `ambient_fraction` | counts, or per `library_size` | `C x G` (`C x 1` for burden/fraction) |
+| `get_batch_corrected_counts` | batch-corrected `rna` and `protein` counts in `"ratio"` (variance-preserving) or `"decoder"` mode | counts | `C x G`, `C x P` |
+| `fit_whole_transcriptome_decoder` | post-fit frozen-`z` decoder returning `counts_denoised`, `ambient_clean`, `posterior`, `posterior_total`, `scale`, `theta`, and optional `bc_ratio`/`bc_decoder` across all expressed genes | counts / scale | `C x G_all` |
+| `get_rna_dispersion_diagnostics` | cell-level `theta_cell`, `overdispersion`, `mean_count`, `shrinkage_weight`, `bimodality_score`, `high_heterogeneity_flag` | dispersion / rank | `G x 6` |
 | `get_normalized_expression`, protein | `native` under the ambient models | counts | `C x P` |
 | `get_protein_noise_decomposition` | `native`, `native_posterior`, `ambient`, `nonspecific`, and their sum `observed`, a fitted mean | counts | `C x P` each |
 | the same, `foreground_probability` | probability of signal before seeing the count | probability | `C x P` |

@@ -9,9 +9,11 @@ from ._cohort_v2 import (
 )
 from ._hdprovi import HDProVI
 from ._pseudobulk import export_pseudobulk
+from ._whole_transcriptome import WholeTranscriptomeDecoder
 
 __all__ = [
     "HDProVI",
+    "WholeTranscriptomeDecoder",
     "audit_sample_effects",
     "decompose_sample_divergence",
     "export_pseudobulk",

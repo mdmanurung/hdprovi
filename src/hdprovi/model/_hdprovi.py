@@ -41,6 +41,7 @@ from hdprovi._scvi_compat import (
 from hdprovi.module._hdprovae import HDProVAE
 from hdprovi.preprocessing._ambient import AmbientProfile, _coerce_row_key
 from hdprovi.preprocessing._digest import feature_digest
+from hdprovi.preprocessing._rna_ambient import RnaAmbientProfile
 
 from ._arches import (
     load_query_data as _load_query_data,
@@ -55,6 +56,7 @@ from ._diagnostics_mixin import _DiagnosticsMixin
 from ._io_mixin import _IOMixin
 from ._migration import (
     REF_U_FILENAME,
+    read_rna_ambient_sidecar,
     read_v2_sidecars,
     strip_removed_v2_init_params,
 )
@@ -76,6 +78,7 @@ logger = logging.getLogger(__name__)
 _LOADING_CHECKPOINT: ContextVar[bool] = ContextVar("hdprovi_loading_checkpoint", default=False)
 _LOADING_V2_MASK: ContextVar[np.ndarray | None] = ContextVar("hdprovi_loading_v2_mask", default=None)
 _LOADING_V2_AMBIENT: ContextVar[AmbientProfile | None] = ContextVar("hdprovi_loading_v2_ambient", default=None)
+_LOADING_RNA_AMBIENT: ContextVar[RnaAmbientProfile | None] = ContextVar("hdprovi_loading_rna_ambient", default=None)
 _LOADING_MISSING_V3_DEFAULTS: ContextVar[frozenset[str]] = ContextVar(
     "hdprovi_loading_missing_v3_defaults", default=frozenset()
 )
@@ -308,6 +311,16 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         Orthogonality regularization weight on row-normalized nonspecific loadings when ``n_nuisance > 1``
         (``None`` resolves to ``1e-2`` for new models with ``n_nuisance > 1``, ``0.0`` otherwise and on
         loaded checkpoints).
+    rna_ambient_profile
+        Optional :class:`~hdprovi.RnaAmbientProfile` from
+        :func:`~hdprovi.preprocessing.estimate_rna_ambient` or
+        :func:`~hdprovi.preprocessing.estimate_rna_ambient_per_sample`. When supplied, activates
+        the opt-in RT-coupled ambient RNA mixture model (automatically projecting a
+        whole-transcriptome profile onto the registered model genes). ``None`` (default) leaves
+        the RNA likelihood as plain Negative Binomial.
+    rna_ambient_prior_sd
+        Standard deviation of the Normal prior on the cell-level log ambient RNA burden around
+        the profile's whole-transcriptome-anchored location (default ``0.5``).
     **model_kwargs
         Additional keyword arguments forwarded to :class:`~hdprovi.HDProVAE`
         (and transitively to :class:`~scvi.module._totalvae.TOTALVAE`).
@@ -361,6 +374,8 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         efficiency_prior_mode: Literal["independent", "hierarchical"] = "hierarchical",
         fore_scale_min_margin: float = 0.3,
         nuisance_ortho_reg: float | None = None,
+        rna_ambient_profile: RnaAmbientProfile | None = None,
+        rna_ambient_prior_sd: float = 0.5,
         **model_kwargs,
     ) -> None:
         resolved_u_prior = validate_u_prior(u_prior)
@@ -409,6 +424,9 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         loaded_v2_ambient = _LOADING_V2_AMBIENT.get()
         if loaded_v2_ambient is not None and ambient_profile is None and protein_noise_model != "totalvi":
             ambient_profile = loaded_v2_ambient
+        loaded_rna_ambient = _LOADING_RNA_AMBIENT.get()
+        if loaded_rna_ambient is not None and rna_ambient_profile is None:
+            rna_ambient_profile = loaded_rna_ambient
         if not resolved_sample_mask.all() and not _LOADING_CHECKPOINT.get():
             qu_kwargs = {**(qu_kwargs or {})}
             qu_kwargs.setdefault("use_protein_mask_channels", True)
@@ -509,6 +527,11 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             sample_key=sample_key,
             sample_protein_mask=resolved_sample_mask,
         )
+        self._configure_rna_ambient(
+            rna_ambient_profile=rna_ambient_profile,
+            rna_ambient_prior_sd=rna_ambient_prior_sd,
+            sample_key=sample_key,
+        )
         registered_sample_key = self.adata_manager.registry.get("setup_args", {}).get("sample_key")
         if registered_sample_key is not None and registered_sample_key != sample_key:
             raise ValueError(
@@ -546,6 +569,8 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         self.init_params_ = self._get_init_params(locals())
         self.init_params_["non_kwargs"].update(
             {
+                "rna_ambient_profile": None,
+                "rna_ambient_prior_sd": float(rna_ambient_prior_sd),
                 "nuisance_ortho_reg": resolved_nuisance_ortho_reg,
                 "ambient_burden_prior": (
                     (self.module.ambient_burden_prior_loc, self.module.ambient_burden_prior_scale)
@@ -1025,6 +1050,7 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         query = bound.get("adata")
         prefix = bound.get("prefix")
         v2_meta, v2_ambient, v2_mask = read_v2_sidecars(dir_path, prefix=prefix)
+        rna_ambient_sidecar = read_rna_ambient_sidecar(dir_path, prefix=prefix)
         attr_dict, trained_names, _, _ = _load_saved_files(
             dir_path,
             False,
@@ -1102,17 +1128,21 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         token = _LOADING_CHECKPOINT.set(True)
         mask_token = _LOADING_V2_MASK.set(v2_mask)
         amb_token = _LOADING_V2_AMBIENT.set(v2_ambient)
+        rna_amb_token = _LOADING_RNA_AMBIENT.set(rna_ambient_sidecar)
         v3_token = _LOADING_MISSING_V3_DEFAULTS.set(missing_v3_defaults)
         try:
             model = super().load(*bound_call.args, **bound_call.kwargs)
         finally:
             _LOADING_MISSING_V3_DEFAULTS.reset(v3_token)
+            _LOADING_RNA_AMBIENT.reset(rna_amb_token)
             _LOADING_V2_AMBIENT.reset(amb_token)
             _LOADING_V2_MASK.reset(mask_token)
             _LOADING_CHECKPOINT.reset(token)
         model._check_feature_names(model.adata)
         if v2_ambient is not None:
             model._ambient_profile = v2_ambient
+        if rna_ambient_sidecar is not None:
+            model._rna_ambient_profile = rna_ambient_sidecar
         if v2_mask is not None:
             model.module.register_buffer(
                 "sample_protein_mask",
@@ -1994,6 +2024,130 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
                     UserWarning,
                     stacklevel=3,
                 )
+
+    def _configure_rna_ambient(
+        self,
+        rna_ambient_profile: RnaAmbientProfile | None,
+        rna_ambient_prior_sd: float,
+        *,
+        sample_key: str | None = None,
+    ) -> None:
+        """Align and attach an optional whole-transcriptome-anchored RNA ambient profile."""
+        if rna_ambient_profile is None:
+            self._rna_ambient_profile = None
+            return
+        if not isinstance(rna_ambient_profile, RnaAmbientProfile):
+            raise TypeError(
+                f"rna_ambient_profile must be an RnaAmbientProfile or None; got {type(rna_ambient_profile)}."
+            )
+        if (
+            isinstance(rna_ambient_prior_sd, bool)
+            or not np.isfinite(rna_ambient_prior_sd)
+            or float(rna_ambient_prior_sd) <= 0.0
+        ):
+            raise ValueError(f"rna_ambient_prior_sd must be finite and > 0; got {rna_ambient_prior_sd!r}.")
+
+        rna_adata = self.adata
+        if hasattr(rna_adata, "mod"):
+            rna_mod = self.adata_manager.registry["setup_args"]["modalities"]["rna_layer"]
+            rna_adata = rna_adata.mod[rna_mod]
+        gene_names = [str(g) for g in rna_adata.var_names]
+        gene_ids: list[str] | None = None
+        if rna_ambient_profile.gene_ids is not None and "gene_ids" in rna_adata.var.columns:
+            cand_ids = [str(g) for g in rna_adata.var["gene_ids"]]
+            if len(set(cand_ids)) == len(cand_ids):
+                gene_ids = cand_ids
+
+        aligned_profile = rna_ambient_profile.project_to_genes(gene_names, gene_ids=gene_ids)
+
+        totals = _row_totals(self.adata_manager.get_from_registry(REGISTRY_KEYS.X_KEY))
+        global_log_lib = float(np.log(max(float(np.median(totals)), 1.0))) if totals.size else 0.0
+        batch_codes = np.asarray(self.adata_manager.get_from_registry(REGISTRY_KEYS.BATCH_KEY), dtype=int).ravel()
+        sample_codes = np.asarray(self.adata_manager.get_from_registry(REGISTRY_KEYS.SAMPLE_KEY), dtype=int).ravel()
+        batch_keys = [
+            _coerce_row_key(b)
+            for b in self.adata_manager.get_state_registry(REGISTRY_KEYS.BATCH_KEY).categorical_mapping
+        ]
+        sample_keys = [
+            _coerce_row_key(s)
+            for s in self.adata_manager.get_state_registry(REGISTRY_KEYS.SAMPLE_KEY).categorical_mapping
+        ]
+        registered_batch_key = self.adata_manager.registry.get("setup_args", {}).get("batch_key")
+
+        if aligned_profile.is_pooled:
+            rates = aligned_profile.profile[None, :]
+            log_total = aligned_profile.log_ambient_total
+            log_lib_med = np.array([global_log_lib], dtype=np.float64)
+            by_sample = False
+        elif self._profile_is_sample_indexed(aligned_profile.index_key, sample_key):
+            rates, log_total = aligned_profile.align_to_groups(sample_keys)
+            log_lib_med = np.array(
+                [
+                    float(np.log(max(float(np.median(totals[sample_codes == s_i])), 1.0)))
+                    if np.any(sample_codes == s_i)
+                    else global_log_lib
+                    for s_i in range(len(sample_keys))
+                ],
+                dtype=np.float64,
+            )
+            by_sample = True
+        elif aligned_profile.index_key in {"batch", registered_batch_key}:
+            rates, log_total = aligned_profile.align_to_groups(batch_keys)
+            log_lib_med = np.array(
+                [
+                    float(np.log(max(float(np.median(totals[batch_codes == b_i])), 1.0)))
+                    if np.any(batch_codes == b_i)
+                    else global_log_lib
+                    for b_i in range(len(batch_keys))
+                ],
+                dtype=np.float64,
+            )
+            by_sample = False
+        else:
+            obs_df = self._get_obs_df(self.adata)
+            if sample_key is None or aligned_profile.index_key not in obs_df.columns:
+                raise AmbientProfileError(
+                    f"RnaAmbientProfile.index_key={aligned_profile.index_key!r} is absent from obs columns."
+                )
+            _, info = validate_sample_metadata(
+                obs_df,
+                sample_key=sample_key,
+                covariate_keys=[aligned_profile.index_key],
+            )
+            info_by_key = {
+                _coerce_row_key(k): _coerce_row_key(info.loc[k, aligned_profile.index_key]) for k in info.index
+            }
+            if _LOADING_CHECKPOINT.get():
+                default_grp = aligned_profile.index[0] if aligned_profile.index else ""
+                group_map = {s: info_by_key.get(s, default_grp) for s in sample_keys}
+            else:
+                missing_s = [s for s in sample_keys if s not in info_by_key]
+                if missing_s:
+                    raise AmbientProfileError(
+                        f"Registered sample(s) {missing_s} are missing from obs[{sample_key!r}] when resolving "
+                        f"RnaAmbientProfile.index_key={aligned_profile.index_key!r}."
+                    )
+                group_map = {s: info_by_key[s] for s in sample_keys}
+            rates, log_total = aligned_profile.align_to_groups(sample_keys, group_map=group_map)
+            log_lib_med = np.array(
+                [
+                    float(np.log(max(float(np.median(totals[sample_codes == s_i])), 1.0)))
+                    if np.any(sample_codes == s_i)
+                    else global_log_lib
+                    for s_i in range(len(sample_keys))
+                ],
+                dtype=np.float64,
+            )
+            by_sample = True
+
+        self._rna_ambient_profile = aligned_profile
+        self.module.configure_rna_ambient(
+            profile=rates,
+            log_total=log_total,
+            log_lib_med=log_lib_med,
+            prior_sd=float(rna_ambient_prior_sd),
+            by_sample=by_sample,
+        )
 
     # ------------------------------------------------------------------
     # Latent representation

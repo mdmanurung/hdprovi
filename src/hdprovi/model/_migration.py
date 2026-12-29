@@ -12,9 +12,11 @@ from hdprovi._constants import CHECKPOINT_VERSION
 from hdprovi._exceptions import FeatureMismatchError
 from hdprovi.preprocessing._ambient import AmbientProfile
 from hdprovi.preprocessing._digest import feature_digest
+from hdprovi.preprocessing._rna_ambient import RnaAmbientProfile
 
 META_FILENAME = "hdprovi_meta.json"
 AMBIENT_FILENAME = "ambient_profile.json"
+RNA_AMBIENT_FILENAME = "rna_ambient_profile.json"
 MASK_FILENAME = "sample_protein_mask.npz"
 REF_U_FILENAME = "ref_u_posterior.npy"
 
@@ -105,8 +107,9 @@ def write_v2_sidecars(
     ambient_profile: AmbientProfile | None,
     sample_protein_mask: np.ndarray | None,
     query_surgery: dict[str, Any] | None = None,
+    rna_ambient_profile: RnaAmbientProfile | None = None,
 ) -> None:
-    """Write checkpoint metadata, ambient profile JSON, and sample-protein mask NPZ."""
+    """Write checkpoint metadata, ambient profile JSON(s), and sample-protein mask NPZ."""
     meta_path = _prefixed_path(dir_path, META_FILENAME, prefix)
     meta = {
         "checkpoint_version": CHECKPOINT_VERSION,
@@ -119,6 +122,8 @@ def write_v2_sidecars(
         "isotype_names": None if isotype_names is None else list(isotype_names),
         "has_ambient_profile": ambient_profile is not None,
         "ambient_index_key": None if ambient_profile is None else ambient_profile.index_key,
+        "has_rna_ambient_profile": rna_ambient_profile is not None,
+        "rna_ambient_index_key": None if rna_ambient_profile is None else rna_ambient_profile.index_key,
         "query_surgery": query_surgery,
     }
     meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True), encoding="utf-8")
@@ -131,6 +136,15 @@ def write_v2_sidecars(
         )
     elif ambient_path.exists():
         ambient_path.unlink()
+
+    rna_ambient_path = _prefixed_path(dir_path, RNA_AMBIENT_FILENAME, prefix)
+    if rna_ambient_profile is not None:
+        rna_ambient_path.write_text(
+            json.dumps(rna_ambient_profile.to_dict(), indent=2, sort_keys=True),
+            encoding="utf-8",
+        )
+    elif rna_ambient_path.exists():
+        rna_ambient_path.unlink()
 
     mask_path = _prefixed_path(dir_path, MASK_FILENAME, prefix)
     if sample_protein_mask is None:
@@ -183,12 +197,26 @@ def read_v2_sidecars(
     return meta, ambient_profile, mask
 
 
+def read_rna_ambient_sidecar(
+    dir_path: str | Path,
+    *,
+    prefix: str | None = None,
+) -> RnaAmbientProfile | None:
+    """Read optional RNA ambient profile sidecar if present; returns ``None`` otherwise."""
+    rna_ambient_path = _prefixed_path(dir_path, RNA_AMBIENT_FILENAME, prefix)
+    if not rna_ambient_path.exists():
+        return None
+    return RnaAmbientProfile.from_dict(json.loads(rna_ambient_path.read_text(encoding="utf-8")))
+
+
 __all__ = [
     "AMBIENT_FILENAME",
     "MASK_FILENAME",
     "META_FILENAME",
     "REF_U_FILENAME",
     "REMOVED_V2_INIT_DEFAULTS",
+    "RNA_AMBIENT_FILENAME",
+    "read_rna_ambient_sidecar",
     "read_v2_sidecars",
     "strip_removed_v2_init_params",
     "write_v2_sidecars",

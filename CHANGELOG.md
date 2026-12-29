@@ -2,6 +2,15 @@
 
 Changes that affect how you use the package.
 
+## Unreleased
+
+### Added
+
+- Whole-transcriptome ambient RNA estimation and opt-in RT-coupled RNA denoising: `RnaAmbientProfile`, `estimate_rna_ambient()`, `estimate_rna_ambient_level()`, and `estimate_rna_ambient_per_sample()` estimate soup composition and `q15` burden across all ~30k+ genes (row-filtering zero barcodes before column indexing and supporting Ensembl `gene_ids` alignment across lanes) and project seamlessly onto any target gene subset; `HDProVI(..., rna_ambient_profile=..., rna_ambient_prior_sd=0.5)` wires the opt-in RT-efficiency-coupled ambient RNA mixture and `O(1)`-in-`G` burden network into `HDProVAE` with JSON sidecar serialization (`rna_ambient_profile.json`) and extends `HDProVI.get_rna_posterior()` with `counts_denoised` (`p >= 0.5` gated), `ambient_clean`, `native_share`, `ambient_burden`, and `ambient_fraction`.
+- Post-fit whole-transcriptome RNA denoising via `WholeTranscriptomeDecoder` and `HDProVI.fit_whole_transcriptome_decoder(adata_full, ...)`: trains a lightweight 2-layer NB (+ optional ambient) decoder on frozen `(z, batch)` over all expressed genes in sparse minibatches without degrading HVG-4k `u` mixing, purity, ADT quality, or VRAM, with streaming `.predict(..., genes=..., compute_batch_corrected=...)` and `.save()`/`.load()` support.
+- Dual batch-corrected RNA and protein count readouts via `HDProVI.get_batch_corrected_counts(mode="ratio" | "decoder", ref_batch=None)`: variance-preserving multiplicative ratio (`"ratio"`, default) and counterfactual decoder (`"decoder"`) modes against the geometric-mean batch reference (or a named `ref_batch`), paired with explicit DE guidance (use raw + batch or ambient-clean RNA + batch for frequentist pseudobulk DE rather than batch-corrected or plug-in denoised ADT counts).
+- Learned RNA NB dispersion heterogeneity/bimodality diagnostic via `HDProVI.get_rna_dispersion_diagnostics()` reporting `theta_cell`, `overdispersion`, `mean_count`, `shrinkage_weight`, `bimodality_score`, and `high_heterogeneity_flag` with an explicit warning never to plug cell-level `theta_cell` into donor-level pseudobulk DE.
+
 ## 3.0.0 (2026-12-28)
 
 ### Added

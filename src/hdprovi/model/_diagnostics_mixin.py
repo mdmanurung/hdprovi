@@ -699,3 +699,118 @@ class _DiagnosticsMixin:
                 means.append((total / n_draws).cpu().numpy())
         means = np.concatenate(means)
         return means if inverse is None else means[inverse]
+
+    def get_rna_dispersion_diagnostics(
+        self,
+        adata: AnnData | MuData | None = None,
+        *,
+        layer: str | None = None,
+        min_mean: float = 0.05,
+        heterogeneity_quantile: float = 0.10,
+    ) -> pd.DataFrame:
+        """Summarize fitted cell-level RNA NB dispersion ``theta`` as a heterogeneity/bimodality diagnostic.
+
+        In ``HDProVI``, each gene's learned Negative Binomial inverse dispersion ``theta_cell``
+        (``exp(px_r)`` plus any configured ``rna_dispersion_floor``) captures residual
+        cell-to-cell variance not explained by ``z`` — making low ``theta_cell`` (high
+        ``overdispersion = 1 / theta_cell``) a high-sensitivity detector of bimodal,
+        bursty, or sub-state-variable genes and quantifying Gamma-Poisson posterior shrinkage
+        (``shrinkage_weight = mean_count / (mean_count + theta_cell)``).
+
+        .. warning::
+            **Do NOT plug cell-level ``theta_cell`` into donor-level pseudobulk DE**
+            (such as ``edgeR::glmFit(..., dispersion = 1 / theta_cell)`` or
+            ``1 / (K * theta_cell)``). Cell-level ``theta_cell`` measures residual within-state
+            cell variance and omits donor-to-donor biological variance; substituting it into
+            pseudobulk DE causes severe Type-I error inflation (``90%–100%`` of null splits
+            producing false discoveries). Always let ``edgeR`` QL or ``PyDESeq2`` estimate
+            donor-level dispersion from sample replicates.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData used to compute per-gene ``mean_count``. Defaults to the object
+            the model was set up with.
+        layer
+            Optional RNA layer name for computing ``mean_count``; ``None`` uses the registered
+            RNA count matrix.
+        min_mean
+            Minimum mean raw count per cell for a gene to receive a ``bimodality_score`` and
+            be eligible for ``high_heterogeneity_flag`` (default ``0.05``).
+        heterogeneity_quantile
+            Lower tail quantile of ``theta_cell`` in ``(0, 1)`` among expressed genes
+            (``mean_count >= min_mean``) flagged as ``high_heterogeneity_flag=True``
+            (default ``0.10``).
+
+        Returns
+        -------
+        :class:`pandas.DataFrame`
+            DataFrame indexed by gene name with columns ``theta_cell``, ``overdispersion``,
+            ``mean_count``, ``shrinkage_weight``, ``bimodality_score`` (percentile rank in
+            ``[0, 1]`` of ``overdispersion`` among genes with ``mean_count >= min_mean``,
+            higher = more bimodal/heterogeneous), and ``high_heterogeneity_flag`` (bool).
+        """
+        from hdprovi._scvi_compat import _get_var_names_from_manager
+
+        self._check_if_trained(warn=False)
+        if isinstance(min_mean, bool) or not np.isfinite(min_mean) or float(min_mean) < 0.0:
+            raise ValueError(f"min_mean must be finite and >= 0; got {min_mean!r}.")
+        if (
+            isinstance(heterogeneity_quantile, bool)
+            or not np.isfinite(heterogeneity_quantile)
+            or not (0.0 < float(heterogeneity_quantile) < 1.0)
+        ):
+            raise ValueError(f"heterogeneity_quantile must lie in (0, 1); got {heterogeneity_quantile!r}.")
+
+        target = self._validate_anndata(adata)
+        manager = self.get_anndata_manager(target)
+        genes = [str(g) for g in _get_var_names_from_manager(manager)]
+
+        px_r_np = self.module.px_r.detach().cpu().numpy().astype(np.float64)
+        theta_raw = np.exp(px_r_np)
+        rna_floor = getattr(self.module, "rna_dispersion_floor", None)
+        if rna_floor is not None:
+            theta_raw = theta_raw + float(rna_floor)
+        if theta_raw.ndim == 2:
+            # gene-batch dispersion has shape (n_genes, n_batch): summarize across batches by median
+            theta_cell = np.median(theta_raw, axis=1)
+        else:
+            theta_cell = theta_raw.reshape(-1)
+        theta_cell = np.maximum(theta_cell, 1e-12)
+
+        if layer is None:
+            x_mat = manager.get_from_registry(REGISTRY_KEYS.X_KEY)
+        else:
+            rna_ad = (
+                target.mod[manager.registry["setup_args"]["modalities"]["rna_layer"]]
+                if hasattr(target, "mod")
+                else target
+            )
+            x_mat = rna_ad.layers[layer]
+        if hasattr(x_mat, "mean"):
+            mean_count = np.asarray(x_mat.mean(axis=0), dtype=np.float64).ravel()
+        else:
+            mean_count = np.asarray(x_mat, dtype=np.float64).mean(axis=0).ravel()
+
+        overdisp = 1.0 / theta_cell
+        shrinkage_weight = mean_count / np.maximum(mean_count + theta_cell, 1e-12)
+        expressed = mean_count >= float(min_mean)
+        bimodality_score = np.full(len(genes), np.nan, dtype=np.float64)
+        high_het = np.zeros(len(genes), dtype=bool)
+        if expressed.any():
+            ranks = pd.Series(overdisp[expressed]).rank(method="average", pct=True).to_numpy(dtype=np.float64)
+            bimodality_score[expressed] = ranks
+            cutoff = float(np.quantile(theta_cell[expressed], float(heterogeneity_quantile)))
+            high_het[expressed] = theta_cell[expressed] <= cutoff
+
+        return pd.DataFrame(
+            {
+                "theta_cell": theta_cell,
+                "overdispersion": overdisp,
+                "mean_count": mean_count,
+                "shrinkage_weight": shrinkage_weight,
+                "bimodality_score": bimodality_score,
+                "high_heterogeneity_flag": high_het,
+            },
+            index=pd.Index(genes, name="gene"),
+        )

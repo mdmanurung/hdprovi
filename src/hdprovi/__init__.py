@@ -26,13 +26,18 @@ from .diagnostics import (
 from .model._cohort_v2 import decompose_sample_divergence, sample_group_test
 from .model._hdprovi import HDProVI
 from .model._protein_intervals import calibrate_protein_intervals, protein_native_intervals
+from .model._whole_transcriptome import WholeTranscriptomeDecoder
 from .module._hdprovae import HDProVAE
 from .preprocessing import (
     AmbientProfile,
     LaneAmbientInput,
+    RnaAmbientProfile,
     compute_lane_rna_profiles,
     estimate_adt_ambient,
     estimate_adt_ambient_per_sample,
+    estimate_rna_ambient,
+    estimate_rna_ambient_level,
+    estimate_rna_ambient_per_sample,
 )
 
 try:
@@ -53,6 +58,8 @@ __all__ = [
     "HDProVIError",
     "LaneAmbientInput",
     "MaskConfigurationError",
+    "RnaAmbientProfile",
+    "WholeTranscriptomeDecoder",
     "audit_sample_effects",
     "calibrate_protein_intervals",
     "check_design",
@@ -61,6 +68,9 @@ __all__ = [
     "decompose_sample_divergence",
     "estimate_adt_ambient",
     "estimate_adt_ambient_per_sample",
+    "estimate_rna_ambient",
+    "estimate_rna_ambient_level",
+    "estimate_rna_ambient_per_sample",
     "latent_stability",
     "plot_decontamination_diff",
     "plot_diagnostic_report",
