@@ -331,3 +331,138 @@ def test_audit_regressions_cohort_stats_pcoa_permdisp_perms_and_audit():
         dec = decompose_sample_divergence(lat_two, s_two, cts_sparse, k=5)
     assert "covered_mass" in dec.data_vars
     assert float(dec["covered_mass"].sel(sample_x="S0", sample_y="S1").values) < 1.0
+
+
+def test_stage3_cohort_stats_wins():
+    """Verify size-matched decompose_sample_divergence, tiny-sample skip in audit, unconditional Wd*, and DA parity."""
+    import hdprovi.model._cohort as cohort_mod
+
+    rng = np.random.default_rng(123)
+
+    # 1. decompose_sample_divergence: pure composition shift (800v150 T, 150v800 B) has near-zero fake state_fraction
+    state_fracs = []
+    for rep in range(10):
+        r = np.random.default_rng(100 + rep)
+        emb = np.vstack(
+            [
+                r.normal([0.0, 0.0, 0.0, 0.0], 1.0, size=(800, 4)),
+                r.normal([5.0, 0.0, 0.0, 0.0], 1.0, size=(150, 4)),
+                r.normal([0.0, 0.0, 0.0, 0.0], 1.0, size=(150, 4)),
+                r.normal([5.0, 0.0, 0.0, 0.0], 1.0, size=(800, 4)),
+            ]
+        )
+        sids = np.array(["S0"] * 950 + ["S1"] * 950)
+        cts = np.array(["T"] * 800 + ["B"] * 150 + ["T"] * 150 + ["B"] * 800)
+        dec = decompose_sample_divergence(emb, sids, cts, k=20, random_state=rep)
+        state_fracs.append(float(dec["state_fraction"].sel(sample_x="S0", sample_y="S1")))
+    assert float(np.mean(state_fracs)) < 0.05
+
+    # 2. audit_sample_effects: a 14-cell tiny outlier sample is skipped without degrading k_used=20 or clean SNR
+    offsets = np.repeat(np.array([[0, 0, 0, 0], [3, 0, 0, 0], [0, 3, 0, 0], [0, 0, 3, 0]]), 120, axis=0)
+    emb_clean = rng.normal(0.0, 1.0, size=(480, 4)) + offsets
+    sids_clean = np.repeat(["S0", "S1", "S2", "S3"], 120)
+    aud_clean = audit_sample_effects(emb_clean, sids_clean, k=20, n_splits=3, random_state=0)
+
+    emb_with_tiny = np.vstack([emb_clean, rng.normal(0.0, 1.0, size=(14, 4))])
+    sids_with_tiny = np.concatenate([sids_clean, np.repeat("TINY", 14)])
+    with pytest.warns(UserWarning, match="TINY"):
+        aud_tiny = audit_sample_effects(emb_with_tiny, sids_with_tiny, k=20, n_splits=3, random_state=0)
+    assert aud_tiny["k_used"] == 20
+    assert aud_tiny["skipped_samples"] == ["TINY"]
+    assert bool(aud_tiny["per_sample"].loc["TINY", "skipped"]) is True
+    assert np.isnan(aud_tiny["per_sample"].loc["TINY", "within_sample_floor"])
+    assert aud_tiny["signal_to_noise_ratio"] == pytest.approx(aud_clean["signal_to_noise_ratio"], rel=1e-12)
+
+    # 3. sample_group_test: unconditional Wd_star on unbalanced homoscedastic groups; balanced stays F
+    pts_bal = np.vstack([rng.normal(0.0, 1.0, (8, 4)), rng.normal(0.0, 1.0, (8, 4))])
+    s16 = [f"S_{i}" for i in range(16)]
+    obs16 = pd.DataFrame({"sample": s16, "group": ["A"] * 8 + ["B"] * 8})
+    res_bal = sample_group_test(
+        cdist(pts_bal, pts_bal),
+        obs16,
+        sample_key="sample",
+        group_key="group",
+        samples=s16,
+        n_permutations=99,
+        random_state=0,
+    )
+    assert res_bal["permanova"]["statistic_used"] == "F"
+
+    pts_unbal = np.vstack([rng.normal(0.0, 1.0, (8, 4)), rng.normal(0.0, 1.0, (16, 4))])
+    s24 = [f"S_{i}" for i in range(24)]
+    obs24 = pd.DataFrame({"sample": s24, "group": ["A"] * 8 + ["B"] * 16})
+    res_unbal = sample_group_test(
+        cdist(pts_unbal, pts_unbal),
+        obs24,
+        sample_key="sample",
+        group_key="group",
+        samples=s24,
+        n_permutations=199,
+        random_state=0,
+    )
+    assert res_unbal["permdisp"]["pvalue"] > 0.05
+    assert res_unbal["permanova"]["statistic_used"] == "Wd_star"
+
+    # 4. differential_abundance_test: chunk-vectorized permutations match scalar aggregate bit-for-bit
+    n_s = 12
+    samples_da = [f"S_{i:02d}" for i in range(n_s)]
+    rows = [
+        {"sample": s, "cond": "A" if i < 6 else "B", "ct": "T" if c < 10 else ("B" if c < 18 else "M")}
+        for i, s in enumerate(samples_da)
+        for c in range(24)
+    ]
+    obs_da = pd.DataFrame(rows, index=[f"c_{i}" for i in range(len(rows))])
+    u_emb = rng.normal(0.0, 1.0, size=(len(obs_da), 4))
+    u_emb[(obs_da["ct"] == "T") & (obs_da["cond"] == "A")] += np.array([1.5, 0.0, 0.0, 0.0])
+
+    class _DummyModel:
+        def _validate_anndata(self, a):
+            return a
+
+        def get_latent_representation(self, *_a, **_k):
+            return u_emb
+
+    adata_da = type("A", (), {"obs": obs_da, "n_obs": len(obs_da), "obs_names": obs_da.index})()
+    fast_res = cohort_mod.differential_abundance_test(
+        _DummyModel(),
+        adata=adata_da,
+        sample_key="sample",
+        group_key="cond",
+        cell_type_key="ct",
+        validated_sample_order=samples_da,
+        k=15,
+        min_samples_per_group=6,
+        max_exact=100,
+        n_permutations=99,
+        random_state=7,
+    )
+    # Compare against scalar fallback by hiding _knn_counts
+    orig_da = cohort_mod.differential_abundance
+
+    def _no_knn_attrs(*args, **kwargs):
+        ds, agg = orig_da(*args, **kwargs)
+        ds.attrs.pop("_knn_counts", None)
+        ds.attrs.pop("_knn_n_ref", None)
+        return ds, agg
+
+    cohort_mod.differential_abundance = _no_knn_attrs
+    try:
+        slow_res = cohort_mod.differential_abundance_test(
+            _DummyModel(),
+            adata=adata_da,
+            sample_key="sample",
+            group_key="cond",
+            cell_type_key="ct",
+            validated_sample_order=samples_da,
+            k=15,
+            min_samples_per_group=6,
+            max_exact=100,
+            n_permutations=99,
+            random_state=7,
+        )
+    finally:
+        cohort_mod.differential_abundance = orig_da
+
+    np.testing.assert_allclose(fast_res["statistic"].to_numpy(), slow_res["statistic"].to_numpy(), rtol=0.0, atol=1e-13)
+    np.testing.assert_array_equal(fast_res["pvalue"].to_numpy(), slow_res["pvalue"].to_numpy())
+    np.testing.assert_array_equal(fast_res["padj"].to_numpy(), slow_res["padj"].to_numpy())

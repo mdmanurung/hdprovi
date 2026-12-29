@@ -1,4 +1,4 @@
-"""Counterfactual latent/expression, local sample shift, and DE methods for :class:`~hdprovi.HDProVI`."""
+"""Counterfactual latent/expression, local sample shift, perturbation, and DE methods for :class:`~hdprovi.HDProVI`."""
 
 from __future__ import annotations
 
@@ -13,6 +13,16 @@ from scvi import REGISTRY_KEYS
 from tqdm import tqdm
 
 from ._cohort import _loader_order
+from ._perturb_counterfactual import (
+    ot_counterfactual_pairing as _ot_counterfactual_pairing,
+)
+from ._perturb_counterfactual import (
+    predict_covariate_counterfactual as _predict_covariate_counterfactual,
+)
+from ._v2_counterfactual import (
+    _refuse_untrained_targets,
+    _resolve_target_indices,
+)
 from ._v2_counterfactual import (
     attribute_sample_shifts as _attribute_sample_shifts,
 )
@@ -36,25 +46,11 @@ if TYPE_CHECKING:
     from anndata import AnnData
     from mudata import MuData
 
-
-def _refuse_untrained_targets(model, target_indices: np.ndarray) -> None:
-    """Raise when a requested target donor had no training cells, unless explicitly allowed."""
-    n_train = getattr(model, "n_train_cells_per_sample_", None)
-    if model.allow_untrained_samples or n_train is None:
-        return
-    untrained = np.asarray([str(v) for v in model.sample_order])[target_indices][
-        np.asarray(n_train)[target_indices] == 0
-    ]
-    if untrained.size:
-        raise ValueError(
-            f"Target sample(s) {untrained.tolist()} had no training cells, so their counterfactual "
-            "outputs are not backed by training data. Drop them from target_samples, or "
-            "set model.allow_untrained_samples = True to compute them anyway."
-        )
+    from ._whole_transcriptome import WholeTranscriptomeDecoder
 
 
 class _CounterfactualMixin:
-    """Internal mixin providing counterfactual, local-sample, and differential-expression methods."""
+    """Internal mixin providing counterfactual, perturbation, local-sample, and DE methods."""
 
     def sample_counterfactual_expression(
         self,
@@ -64,7 +60,9 @@ class _CounterfactualMixin:
         target_samples: Sequence[Any] | None = None,
         n_draws: int = 10,
         library_size: float = 1e4,
-        transform_batch: int | str = 0,
+        transform_batch: int | str | None = None,
+        admissibility: xr.DataArray | None = None,
+        wt_decoder: WholeTranscriptomeDecoder | None = None,
         batch_size: int = 256,
         max_gb: float = 2.0,
         random_state: int = 0,
@@ -73,7 +71,8 @@ class _CounterfactualMixin:
         """Draw MC ambient-clean counterfactual RNA and native protein predictions.
 
         Supports ``ambient_isotype``, ``ambient``, and ``totalvi`` noise models, masking
-        unmeasured sample-protein entries to ``NaN`` unless ``impute_unmeasured=True``.
+        unmeasured sample-protein entries to ``NaN`` unless ``impute_unmeasured=True`` and
+        masking out-of-support cell-sample pairs to ``NaN`` when ``admissibility`` is given.
 
         Parameters
         ----------
@@ -88,7 +87,15 @@ class _CounterfactualMixin:
         library_size
             RNA total that decoded expression is scaled to.
         transform_batch
-            Batch to decode in: an integer is a batch code, a string a batch name.
+            Batch to decode in: ``None`` (default) averages across all registered batches
+            (geometric mean); an integer is a batch code, a string a batch name.
+        admissibility
+            Optional boolean ``(cell_name, sample)`` support mask from
+            :meth:`get_outlier_cell_sample_pairs`. Out-of-support ``(cell, target_sample)``
+            entries are set to ``NaN`` and recorded in ``in_support``.
+        wt_decoder
+            Optional fitted :class:`~hdprovi.WholeTranscriptomeDecoder` to decode counterfactual
+            RNA across all expressed genes instead of only the model's HVGs.
         batch_size
             Cells per minibatch. It changes speed and memory only.
         max_gb
@@ -106,6 +113,8 @@ class _CounterfactualMixin:
             n_draws=n_draws,
             library_size=library_size,
             transform_batch=transform_batch,
+            admissibility=admissibility,
+            wt_decoder=wt_decoder,
             batch_size=batch_size,
             max_gb=max_gb,
             random_state=random_state,
@@ -120,10 +129,13 @@ class _CounterfactualMixin:
         group2: str | Sequence[Any],
         group_key: str | None = None,
         cell_type_key: str | None = None,
+        donor_key: str | None = None,
         marker_pairs: Mapping[str, str] | Sequence[tuple[str, str]] | None = None,
         indices: npt.ArrayLike | None = None,
+        admissibility: xr.DataArray | None = None,
         batch_size: int = 256,
-        transform_batch: int | str = 0,
+        transform_batch: int | str | None = None,
+        wt_decoder: WholeTranscriptomeDecoder | None = None,
         discordance_lfc_threshold: float = 0.5,
         impute_unmeasured: bool = False,
     ) -> dict[str, Any]:
@@ -142,14 +154,26 @@ class _CounterfactualMixin:
             Column of ``adata.obs`` that holds the group of each sample. Not needed with lists of sample names.
         cell_type_key
             Column of ``adata.obs`` to report each cell type separately. ``None`` pools all cells.
+        donor_key
+            Optional donor column in ``adata.obs`` used to average multi-capture technical
+            replicates to biological-donor level. Defaults to any ``donor_key`` registered in
+            ``setup_anndata``.
         marker_pairs
             Pairs of protein and gene name to compare.
         indices
             Positions of the cells to use. Defaults to all cells.
+        admissibility
+            Optional boolean ``(cell_name, sample)`` support mask from
+            :meth:`get_outlier_cell_sample_pairs`. Each target sample averages only over cells
+            with support in that sample.
         batch_size
             Cells per minibatch. It changes speed and memory only.
         transform_batch
-            Batch to decode in: an integer is a batch code, a string a batch name.
+            Batch to decode in: ``None`` (default) averages across all registered batches
+            (geometric mean); an integer is a batch code, a string a batch name.
+        wt_decoder
+            Optional fitted :class:`~hdprovi.WholeTranscriptomeDecoder` to attribute RNA shifts
+            across all expressed genes instead of only the model's HVGs.
         discordance_lfc_threshold
             Smallest protein change, and smallest gap to the RNA change, for a post-transcriptional call
             (``log2``).
@@ -163,11 +187,14 @@ class _CounterfactualMixin:
             group2=group2,
             group_key=group_key,
             cell_type_key=cell_type_key,
+            donor_key=donor_key,
             marker_pairs=marker_pairs,
             indices=indices,
+            admissibility=admissibility,
             batch_size=batch_size,
             library_size=1e4,
             transform_batch=transform_batch,
+            wt_decoder=wt_decoder,
             pseudocount=None,
             protein_pseudocount=0.5,
             discordance_lfc_threshold=discordance_lfc_threshold,
@@ -180,11 +207,14 @@ class _CounterfactualMixin:
         *,
         sample_cov_keys: str | Sequence[str],
         sample_subset: Sequence[Any] | None = None,
+        donor_key: str | None = None,
         indices: npt.ArrayLike | None = None,
+        admissibility: xr.DataArray | None = None,
         include_features: bool = False,
         cell_type_key: str | None = None,
         batch_size: int = 256,
-        transform_batch: int | str = 0,
+        transform_batch: int | str | None = None,
+        wt_decoder: WholeTranscriptomeDecoder | None = None,
         impute_unmeasured: bool = False,
     ) -> xr.Dataset:
         """Closed-form ridge OLS (unpenalized intercept) of sample covariates onto ``eps`` and features.
@@ -197,8 +227,16 @@ class _CounterfactualMixin:
             One or more sample-level columns of ``adata.obs``.
         sample_subset
             Names of the samples to fit. Defaults to all.
+        donor_key
+            Optional donor column in ``adata.obs`` used to collapse technical replicate captures
+            sharing the same donor and covariate profile. Defaults to any ``donor_key``
+            registered in ``setup_anndata``.
         indices
             Positions of the cells to use. Defaults to all cells.
+        admissibility
+            Optional boolean ``(cell_name, sample)`` support mask from
+            :meth:`get_outlier_cell_sample_pairs`. Each cell/group fits the covariate design
+            only over supported samples.
         include_features
             Also fit gene and protein expression.
         cell_type_key
@@ -206,7 +244,11 @@ class _CounterfactualMixin:
         batch_size
             Cells per minibatch. It changes speed and memory only.
         transform_batch
-            Batch to decode in: an integer is a batch code, a string a batch name.
+            Batch to decode in: ``None`` (default) averages across all registered batches
+            (geometric mean); an integer is a batch code, a string a batch name.
+        wt_decoder
+            Optional fitted :class:`~hdprovi.WholeTranscriptomeDecoder` to estimate RNA
+            covariate slopes across all expressed genes when ``include_features=True``.
         impute_unmeasured
             Return the model's prediction for proteins a sample did not measure. By default they are ``NaN``.
         """
@@ -215,13 +257,16 @@ class _CounterfactualMixin:
             adata=adata,
             sample_cov_keys=sample_cov_keys,
             sample_subset=sample_subset,
+            donor_key=donor_key,
             indices=indices,
+            admissibility=admissibility,
             ridge_alpha=1e-2,
             include_features=include_features,
             cell_type_key=cell_type_key,
             batch_size=batch_size,
             library_size=1e4,
             transform_batch=transform_batch,
+            wt_decoder=wt_decoder,
             pseudocount=None,
             protein_pseudocount=0.5,
             impute_unmeasured=impute_unmeasured,
@@ -236,32 +281,36 @@ class _CounterfactualMixin:
         group_key: str | None = None,
         cell_type_key: str | None = None,
         cell_type: str | Sequence[str] | None = None,
+        donor_key: str | None = None,
         indices: npt.ArrayLike | None = None,
+        admissibility: xr.DataArray | None = None,
         n_bootstrap: int = 500,
         delta: float = 0.5,
         fdr_target: float = 0.05,
         switched_off_proteins: Sequence[str] | None = None,
         batch_size: int = 256,
-        transform_batch: int | str = 0,
+        transform_batch: int | str | None = None,
+        wt_decoder: WholeTranscriptomeDecoder | None = None,
         min_group_mean: float = 0.0,
         random_state: int = 0,
         impute_unmeasured: bool = False,
         n_permutations: int = 0,
     ) -> dict[str, pd.DataFrame]:
-        """Exploratory donor-bootstrapped counterfactual DE for RNA and native protein.
+        """Donor-level counterfactual DE for RNA and ambient-clean native protein.
 
         Requires explicit donor groups ``group1`` and ``group2`` (>= 2 donors per group).
         Calling without donor groups refuses ungrouped cell-level DE; for frequentist
-        count-based DE, use :meth:`export_pseudobulk` with donor-pseudobulk PyDESeq2,
-        edgeR, or dreamlet.
+        count-based DE on raw counts, use :meth:`export_pseudobulk` with donor-pseudobulk
+        PyDESeq2, edgeR, or dreamlet.
 
-        ``expected_fdr`` and ``is_de_fdr`` rank features by a per-feature donor bootstrap and
-        do not control the false discovery rate: on 20 donors with no real difference the
-        default calls named at least one gene in 17 of 100 random 10-vs-10 splits.
-        ``n_permutations > 0`` adds donor-label permutation p-values with a
-        Benjamini-Hochberg FDR (``permutation_pvalue``, ``permutation_fdr``,
-        ``is_de_permutation``). See
-        :func:`~hdprovi.model._v2_counterfactual.donor_bootstrapped_differential_expression`.
+        Every table includes Smyth (2004) Empirical-Bayes moderated t-test columns
+        (``eb_lfc``, ``eb_t_stat``, ``eb_pvalue``, ``eb_fdr``, ``is_de_eb``) computed across
+        biological donors (with automatic paired within-donor testing when ``donor_key`` pairs
+        donors across ``group1`` and ``group2``), alongside Dirichlet donor-bootstrap summaries
+        (``lfc_mean``, ``prob_de``, ``expected_fdr``, ``is_de_fdr``). ``n_permutations > 0``
+        adds fast vectorized donor-label permutation p-values and Benjamini-Hochberg FDR
+        (``permutation_pvalue``, ``permutation_fdr``, ``is_de_permutation``), enforcing
+        ``|eb_lfc| >= delta`` when ``delta > 0`` consistently with ``is_de_eb``.
 
         Parameters
         ----------
@@ -278,21 +327,33 @@ class _CounterfactualMixin:
             Column of ``adata.obs`` with cell types. It needs ``cell_type``.
         cell_type
             Cell type or types to test in.
+        donor_key
+            Optional donor column in ``adata.obs`` used to collapse multi-capture replicates to
+            biological-donor level and detect paired within-donor designs. Defaults to any
+            ``donor_key`` registered in ``setup_anndata``.
         indices
             Positions of the cells to use. Defaults to all cells.
+        admissibility
+            Optional boolean ``(cell_name, sample)`` support mask from
+            :meth:`get_outlier_cell_sample_pairs`. Each target sample averages only over cells
+            with support in that sample.
         n_bootstrap
             Donor bootstrap replicates, at least 10.
         delta
             Smallest absolute ``log2`` fold change that counts as different.
         fdr_target
-            Cut-off for ``is_de_fdr`` and ``is_de_permutation``.
+            Cut-off for ``is_de_eb``, ``is_de_fdr``, and ``is_de_permutation``.
         switched_off_proteins
             Proteins excluded as switched off. ``None`` (default) auto-detects them via
             :func:`~hdprovi.diagnostics.check_protein_collapse`; pass ``()`` or ``[]`` to keep all proteins.
         batch_size
             Cells per minibatch. It changes speed and memory only.
         transform_batch
-            Batch to decode in: an integer is a batch code, a string a batch name.
+            Batch to decode in: ``None`` (default) averages across all registered batches
+            (geometric mean); an integer is a batch code, a string a batch name.
+        wt_decoder
+            Optional fitted :class:`~hdprovi.WholeTranscriptomeDecoder` to test counterfactual
+            RNA across all expressed genes instead of only the model's HVGs.
         min_group_mean
             Leave out genes whose mean (at library size 10,000) is below this in both groups.
         random_state
@@ -300,12 +361,12 @@ class _CounterfactualMixin:
         impute_unmeasured
             Return the model's prediction for proteins a sample did not measure. By default they are ``NaN``.
         n_permutations
-            Donor-label permutations. ``0`` skips them.
+            Fast vectorized donor-label permutations on ``|eb_t_stat|``. ``0`` skips them.
         """
         if group1 is None or group2 is None:
             raise RuntimeError(
                 "HDProVI.differential_expression() requires explicit donor groups (group1 and group2) "
-                "for donor-bootstrapped counterfactual DE; ungrouped cell-level DE is disabled. "
+                "for donor-level counterfactual DE; ungrouped cell-level DE is disabled. "
                 "For frequentist count-based DE, use export_pseudobulk() with donor-pseudobulk "
                 "PyDESeq2, edgeR, or dreamlet."
             )
@@ -317,7 +378,9 @@ class _CounterfactualMixin:
             group_key=group_key,
             cell_type_key=cell_type_key,
             cell_type=cell_type,
+            donor_key=donor_key,
             indices=indices,
+            admissibility=admissibility,
             n_bootstrap=n_bootstrap,
             delta=delta,
             fdr_target=fdr_target,
@@ -326,6 +389,7 @@ class _CounterfactualMixin:
             batch_size=batch_size,
             library_size=1e4,
             transform_batch=transform_batch,
+            wt_decoder=wt_decoder,
             pseudocount=None,
             protein_pseudocount=0.5,
             min_group_mean=min_group_mean,
@@ -334,31 +398,195 @@ class _CounterfactualMixin:
             n_permutations=n_permutations,
         )
 
+    def predict_covariate_counterfactual(
+        self,
+        adata: AnnData | MuData | None = None,
+        *,
+        sample_cov_keys: str | Sequence[str],
+        target_covariates: Mapping[str, Any] | Sequence[Mapping[str, Any]] | pd.DataFrame,
+        reference_mode: Literal["basal", "observed"] = "basal",
+        sample_subset: Sequence[Any] | None = None,
+        donor_key: str | None = None,
+        indices: npt.ArrayLike | None = None,
+        admissibility: xr.DataArray | None = None,
+        library_size: float = 1e4,
+        transform_batch: int | str | None = None,
+        wt_decoder: WholeTranscriptomeDecoder | None = None,
+        batch_size: int = 256,
+        max_gb: float = 2.0,
+        impute_unmeasured: bool = False,
+    ) -> xr.Dataset:
+        """Synthesize counterfactual expression for novel or combinatorial covariate profiles.
+
+        Uses local ``u``-conditioned ridge covariate slopes to predict counterfactual latent
+        states, RNA rates, and ambient-clean native protein for arbitrary covariate profiles,
+        with explicit ridge-leverage and range-based interpolation vs. extrapolation diagnostics
+        (``leverage``, ``is_extrapolation``, ``is_unseen_combination``).
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use (may be a query object mapped via :meth:`load_query_data`).
+            Defaults to the object the model was set up with.
+        sample_cov_keys
+            One or more sample-level covariate columns of ``adata.obs`` (categorical or numeric).
+        target_covariates
+            Target covariate profile(s) to synthesize: a mapping for one profile, a sequence of
+            mappings, or a :class:`~pandas.DataFrame` with one row per profile.
+        reference_mode
+            ``"basal"`` (default) synthesizes from the shared base state ``z_base(u)``;
+            ``"observed"`` adds the covariate delta ``(x* - x_obs)^T B(u)`` onto each cell's
+            observed ``z_obs`` (context transfer onto observed or query donors).
+        sample_subset
+            Registered training samples used to fit the covariate slopes. Defaults to all.
+        donor_key
+            Optional donor column in ``adata.obs`` used to collapse technical replicates sharing
+            the same donor and covariate profile. Defaults to any registered ``donor_key``.
+        indices
+            Positions of the cells to predict for. Defaults to all cells.
+        admissibility
+            Optional boolean ``(cell_name, sample)`` support mask from
+            :meth:`get_outlier_cell_sample_pairs`.
+        library_size
+            RNA total that decoded expression is scaled to.
+        transform_batch
+            Batch to decode in: ``None`` (default) averages across all registered batches
+            (geometric mean); an integer is a batch code, a string a batch name.
+        wt_decoder
+            Optional fitted :class:`~hdprovi.WholeTranscriptomeDecoder` to decode counterfactual
+            RNA across all expressed genes instead of only the model's HVGs.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        max_gb
+            Raise before computing when the output would exceed this many GiB.
+        impute_unmeasured
+            Keep model predictions for proteins unmeasured across training donors. By default they are ``NaN``.
+
+        Returns
+        -------
+        :class:`~xarray.Dataset`
+            Counterfactual ``z_cf``, ``rna_rate``, ``protein_native``,
+            ``protein_foreground_probability``, and per-profile ``leverage``,
+            ``is_extrapolation``, and ``is_unseen_combination``.
+        """
+        return _predict_covariate_counterfactual(
+            self,
+            adata=adata,
+            sample_cov_keys=sample_cov_keys,
+            target_covariates=target_covariates,
+            reference_mode=reference_mode,
+            sample_subset=sample_subset,
+            donor_key=donor_key,
+            indices=indices,
+            admissibility=admissibility,
+            ridge_alpha=1e-2,
+            library_size=library_size,
+            transform_batch=transform_batch,
+            wt_decoder=wt_decoder,
+            batch_size=batch_size,
+            max_gb=max_gb,
+            impute_unmeasured=impute_unmeasured,
+        )
+
+    def ot_counterfactual_pairing(
+        self,
+        adata: AnnData | MuData | None = None,
+        *,
+        group1: str | Sequence[Any],
+        group2: str | Sequence[Any],
+        group_key: str | None = None,
+        indices: npt.ArrayLike | None = None,
+        reg: float = 0.05,
+        reg_m: float = 0.2,
+        max_cells_per_group: int = 2000,
+        library_size: float = 1e4,
+        transform_batch: int | str | None = None,
+        batch_size: int = 256,
+        random_state: int = 0,
+    ) -> dict[str, Any]:
+        """Pair perturbed and control cells via unbalanced Sinkhorn OT in the shared ``u`` space.
+
+        Computes a log-stabilized entropic unbalanced optimal transport plan between ``group1``
+        (perturbed) and ``group2`` (control) cells directly in ``u`` (robust under differential
+        abundance), returning per-cell ``marginal_mass_ratio`` and ``low_support`` flags plus
+        model-free paired Individual Treatment Effects (``ite_rna``, ``ite_protein_native``).
+        Cells with ``marginal_mass_ratio < 0.1`` are marked ``low_support=True`` and masked to
+        ``NaN`` in ``ite_rna`` and ``ite_protein_native``; non-convergence emits a
+        ``UserWarning``.
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to use. Defaults to the object the model was set up with.
+        group1
+            Perturbed/treated donor group: a level of ``group_key``, or a list of sample names.
+        group2
+            Control/reference donor group, given in the same way as ``group1``.
+        group_key
+            Column of ``adata.obs`` holding the group of each sample. Not needed with lists of sample names.
+        indices
+            Positions of the cells to consider. Defaults to all cells.
+        reg
+            Entropic regularization strength on the median-normalized squared Euclidean cost in ``u``.
+        reg_m
+            KL marginal relaxation strength (default ``0.2``; finite values allow unbalanced mass
+            transport under differential abundance; pass ``float("inf")`` for balanced Sinkhorn OT).
+        max_cells_per_group
+            Maximum cells sampled per group before computing the pairwise transport matrix.
+        library_size
+            RNA total used to library-normalize observed RNA counts for ``ite_rna``.
+        transform_batch
+            Reference batch for harmonizing ``native_posterior`` protein efficiencies: ``None``
+            (default) uses the geometric mean across all registered batches.
+        batch_size
+            Cells per minibatch. It changes speed and memory only.
+        random_state
+            Seed for reproducible subsampling when a group exceeds ``max_cells_per_group``.
+
+        Returns
+        -------
+        dict[str, Any]
+            Dictionary with keys ``coupling``, ``group1_cells``, ``group2_cells``, ``ite_rna``,
+            ``ite_protein_native``, and ``summary``.
+        """
+        return _ot_counterfactual_pairing(
+            self,
+            adata=adata,
+            group1=group1,
+            group2=group2,
+            group_key=group_key,
+            indices=indices,
+            reg=reg,
+            reg_m=reg_m,
+            max_cells_per_group=max_cells_per_group,
+            library_size=library_size,
+            transform_batch=transform_batch,
+            batch_size=batch_size,
+            random_state=random_state,
+        )
+
     def _iter_cf_representations(
         self,
         adata: AnnData,
         indices: npt.ArrayLike | None,
         batch_size: int,
         give_mean: bool = True,
+        target_indices: np.ndarray | None = None,
+        target_chunk_size: int = 32,
     ):
-        """Yield ``(reps, cell_positions)`` per minibatch of counterfactual ``z``.
+        """Yield ``(reps, cell_positions)`` per minibatch of vectorized counterfactual ``z``.
 
-        For each cell, runs the encoder once to get ``qz``, then loops over
-        all ``n_sample`` donors.  For each donor ``d``:
-
-        .. code-block::
-
-            cf_sample = d * ones(n_cells)
-            z_base, eps = module.qz(u, cf_sample)
-            z[cell, d, :] = z_base + eps
-
-        ``reps`` has shape ``(n_cells_in_minibatch, n_sample, n_latent)`` and
-        ``cell_positions`` holds the row positions of those cells in ``adata``.
-        ``give_mean=True`` uses ``qz.loc`` (posterior mean of the encoder) as ``u``;
-        otherwise the sampled ``u`` from inference.
+        Uses :meth:`~hdprovi.HDProVAE.compute_counterfactual_z` in chunks of
+        ``target_chunk_size`` samples rather than a per-sample Python loop.
+        ``reps`` has shape ``(n_cells_in_minibatch, n_targets, n_latent)``.
         """
         scdl = self._make_data_loader(adata=adata, indices=indices, batch_size=batch_size)
         n_sample = self.summary_stats.n_sample
+        targets_np = (
+            np.arange(n_sample, dtype=np.int64)
+            if target_indices is None
+            else np.asarray(target_indices, dtype=np.int64)
+        )
 
         was_training = self.module.training
         self.module.eval()
@@ -366,33 +594,17 @@ class _CounterfactualMixin:
             with torch.inference_mode():
                 for tensors in tqdm(scdl, desc="Counterfactual representations"):
                     cell_idx = tensors[REGISTRY_KEYS.INDICES_KEY].long().flatten()
-
-                    # Full TotalVI + HDProVI encoder pass
                     inf_inputs = self.module._get_inference_input(tensors)
                     base_out = self.module.inference(**inf_inputs)
-
-                    # u: sample-conditioned base (conditioned on real donor)
-                    if give_mean:
-                        u = base_out["qz"].loc  # posterior mean of qu: (batch, n_latent)
-                    else:
-                        u = base_out["u"]  # reparameterised sample from qu
-
-                    n_cells = u.shape[0]
-                    dev = u.device
-
-                    cf_zs = []
-                    for d in range(n_sample):
-                        cf_sample = torch.full(
-                            (n_cells, 1),
-                            d,
-                            dtype=torch.long,
-                            device=dev,
-                        )
-                        z_base, eps, _ = self.module.qz(u, cf_sample, deterministic=give_mean)
-                        cf_zs.append((z_base + eps).detach().cpu())
-
-                    batch_reps = torch.stack(cf_zs, dim=0).permute(1, 0, 2).numpy()
-                    yield batch_reps, cell_idx.numpy()
+                    u = base_out["qz"].loc if give_mean else base_out["u"]
+                    targets_t = torch.as_tensor(targets_np, dtype=torch.long, device=u.device)
+                    z_cf = self.module.compute_counterfactual_z(
+                        u,
+                        targets_t,
+                        target_chunk_size=target_chunk_size,
+                        deterministic=give_mean,
+                    )
+                    yield z_cf.detach().cpu().numpy(), cell_idx.numpy()
         finally:
             self.module.train(was_training)
 
@@ -417,19 +629,18 @@ class _CounterfactualMixin:
         indices: npt.ArrayLike | None,
         batch_size: int,
         give_mean: bool = True,
+        target_indices: np.ndarray | None = None,
     ) -> tuple[npt.NDArray, list[str]]:
-        """Counterfactual ``z`` for every cell x donor combination.
-
-        Returns ``(reps, cell_names)`` with ``reps`` of shape ``(n_cells, n_sample,
-        n_latent)``; see :meth:`_iter_cf_representations`.
-        """
-        # Backed AnnData loads each cell once in ascending order; ``inverse`` maps the
-        # loaded rows back to the request order.
+        """Counterfactual ``z`` for every cell x target-sample combination."""
         loader_indices, inverse = _loader_order(adata, indices)
         all_reps = []
         all_positions = []
         for batch_reps, cell_positions in self._iter_cf_representations(
-            adata, loader_indices, batch_size, give_mean=give_mean
+            adata,
+            loader_indices,
+            batch_size,
+            give_mean=give_mean,
+            target_indices=target_indices,
         ):
             all_positions.append(cell_positions)
             all_reps.append(batch_reps)
@@ -447,12 +658,13 @@ class _CounterfactualMixin:
         give_mean: bool = True,
         max_gb: float | None = 4.0,
         *,
+        target_samples: Sequence[Any] | None = None,
         admissibility: xr.DataArray | None = None,
     ) -> xr.DataArray:
         """Compute the local per-donor latent representation.
 
-        For each cell, returns a ``(n_sample, n_latent)`` matrix of
-        counterfactual ``z`` values — one per registered donor.
+        For each cell, returns a ``(n_targets, n_latent)`` matrix of
+        counterfactual ``z`` values — one per requested registered donor.
 
         Parameters
         ----------
@@ -466,9 +678,12 @@ class _CounterfactualMixin:
             If ``True``, uses the posterior mean of the encoder as ``u``.
         max_gb
             Raise before encoding when the output would exceed this many GiB
-            (``n_cell * n_sample * n_latent`` float32). ``None`` disables the check.
-            Pass fewer ``indices`` or use :meth:`get_local_sample_distances` with
-            ``cell_type_key`` to stay under it.
+            (``n_cell * n_targets * n_latent`` float32). ``None`` disables the check.
+            Pass fewer ``indices``, restrict ``target_samples``, or use
+            :meth:`get_local_sample_distances` with ``cell_type_key`` to stay under it.
+        target_samples
+            Optional subset of registered sample names to compute counterfactuals for.
+            Defaults to all registered samples.
         admissibility
             Optional boolean ``(cell_name, sample)`` support mask, for example
             ``get_outlier_cell_sample_pairs()["is_admissible"]``. A cell's
@@ -477,28 +692,35 @@ class _CounterfactualMixin:
 
         Returns
         -------
-        :class:`~xarray.DataArray` of shape ``(n_cell, n_sample, n_latent)``.
+        :class:`~xarray.DataArray` of shape ``(n_cell, n_targets, n_latent)``.
         """
         self._check_if_trained(warn=False)
-        _refuse_untrained_targets(self, np.arange(len(self.sample_order)))
+        target_idx, target_names = _resolve_target_indices(self, target_samples)
+        _refuse_untrained_targets(self, target_idx)
         adata = self._validate_anndata(adata)
         self._check_output_size(
-            4 * self._n_selected_cells(adata, indices) * self.summary_stats.n_sample * self.module.n_latent,
+            4 * self._n_selected_cells(adata, indices) * int(target_idx.size) * self.module.n_latent,
             max_gb,
             "The local sample representation",
-            "Pass fewer indices.",
+            "Pass fewer indices or restrict target_samples.",
         )
 
-        reps, cell_names = self._compute_cf_representations(adata, indices, batch_size, give_mean=give_mean)
+        reps, cell_names = self._compute_cf_representations(
+            adata,
+            indices,
+            batch_size,
+            give_mean=give_mean,
+            target_indices=target_idx,
+        )
         if admissibility is not None:
             reps = reps.copy()
-            reps[~self._admissibility_rows(admissibility, cell_names)] = np.nan
+            reps[~self._admissibility_rows(admissibility, cell_names)[:, target_idx]] = np.nan
         return xr.DataArray(
             reps,
             dims=["cell_name", "sample", "latent_dim"],
             coords={
                 "cell_name": cell_names,
-                "sample": self.sample_order,
+                "sample": target_names,
             },
             name="sample_representations",
         )
@@ -514,17 +736,19 @@ class _CounterfactualMixin:
         keep_cell: bool = True,
         max_gb: float | None = 4.0,
         *,
+        target_samples: Sequence[Any] | None = None,
         space: Literal["latent", "rna", "protein_native"] = "latent",
         library_size: float = 1e4,
-        transform_batch: int | str = 0,
+        transform_batch: int | str | None = None,
+        wt_decoder: WholeTranscriptomeDecoder | None = None,
         admissibility: xr.DataArray | None = None,
         impute_unmeasured: bool = False,
     ) -> xr.DataArray | xr.Dataset:
         """Compute cell-specific pairwise donor distance matrices.
 
-        For each cell, computes a symmetric ``(n_sample, n_sample)`` distance
+        For each cell, computes a symmetric ``(n_targets, n_targets)`` distance
         matrix over the counterfactual donor representations. Distances are
-        computed per minibatch, so the ``(n_cell, n_sample, n_latent)``
+        computed per minibatch, so the ``(n_cell, n_targets, n_latent)``
         representation is never held in memory.
 
         Parameters
@@ -547,12 +771,24 @@ class _CounterfactualMixin:
         keep_cell
             With ``cell_type_key``, also keep the per-cell matrices (variable ``"cell"``).
             ``False`` keeps only the group means, which needs memory for one
-            ``(n_sample, n_sample)`` matrix per group. It must be ``True`` without
+            ``(n_targets, n_targets)`` matrix per group. It must be ``True`` without
             ``cell_type_key``.
         max_gb
-            Raise before encoding when the per-cell output (``n_cell * n_sample^2``
+            Raise before encoding when the per-cell output (``n_cell * n_targets^2``
             float32) would exceed this many GiB. ``None`` disables the check. Use
-            ``cell_type_key`` with ``keep_cell=False``, or fewer ``indices``, to stay under it.
+            ``cell_type_key`` with ``keep_cell=False``, restrict ``target_samples``, or
+            pass fewer ``indices`` to stay under it.
+        target_samples
+            Optional subset of registered sample names to compare. Defaults to all samples.
+        space
+            Where to measure distance: ``"latent"``, ``"rna"`` or ``"protein_native"``.
+        library_size
+            RNA total that decoded expression is scaled to.
+        transform_batch
+            Batch to decode in: ``None`` (default) averages across all registered batches
+            (geometric mean); an integer is a batch code, a string a batch name.
+        wt_decoder
+            Optional fitted :class:`~hdprovi.WholeTranscriptomeDecoder` used when ``space="rna"``.
         admissibility
             Optional boolean ``(cell_name, sample)`` support mask, for example
             ``get_outlier_cell_sample_pairs()["is_admissible"]``. A cell's distance
@@ -560,23 +796,17 @@ class _CounterfactualMixin:
             average each sample pair over the cells with support in that pair, and a
             ``<column>_n_cells`` variable holds those counts. ``None`` (default) masks
             nothing, as upstream MrVI.
-        space
-            Where to measure distance: ``"latent"``, ``"rna"`` or ``"protein_native"``.
-        library_size
-            RNA total that decoded expression is scaled to.
-        transform_batch
-            Batch to decode in: an integer is a batch code, a string a batch name.
         impute_unmeasured
             Return the model's prediction for proteins a sample did not measure. By default they are ``NaN``.
 
         Returns
         -------
-        :class:`~xarray.DataArray` of shape ``(n_cell, n_sample, n_sample)`` without
-        ``cell_type_key``. With ``cell_type_key``, an :class:`~xarray.Dataset` with ``"cell"`` (if
-        ``keep_cell``) and one ``<column>_distances`` variable of shape ``(<column>, sample_x, sample_y)`` per column.
+        :class:`~xarray.Dataset` with ``"cell"`` (if ``keep_cell``) and one ``<column>_distances``
+        variable of shape ``(<column>, sample_x, sample_y)`` per ``cell_type_key`` column.
         """
         self._check_if_trained(warn=False)
-        _refuse_untrained_targets(self, np.arange(len(self.sample_order)))
+        target_idx, target_names = _resolve_target_indices(self, target_samples)
+        _refuse_untrained_targets(self, target_idx)
         if space not in ("latent", "rna", "protein_native"):
             raise ValueError(f"Unsupported space {space!r}; choose 'latent', 'rna', or 'protein_native'.")
         if space != "latent":
@@ -585,6 +815,7 @@ class _CounterfactualMixin:
                 adata=adata,
                 space=space,
                 indices=indices,
+                target_samples=target_samples,
                 batch_size=batch_size,
                 give_mean=give_mean,
                 norm=norm,
@@ -594,6 +825,7 @@ class _CounterfactualMixin:
                 max_gb=max_gb,
                 library_size=library_size,
                 transform_batch=transform_batch,
+                wt_decoder=wt_decoder,
                 impute_unmeasured=impute_unmeasured,
             )
         adata = self._validate_anndata(adata)
@@ -610,38 +842,38 @@ class _CounterfactualMixin:
         if not keep_cell and not group_keys:
             raise ValueError("keep_cell=False needs cell_type_key; there would be no output.")
 
-        n_sample = self.summary_stats.n_sample
+        n_sample = int(target_idx.size)
         n_cells = self._n_selected_cells(adata, indices)
         if keep_cell:
             self._check_output_size(
                 4 * n_cells * n_sample * n_sample,
                 max_gb,
                 "The per-cell distance matrices",
-                "Pass cell_type_key with keep_cell=False for group means, or fewer indices.",
+                "Pass cell_type_key with keep_cell=False for group means, restrict target_samples, or fewer indices.",
             )
-        # Backed AnnData loads each cell once in ascending order; ``inverse`` maps the
-        # loaded rows back to the request order, and a repeated cell counts once per
-        # request in the group means, as it does for in-memory data.
         loader_indices, inverse = _loader_order(adata, indices)
         weight = None if inverse is None else np.bincount(inverse)
         if keep_cell:
             n_loaded = n_cells if inverse is None else weight.size
             dists = np.empty((n_loaded, n_sample, n_sample), dtype=np.float32)
         positions_seen: list[np.ndarray] = []
-        sums = {key: {} for key in group_keys}  # key -> group -> [sum matrix, n cells]
+        sums = {key: {} for key in group_keys}
         start = 0
         for batch_reps, positions in self._iter_cf_representations(
-            adata, loader_indices, batch_size, give_mean=give_mean
+            adata,
+            loader_indices,
+            batch_size,
+            give_mean=give_mean,
+            target_indices=target_idx,
         ):
             chunk = torch.as_tensor(batch_reps, dtype=torch.float32)
             batch_d = torch.cdist(chunk, chunk, p=p, compute_mode="donot_use_mm_for_euclid_dist").numpy()
             batch_names = adata.obs_names[positions].tolist()
             positions_seen.append(positions)
             w = np.ones(len(positions)) if weight is None else weight[start : start + len(positions)]
-            # A pair counts for a cell only where the cell has support in both samples.
             pair_ok = np.ones(batch_d.shape, dtype=bool)
             if admissibility is not None:
-                support = self._admissibility_rows(admissibility, batch_names)
+                support = self._admissibility_rows(admissibility, batch_names)[:, target_idx]
                 pair_ok = support[:, :, None] & support[:, None, :]
                 batch_d = np.where(pair_ok, batch_d, np.nan)
             if keep_cell:
@@ -663,7 +895,7 @@ class _CounterfactualMixin:
             if keep_cell:
                 dists = dists[inverse]
         cell_names = adata.obs_names[positions].tolist()
-        coords = {"sample_x": self.sample_order, "sample_y": self.sample_order}
+        coords = {"sample_x": target_names, "sample_y": target_names}
         if not group_keys:
             return xr.Dataset(
                 {"cell": (["cell_name", "sample_x", "sample_y"], dists)},

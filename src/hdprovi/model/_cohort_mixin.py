@@ -636,9 +636,10 @@ class _CohortMixin:
         """Donor-aware PERMANOVA + PERMDISP + confounder audit on sample divergences.
 
         Uses exact permutation enumeration when the total number of splits is at most
-        10,000, else ``n_permutations`` random draws, and automatically selects the
-        heteroscedastic ``Wd_star`` statistic when PERMDISP ``p < 0.05`` with unequal
-        group sizes (otherwise classical pseudo-F).
+        10,000, else ``n_permutations`` random draws. Uses the heteroscedastic ``Wd_star``
+        statistic unconditionally whenever group sizes are unbalanced and classical
+        pseudo-F when group sizes are balanced, while reporting PERMDISP as a dispersion
+        diagnostic warning.
 
         ``**divergence_kwargs`` go to :meth:`get_sample_divergence` when ``divergence`` is
         ``None``; with a ``divergence`` they raise a ``ValueError``, so a misspelled design
@@ -700,6 +701,7 @@ class _CohortMixin:
         indices: npt.ArrayLike | None = None,
         latent: Literal["z", "u"] = "z",
         k: int = 20,
+        random_state: int = 0,
         batch_size: int | None = None,
     ) -> xr.Dataset:
         """Chain-rule kNN decomposition of sample KL into cell-type composition vs within-type state shift.
@@ -719,6 +721,8 @@ class _CohortMixin:
             ``"z"`` includes the donor effect. ``"u"`` is the shared cell state.
         k
             Number of nearest neighbours (requires at least ``k + 1`` cells per cell type and sample).
+        random_state
+            Seed for deterministic size-matching subsamples when cell-type counts differ between samples.
         batch_size
             Cells per minibatch. It changes speed and memory only.
         """
@@ -747,6 +751,7 @@ class _CohortMixin:
             cts,
             samples=present,
             k=k,
+            random_state=random_state,
         )
 
     def audit_sample_effects(

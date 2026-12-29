@@ -336,8 +336,10 @@ def sample_group_test(
     """Donor-aware PERMANOVA + PERMDISP + confounder checks on a sample divergence matrix.
 
     Uses exact enumeration when total permutations are at most 10,000, else
-    ``n_permutations`` Monte Carlo draws, and automatically selects heteroscedastic
-    ``Wd_star`` when PERMDISP ``p < 0.05`` with unequal group sizes (otherwise pseudo-F).
+    ``n_permutations`` Monte Carlo draws. Uses the heteroscedastic ``Wd_star`` statistic
+    unconditionally whenever group sizes are unbalanced (avoiding Zimmerman pre-testing
+    inflation) and classical pseudo-F when group sizes are balanced, while reporting
+    PERMDISP as a dispersion diagnostic warning.
 
     Parameters
     ----------
@@ -473,7 +475,7 @@ def sample_group_test(
     unbalanced = len(set(group_sizes)) > 1
     if statistic == "Wd_star":
         stat_used = "Wd_star"
-    elif statistic == "auto" and np.isfinite(p_disp) and p_disp < 0.05 and unbalanced and np.isfinite(wd_obs):
+    elif statistic == "auto" and unbalanced and np.isfinite(wd_obs):
         stat_used = "Wd_star"
     else:
         stat_used = "F"
@@ -534,17 +536,7 @@ def sample_group_test(
             elif statistic == "auto" and np.isfinite(wd_ab):
                 sz_ab = [int((lbl_ab == lv).sum()) for lv in (lv_a, lv_b)]
                 if sz_ab[0] != sz_ab[1]:
-                    pcoa_ab = _pcoa_positive_axes(d_ab)
-                    f_disp_ab = _permdisp_f(pcoa_ab, lbl_ab)
-                    if np.isfinite(f_disp_ab):
-                        pcoa_ab_res = pcoa_ab.copy()
-                        for lv in (lv_a, lv_b):
-                            li = np.flatnonzero(lbl_ab == lv)
-                            pcoa_ab_res[li] = pcoa_ab[li] - pcoa_ab[li].mean(axis=0, keepdims=True)
-                        exc_d_ab = sum(_permdisp_f(pcoa_ab_res, p) >= f_disp_ab - 1e-12 for p in perms_ab)
-                        p_disp_ab = exc_d_ab / len(perms_ab) if exact_ab else (1 + exc_d_ab) / (1 + len(perms_ab))
-                        if p_disp_ab < 0.05:
-                            pair_stat = "Wd_star"
+                    pair_stat = "Wd_star"
             if pair_stat == "Wd_star":
                 if np.isnan(wd_ab):
                     p_ab = float("nan")
@@ -770,6 +762,7 @@ def decompose_sample_divergence(
     *,
     samples: Sequence[Any] | None = None,
     k: int = 20,
+    random_state: int = 0,
 ) -> xr.Dataset:
     """Chain-rule kNN decomposition of symmetric sample KL into composition vs within-type state shift.
 
@@ -778,7 +771,9 @@ def decompose_sample_divergence(
     - ``composition``: symmetric KL between cell-type proportion vectors ``pi_s`` and ``pi_t``.
     - ``cell_state``: proportion-weighted sum of within-cell-type conditional kNN KL divergences
       ``sum_c pi_s(c) KL(p_s(z|c) || p_t(z|c)) + sum_c pi_t(c) KL(p_t(z|c) || p_s(z|c))`` across
-      cell types with at least ``k + 1`` cells in both samples.
+      cell types with at least ``k + 1`` cells in both samples, size-matched to
+      ``min(n_s(c), n_t(c))`` to eliminate unequal-count finite-sample bias and clamped only
+      after combining both directions.
     - ``total``: ``composition + cell_state``.
     - ``state_fraction``: ``cell_state / total`` (NaN on zero diagonal).
 
@@ -794,11 +789,12 @@ def decompose_sample_divergence(
         Samples to compare, in output order. ``None`` uses all, sorted.
     k
         Number of nearest neighbours (requires at least ``k + 1`` cells per cell type and sample).
+    random_state
+        Seed for deterministic size-matching subsamples when ``n_s(c) != n_t(c)``.
     """
-    from ._cohort import _knn_kl
+    from ._cohort import _kth_cdist_pair, _kth_cdist_self, _single_blas_thread
 
     method = "knn"
-    min_cells_per_type = k + 1
     eps = 1e-6
     ridge = 1e-4
 
@@ -818,6 +814,8 @@ def decompose_sample_divergence(
     type_list = sorted(set(cts.tolist()))
     n_s = len(sample_list)
     n_c = len(type_list)
+    d = int(emb.shape[1])
+    min_n = int(k) + 1
 
     # Cell-type proportions per sample + per-(sample, type) point clouds
     props = np.zeros((n_s, n_c), dtype=np.float64)
@@ -839,49 +837,73 @@ def decompose_sample_divergence(
     d_state = np.zeros((n_s, n_s), dtype=np.float64)
     covered_mass = np.ones((n_s, n_s), dtype=np.float64)
     any_skipped = False
+    rng = np.random.default_rng(random_state)
 
-    for i in range(n_s):
-        for j in range(i):
-            kl_comp_ij = float(np.sum(props_smooth[i] * np.log(props_smooth[i] / props_smooth[j])))
-            kl_comp_ji = float(np.sum(props_smooth[j] * np.log(props_smooth[j] / props_smooth[i])))
-            d_comp[i, j] = d_comp[j, i] = max(kl_comp_ij + kl_comp_ji, 0.0)
+    with _single_blas_thread():
+        # Precompute within-cloud k-th distances once per usable (sample, cell_type).
+        log_rho_full: dict[tuple[int, int], np.ndarray] = {
+            key: np.log(np.maximum(_kth_cdist_self(pts, k, self_match=True), 1e-300))
+            for key, pts in clouds.items()
+            if pts.shape[0] >= min_n
+        }
 
-            state_ij = 0.0
-            state_ji = 0.0
-            mass_i = 0.0
-            mass_j = 0.0
-            n_eval = 0
-            min_n = k + 1 if method == "knn" else min_cells_per_type
-            for c_i in range(n_c):
-                x_i = clouds[(i, c_i)]
-                x_j = clouds[(j, c_i)]
-                if x_i.shape[0] < min_n or x_j.shape[0] < min_n:
-                    if x_i.shape[0] > 0 or x_j.shape[0] > 0:
-                        any_skipped = True
-                    continue
-                if method == "gaussian":
-                    kl_ij = _gaussian_kl(x_i, x_j, reg=ridge)
-                    kl_ji = _gaussian_kl(x_j, x_i, reg=ridge)
+        for i in range(n_s):
+            for j in range(i):
+                kl_comp_ij = float(np.sum(props_smooth[i] * np.log(props_smooth[i] / props_smooth[j])))
+                kl_comp_ji = float(np.sum(props_smooth[j] * np.log(props_smooth[j] / props_smooth[i])))
+                d_comp[i, j] = d_comp[j, i] = max(kl_comp_ij + kl_comp_ji, 0.0)
+
+                state_ij = 0.0
+                state_ji = 0.0
+                mass_i = 0.0
+                mass_j = 0.0
+                n_eval = 0
+                for c_i in range(n_c):
+                    x_i = clouds[(i, c_i)]
+                    x_j = clouds[(j, c_i)]
+                    n_i = x_i.shape[0]
+                    n_j = x_j.shape[0]
+                    if n_i < min_n or n_j < min_n:
+                        if n_i > 0 or n_j > 0:
+                            any_skipped = True
+                        continue
+                    if n_i == n_j:
+                        x_i_use = x_i
+                        x_j_use = x_j
+                        log_rho_i = log_rho_full[(i, c_i)]
+                        log_rho_j = log_rho_full[(j, c_i)]
+                    elif n_i > n_j:
+                        x_i_use = x_i[rng.choice(n_i, size=n_j, replace=False)]
+                        x_j_use = x_j
+                        log_rho_i = np.log(np.maximum(_kth_cdist_self(x_i_use, k, self_match=True), 1e-300))
+                        log_rho_j = log_rho_full[(j, c_i)]
+                    else:
+                        x_i_use = x_i
+                        x_j_use = x_j[rng.choice(n_j, size=n_i, replace=False)]
+                        log_rho_i = log_rho_full[(i, c_i)]
+                        log_rho_j = np.log(np.maximum(_kth_cdist_self(x_j_use, k, self_match=True), 1e-300))
+
+                    nu_ij, nu_ji = _kth_cdist_pair(x_i_use, x_j_use, k)
+                    # Unclamped directed KL on size-matched clouds (log(m / m) == 0); clamp only after summing.
+                    kl_ij = float(d * np.mean(np.log(np.maximum(nu_ij, 1e-300)) - log_rho_i))
+                    kl_ji = float(d * np.mean(np.log(np.maximum(nu_ji, 1e-300)) - log_rho_j))
+                    state_ij += props[i, c_i] * kl_ij
+                    state_ji += props[j, c_i] * kl_ji
+                    mass_i += props[i, c_i]
+                    mass_j += props[j, c_i]
+                    n_eval += 1
+                cov_m = 0.5 * (mass_i + mass_j)
+                covered_mass[i, j] = covered_mass[j, i] = cov_m
+                if n_eval == 0:
+                    d_state[i, j] = d_state[j, i] = np.nan
                 else:
-                    kl_ij = max(_knn_kl(x_i, x_j, k), 0.0)
-                    kl_ji = max(_knn_kl(x_j, x_i, k), 0.0)
-                state_ij += props[i, c_i] * kl_ij
-                state_ji += props[j, c_i] * kl_ji
-                mass_i += props[i, c_i]
-                mass_j += props[j, c_i]
-                n_eval += 1
-            cov_m = 0.5 * (mass_i + mass_j)
-            covered_mass[i, j] = covered_mass[j, i] = cov_m
-            if n_eval == 0:
-                d_state[i, j] = d_state[j, i] = np.nan
-            else:
-                norm_ij = state_ij / mass_i if mass_i > 0.0 else 0.0
-                norm_ji = state_ji / mass_j if mass_j > 0.0 else 0.0
-                d_state[i, j] = d_state[j, i] = max(norm_ij + norm_ji, 0.0)
+                    norm_ij = state_ij / mass_i if mass_i > 0.0 else 0.0
+                    norm_ji = state_ji / mass_j if mass_j > 0.0 else 0.0
+                    d_state[i, j] = d_state[j, i] = max(norm_ij + norm_ji, 0.0)
 
     if any_skipped:
         warnings.warn(
-            f"Some cell types had fewer than {k + 1 if method == 'knn' else min_cells_per_type} cells in at least one "
+            f"Some cell types had fewer than {min_n} cells in at least one "
             "sample and were skipped during cell_state estimation; inspect 'covered_mass'.",
             UserWarning,
             stacklevel=2,
@@ -951,7 +973,27 @@ def audit_sample_effects(
     sample_list = [str(s) for s in samples] if samples is not None else sorted(set(sids.tolist()))
     rng = np.random.default_rng(random_state)
 
-    k_eff = min(k, max(int(min(np.sum(sids == s) for s in sample_list) // 2) - 1, 2))
+    sample_counts = {s: int(np.sum(sids == s)) for s in sample_list}
+    min_req = 2 * (int(k) + 1)
+    eligible = [s for s in sample_list if sample_counts[s] >= min_req]
+    if len(eligible) >= 2:
+        k_eff = int(k)
+    else:
+        sorted_counts = sorted(sample_counts.values())
+        ref_count = sorted_counts[-2] if len(sorted_counts) >= 2 else (sorted_counts[0] if sorted_counts else 0)
+        k_eff = min(int(k), max(int(ref_count // 2) - 1, 2))
+        eligible = [s for s in sample_list if sample_counts[s] >= 2 * (k_eff + 1)]
+
+    eligible_set = set(eligible)
+    skipped_samples = [s for s in sample_list if s not in eligible_set]
+    if skipped_samples:
+        warnings.warn(
+            f"audit_sample_effects skipped {len(skipped_samples)} sample(s) with fewer than "
+            f"{2 * (k_eff + 1)} cells (k={k_eff}): {skipped_samples}.",
+            UserWarning,
+            stacklevel=2,
+        )
+
     per_sample_floors: dict[str, list[float]] = {s: [] for s in sample_list}
     per_sample_between: dict[str, list[float]] = {s: [] for s in sample_list}
     all_between_vals: list[float] = []
@@ -960,10 +1002,8 @@ def audit_sample_effects(
         half_a_embs: list[np.ndarray] = []
         half_a_ids: list[str] = []
         active_samples: list[str] = []
-        for s in sample_list:
+        for s in eligible:
             rows = np.flatnonzero(sids == s)
-            if rows.size < 2 * (k_eff + 1):
-                continue
             perm = rng.permutation(rows)
             half = rows.size // 2
             a_emb = emb[perm[:half]]
@@ -1014,7 +1054,8 @@ def audit_sample_effects(
         rows_summary.append(
             {
                 "sample": s,
-                "n_cells": int(np.sum(sids == s)),
+                "n_cells": sample_counts[s],
+                "skipped": s not in eligible_set,
                 "within_sample_floor": fl,
                 "median_between_sample": med_between,
                 "signal_to_noise": snr_s,
@@ -1031,4 +1072,5 @@ def audit_sample_effects(
         "signal_to_noise_ratio": snr,
         "per_sample": pd.DataFrame(rows_summary).set_index("sample"),
         "k_used": k_eff,
+        "skipped_samples": skipped_samples,
     }
