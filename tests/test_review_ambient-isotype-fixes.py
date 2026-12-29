@@ -92,8 +92,16 @@ def test_panel_without_controls_warns(sim):
 
 @pytest.mark.parametrize("reg", [-1.0, float("nan"), float("inf")])
 def test_background_mixing_reg_must_be_finite_nonnegative(sim, reg):
+    model = _model(sim, protein_noise_model="ambient_isotype", isotype_names=ISOTYPES)
     with pytest.raises(ValueError, match="background_mixing_reg"):
-        _model(sim, protein_noise_model="ambient_isotype", isotype_names=ISOTYPES, background_mixing_reg=reg)
+        model._configure_protein_noise(
+            protein_noise_model="ambient_isotype",
+            ambient_profile=sim[1],
+            isotype_names=ISOTYPES,
+            ambient_burden_prior=None,
+            n_nuisance=1,
+            background_mixing_reg=reg,
+        )
 
 
 @pytest.mark.parametrize("n", [0, -1, 1.5, True])
@@ -102,8 +110,9 @@ def test_n_nuisance_must_be_positive_whole(sim, n):
         _model(sim, protein_noise_model="ambient_isotype", isotype_names=ISOTYPES, n_nuisance=n)
 
 
-def test_background_mixing_reg_zero_is_accepted(sim):
-    _model(sim, protein_noise_model="ambient_isotype", isotype_names=ISOTYPES, background_mixing_reg=0.0)
+def test_background_mixing_reg_locked_on_public_init(sim):
+    with pytest.raises(TypeError, match="locked"):
+        _model(sim, protein_noise_model="ambient_isotype", isotype_names=ISOTYPES, background_mixing_reg=0.0)
 
 
 # Finding 2 (loss): unmeasured targets carry no mixing penalty ----------------------------------

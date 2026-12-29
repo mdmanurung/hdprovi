@@ -254,7 +254,7 @@ def test_observed_equals_the_likelihood_mixture_mean(sim, kwargs):
 def test_iterations_must_be_positive(sim):
     _, _, empties, _ = sim
     adata = sim[0]
-    with pytest.raises(ValueError, match="iterations must be a positive integer"):
+    with pytest.raises(TypeError):
         estimate_adt_ambient(
             empties["raw_counts"],
             empties["raw_barcodes"],
@@ -339,7 +339,9 @@ def test_per_sample_ambient_profile_scar_umi_window_and_eb_shrinkage(synthetic_m
         for sid, spec in lanes_raw.items()
     }
 
-    prof_scar = estimate_adt_ambient_per_sample(lane_inputs, adt_features=adt_features, index_key="sample", prob=0.5)
+    prof_scar = estimate_adt_ambient_per_sample(
+        lane_inputs, adt_features=adt_features, index_key="sample", method="umi_window", umi_bounds=(2, 500)
+    )
     assert prof_scar.index_key == "sample"
     assert prof_scar.rates.shape == (8, len(adt_features))
     np.testing.assert_allclose(prof_scar.rates.sum(axis=1).to_numpy(), 1.0, atol=1e-6)
@@ -353,9 +355,9 @@ def test_per_sample_ambient_profile_scar_umi_window_and_eb_shrinkage(synthetic_m
         lane_inputs,
         adt_features=adt_features,
         index_key="sample",
-        prob=0.5,
+        method="umi_window",
+        umi_bounds=(2, 500),
         shrinkage="empirical_bayes",
-        eb_prior_strength=5000.0,
     )
     pooled_est = prof_scar.rates.mean(axis=0).to_numpy()
     dist_raw = np.abs(prof_scar.rates.to_numpy() - pooled_est).mean()
@@ -400,7 +402,8 @@ def test_ambient_profile_strict_no_silent_broadcast_and_hashed_lanes(synthetic_m
         s0["cell_barcodes"],
         s0["feature_names"],
         adt_features=adt_features,
-        prob=0.5,
+        method="umi_window",
+        umi_bounds=(2, 500),
     )
     with pytest.raises(AmbientProfileError, match="silently broadcast"):
         pooled.align_to_samples(["S_0", "S_1"])
@@ -419,7 +422,8 @@ def test_ambient_profile_strict_no_silent_broadcast_and_hashed_lanes(synthetic_m
         {"L_ctrl": lanes_raw["S_0"], "L_trt": lanes_raw["S_4"]},
         adt_features=adt_features,
         index_key="lane",
-        prob=0.5,
+        method="umi_window",
+        umi_bounds=(2, 500),
     )
     aligned = lane_prof.align_to_samples([f"S_{i}" for i in range(8)], sample_to_group=lane_map)
     assert aligned.shape == (8, len(adt_features))
@@ -460,7 +464,7 @@ def test_ambient_isotype_nonnegative_and_isotype_reg(synthetic_multidonor_citese
     )
     HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch")
 
-    with pytest.raises(ValueError, match="nonspecific_isotype_reg"):
+    with pytest.raises(TypeError, match="locked"):
         HDProVI(
             adata,
             sample_key="sample",
@@ -476,10 +480,20 @@ def test_ambient_isotype_nonnegative_and_isotype_reg(synthetic_multidonor_citese
         protein_noise_model="ambient_isotype",
         ambient_profile=prof,
         isotype_names=synthetic_multidonor_citeseq["isotype_names"],
-        nonspecific_nonnegative=True,
-        nonspecific_isotype_reg=0.2,
         n_latent=6,
         n_latent_u=4,
+    )
+    # Exercise low-level module nonnegative/isotype-reg math directly while public __init__ locks defaults
+    model._configure_protein_noise(
+        protein_noise_model="ambient_isotype",
+        ambient_profile=prof,
+        isotype_names=synthetic_multidonor_citeseq["isotype_names"],
+        ambient_burden_prior=None,
+        n_nuisance=1,
+        nonspecific_nonnegative=True,
+        nonspecific_isotype_reg=0.2,
+        sample_key="sample",
+        sample_protein_mask=model.module.sample_protein_mask.detach().cpu().numpy().astype(bool),
     )
     assert (model.module._effective_nuisance_lambda() > 0).all()
     model.train(max_epochs=2, accelerator="cpu", batch_size=64)
@@ -501,10 +515,10 @@ def test_ambient_isotype_nonnegative_and_isotype_reg(synthetic_multidonor_citese
 
 
 def test_modality_dropout_and_kl_gated_early_stopping(synthetic_multidonor_citeseq):
-    """protein_dropout_rate defaults to 0.15, validates [0, 1), and KL-gated early stopping sets min_epochs."""
+    """protein_dropout_rate is locked to 0.15, and KL-gated early stopping sets min_epochs automatically."""
     adata = synthetic_multidonor_citeseq["adata"].copy()
     HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch")
-    with pytest.raises(ValueError, match="protein_dropout_rate"):
+    with pytest.raises(TypeError, match="locked"):
         HDProVI(adata, sample_key="sample", protein_noise_model="totalvi", protein_dropout_rate=1.0)
 
     model = HDProVI(adata, sample_key="sample", protein_noise_model="totalvi", n_latent=6, n_latent_u=4)
@@ -515,7 +529,6 @@ def test_modality_dropout_and_kl_gated_early_stopping(synthetic_multidonor_cites
         accelerator="cpu",
         batch_size=64,
         early_stopping=True,
-        early_stopping_after_kl_warmup=True,
         n_epochs_kl_warmup=2,
     )
     assert model.is_trained_
@@ -670,7 +683,6 @@ def test_per_sample_ambient_missing_lane_fallback(synthetic_multidonor_citeseq):
             index_key="sample",
             method="umi_window",
             shrinkage="empirical_bayes",
-            eb_prior_strength=500.0,
             missing_lane_fallback="pooled",
         )
     np.testing.assert_allclose(prof_eb.rates.loc["S_1"].to_numpy(), expected_pooled_profile, atol=1e-12)

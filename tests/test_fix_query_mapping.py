@@ -386,10 +386,17 @@ def test_summary_shows_the_requested_n_latent_sample():
 
 
 def test_frozen_batchnorm_statistics_do_not_move_in_query_training():
-    """Case 3: reference cells decode as before with use_batch_norm='both', even with 1-cell trailing minibatch."""
+    """Case 3: reference cells decode as before for a legacy use_batch_norm='both' checkpoint, even with 1-cell trailing minibatch."""
+    from hdprovi.model._hdprovi import _LOADING_CHECKPOINT
+
     adata = _data(["S0", "S1", "S2", "S3"], ["b0", "b1", "b0", "b1"], tag="r")
     _setup(adata)
-    ref = _fit(_model(adata, use_batch_norm="both"))
+    tok = _LOADING_CHECKPOINT.set(True)
+    try:
+        ref = _model(adata, use_batch_norm="both")
+    finally:
+        _LOADING_CHECKPOINT.reset(tok)
+    ref = _fit(ref)
     query = _data(["Q0"], ["b0"], tag="q", seed=1, n=17)
     q_model = HDProVI.load_query_data(HDProVI.prepare_query_anndata(query, ref), ref)
     batchnorms = [
@@ -442,7 +449,7 @@ def test_group_d_prepare_query_validates_raw_counts_and_ood_tiers(ref_str):
 
     with pytest.raises(ValueError, match="k"):
         q_model.get_query_ood_diagnostics(prepared, k=0)
-    with pytest.raises(ValueError, match="quantile"):
+    with pytest.raises(TypeError):
         q_model.get_query_ood_diagnostics(prepared, quantile=1.0)
-    with pytest.raises(ValueError, match="severe_ratio"):
+    with pytest.raises(TypeError):
         q_model.get_query_ood_diagnostics(prepared, severe_ratio=0.9)

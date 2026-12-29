@@ -329,13 +329,15 @@ def sample_group_test(
     strata_key: str | None = None,
     batch_key: str | None = None,
     min_samples_per_group: int = 8,
-    max_exact: int = 10000,
     n_permutations: int = 9999,
     pairwise: bool = True,
-    statistic: Literal["auto", "F", "Wd_star"] = "auto",
     random_state: int | None = 0,
 ) -> dict[str, Any]:
     """Donor-aware PERMANOVA + PERMDISP + confounder checks on a sample divergence matrix.
+
+    Uses exact enumeration when total permutations are at most 10,000, else
+    ``n_permutations`` Monte Carlo draws, and automatically selects heteroscedastic
+    ``Wd_star`` when PERMDISP ``p < 0.05`` with unequal group sizes (otherwise pseudo-F).
 
     Parameters
     ----------
@@ -358,16 +360,10 @@ def sample_group_test(
         Optional technical batch column checked for perfect confounding (aliasing).
     min_samples_per_group
         Minimum samples (or donors for between-donor designs) required per group (default 8).
-    max_exact
-        Enumerate all exact permutations when total permutations ``<= max_exact``.
     n_permutations
-        Number of random permutations when exact enumeration exceeds ``max_exact``.
+        Number of random permutations when exact enumeration exceeds 10,000.
     pairwise
         When ``group_key`` has ``> 2`` levels, compute BH-adjusted pairwise PERMANOVA contrasts.
-    statistic
-        Test statistic: ``"F"`` (classical Anderson 2001 pseudo-F), ``"Wd_star"`` (Hamidi et al. 2019 /
-        Alekseyenko 2014 heteroscedastic Welch-style distance statistic), or ``"auto"`` (uses
-        ``"Wd_star"`` when PERMDISP ``p < 0.05`` and group sizes are unequal, else ``"F"``).
     random_state
         Random seed for Monte Carlo permutations.
 
@@ -377,6 +373,8 @@ def sample_group_test(
         Keys ``permanova``, ``permdisp``, ``pairwise`` (DataFrame), ``design`` (DataFrame),
         and ``confounders`` (dict).
     """
+    max_exact = 10000
+    statistic = "auto"
     n_cells_vec: np.ndarray | None = None
     if isinstance(divergence, xr.DataArray):
         mat = np.asarray(divergence.values, dtype=np.float64)
@@ -771,31 +769,18 @@ def decompose_sample_divergence(
     cell_types: np.ndarray,
     *,
     samples: Sequence[Any] | None = None,
-    method: Literal["knn", "gaussian"] = "knn",
     k: int = 20,
-    min_cells_per_type: int = 5,
-    eps: float = 1e-6,
-    ridge: float = 1e-4,
 ) -> xr.Dataset:
-    """Chain-rule decomposition of symmetric sample KL into composition vs within-type state shift.
+    """Chain-rule kNN decomposition of symmetric sample KL into composition vs within-type state shift.
 
     For each sample pair ``(s, t)``:
 
     - ``composition``: symmetric KL between cell-type proportion vectors ``pi_s`` and ``pi_t``.
-    - ``cell_state``: proportion-weighted sum of within-cell-type conditional KL divergences
-      ``sum_c pi_s(c) KL(p_s(z|c) || p_t(z|c)) + sum_c pi_t(c) KL(p_t(z|c) || p_s(z|c))``.
+    - ``cell_state``: proportion-weighted sum of within-cell-type conditional kNN KL divergences
+      ``sum_c pi_s(c) KL(p_s(z|c) || p_t(z|c)) + sum_c pi_t(c) KL(p_t(z|c) || p_s(z|c))`` across
+      cell types with at least ``k + 1`` cells in both samples.
     - ``total``: ``composition + cell_state``.
     - ``state_fraction``: ``cell_state / total`` (NaN on zero diagonal).
-
-    With ``method="gaussian"`` each within-type covariance gets ``ridge`` added to its
-    diagonal before the closed-form KL. In a latent space whose within-type covariance
-    eigenvalues lie below the ridge, the ridge, not the data, sets the size of
-    ``cell_state``: on one public cohort, ``z`` with eigenvalues near 5e-6 gave a median
-    between-donor ``cell_state`` of 3261 nats at ridge 1e-4 and 56 at 1e-2, while the
-    ranking of pairs held (Spearman 0.92). Compare ``cell_state`` values only at one ridge,
-    and do not compare their absolute size with ``composition`` or ``state_fraction``
-    across ridges. ``method="knn"`` has no ridge. A pair whose covariance stays singular
-    gets NaN, with a warning. ``ridge`` is stored in ``attrs``.
 
     Parameters
     ----------
@@ -807,21 +792,15 @@ def decompose_sample_divergence(
         Cell type of each cell.
     samples
         Samples to compare, in output order. ``None`` uses all, sorted.
-    method
-        ``"knn"`` or ``"gaussian"``; see above.
     k
-        Number of nearest neighbours.
-    min_cells_per_type
-        Smallest number of cells per sample and type for ``method="gaussian"``. ``"knn"`` needs ``k + 1``.
-    eps
-        Added to each cell-type share, so that an absent type gives a finite value.
-    ridge
-        Added to each covariance diagonal with ``method="gaussian"``.
+        Number of nearest neighbours (requires at least ``k + 1`` cells per cell type and sample).
     """
     from ._cohort import _knn_kl
 
-    if not np.isfinite(ridge) or ridge < 0:
-        raise ValueError(f"ridge must be a finite number >= 0; got {ridge!r}.")
+    method = "knn"
+    min_cells_per_type = k + 1
+    eps = 1e-6
+    ridge = 1e-4
 
     emb = np.asarray(embedding, dtype=np.float64)
     raw_sids = np.asarray(sample_ids)
@@ -834,8 +813,6 @@ def decompose_sample_divergence(
     cts = raw_cts.astype(str)
     if emb.ndim != 2 or sids.shape != (emb.shape[0],) or cts.shape != (emb.shape[0],):
         raise ValueError("embedding, sample_ids, and cell_types must align along axis 0.")
-    if method not in {"gaussian", "knn"}:
-        raise ValueError(f"method must be 'gaussian' or 'knn'; got {method!r}.")
 
     sample_list = [str(s) for s in samples] if samples is not None else sorted(set(sids.tolist()))
     type_list = sorted(set(cts.tolist()))
@@ -935,14 +912,13 @@ def audit_sample_effects(
     samples: Sequence[Any] | None = None,
     k: int = 20,
     n_splits: int = 5,
-    density_estimator: Literal["knn", "gmm"] = "knn",
     dist_metric: Literal["KL", "JS"] = "KL",
     random_state: int = 0,
 ) -> dict[str, Any]:
     """Half-sample split null-floor audit comparing within-sample noise vs between-sample divergence.
 
     Splits each sample randomly into two equal halves ``(s_A, s_B)`` across ``n_splits``
-    replicates and compares within-sample half-split noise ``|D(s_A, s_B)|`` against
+    replicates and compares within-sample half-split kNN noise ``|D(s_A, s_B)|`` against
     size-matched between-sample half-split divergence ``D(s_A, t_A)`` so numerator and
     denominator share identical sample size ``N/2`` and finite-sample variance.
 
@@ -958,14 +934,14 @@ def audit_sample_effects(
         Number of nearest neighbours.
     n_splits
         Number of random half splits.
-    density_estimator
-        Density estimator, as in :meth:`~hdprovi.HDProVI.get_sample_divergence`.
     dist_metric
         ``"KL"`` (symmetric) or ``"JS"``.
     random_state
         Seed of the splits.
     """
     from ._cohort import sample_divergence
+
+    density_estimator: Literal["knn"] = "knn"
 
     emb = np.asarray(embedding, dtype=np.float64)
     raw_sids = np.asarray(sample_ids)

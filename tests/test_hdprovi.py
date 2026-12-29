@@ -225,7 +225,6 @@ def test_hdprovi_singleton_mc_loss_matches_single_sample_loss(adata_basic):
         sample_key="sample",
         n_latent=N_LATENT,
         n_latent_u=5,
-        u_prior="standard",
     )
     module = model.module.eval()
 
@@ -710,8 +709,6 @@ def test_hdprovi_save_load_preserves_latent_hierarchy(adata_basic, tmp_path):
         sample_key="sample",
         n_latent=N_LATENT,
         n_latent_u=4,
-        u_prior="mog",
-        u_prior_mixture_k=6,
     )
 
     save_path = tmp_path / "hdprovi"
@@ -720,7 +717,7 @@ def test_hdprovi_save_load_preserves_latent_hierarchy(adata_basic, tmp_path):
 
     assert loaded.module.n_latent_u == 4
     assert loaded.module.qz.fc is not None
-    assert loaded.module.u_prior_mixture_k == 6
+    assert loaded.module.u_prior_mixture_k == 20
     assert loaded.sample_order.tolist() == model.sample_order.tolist()
     assert loaded.label_order.tolist() == model.label_order.tolist()
     assert torch.allclose(loaded.module.u_prior_means.cpu(), model.module.u_prior_means.cpu())
@@ -1078,17 +1075,8 @@ def test_differential_abundance_n_mc_samples_invalid():
 
 
 def test_hdprovi_layer_norm_trains_finite(adata_basic):
-    """HDProVI with use_batch_norm='none', use_layer_norm='both' trains without NaN.
-
-    use_batch_norm/use_layer_norm flow through **model_kwargs to TOTALVAE. This
-    configuration mirrors MrMultiVI's default (MULTIVAE uses LayerNorm) and is
-    the recommended setting for small-N DA (stable at N<=20 samples vs BatchNorm).
-    """
-    model = _setup_and_train(
-        adata_basic,
-        use_batch_norm="none",
-        use_layer_norm="both",
-    )
+    """HDProVI defaults (locked use_batch_norm='none', use_layer_norm='both') train without NaN."""
+    model = _setup_and_train(adata_basic)
     history = model.history
     candidates = ["elbo_train", "train_loss", "train_loss_epoch"]
     found = next((k for k in candidates if k in history), None)
@@ -1155,7 +1143,6 @@ def test_hdprovi_n_labels_zero_mog_prior_smoke(adata_basic):
         adata,
         sample_key="sample",
         n_latent=N_LATENT,
-        u_prior="mog",
     )
     model.train(max_epochs=MAX_EPOCHS_QUICK, accelerator="cpu")
 

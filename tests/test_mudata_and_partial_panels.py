@@ -244,7 +244,7 @@ def test_audit_regressions_mudata_alignment_ambient_and_masking(synthetic_multid
     ap2 = AmbientProfile.from_dict(ap1.to_dict())
     assert ap1 == ap2
     assert ap1.n_empty_droplets is None
-    with pytest.raises(ValueError, match="min_raw_counts"):
+    with pytest.raises(TypeError):
         estimate_adt_ambient(
             np.ones((60, 4), dtype=np.float32),
             np.array([f"bc_{i}" for i in range(60)]),

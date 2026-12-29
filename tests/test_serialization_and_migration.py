@@ -30,7 +30,8 @@ def test_v2_save_load_bit_identical_across_noise_modes(synthetic_multidonor_cite
             synthetic_multidonor_citeseq["lanes"],
             adt_features=adt_features,
             index_key="sample",
-            prob=0.5,
+            method="umi_window",
+            umi_bounds=(2, 500),
         )
     if noise_model == "ambient_isotype":
         isotype_names = isotypes
@@ -84,7 +85,8 @@ def test_v2_load_raises_feature_mismatch_on_permuted_proteins(synthetic_multidon
         synthetic_multidonor_citeseq["lanes"],
         adt_features=adt_features,
         index_key="sample",
-        prob=0.5,
+        method="umi_window",
+        umi_bounds=(2, 500),
     )
 
     HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch")
@@ -118,7 +120,8 @@ def test_v2_default_checkpoint_loads_seamlessly_and_rejects_removed_nondefaults(
         synthetic_multidonor_citeseq["lanes"],
         adt_features=adt_features,
         index_key="sample",
-        prob=0.5,
+        method="umi_window",
+        umi_bounds=(2, 500),
     )
     HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch")
 
@@ -133,18 +136,35 @@ def test_v2_default_checkpoint_loads_seamlessly_and_rejects_removed_nondefaults(
             hierarchy_mode="legacy",
         )
 
-    model = HDProVI(
-        adata,
-        sample_key="sample",
-        protein_noise_model="ambient_isotype",
-        ambient_profile=ambient_profile,
-        isotype_names=isotypes,
-        n_latent=6,
-        n_latent_u=4,
-        scale_global_priors_by_n_obs=False,
-        efficiency_prior_mode="independent",
-        fore_scale_min_margin=0.0,
-    )
+    from hdprovi.model._hdprovi import _LOADING_CHECKPOINT
+
+    # Direct callers passing locked internal hyperparameters fail fast with TypeError.
+    with pytest.raises(TypeError, match="locked"):
+        HDProVI(
+            adata,
+            sample_key="sample",
+            protein_noise_model="ambient_isotype",
+            ambient_profile=ambient_profile,
+            isotype_names=isotypes,
+            efficiency_prior_mode="independent",
+        )
+
+    tok = _LOADING_CHECKPOINT.set(True)
+    try:
+        model = HDProVI(
+            adata,
+            sample_key="sample",
+            protein_noise_model="ambient_isotype",
+            ambient_profile=ambient_profile,
+            isotype_names=isotypes,
+            n_latent=6,
+            n_latent_u=4,
+            scale_global_priors_by_n_obs=False,
+            efficiency_prior_mode="independent",
+            fore_scale_min_margin=0.0,
+        )
+    finally:
+        _LOADING_CHECKPOINT.reset(tok)
     model.train(max_epochs=2, accelerator="cpu", batch_size=64, early_stopping=False)
     save_dir = tmp_path / "v2_compat"
     model.save(save_dir, save_anndata=False)
@@ -158,9 +178,11 @@ def test_v2_default_checkpoint_loads_seamlessly_and_rejects_removed_nondefaults(
 
     payload = torch.load(save_dir / "model.pt", map_location="cpu", weights_only=False)
     nk = payload["attr_dict"]["init_params_"]["non_kwargs"]
+    mk = payload["attr_dict"]["init_params_"].get("kwargs", {}).get("model_kwargs", {})
     nk.update({k: vals[0] for k, vals in REMOVED_V2_INIT_DEFAULTS.items()})
     for v3_key in ("scale_global_priors_by_n_obs", "efficiency_prior_mode", "fore_scale_min_margin"):
         nk.pop(v3_key, None)
+        mk.pop(v3_key, None)
     torch.save(payload, save_dir / "model.pt")
 
     reloaded = HDProVI.load(save_dir, adata=adata, accelerator="cpu")

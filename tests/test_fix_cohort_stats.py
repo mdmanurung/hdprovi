@@ -60,9 +60,9 @@ def test_da_test_sample_subset_scores_only_the_subset_cells(fitted):
 def test_stability_bootstrap_uses_the_cells_behind_the_divergence(fitted):
     model, adata = fitted
     idx = np.flatnonzero(adata.obs["cell_type"].to_numpy() == "T_cell")
-    div = model.get_sample_divergence(adata, indices=idx, density_estimator="knn", k=5)
+    div = model.get_sample_divergence(adata, indices=idx, k=5)
     via_divergence = model.get_sample_embedding(div, n_bootstrap=3)
-    via_kwargs = model.get_sample_embedding(adata=adata, indices=idx, density_estimator="knn", k=5, n_bootstrap=3)
+    via_kwargs = model.get_sample_embedding(adata=adata, indices=idx, k=5, n_bootstrap=3)
     stab_d = via_divergence.attrs["procrustes_stability"]
     stab_k = via_kwargs.attrs["procrustes_stability"]
     assert stab_d["procrustes_correlation_mean"] == stab_k["procrustes_correlation_mean"]
@@ -71,7 +71,7 @@ def test_stability_bootstrap_uses_the_cells_behind_the_divergence(fitted):
 
 def test_stability_bootstrap_applies_max_cells_per_sample(fitted):
     model, adata = fitted
-    div = model.get_sample_divergence(adata, density_estimator="knn", k=5, max_cells_per_sample=30, random_state=3)
+    div = model.get_sample_divergence(adata, k=5, max_cells_per_sample=30, random_state=3)
     cells = np.asarray(div.attrs["cell_names"])
     assert cells.size == 8 * 30
     emb = model.get_sample_embedding(div, n_bootstrap=3)
@@ -87,16 +87,13 @@ def test_stability_bootstrap_applies_max_cells_per_sample(fitted):
         dist_metric="KL",
         k=5,
         random_state=0,
-        n_draws=int(div.attrs["n_draws"]),
-        num_components=div.attrs["num_components"],
-        gmm_model="full",
     )
     assert emb.attrs["procrustes_stability"]["procrustes_correlation_mean"] == expected["procrustes_correlation_mean"]
 
 
 def test_stability_bootstrap_refuses_a_divergence_without_its_cells(fitted):
     model, adata = fitted
-    div = model.get_sample_divergence(adata, density_estimator="knn", k=5)
+    div = model.get_sample_divergence(adata, k=5)
     div.attrs.pop("cell_names")
     with pytest.raises(ValueError, match="cell_names"):
         model.get_sample_embedding(div, n_bootstrap=3)
@@ -105,7 +102,7 @@ def test_stability_bootstrap_refuses_a_divergence_without_its_cells(fitted):
 def test_embedding_with_no_usable_sample_raises_a_clear_error(fitted):
     model, adata = fitted
     with pytest.raises(ValueError, match="No sample is left"):
-        model.get_sample_embedding(adata=adata, density_estimator="knn", k=5, min_cells=10_000)
+        model.get_sample_embedding(adata=adata, k=5, min_cells=10_000)
 
 
 # check_design / validate_sample_metadata -----------------------------------------
@@ -154,22 +151,21 @@ def _decompose_inputs():
     return emb, sids, cts
 
 
-def test_decompose_exposes_the_gaussian_ridge():
+def test_decompose_uses_knn_and_rejects_removed_gaussian_args():
     emb, sids, cts = _decompose_inputs()
-    default = decompose_sample_divergence(emb, sids, cts, method="gaussian")
-    explicit = decompose_sample_divergence(emb, sids, cts, method="gaussian", ridge=1e-4)
-    wider = decompose_sample_divergence(emb, sids, cts, method="gaussian", ridge=1e-2)
-    np.testing.assert_array_equal(default["cell_state"].values, explicit["cell_state"].values)
-    assert default.attrs["ridge"] == 1e-4
-    assert wider["cell_state"].values[0, 1] < default["cell_state"].values[0, 1]
-    with pytest.raises(ValueError, match="ridge"):
-        decompose_sample_divergence(emb, sids, cts, method="gaussian", ridge=-1.0)
+    dec = decompose_sample_divergence(emb, sids, cts, k=10)
+    assert dec.attrs["method"] == "knn"
+    assert np.isfinite(dec["cell_state"].values[0, 1])
+    with pytest.raises(TypeError):
+        decompose_sample_divergence(emb, sids, cts, method="gaussian")
+    with pytest.raises(TypeError):
+        decompose_sample_divergence(emb, sids, cts, ridge=1e-2)
 
 
-def test_decompose_method_passes_the_ridge(fitted):
+def test_decompose_method_uses_knn(fitted):
     model, adata = fitted
-    dec = model.decompose_sample_divergence("cell_type", adata=adata, method="gaussian", ridge=1e-2)
-    assert dec.attrs["ridge"] == 1e-2
+    dec = model.decompose_sample_divergence("cell_type", adata=adata, k=5)
+    assert dec.attrs["method"] == "knn"
 
 
 def test_gaussian_kl_with_a_singular_covariance_is_nan_not_zero():
@@ -229,7 +225,7 @@ def test_aggregated_posterior_keeps_the_requested_cells(fitted):
 
 def test_sample_group_test_refuses_divergence_arguments_with_a_divergence(fitted):
     model, adata = fitted
-    div = model.get_sample_divergence(adata, density_estimator="knn", k=5)
+    div = model.get_sample_divergence(adata, k=5)
     with pytest.raises(ValueError, match="n_permutation"):
         model.sample_group_test("condition", divergence=div, n_permutation=5, min_samples_per_group=4)
 

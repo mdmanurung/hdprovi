@@ -82,6 +82,8 @@ def test_bug2_masked_proteins_contribute_zero_efficiency_prior_and_n_obs_scaling
     np.testing.assert_allclose(kl_local["kl_div_back_pro"].detach().cpu().numpy(), 0.0, atol=1e-7)
 
     # Global prior scaling: _nonspecific_isotype_penalty scales by 1 / n_obs when enabled
+    from hdprovi.model._hdprovi import _LOADING_CHECKPOINT
+
     adata_s, profile_s = _make_batch_cohort()
     m_scaled = HDProVI(
         adata_s,
@@ -89,17 +91,20 @@ def test_bug2_masked_proteins_contribute_zero_efficiency_prior_and_n_obs_scaling
         protein_noise_model="ambient_isotype",
         ambient_profile=profile_s,
         isotype_names=ISOTYPES,
-        scale_global_priors_by_n_obs=True,
     )
     adata_u, profile_u = _make_batch_cohort()
-    m_unscaled = HDProVI(
-        adata_u,
-        sample_key="donor",
-        protein_noise_model="ambient_isotype",
-        ambient_profile=profile_u,
-        isotype_names=ISOTYPES,
-        scale_global_priors_by_n_obs=False,
-    )
+    tok = _LOADING_CHECKPOINT.set(True)
+    try:
+        m_unscaled = HDProVI(
+            adata_u,
+            sample_key="donor",
+            protein_noise_model="ambient_isotype",
+            ambient_profile=profile_u,
+            isotype_names=ISOTYPES,
+            scale_global_priors_by_n_obs=False,
+        )
+    finally:
+        _LOADING_CHECKPOINT.reset(tok)
     with torch.no_grad():
         m_scaled.module.nuisance_eta.fill_(2.0)
         m_unscaled.module.nuisance_eta.fill_(2.0)
@@ -126,8 +131,8 @@ def test_gamma_poisson_native_posterior_properties():
         isotype_names=ISOTYPES,
     )
     model.train(max_epochs=2, accelerator="cpu", enable_progress_bar=False)
-    d_prior = model.get_protein_noise_decomposition(n_draws=5, native_posterior_mode="prior_mean")
-    d_gp = model.get_protein_noise_decomposition(n_draws=5, native_posterior_mode="gamma_poisson")
+    d_gp = model.get_protein_noise_decomposition(n_draws=5)
+    d_prior = model._protein_decomposition(model.adata, None, 5, 256, native_posterior_mode="prior_mean")
     assert set(d_prior) == set(d_gp)
     assert np.all(np.isfinite(d_gp["native_posterior"].to_numpy()))
     assert (d_gp["native_posterior"].to_numpy() >= 0.0).all()

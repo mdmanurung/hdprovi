@@ -109,7 +109,7 @@ def test_model_sample_divergence_and_embedding():
     model = HDProVI(adata, sample_key="donor", n_latent=4)
     model.train(max_epochs=1, accelerator="cpu")
     with pytest.warns(UserWarning, match="fewer than 500 cells"):
-        div = model.get_sample_divergence(density_estimator="knn", k=5)
+        div = model.get_sample_divergence(k=5)
     samples = list(model.sample_order)
     assert list(div["sample_x"].values) == samples
     np.testing.assert_allclose(div.values, div.values.T)
@@ -120,30 +120,24 @@ def test_model_sample_divergence_and_embedding():
     assert list(emb.index) == samples
     assert emb.shape[0] == len(samples)
     with pytest.raises(ValueError, match="not both"):
-        model.get_sample_embedding(div, density_estimator="knn")
+        model.get_sample_embedding(div, k=5)
 
     # A selection that leaves out one donor drops that donor from the output.
     first = samples[0]
     mask = adata.obs["donor"].to_numpy() != first
     keep = np.flatnonzero(mask)
     with pytest.warns(UserWarning):
-        sub = model.get_sample_divergence(
-            indices=keep, density_estimator="gmm", num_components=(1, 2), n_draws=500, random_state=0
-        )
+        sub = model.get_sample_divergence(indices=keep, k=5, random_state=0)
     assert first not in list(sub["sample_x"].values)
     assert np.isfinite(sub.values).all()
 
     # Request order and repeats do not change the result: each sample is a set of cells.
     shuffled = np.concatenate([np.random.default_rng(1).permutation(keep), keep[:10]])
     with pytest.warns(UserWarning):
-        again = model.get_sample_divergence(
-            indices=shuffled, density_estimator="gmm", num_components=(1, 2), n_draws=500, random_state=0
-        )
+        again = model.get_sample_divergence(indices=shuffled, k=5, random_state=0)
     np.testing.assert_allclose(again.values, sub.values)
     with pytest.warns(UserWarning):
-        masked = model.get_sample_divergence(
-            indices=mask, density_estimator="gmm", num_components=(1, 2), n_draws=500, random_state=0
-        )
+        masked = model.get_sample_divergence(indices=mask, k=5, random_state=0)
     np.testing.assert_allclose(masked.values, sub.values)
 
 
@@ -280,21 +274,21 @@ def test_min_cells_leaves_out_small_samples_and_names_them():
     # keep only 25 cells of the first donor, so it is the one below min_cells
     rows = np.concatenate([np.flatnonzero(donor == first)[:25], np.flatnonzero(donor != first)])
     with pytest.warns(UserWarning, match="min_cells=30"):
-        div = model.get_sample_divergence(density_estimator="knn", k=5, indices=rows, min_cells=30)
+        div = model.get_sample_divergence(k=5, indices=rows, min_cells=30)
     assert div.attrs["dropped"] == [first]
     assert first not in list(div["sample_x"].values)
     assert (div["n_cells"].values == 40).all()
     with pytest.warns(UserWarning):
-        kept = model.get_sample_divergence(density_estimator="knn", k=5, indices=rows)
+        kept = model.get_sample_divergence(k=5, indices=rows)
     assert first in list(kept["sample_x"].values) and kept.attrs["dropped"] == []
 
 
 def test_max_cells_per_sample_caps_reproducibly():
     model, _ = _model_for_embedding()
     with pytest.warns(UserWarning):
-        a = model.get_sample_divergence(density_estimator="knn", k=5, max_cells_per_sample=20, random_state=3)
-        b = model.get_sample_divergence(density_estimator="knn", k=5, max_cells_per_sample=20, random_state=3)
-        c = model.get_sample_divergence(density_estimator="knn", k=5, max_cells_per_sample=20, random_state=4)
+        a = model.get_sample_divergence(k=5, max_cells_per_sample=20, random_state=3)
+        b = model.get_sample_divergence(k=5, max_cells_per_sample=20, random_state=3)
+        c = model.get_sample_divergence(k=5, max_cells_per_sample=20, random_state=4)
     assert (a["n_cells"].values == 20).all()
     np.testing.assert_allclose(a.values, b.values)
     assert not np.allclose(a.values, c.values)
@@ -303,7 +297,7 @@ def test_max_cells_per_sample_caps_reproducibly():
 def test_embedding_drops_nan_samples_and_reports_true_variance_shares():
     model, _ = _model_for_embedding()
     with pytest.warns(UserWarning):
-        div = model.get_sample_divergence(density_estimator="knn", k=5)
+        div = model.get_sample_divergence(k=5)
     bad = div.copy(deep=True)
     bad.values[0, :] = np.nan
     bad.values[:, 0] = np.nan

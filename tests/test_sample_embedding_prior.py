@@ -37,19 +37,31 @@ ONE_STEP_SCRIPT = textwrap.dedent(
     import inspect
     params = inspect.signature(HDProVI).parameters
     noise = {"protein_noise_model": "totalvi"} if "protein_noise_model" in params else {}
+    legacy_mod = None
+    try:
+        legacy_mod = importlib.import_module(f"{sys.argv[1]}.model._hdprovi")
+    except Exception:
+        legacy_mod = None
+    use_ckpt_ctx = legacy_mod is not None and hasattr(legacy_mod, "_LOADING_CHECKPOINT")
     for legacy_key, legacy_val in (
         ("protein_dropout_rate", 0.0),
         ("scale_global_priors_by_n_obs", False),
         ("efficiency_prior_mode", "independent"),
         ("fore_scale_min_margin", 0.0),
     ):
-        if legacy_key in params:
+        if legacy_key in params or use_ckpt_ctx:
             noise[legacy_key] = legacy_val
-    model = HDProVI(
-        adata, sample_key="sample", n_latent=10, n_latent_u=None,
-        qu_kwargs={"n_layers": 1},
-        qz_kwargs={"stop_gradients_mlp": False, "dropout_rate": 0.0}, **noise,
-    )
+    if use_ckpt_ctx:
+        tok = legacy_mod._LOADING_CHECKPOINT.set(True)
+    try:
+        model = HDProVI(
+            adata, sample_key="sample", n_latent=10, n_latent_u=None,
+            qu_kwargs={"n_layers": 1},
+            qz_kwargs={"stop_gradients_mlp": False, "dropout_rate": 0.0}, **noise,
+        )
+    finally:
+        if use_ckpt_ctx:
+            legacy_mod._LOADING_CHECKPOINT.reset(tok)
     tensors = next(iter(model._make_data_loader(adata, batch_size=64, shuffle=False)))
     model.module.train()
     opt = torch.optim.Adam(model.module.parameters(), lr=1e-3)

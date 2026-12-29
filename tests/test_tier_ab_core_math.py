@@ -98,24 +98,30 @@ def test_batch_indexed_prior_scaling_uses_batch_cell_counts():
     adata.obs["imb_batch"] = pd.Categorical(batches, categories=["b0", "b1"])
     HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="imb_batch")
 
-    m_scaled = HDProVI(
-        adata,
-        sample_key="donor",
-        protein_noise_model="ambient_isotype",
-        ambient_profile=profile,
-        isotype_names=ISOTYPES,
-        scale_global_priors_by_n_obs=True,
-        efficiency_prior_mode="independent",
-    )
-    m_unscaled = HDProVI(
-        adata,
-        sample_key="donor",
-        protein_noise_model="ambient_isotype",
-        ambient_profile=profile,
-        isotype_names=ISOTYPES,
-        scale_global_priors_by_n_obs=False,
-        efficiency_prior_mode="independent",
-    )
+    from hdprovi.model._hdprovi import _LOADING_CHECKPOINT
+
+    tok = _LOADING_CHECKPOINT.set(True)
+    try:
+        m_scaled = HDProVI(
+            adata,
+            sample_key="donor",
+            protein_noise_model="ambient_isotype",
+            ambient_profile=profile,
+            isotype_names=ISOTYPES,
+            scale_global_priors_by_n_obs=True,
+            efficiency_prior_mode="independent",
+        )
+        m_unscaled = HDProVI(
+            adata,
+            sample_key="donor",
+            protein_noise_model="ambient_isotype",
+            ambient_profile=profile,
+            isotype_names=ISOTYPES,
+            scale_global_priors_by_n_obs=False,
+            efficiency_prior_mode="independent",
+        )
+    finally:
+        _LOADING_CHECKPOINT.reset(tok)
     n_b0 = 12.0
     n_b1 = float(adata.n_obs - 12)
     n_tot = float(adata.n_obs)
@@ -172,17 +178,12 @@ def test_batch_indexed_prior_scaling_uses_batch_cell_counts():
 
 def test_v21_protein_options_wired_through_gate_and_intervals(trained_ambient_isotype):
     model, adata = trained_ambient_isotype
-    gates = model.gate_proteins(
-        adata,
-        n_draws=3,
-        native_posterior_mode="gamma_poisson",
-        outlier_bg_prob=0.01,
-    )
+    gates = model.gate_proteins(adata, n_draws=3)
     assert all(str(dt) == "boolean" for dt in gates.dtypes)
 
-    with pytest.raises(ValueError, match="native_posterior_mode"):
+    with pytest.raises(TypeError):
         model.gate_proteins(adata, n_draws=2, native_posterior_mode="bad")
-    with pytest.raises(ValueError, match="outlier_bg_prob"):
+    with pytest.raises(TypeError):
         model.gate_proteins(adata, n_draws=2, outlier_bg_prob=0.5)
 
     iv_a = protein_native_intervals(
@@ -191,8 +192,6 @@ def test_v21_protein_options_wired_through_gate_and_intervals(trained_ambient_is
         indices=np.arange(10),
         n_draws=20,
         random_state=4,
-        native_posterior_mode="gamma_poisson",
-        outlier_bg_prob=0.01,
     )
     iv_b = protein_native_intervals(
         model,
@@ -200,8 +199,6 @@ def test_v21_protein_options_wired_through_gate_and_intervals(trained_ambient_is
         indices=np.arange(10),
         n_draws=20,
         random_state=4,
-        native_posterior_mode="gamma_poisson",
-        outlier_bg_prob=0.01,
     )
     for key in iv_a:
         pd.testing.assert_frame_equal(iv_a[key], iv_b[key])
@@ -215,8 +212,6 @@ def test_v21_protein_options_wired_through_gate_and_intervals(trained_ambient_is
             indices=np.arange(10),
             n_draws=10,
             quantiles=(0.1, 0.9),
-            native_posterior_mode="gamma_poisson",
-            outlier_bg_prob=0.01,
         )
     assert "native_count_q0.1" in decomp_iv and "native_count_q0.9" in decomp_iv
 
@@ -239,8 +234,6 @@ def test_populate_adata_writes_latents_protein_posteriors_and_qc(trained_ambient
     populated = model.populate_adata(
         adata,
         n_draws=3,
-        native_posterior_mode="gamma_poisson",
-        outlier_bg_prob=0.005,
         copy=True,
     )
     assert populated is not adata
@@ -254,7 +247,7 @@ def test_populate_adata_writes_latents_protein_posteriors_and_qc(trained_ambient
     qc = populated.uns["hdprovi_qc"]
     assert qc["protein_noise_model"] == "ambient_isotype"
     assert qc["native_posterior_mode"] == "gamma_poisson"
-    assert qc["outlier_bg_prob"] == pytest.approx(0.005)
+    assert qc["outlier_bg_prob"] == pytest.approx(0.01)
     assert qc["n_obs"] == adata.n_obs
 
     # qc_key=None skips uns
@@ -285,10 +278,8 @@ def test_get_rna_posterior_flags_prior_data_conflict():
     assert pc.dtypes.eq(bool).all()
     assert bool(pc.iloc[0, 0]) is True
 
-    with pytest.raises(ValueError, match="prior_conflict_alpha"):
+    with pytest.raises(TypeError):
         model.get_rna_posterior(adata, indices=np.arange(5), n_draws=1, prior_conflict_alpha=0.0)
-    with pytest.raises(ValueError, match="prior_conflict_alpha"):
-        model.get_rna_posterior(adata, indices=np.arange(5), n_draws=1, prior_conflict_alpha=0.5)
 
 
 # ---------------------------------------------------------------------------
@@ -318,8 +309,7 @@ def test_device_cache_toggle_disables_device_copy_and_trains():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("flag", ["scale_global_priors_by_n_obs"])
-def test_load_query_data_expands_n_obs_per_sample(tmp_path, flag):
+def test_load_query_data_expands_n_obs_per_sample(tmp_path):
     adata, _, _ = simulate_citeseq(seed=7, cells_per_donor=20, n_empty=200)
     HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
     scvi.settings.seed = 0
@@ -330,12 +320,11 @@ def test_load_query_data_expands_n_obs_per_sample(tmp_path, flag):
         protein_noise_model="totalvi",
         n_latent=4,
         n_latent_u=4,
-        **{flag: True},
     )
     ref_model.train(max_epochs=2, accelerator="cpu", enable_progress_bar=False)
     n_ref_samples = int(ref_model.module.n_obs_per_sample.shape[0])
 
-    ref_dir = tmp_path / f"ref_{flag}"
+    ref_dir = tmp_path / "ref_scaled"
     ref_model.save(ref_dir, overwrite=True)
 
     q = adata[:20].copy()
@@ -453,7 +442,6 @@ def test_protein_native_intervals_gamma_poisson_count_vs_rate_estimand(trained_a
         n_draws=60,
         drop_isotypes=False,
         random_state=3,
-        native_posterior_mode="gamma_poisson",
         estimand="count",
     )
     for frame in iv_cnt.values():
@@ -488,7 +476,6 @@ def test_protein_native_intervals_gamma_poisson_count_vs_rate_estimand(trained_a
         n_draws=40,
         drop_isotypes=True,
         random_state=3,
-        native_posterior_mode="gamma_poisson",
         estimand="rate",
     )
     for frame in iv_rate.values():

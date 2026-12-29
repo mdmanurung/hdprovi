@@ -39,10 +39,10 @@ def _model(adata, ambient, fx, **kwargs):
 
 
 def test_burden_prior_default_and_opt_in_are_stored():
-    """Default ambient_burden_prior has width 2.0; opt-in width is preserved."""
+    """Default ambient_burden_prior is locked at width 2.0 and rejects direct override."""
     fx, adata, ambient = _cohort()
     model = _model(adata, ambient, fx)
     assert model.module.ambient_burden_prior_scale == pytest.approx(2.0)
 
-    opt_in = _model(adata, ambient, fx, ambient_burden_prior=(0.0, 0.25))
-    assert opt_in.module.ambient_burden_prior_scale == pytest.approx(0.25)
+    with pytest.raises(TypeError, match="locked"):
+        _model(adata, ambient, fx, ambient_burden_prior=(0.0, 0.25))

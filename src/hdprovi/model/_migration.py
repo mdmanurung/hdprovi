@@ -51,6 +51,46 @@ REMOVED_V2_INIT_DEFAULTS: dict[str, tuple[Any, ...]] = {
     "u_invariance_mode": ("counterfactual",),
 }
 
+# Settled internal architecture/prior/regularization hyperparameters locked in HDProVI v3.0+.
+# Direct callers of HDProVI(...) cannot override these; HDProVI.load() and load_query_data()
+# restore any saved values from v2.x/v3.0 checkpoints cleanly while _LOADING_CHECKPOINT is True.
+LOCKED_INTERNAL_INIT_DEFAULTS: dict[str, Any] = {
+    "u_prior": "mog",
+    "u_prior_mixture_k": 20,
+    "qz_kwargs": None,
+    "qu_kwargs": None,
+    "use_batch_norm": "none",
+    "use_layer_norm": "both",
+    "ambient_burden_prior": None,
+    "background_mixing_reg": 1e-3,
+    "nonspecific_nonnegative": False,
+    "nonspecific_isotype_reg": 0.0,
+    "protein_dropout_rate": 0.15,
+    "scale_global_priors_by_n_obs": True,
+    "efficiency_prior_mode": "hierarchical",
+    "fore_scale_min_margin": 0.3,
+    "nuisance_ortho_reg": None,
+    "rna_ambient_prior_sd": 0.5,
+}
+
+
+def extract_locked_init_params(
+    kwargs: dict[str, Any],
+    *,
+    loading_checkpoint: bool,
+) -> dict[str, Any]:
+    """Extract settled internal init parameters during checkpoint load, or reject direct callers."""
+    present = [k for k in LOCKED_INTERNAL_INIT_DEFAULTS if k in kwargs]
+    if present and not loading_checkpoint:
+        raise TypeError(
+            f"HDProVI.__init__() got internal locked keyword argument(s) {sorted(present)}. "
+            "These hyperparameters are locked to their benchmarked defaults in HDProVI."
+        )
+    resolved = dict(LOCKED_INTERNAL_INIT_DEFAULTS)
+    for k in present:
+        resolved[k] = kwargs.pop(k)
+    return resolved
+
 
 def strip_removed_v2_init_params(
     kwargs: dict[str, Any],
@@ -211,11 +251,13 @@ def read_rna_ambient_sidecar(
 
 __all__ = [
     "AMBIENT_FILENAME",
+    "LOCKED_INTERNAL_INIT_DEFAULTS",
     "MASK_FILENAME",
     "META_FILENAME",
     "REF_U_FILENAME",
     "REMOVED_V2_INIT_DEFAULTS",
     "RNA_AMBIENT_FILENAME",
+    "extract_locked_init_params",
     "read_rna_ambient_sidecar",
     "read_v2_sidecars",
     "strip_removed_v2_init_params",

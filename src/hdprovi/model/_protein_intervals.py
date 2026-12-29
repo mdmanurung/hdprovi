@@ -139,16 +139,16 @@ def protein_native_intervals(
     batch_size: int = 256,
     drop_isotypes: bool = True,
     random_state: int = 0,
-    native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "gamma_poisson",
-    outlier_bg_prob: float = 0.01,
     estimand: Literal["count", "rate"] = "count",
 ) -> dict[str, pd.DataFrame]:
     """Quantiles of native protein counts per cell, pooled across training seeds.
 
-    Each model contributes ``n_draws`` draws per cell (see ``_native_count_draws``). The draws of
-    all models are pooled with equal weight before taking quantiles, so the interval includes the
-    disagreement between training seeds. Within one fit the posterior is far narrower than the
-    error of the native/ambient split, so pass several seeds (3 at least, 5 recommended).
+    Each model contributes ``n_draws`` draws per cell under the conjugate Gamma-Poisson
+    foreground posterior with a 1% heavy-tailed aggregate-contaminant mixture weight.
+    The draws of all models are pooled with equal weight before taking quantiles, so the
+    interval includes the disagreement between training seeds. Within one fit the posterior
+    is far narrower than the error of the native/ambient split, so pass several seeds (3 at
+    least, 5 recommended).
 
     Intervals are not calibrated until checked against control cells with known native = 0
     (:func:`calibrate_protein_intervals`). They cannot correct a bias shared by all seeds.
@@ -172,16 +172,6 @@ def protein_native_intervals(
         Drop isotype controls from the protein columns.
     random_state
         Seed for the latent draws and the count splits.
-    native_posterior_mode
-        ``"gamma_poisson"`` (default) uses the exact shared-dispersion
-        ``BetaBinomial(y, theta * share, theta * (1 - share))`` count split for ``estimand="count"``,
-        or ``p * Gamma(theta + y, theta / mu_fg + 1)`` with
-        ``p ~ Beta(theta * share, theta * (1 - share))`` for ``estimand="rate"``. ``"prior_mean"``
-        uses ``Binomial(y, share)`` for ``estimand="count"`` or the prior foreground native mean for
-        ``estimand="rate"``.
-    outlier_bg_prob
-        Probability weight in ``[0, 0.5)`` for a heavy-tailed aggregate-contaminant component
-        mixed into the background likelihood of ``P(fg | y)`` (default ``0.01``).
     estimand
         ``"count"`` (default) returns discrete realized native-count intervals bounded in ``[0, y]``
         compatible with :func:`calibrate_protein_intervals`. ``"rate"`` returns continuous
@@ -204,14 +194,10 @@ def protein_native_intervals(
     qs = _check_quantiles(quantiles)
     if isinstance(n_draws, bool) or not isinstance(n_draws, (int, np.integer)) or n_draws < 1:
         raise ValueError(f"n_draws must be an integer >= 1; got {n_draws!r}.")
-    if native_posterior_mode not in {"prior_mean", "gamma_poisson"}:
-        raise ValueError(
-            f"native_posterior_mode must be 'prior_mean' or 'gamma_poisson'; got {native_posterior_mode!r}."
-        )
     if estimand not in {"count", "rate"}:
         raise ValueError(f"estimand must be 'count' or 'rate'; got {estimand!r}.")
-    if not (0.0 <= float(outlier_bg_prob) < 0.5):
-        raise ValueError(f"outlier_bg_prob must lie in [0, 0.5); got {outlier_bg_prob!r}.")
+    native_posterior_mode: Literal["gamma_poisson"] = "gamma_poisson"
+    outlier_bg_prob = 0.01
     for m in models:
         m._check_if_trained(warn=False)
     first = models[0]

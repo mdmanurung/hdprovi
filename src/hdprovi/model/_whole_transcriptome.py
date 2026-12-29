@@ -293,9 +293,6 @@ class WholeTranscriptomeDecoder:
         min_cells: int = 10,
         epochs: int = 80,
         batch_size: int = 512,
-        lr: float = 5e-3,
-        n_hidden: int = 256,
-        eb_theta_prior_sd: float | None = 1.0,
         seed: int = 0,
         accelerator: str = "auto",
         device: str | int = "auto",
@@ -308,14 +305,9 @@ class WholeTranscriptomeDecoder:
             raise ValueError(f"epochs must be an integer >= 1; got {epochs!r}.")
         if isinstance(batch_size, bool) or int(batch_size) < 1:
             raise ValueError(f"batch_size must be an integer >= 1; got {batch_size!r}.")
-        if isinstance(lr, bool) or not np.isfinite(lr) or float(lr) <= 0.0:
-            raise ValueError(f"lr must be finite and > 0; got {lr!r}.")
-        if isinstance(n_hidden, bool) or int(n_hidden) < 4:
-            raise ValueError(f"n_hidden must be an integer >= 4; got {n_hidden!r}.")
-        if eb_theta_prior_sd is not None and (
-            isinstance(eb_theta_prior_sd, bool) or not np.isfinite(eb_theta_prior_sd) or float(eb_theta_prior_sd) <= 0.0
-        ):
-            raise ValueError(f"eb_theta_prior_sd must be None or finite and > 0; got {eb_theta_prior_sd!r}.")
+        lr = 5e-3
+        n_hidden = 256
+        eb_theta_prior_sd = 1.0
 
         rna_ad = _extract_rna_adata(adata_full, rna_modality)
         if rna_ad.n_obs == 0 or rna_ad.n_vars == 0:
@@ -520,10 +512,8 @@ class WholeTranscriptomeDecoder:
         batch_size: int = 512,
         outputs: Literal["sparse", "all"] | Sequence[str] = "sparse",
         return_sparse: bool = True,
-        gate_ambient: bool = True,
         compute_batch_corrected: bool = False,
         ref_batch: Any | None = None,
-        clip_ratio: tuple[float, float] = DEFAULT_BC_RATIO_CLIP,
     ) -> dict[str, Any]:
         """Stream whole-transcriptome denoised RNA readouts while preserving sparsity.
 
@@ -573,19 +563,12 @@ class WholeTranscriptomeDecoder:
             ``ambient_clean``, ``bc_ratio``) are returned as :class:`scipy.sparse.csr_matrix`
             in exact ``obs_names x var_names`` order. When ``False``, all outputs are returned
             as dense :class:`pandas.DataFrame` objects (still preserving exact ``0.0`` at raw zeros).
-        gate_ambient
-            When ``True`` (default) and an ``rna_ambient_profile`` is attached, computes
-            ``bc_ratio`` from ``p >= 0.5`` ambient-gated counts (``counts_denoised``) rather
-            than soft ``ambient_clean``, keeping batch-corrected whole-transcriptome counts
-            strictly sparse.
         compute_batch_corrected
             When ``True``, includes ``bc_ratio`` (and ``bc_decoder`` under ``outputs="all"``).
             Also enabled automatically if ``"bc_ratio"`` or ``"bc_decoder"`` is named in ``outputs``.
         ref_batch
             Reference batch category for batch correction. ``None`` (default) uses the
             geometric mean across all registered batches.
-        clip_ratio
-            ``(low, high)`` multiplicative ratio clamp for ``bc_ratio``.
 
         Returns
         -------
@@ -598,9 +581,8 @@ class WholeTranscriptomeDecoder:
         """
         if isinstance(batch_size, bool) or int(batch_size) < 1:
             raise ValueError(f"batch_size must be an integer >= 1; got {batch_size!r}.")
-        lo_c, hi_c = clip_ratio
-        if not (np.isfinite(lo_c) and np.isfinite(hi_c) and 0.0 < lo_c <= hi_c):
-            raise ValueError(f"clip_ratio must be finite with 0 < low <= high; got {clip_ratio!r}.")
+        lo_c, hi_c = DEFAULT_BC_RATIO_CLIP
+        gate_ambient = True
 
         if isinstance(outputs, str):
             if outputs == "sparse":

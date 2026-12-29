@@ -121,5 +121,5 @@ def test_model_method_runs_end_to_end():
     assert set(result.index) == set(adata.obs["labels"].astype(str))
     assert result["exact"].all() and (result["n_permutations"] == comb(4, 2)).all()
     assert result["pvalue"].between(0, 1).all()
-    with pytest.raises(ValueError, match="'posterior' is not calibrated"):
+    with pytest.raises(TypeError):
         model.differential_abundance_test("cond", "labels", density_estimator="posterior", k=5, min_samples_per_group=2)

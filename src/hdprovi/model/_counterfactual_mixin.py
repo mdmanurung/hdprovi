@@ -123,10 +123,7 @@ class _CounterfactualMixin:
         marker_pairs: Mapping[str, str] | Sequence[tuple[str, str]] | None = None,
         indices: npt.ArrayLike | None = None,
         batch_size: int = 256,
-        library_size: float = 1e4,
         transform_batch: int | str = 0,
-        pseudocount: float | None = None,
-        protein_pseudocount: float = 0.5,
         discordance_lfc_threshold: float = 0.5,
         impute_unmeasured: bool = False,
     ) -> dict[str, Any]:
@@ -151,14 +148,8 @@ class _CounterfactualMixin:
             Positions of the cells to use. Defaults to all cells.
         batch_size
             Cells per minibatch. It changes speed and memory only.
-        library_size
-            RNA total that decoded expression is scaled to.
         transform_batch
             Batch to decode in: an integer is a batch code, a string a batch name.
-        pseudocount
-            Added to RNA means before ``log2``. ``None`` uses ``0.5 * library_size / 1e4``.
-        protein_pseudocount
-            Added to native protein means before ``log2``, in counts.
         discordance_lfc_threshold
             Smallest protein change, and smallest gap to the RNA change, for a post-transcriptional call
             (``log2``).
@@ -175,10 +166,10 @@ class _CounterfactualMixin:
             marker_pairs=marker_pairs,
             indices=indices,
             batch_size=batch_size,
-            library_size=library_size,
+            library_size=1e4,
             transform_batch=transform_batch,
-            pseudocount=pseudocount,
-            protein_pseudocount=protein_pseudocount,
+            pseudocount=None,
+            protein_pseudocount=0.5,
             discordance_lfc_threshold=discordance_lfc_threshold,
             impute_unmeasured=impute_unmeasured,
         )
@@ -190,14 +181,10 @@ class _CounterfactualMixin:
         sample_cov_keys: str | Sequence[str],
         sample_subset: Sequence[Any] | None = None,
         indices: npt.ArrayLike | None = None,
-        ridge_alpha: float = 1e-2,
         include_features: bool = False,
         cell_type_key: str | None = None,
         batch_size: int = 256,
-        library_size: float = 1e4,
         transform_batch: int | str = 0,
-        pseudocount: float | None = None,
-        protein_pseudocount: float = 0.5,
         impute_unmeasured: bool = False,
     ) -> xr.Dataset:
         """Closed-form ridge OLS (unpenalized intercept) of sample covariates onto ``eps`` and features.
@@ -212,22 +199,14 @@ class _CounterfactualMixin:
             Names of the samples to fit. Defaults to all.
         indices
             Positions of the cells to use. Defaults to all cells.
-        ridge_alpha
-            Ridge penalty on every term but the intercept.
         include_features
             Also fit gene and protein expression.
         cell_type_key
             Column of ``adata.obs`` to average the gene and protein effects by.
         batch_size
             Cells per minibatch. It changes speed and memory only.
-        library_size
-            RNA total that decoded expression is scaled to.
         transform_batch
             Batch to decode in: an integer is a batch code, a string a batch name.
-        pseudocount
-            Added to RNA means before ``log2``. ``None`` uses ``0.5 * library_size / 1e4``.
-        protein_pseudocount
-            Added to native protein means before ``log2``, in counts.
         impute_unmeasured
             Return the model's prediction for proteins a sample did not measure. By default they are ``NaN``.
         """
@@ -237,14 +216,14 @@ class _CounterfactualMixin:
             sample_cov_keys=sample_cov_keys,
             sample_subset=sample_subset,
             indices=indices,
-            ridge_alpha=ridge_alpha,
+            ridge_alpha=1e-2,
             include_features=include_features,
             cell_type_key=cell_type_key,
             batch_size=batch_size,
-            library_size=library_size,
+            library_size=1e4,
             transform_batch=transform_batch,
-            pseudocount=pseudocount,
-            protein_pseudocount=protein_pseudocount,
+            pseudocount=None,
+            protein_pseudocount=0.5,
             impute_unmeasured=impute_unmeasured,
         )
 
@@ -261,13 +240,9 @@ class _CounterfactualMixin:
         n_bootstrap: int = 500,
         delta: float = 0.5,
         fdr_target: float = 0.05,
-        exclude_switched_off: bool = True,
         switched_off_proteins: Sequence[str] | None = None,
         batch_size: int = 256,
-        library_size: float = 1e4,
         transform_batch: int | str = 0,
-        pseudocount: float | None = None,
-        protein_pseudocount: float = 0.5,
         min_group_mean: float = 0.0,
         random_state: int = 0,
         impute_unmeasured: bool = False,
@@ -311,23 +286,15 @@ class _CounterfactualMixin:
             Smallest absolute ``log2`` fold change that counts as different.
         fdr_target
             Cut-off for ``is_de_fdr`` and ``is_de_permutation``.
-        exclude_switched_off
-            Leave out proteins the model switched off.
         switched_off_proteins
-            Names of those proteins. ``None`` finds them with
-            :func:`~hdprovi.diagnostics.check_protein_collapse`.
+            Proteins excluded as switched off. ``None`` (default) auto-detects them via
+            :func:`~hdprovi.diagnostics.check_protein_collapse`; pass ``()`` or ``[]`` to keep all proteins.
         batch_size
             Cells per minibatch. It changes speed and memory only.
-        library_size
-            RNA total that decoded expression is scaled to.
         transform_batch
             Batch to decode in: an integer is a batch code, a string a batch name.
-        pseudocount
-            Added to RNA means before ``log2``. ``None`` uses ``0.5 * library_size / 1e4``.
-        protein_pseudocount
-            Added to native protein means before ``log2``, in counts.
         min_group_mean
-            Leave out genes whose mean is below this in both groups.
+            Leave out genes whose mean (at library size 10,000) is below this in both groups.
         random_state
             Seed of the bootstrap and the permutations.
         impute_unmeasured
@@ -354,13 +321,13 @@ class _CounterfactualMixin:
             n_bootstrap=n_bootstrap,
             delta=delta,
             fdr_target=fdr_target,
-            exclude_switched_off=exclude_switched_off,
+            exclude_switched_off=True,
             switched_off_proteins=switched_off_proteins,
             batch_size=batch_size,
-            library_size=library_size,
+            library_size=1e4,
             transform_batch=transform_batch,
-            pseudocount=pseudocount,
-            protein_pseudocount=protein_pseudocount,
+            pseudocount=None,
+            protein_pseudocount=0.5,
             min_group_mean=min_group_mean,
             random_state=random_state,
             impute_unmeasured=impute_unmeasured,

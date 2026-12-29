@@ -708,7 +708,13 @@ def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
         "protein_mask": mask.astype(bool),
         "ambient_rates": rates,
         "ambient_log_scale": log_scale,
-        "use_mask_channels": bool((non_kwargs.get("qu_kwargs") or {}).get("use_protein_mask_channels", False)),
+        "use_mask_channels": bool(
+            (
+                non_kwargs.get("qu_kwargs")
+                or (init_params.get("kwargs") or {}).get("model_kwargs", {}).get("qu_kwargs")
+                or {}
+            ).get("use_protein_mask_channels", False)
+        ),
         "u_posterior": np.load(ref_u_path, allow_pickle=False) if ref_u_path.exists() else None,
         "use_adversarial": bool(use_adversarial),
         "n_train_cells": (
@@ -727,10 +733,6 @@ def load_query_data(
     ambient_profile: AmbientProfile | None = None,
     measured_proteins_by_sample: Mapping[Any, Sequence[str]] | None = None,
     unfrozen: bool = False,
-    freeze_encoder: bool = True,
-    freeze_decoder: bool = True,
-    freeze_reference_samples: bool = True,
-    freeze_nuisance: bool = True,
     accelerator: str = "auto",
     device: str | int = "auto",
 ) -> HDProVI:
@@ -1027,9 +1029,9 @@ def load_query_data(
         non_kwargs.pop(drop_k, None)
         model_kwargs.pop(drop_k, None)
 
-    qu_kw = dict(non_kwargs.get("qu_kwargs") or {})
+    qu_kw = dict(non_kwargs.pop("qu_kwargs", None) or model_kwargs.get("qu_kwargs") or {})
     qu_kw["use_protein_mask_channels"] = ref["use_mask_channels"]
-    non_kwargs["qu_kwargs"] = qu_kw
+    model_kwargs["qu_kwargs"] = qu_kw
     non_kwargs["protein_noise_model"] = ref_noise_model
     non_kwargs["isotype_names"] = ref["isotype_names"]
     non_kwargs["ambient_profile"] = combined_ambient_profile
@@ -1098,17 +1100,13 @@ def load_query_data(
         query_model.init_params_["non_kwargs"]["ambient_profile"] = combined_ambient_profile
 
     # 10. Apply surgical parameter freezing & reference-row gradient + weight-decay guards
-    if unfrozen:
-        freeze_encoder = False
-        freeze_decoder = False
-        freeze_reference_samples = False
-        freeze_nuisance = False
+    freeze_all = not bool(unfrozen)
     surgery_cfg = {
         "n_ref_samples": n_ref_samples,
-        "freeze_encoder": bool(freeze_encoder),
-        "freeze_decoder": bool(freeze_decoder),
-        "freeze_reference_samples": bool(freeze_reference_samples),
-        "freeze_nuisance": bool(freeze_nuisance),
+        "freeze_encoder": freeze_all,
+        "freeze_decoder": freeze_all,
+        "freeze_reference_samples": freeze_all,
+        "freeze_nuisance": freeze_all,
     }
     query_model.module.configure_query_surgery(**surgery_cfg)
     query_model._is_query_model = True

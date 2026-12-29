@@ -55,7 +55,9 @@ from ._devicedata import DataSplitter
 from ._diagnostics_mixin import _DiagnosticsMixin
 from ._io_mixin import _IOMixin
 from ._migration import (
+    LOCKED_INTERNAL_INIT_DEFAULTS,
     REF_U_FILENAME,
+    extract_locked_init_params,
     read_rna_ambient_sidecar,
     read_v2_sidecars,
     strip_removed_v2_init_params,
@@ -250,21 +252,6 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         Dimensionality of ``u``. Default ``10`` (released MrVI): ``u`` is projected to
         ``n_latent`` by a linear layer inside :class:`~._components.EncoderUZ`. ``None``
         makes ``u`` and ``z`` isomorphic (``n_latent_u = n_latent``, no projection).
-    u_prior
-        Prior over ``u``: ``"mog"`` (default) or ``"standard"``.
-    u_prior_mixture_k
-        Number of mixture components when ``u_prior`` is ``"mog"`` (default ``20``).
-    qz_kwargs
-        Keyword arguments for :class:`~._components.EncoderUZ`, merged over
-        ``DEFAULT_QZ_KWARGS`` (``stop_gradients_mlp=True``, ``dropout_rate=0.03``). Keys you pass win.
-    qu_kwargs
-        Keyword arguments for :class:`~._components.EncoderXU_TotalVI`, merged over
-        ``DEFAULT_QU_KWARGS`` (``n_layers=2``). Keys you pass win.
-    use_batch_norm
-        Where to apply batch normalisation (``"encoder"``, ``"decoder"``,
-        ``"both"``, ``"none"``). Defaults to ``"none"``.
-    use_layer_norm
-        Where to apply layer normalisation. Defaults to ``"both"``.
     protein_noise_model
         Protein likelihood: ``"ambient_isotype"`` (default, requires ``ambient_profile`` and
         ``isotype_names``), ``"ambient"`` (requires ``ambient_profile``), or ``"totalvi"``
@@ -276,41 +263,14 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
     isotype_names
         Names of the isotype-control features on the protein axis. Required by
         ``protein_noise_model="ambient_isotype"``.
-    ambient_burden_prior
-        ``(loc, scale)`` of the normal prior on the log free-ambient burden ``log c``.
-        ``None`` (default) uses ``(0.0, 2.0)``.
     n_nuisance
         Dimension of the per-cell nonspecific-binding latent in
         ``protein_noise_model="ambient_isotype"``.
-    background_mixing_reg
-        Weight of totalVI's background-mixing pull in ``"ambient"`` and ``"ambient_isotype"``.
-    nonspecific_nonnegative
-        When ``True``, constrains nonspecific loadings ``Lambda`` to be non-negative via softplus.
-    nonspecific_isotype_reg
-        One-sided upper-bound shrinkage strength pulling target nonspecific intercepts and loadings
-        toward the isotype-control mean.
-    protein_dropout_rate
-        Probability in ``[0, 1)`` of masking protein inputs to ``qu`` during training to improve
-        RNA-only query alignment (default ``0.15``).
     measured_proteins_by_sample
         Optional mapping from sample ID to measured protein names for partial-panel or RNA-only cohorts.
-    scale_global_priors_by_n_obs
-        When ``True`` (default), scales batch-indexed protein efficiency and nonspecific intercept
-        priors by per-batch cell counts ``N_{b(c)}`` and shared loadings by total cell count.
     rna_dispersion_floor
         Optional positive lower offset added smoothly to RNA NB dispersion ``theta`` (``floor + exp(px_r)``)
         across training and inference to resist clonal-spike variance collapse.
-    efficiency_prior_mode
-        ``"hierarchical"`` (default) places a hierarchical Gaussian partial-pooling prior directly on
-        ``log_per_batch_efficiency`` across batches; ``"independent"`` uses independent LogNormal(0, 1)
-        batch-efficiency priors.
-    fore_scale_min_margin
-        Non-negative lower margin added to ``fore_scale`` (and enforced as a minimum
-        foreground-to-background separation in ``ambient_isotype`` mode; default ``0.3``).
-    nuisance_ortho_reg
-        Orthogonality regularization weight on row-normalized nonspecific loadings when ``n_nuisance > 1``
-        (``None`` resolves to ``1e-2`` for new models with ``n_nuisance > 1``, ``0.0`` otherwise and on
-        loaded checkpoints).
     rna_ambient_profile
         Optional :class:`~hdprovi.RnaAmbientProfile` from
         :func:`~hdprovi.preprocessing.estimate_rna_ambient` or
@@ -318,17 +278,22 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         the opt-in RT-coupled ambient RNA mixture model (automatically projecting a
         whole-transcriptome profile onto the registered model genes). ``None`` (default) leaves
         the RNA likelihood as plain Negative Binomial.
-    rna_ambient_prior_sd
-        Standard deviation of the Normal prior on the cell-level log ambient RNA burden around
-        the profile's whole-transcriptome-anchored location (default ``0.5``).
     **model_kwargs
         Additional keyword arguments forwarded to :class:`~hdprovi.HDProVAE`
-        (and transitively to :class:`~scvi.module._totalvae.TOTALVAE`).
+        (and transitively to :class:`~scvi.module._totalvae.TOTALVAE`), such as
+        ``gene_dispersion``, ``protein_dispersion``, or ``override_missing_proteins``.
 
     Notes
     -----
     ``latent_distribution`` is **forced** to ``"normal"``. Under ``"ln"``,
     the additive u->z hierarchy is mathematically invalid.
+
+    Settled architectural and regularization hyperparameters are locked internally
+    (MoG ``u`` prior with ``K=20``, MrVI encoder/layer-norm defaults, hierarchical
+    cross-batch efficiency prior, ``1/N`` global prior scaling, ``fore_scale_min_margin=0.3``,
+    ``background_mixing_reg=1e-3``, ``protein_dropout_rate=0.15``, ``ambient_burden_prior=(0, 2)``,
+    ``rna_ambient_prior_sd=0.5``). Saved v2.x/v3.0 checkpoints continue to load with their
+    recorded settings.
 
     Three separate categorical axes are kept distinct:
     * ``sample_key`` -> :class:`~._components.EncoderUZ` embedding table.
@@ -353,38 +318,41 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         n_latent: int = 30,
         n_latent_sample: int = 16,
         n_latent_u: int | None = 10,
-        u_prior: Literal["mog", "standard"] = "mog",
-        u_prior_mixture_k: int = 20,
-        qz_kwargs: dict | None = None,
-        qu_kwargs: dict | None = None,
-        use_batch_norm: Literal["encoder", "decoder", "none", "both"] = "none",
-        use_layer_norm: Literal["encoder", "decoder", "none", "both"] = "both",
         protein_noise_model: Literal["ambient_isotype", "totalvi", "ambient"] = "ambient_isotype",
         ambient_profile: AmbientProfile | Mapping[Any, AmbientProfile] | None = None,
         isotype_names: Sequence[str] | None = None,
-        ambient_burden_prior: tuple[float, float] | None = None,
         n_nuisance: int = 1,
-        background_mixing_reg: float = 1e-3,
-        nonspecific_nonnegative: bool = False,
-        nonspecific_isotype_reg: float = 0.0,
-        protein_dropout_rate: float = 0.15,
         measured_proteins_by_sample: Mapping[Any, Sequence[str]] | None = None,
-        scale_global_priors_by_n_obs: bool = True,
         rna_dispersion_floor: float | None = None,
-        efficiency_prior_mode: Literal["independent", "hierarchical"] = "hierarchical",
-        fore_scale_min_margin: float = 0.3,
-        nuisance_ortho_reg: float | None = None,
         rna_ambient_profile: RnaAmbientProfile | None = None,
-        rna_ambient_prior_sd: float = 0.5,
         **model_kwargs,
     ) -> None:
+        loading = _LOADING_CHECKPOINT.get()
+        locked = extract_locked_init_params(model_kwargs, loading_checkpoint=loading)
+        u_prior = locked["u_prior"]
+        u_prior_mixture_k = locked["u_prior_mixture_k"]
+        qz_kwargs = locked["qz_kwargs"]
+        qu_kwargs = locked["qu_kwargs"]
+        use_batch_norm = locked["use_batch_norm"]
+        use_layer_norm = locked["use_layer_norm"]
+        ambient_burden_prior = locked["ambient_burden_prior"]
+        background_mixing_reg = locked["background_mixing_reg"]
+        nonspecific_nonnegative = locked["nonspecific_nonnegative"]
+        nonspecific_isotype_reg = locked["nonspecific_isotype_reg"]
+        protein_dropout_rate = locked["protein_dropout_rate"]
+        scale_global_priors_by_n_obs = locked["scale_global_priors_by_n_obs"]
+        efficiency_prior_mode = locked["efficiency_prior_mode"]
+        fore_scale_min_margin = locked["fore_scale_min_margin"]
+        nuisance_ortho_reg = locked["nuisance_ortho_reg"]
+        rna_ambient_prior_sd = locked["rna_ambient_prior_sd"]
+
         resolved_u_prior = validate_u_prior(u_prior)
         strip_removed_v2_init_params(
             model_kwargs,
-            loading_checkpoint=_LOADING_CHECKPOINT.get(),
+            loading_checkpoint=loading,
             u_prior=resolved_u_prior,
         )
-        if _LOADING_CHECKPOINT.get():
+        if loading:
             missing_v3 = _LOADING_MISSING_V3_DEFAULTS.get()
             if "scale_global_priors_by_n_obs" in missing_v3:
                 scale_global_priors_by_n_obs = False
@@ -392,11 +360,13 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
                 efficiency_prior_mode = "independent"
             if "fore_scale_min_margin" in missing_v3:
                 fore_scale_min_margin = 0.0
-        if _LOADING_CHECKPOINT.get() and protein_noise_model == "ambient_isotype" and ambient_profile is None:
+        if loading and protein_noise_model == "ambient_isotype" and ambient_profile is None:
             protein_noise_model = "totalvi"
         qz_kwargs = {**DEFAULT_QZ_KWARGS, **(qz_kwargs or {})}
-        if not _LOADING_CHECKPOINT.get():
+        if not loading:
             qu_kwargs = {**DEFAULT_QU_KWARGS, **(qu_kwargs or {})}
+        else:
+            qu_kwargs = {**DEFAULT_QU_KWARGS, **(qu_kwargs or {})} if qu_kwargs is None else dict(qu_kwargs)
         manager = self._get_most_recent_anndata_manager(adata, required=True)
         loaded_v2_mask = _LOADING_V2_MASK.get()
         if loaded_v2_mask is not None:
@@ -505,7 +475,10 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         )
 
         if nuisance_ortho_reg is None:
-            resolved_nuisance_ortho_reg = 0.0 if _LOADING_CHECKPOINT.get() else (1e-2 if int(n_nuisance) > 1 else 0.0)
+            if loading and "nuisance_ortho_reg" in _LOADING_MISSING_V3_DEFAULTS.get():
+                resolved_nuisance_ortho_reg = 0.0
+            else:
+                resolved_nuisance_ortho_reg = 1e-2 if int(n_nuisance) > 1 else 0.0
         else:
             if (
                 isinstance(nuisance_ortho_reg, bool)
@@ -570,15 +543,6 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         self.init_params_["non_kwargs"].update(
             {
                 "rna_ambient_profile": None,
-                "rna_ambient_prior_sd": float(rna_ambient_prior_sd),
-                "nuisance_ortho_reg": resolved_nuisance_ortho_reg,
-                "ambient_burden_prior": (
-                    (self.module.ambient_burden_prior_loc, self.module.ambient_burden_prior_scale)
-                    if hasattr(self.module, "ambient_burden_prior_scale")
-                    else ambient_burden_prior
-                ),
-                "u_prior": resolved_u_prior,
-                "u_prior_mixture_k": resolved_u_prior_mixture_k,
                 "measured_proteins_by_sample": (
                     None
                     if measured_proteins_by_sample is None
@@ -586,6 +550,42 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
                 ),
             }
         )
+        # Persist resolved locked params that differ from defaults (or partial-panel mask channels)
+        # so re-saving migrated checkpoints and partial-panel models round-trips with exact fidelity.
+        resolved_locked_to_save: dict[str, Any] = {
+            "u_prior": resolved_u_prior,
+            "u_prior_mixture_k": resolved_u_prior_mixture_k,
+            "use_batch_norm": use_batch_norm,
+            "use_layer_norm": use_layer_norm,
+            "ambient_burden_prior": (
+                (self.module.ambient_burden_prior_loc, self.module.ambient_burden_prior_scale)
+                if hasattr(self.module, "ambient_burden_prior_scale")
+                else ambient_burden_prior
+            ),
+            "background_mixing_reg": background_mixing_reg,
+            "nonspecific_nonnegative": nonspecific_nonnegative,
+            "nonspecific_isotype_reg": nonspecific_isotype_reg,
+            "protein_dropout_rate": protein_dropout_rate,
+            "scale_global_priors_by_n_obs": scale_global_priors_by_n_obs,
+            "efficiency_prior_mode": efficiency_prior_mode,
+            "fore_scale_min_margin": fore_scale_min_margin,
+            "nuisance_ortho_reg": resolved_nuisance_ortho_reg,
+            "rna_ambient_prior_sd": float(rna_ambient_prior_sd),
+        }
+        saved_mk = dict(self.init_params_.get("kwargs", {}).get("model_kwargs", {}))
+        if qu_kwargs != DEFAULT_QU_KWARGS:
+            saved_mk["qu_kwargs"] = dict(qu_kwargs)
+        if qz_kwargs != DEFAULT_QZ_KWARGS:
+            saved_mk["qz_kwargs"] = dict(qz_kwargs)
+        for lk, lv in resolved_locked_to_save.items():
+            default_lv = LOCKED_INTERNAL_INIT_DEFAULTS[lk]
+            if lk == "ambient_burden_prior" and lv == (0.0, 2.0):
+                continue
+            if lk == "nuisance_ortho_reg" and lv == (1e-2 if int(n_nuisance) > 1 else 0.0):
+                continue
+            if lv != default_lv:
+                saved_mk[lk] = lv
+        self.init_params_.setdefault("kwargs", {})["model_kwargs"] = saved_mk
         self._refresh_model_summary()
 
     def _modal_batch_by_sample(self) -> list[int]:
@@ -703,17 +703,16 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         ambient_profile: AmbientProfile | None = None,
         measured_proteins_by_sample: Mapping[Any, Sequence[str]] | None = None,
         unfrozen: bool = False,
-        freeze_encoder: bool = True,
-        freeze_decoder: bool = True,
-        freeze_reference_samples: bool = True,
-        freeze_nuisance: bool = True,
         accelerator: str = "auto",
         device: str | int = "auto",
     ) -> HDProVI:
         """Map a query ``AnnData`` or ``MuData`` (CITE-seq or RNA-only) onto a reference ``HDProVI``.
 
-        See :func:`hdprovi.model._arches.load_query_data` for how batches, covariates, measured
-        proteins and a partial-panel ``ambient_profile`` are handled.
+        By default performs surgical reference mapping (freezing the encoder, decoder,
+        reference-sample embeddings, and nuisance weights so only new query sample
+        embeddings adapt). Set ``unfrozen=True`` to fine-tune all weights under large
+        domain shifts. See :func:`hdprovi.model._arches.load_query_data` for how batches,
+        covariates, measured proteins and a partial-panel ``ambient_profile`` are handled.
 
         Parameters
         ----------
@@ -726,15 +725,7 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         measured_proteins_by_sample
             Measured proteins of each query sample. ``None`` infers them from nonzero counts.
         unfrozen
-            Train every weight. It turns off the four ``freeze_`` arguments.
-        freeze_encoder
-            Keep the encoder of ``u`` and its prior fixed.
-        freeze_decoder
-            Keep the decoder, the dispersions and the network from ``u`` to ``z`` fixed.
-        freeze_reference_samples
-            Keep the embeddings of the reference samples fixed.
-        freeze_nuisance
-            Keep the weights of the ambient and nonspecific binding terms fixed.
+            When ``True``, fine-tune every weight instead of freezing reference components.
         accelerator
             Device type, for example ``"cpu"`` or ``"gpu"``.
         device
@@ -747,10 +738,6 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             ambient_profile=ambient_profile,
             measured_proteins_by_sample=measured_proteins_by_sample,
             unfrozen=unfrozen,
-            freeze_encoder=freeze_encoder,
-            freeze_decoder=freeze_decoder,
-            freeze_reference_samples=freeze_reference_samples,
-            freeze_nuisance=freeze_nuisance,
             accelerator=accelerator,
             device=device,
         )
@@ -1058,12 +1045,26 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             map_location="cpu",
             backup_url=bound.get("backup_url"),
         )
+        is_pre_v3_ckpt = v2_meta is None or not str(v2_meta.get("checkpoint_version", "")).startswith("3.")
         saved_init = attr_dict.get("init_params_", {}) if isinstance(attr_dict, dict) else {}
-        saved_init_keys = set(saved_init.get("non_kwargs", {})) | set(saved_init.get("kwargs", {}))
-        missing_v3_defaults = frozenset(
-            k
-            for k in ("scale_global_priors_by_n_obs", "efficiency_prior_mode", "fore_scale_min_margin")
-            if k not in saved_init_keys
+        saved_init_keys = (
+            set(saved_init.get("non_kwargs", {}))
+            | set(saved_init.get("kwargs", {}))
+            | set((saved_init.get("kwargs") or {}).get("model_kwargs", {}))
+        )
+        missing_v3_defaults = (
+            frozenset(
+                k
+                for k in (
+                    "scale_global_priors_by_n_obs",
+                    "efficiency_prior_mode",
+                    "fore_scale_min_margin",
+                    "nuisance_ortho_reg",
+                )
+                if k not in saved_init_keys
+            )
+            if is_pre_v3_ckpt
+            else frozenset()
         )
         if query is not None:
             saved_setup_args = (
@@ -1233,28 +1234,21 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         devices: int | list[int] | str = "auto",
         train_size: float | None = None,
         validation_size: float | None = None,
-        shuffle_set_split: bool = True,
         batch_size: int = 256,
         early_stopping: bool = True,
-        early_stopping_after_kl_warmup: bool = True,
-        check_val_every_n_epoch: int | None = None,
-        reduce_lr_on_plateau: bool = False,
         n_steps_kl_warmup: int | None = None,
         n_epochs_kl_warmup: int | None = None,
-        adversarial_classifier: bool | None = None,
         device_cache: bool = True,
-        datasplitter_kwargs: dict | None = None,
-        plan_kwargs: dict | None = None,
-        external_indexing: list[np.ndarray] | None = None,
         **kwargs,
     ) -> None:
-        """Train HDProVI after freezing any data-derived prior boundary.
+        """Train HDProVI with the benchmarked schedule and CUDA device caching.
 
-        Adam ``eps=1e-8`` and ``weight_decay=1e-8`` follow released MrVI (TOTALVI: 0.01
-        and 1e-6); set them through ``plan_kwargs`` (keys you pass there win). ``lr=2e-3``
-        and no plateau schedule also follow MrVI (TOTALVI: ``lr=4e-3`` with a schedule);
-        both are arguments of this method and overwrite the same keys in ``plan_kwargs``.
-        Early stopping, batch size and clipping keep their TOTALVI defaults.
+        Adam ``eps=1e-8`` and ``weight_decay=1e-8`` follow released MrVI, with
+        ``lr=2e-3``, no learning-rate plateau schedule, and early stopping gated
+        behind KL warm-up completion. Additional scvi-tools / Lightning trainer
+        options (such as ``shuffle_set_split``, ``check_val_every_n_epoch``,
+        ``external_indexing``, ``plan_kwargs``, ``datasplitter_kwargs``, or
+        ``adversarial_classifier``) remain accepted via ``**kwargs``.
 
         ``max_epochs=None`` trains 150 epochs with a KL warm-up of 100 epochs, the schedule
         the package was benchmarked with (5,000 to 122,192 cells). With another
@@ -1262,18 +1256,6 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         ``n_epochs_kl_warmup`` or ``n_steps_kl_warmup`` to set it yourself. Query models
         keep the scvi-tools schedule (epochs from the number of cells, warm-up over
         ``0.75 * n_obs`` steps).
-
-        Early stopping monitors ``elbo_validation`` (the scvi-tools default), which is
-        cell-weighted: its reconstruction and KL terms are plain per-cell sums. With
-        ``scale_observations=True`` the training loss weights cells by donor, so
-        ``elbo_validation`` is not the quantity being minimised. The training plan then also
-        logs ``donor_balanced_loss_train`` and ``donor_balanced_loss_validation``, equal to
-        the weighted loss the module trains on. They are for monitoring only and do not
-        change the loss, the monitor or when training stops.
-
-        Data-initialized Vamp pseudo-inputs are resolved from the exact training
-        indices before the first optimizer step. Pass ``accelerator='cpu'``
-        explicitly to suppress the no-GPU warning.
 
         Parameters
         ----------
@@ -1289,35 +1271,36 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             Share of cells to train on. ``None`` uses the scvi-tools default of 0.9.
         validation_size
             Share of cells held out for validation. ``None`` takes the rest.
-        shuffle_set_split
-            Shuffle cells before the split into training and validation cells.
         batch_size
             Cells per minibatch.
         early_stopping
-            Stop when ``elbo_validation`` no longer improves.
-        early_stopping_after_kl_warmup
-            Do not stop before the KL warm-up ends.
-        check_val_every_n_epoch
-            Epochs between validation checks. ``None`` uses the scvi-tools rule.
-        reduce_lr_on_plateau
-            Lower the learning rate when the validation loss stalls.
+            Stop when ``elbo_validation`` no longer improves (gated until KL warm-up ends).
         n_steps_kl_warmup
             KL warm-up length in minibatches. Used when ``n_epochs_kl_warmup`` is ``None``.
         n_epochs_kl_warmup
             KL warm-up length in epochs. It wins over ``n_steps_kl_warmup``.
-        adversarial_classifier
-            Train a classifier that mixes batches in the latent space. ``None`` keeps the model's own setting.
         device_cache
             When ``True`` (default), cache the registered dataset tensors on the CUDA device
             during training when free VRAM permits. Set ``False`` on shared or memory-constrained
             GPUs to stream minibatches from host memory instead.
-        datasplitter_kwargs
-            Extra arguments of :class:`scvi.dataloaders.DataSplitter`.
-        plan_kwargs
-            Extra arguments of the training plan. Arguments of this method win.
-        external_indexing
-            Cell positions of the training, validation and test sets, to set the split yourself.
+        **kwargs
+            Additional keyword arguments forwarded to :meth:`scvi.model.TOTALVI.train`
+            and the Lightning trainer.
         """
+        locked_train = [k for k in ("early_stopping_after_kl_warmup", "reduce_lr_on_plateau") if k in kwargs]
+        if locked_train:
+            raise TypeError(
+                f"HDProVI.train() got locked keyword argument(s) {locked_train}. "
+                "Early stopping is always gated behind KL warm-up and plateau LR reduction is disabled."
+            )
+        shuffle_set_split = kwargs.pop("shuffle_set_split", True)
+        check_val_every_n_epoch = kwargs.pop("check_val_every_n_epoch", None)
+        adversarial_classifier = kwargs.pop("adversarial_classifier", None)
+        datasplitter_kwargs = kwargs.pop("datasplitter_kwargs", None)
+        plan_kwargs = kwargs.pop("plan_kwargs", None)
+        external_indexing = kwargs.pop("external_indexing", None)
+        early_stopping_after_kl_warmup = True
+        reduce_lr_on_plateau = False
         empty_trainable = self._empty_sample_positions
         if getattr(self, "_is_query_model", False):
             n_ref = int(getattr(self, "_n_ref_samples", 0))

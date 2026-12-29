@@ -72,7 +72,7 @@ def _de(model, adata, **kwargs):
         "group2": "control",
         "group_key": "condition",
         "n_bootstrap": 50,
-        "exclude_switched_off": False,
+        "switched_off_proteins": (),
     }
     return model.differential_expression(adata, **{**base, **kwargs})
 
@@ -149,7 +149,7 @@ def test_de_min_group_mean_filters_sparse_genes(fit):
         group_key="condition",
         n_bootstrap=20,
         min_group_mean=1e6,
-        exclude_switched_off=False,
+        switched_off_proteins=[],
     )
     assert res_high["rna"]["is_de_fdr"].sum() == 0
     assert res_high["rna"]["lfc_mean"].isna().all()
@@ -183,7 +183,7 @@ def test_default_de_warns_with_the_proteins_it_excludes(fit, monkeypatch):
     )
     monkeypatch.setattr(hdprovi.diagnostics, "check_protein_collapse", lambda *a, **k: flagged)
     with pytest.warns(UserWarning, match=r"excludes \['P_3'\]"):
-        de = _de(fit["model"], fit["adata"], exclude_switched_off=True)
+        de = _de(fit["model"], fit["adata"], switched_off_proteins=None)
     assert bool(de["protein"].loc["P_3", "excluded_switched_off"])
 
 
@@ -317,8 +317,6 @@ def test_library_size_must_be_finite_and_positive(fit, library_size):
     model, adata = fit["model"], fit["adata"]
     with pytest.raises(ValueError, match="library_size"):
         model.sample_counterfactual_expression(adata, indices=np.arange(3), library_size=library_size)
-    with pytest.raises(ValueError, match="library_size"):
-        _de(model, adata, library_size=library_size)
 
 
 def test_de_refuses_ignored_or_misspelled_selections(fit):
@@ -326,9 +324,9 @@ def test_de_refuses_ignored_or_misspelled_selections(fit):
     with pytest.raises(ValueError, match="cell_type_key"):
         _de(model, adata, cell_type="T_cell")
     with pytest.raises(TypeError, match="bare string"):
-        _de(model, adata, exclude_switched_off=True, switched_off_proteins="P_8")
+        _de(model, adata, switched_off_proteins="P_8")
     with pytest.raises(ValueError, match="NOPE"):
-        _de(model, adata, exclude_switched_off=True, switched_off_proteins=["NOPE"])
+        _de(model, adata, switched_off_proteins=["NOPE"])
 
 
 def test_covariate_effects_refuse_unidentified_terms(fit):
@@ -420,19 +418,19 @@ def test_group_c_cell_keyed_counterfactual_draws_empty_indices_and_kl_gated_lr(f
             with pytest.raises(ValueError, match="indices selects no cells"):
                 fn(bad_idx)
 
-    # 3. KL-gated reduce_lr_on_plateau does not decay LR before n_epochs_kl_warmup completes
+    # 3. reduce_lr_on_plateau is locked off and rejected if passed directly; default LR stays constant
     ad_lr = adata.copy()
     ad_lr.uns.pop("_scvi_uuid", None)
     HDProVI.setup_anndata(
         ad_lr, layer="counts", protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch"
     )
     m_lr = HDProVI(ad_lr, sample_key="sample", protein_noise_model="totalvi", n_latent=4, n_latent_u=4)
+    with pytest.raises(TypeError, match="locked"):
+        m_lr.train(max_epochs=2, reduce_lr_on_plateau=True, accelerator="cpu", batch_size=128)
     m_lr.train(
         max_epochs=4,
         n_epochs_kl_warmup=5,
         lr=2e-3,
-        reduce_lr_on_plateau=True,
-        plan_kwargs={"lr_patience": 1, "lr_factor": 0.5},
         accelerator="cpu",
         batch_size=128,
     )

@@ -1525,7 +1525,7 @@ def donor_bootstrapped_differential_expression(
                 warnings.warn(
                     f"differential_expression excludes {sorted(excluded_set)}, flagged PROTEIN_SWITCHED_OFF by "
                     "check_protein_collapse; markers of populations under 5% of cells can be flagged although "
-                    "they are not collapsed. Pass switched_off_proteins=[...] or exclude_switched_off=False to keep them.",
+                    "they are not collapsed. Pass switched_off_proteins=[...] (or [] to keep all).",
                     UserWarning,
                     stacklevel=3,
                 )

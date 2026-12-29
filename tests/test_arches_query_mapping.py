@@ -609,7 +609,7 @@ def test_query_mapping_across_ambient_indexings_and_interrupted_training(synthet
     # training the reference rows makes a query model's stored reference u stale
     model = fit(pooled)
     prepared = HDProVI.prepare_query_anndata(rna_only, model)
-    query_model = HDProVI.load_query_data(prepared, model, freeze_reference_samples=False)
+    query_model = HDProVI.load_query_data(prepared, model, unfrozen=True)
     query_model.train(max_epochs=1, accelerator="cpu", batch_size=32)
     assert query_model._ref_u_posterior_loc is None
 
@@ -726,7 +726,7 @@ def test_failed_train_leaves_the_model_unchanged(synthetic_multidonor_citeseq, t
     model.save(tmp_path / "ref")
     loaded = HDProVI.load(tmp_path / "ref", adata=model.adata.copy())
     prepared = HDProVI.prepare_query_anndata(query, model)
-    unfrozen = HDProVI.load_query_data(prepared, model, freeze_encoder=False)
+    unfrozen = HDProVI.load_query_data(prepared, model, unfrozen=True)
 
     for name, target in (("loaded", loaded), ("query", unfrozen)):
         before = np.array(_ref_u(target))

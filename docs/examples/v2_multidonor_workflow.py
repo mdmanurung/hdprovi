@@ -209,7 +209,7 @@ def main() -> None:
 
     # 4. Cohort statistics: DA, divergence, PERMANOVA/PERMDISP, decomposition, null-floor audit
     da = model.differential_abundance_test("condition", "cell_type", mdata, k=15, min_samples_per_group=4)
-    div = model.get_sample_divergence(mdata, density_estimator="knn", k=10, latent="z")
+    div = model.get_sample_divergence(mdata, k=10, latent="z")
     emb = model.get_sample_embedding(divergence=div, n_bootstrap=5)
     perm = model.sample_group_test("condition", divergence=div, adata=mdata, batch_key="batch", min_samples_per_group=4)
     decomp_div = model.decompose_sample_divergence("cell_type", adata=mdata)

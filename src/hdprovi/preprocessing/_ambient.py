@@ -339,9 +339,6 @@ def estimate_adt_ambient(
     cell_barcodes: Sequence[str] | np.ndarray,
     feature_names: Sequence[str],
     adt_features: Sequence[str] | None = None,
-    prob: float = 0.995,
-    min_raw_counts: int = 2,
-    iterations: int = 3,
     *,
     method: Literal["scar", "umi_window"] = "scar",
     umi_bounds: tuple[int, int] | None = None,
@@ -350,10 +347,10 @@ def estimate_adt_ambient(
 ) -> AmbientProfile:
     """Estimate a pooled ambient ADT profile from unfiltered droplets.
 
-    Under the default ``method="scar"``, droplets are selected on every feature of
-    ``raw_counts`` (RNA and ADT) using scAR's iterative multinomial cutoff
-    ``log(prob) * n_features``. Under ``method="umi_window"``, non-cell droplets with
-    total counts in ``umi_bounds`` are used directly.
+    Under the default ``method="scar"``, droplets with at least 2 total counts are
+    selected on every feature of ``raw_counts`` (RNA and ADT) using 3 iterations of
+    scAR's multinomial cutoff ``log(0.995) * n_features``. Under ``method="umi_window"``,
+    non-cell droplets with total counts in ``umi_bounds`` are used directly.
 
     Parameters
     ----------
@@ -367,8 +364,6 @@ def estimate_adt_ambient(
         Names of the columns of ``raw_counts``.
     adt_features
         The ADT features to profile; ``None`` uses every column.
-    prob, min_raw_counts, iterations
-        scAR ``setup_anndata`` defaults.
     method
         Droplet selection strategy: ``"scar"`` (default) or ``"umi_window"``.
     umi_bounds
@@ -385,6 +380,9 @@ def estimate_adt_ambient(
     :class:`~hdprovi.AmbientProfile`
         Pooled ambient composition and log statistics of the cell-free droplets, over ``adt_features``.
     """
+    prob = 0.995
+    min_raw_counts = 2
+    iterations = 3
     if method not in {"scar", "umi_window"}:
         raise AmbientProfileError(f"method must be 'scar' or 'umi_window'; got {method!r}.")
     raw_barcodes_arr = np.asarray(raw_barcodes).astype(str)
@@ -411,10 +409,6 @@ def estimate_adt_ambient(
         or not np.allclose(data, np.rint(data), rtol=0.0, atol=1e-8)
     ):
         raise AmbientProfileError("raw_counts must be finite non-negative integer counts.")
-    if not 0.0 < prob < 1.0:
-        raise AmbientProfileError("prob must lie in (0, 1).")
-    if int(iterations) != iterations or iterations < 1:
-        raise AmbientProfileError("iterations must be a positive integer.")
     if min_empty_droplets < 2:
         raise AmbientProfileError("min_empty_droplets must be at least 2.")
     if max_adt_umi is not None and (isinstance(max_adt_umi, bool) or not np.isfinite(max_adt_umi) or max_adt_umi <= 0):
@@ -431,11 +425,8 @@ def estimate_adt_ambient(
             "pass only the cells that are rows of raw_counts."
         )
 
-    if method == "scar" and min_raw_counts < 1:
-        raise AmbientProfileError(f"method='scar' requires min_raw_counts >= 1; got {min_raw_counts}.")
-
     totals_all = np.asarray(counts.sum(axis=1)).ravel()
-    keep = totals_all >= min_raw_counts
+    keep = totals_all >= (min_raw_counts if method == "scar" else 1)
     if umi_bounds is not None:
         low, high = umi_bounds
         if low < 0 or high < low:
@@ -688,17 +679,12 @@ def estimate_adt_ambient_per_sample(
     adt_features: Sequence[str] | None = None,
     index_key: str = "sample",
     method: Literal["scar", "umi_window"] = "scar",
-    prob: float = 0.995,
-    min_raw_counts: int = 2,
-    iterations: int = 3,
     umi_bounds: tuple[int, int] | None = None,
     max_adt_umi: int | float | None = None,
     shrinkage: Literal["none", "empirical_bayes"] = "none",
-    eb_prior_strength: float = 50.0,
     min_empty_droplets: int = MIN_CELL_FREE_DROPLETS,
     missing_lane_fallback: Literal["error", "pooled", "rna_weighted"] = "error",
     lane_rna_profiles: Mapping[Any, np.ndarray] | pd.DataFrame | None = None,
-    rna_weight_temperature: float = 0.01,
 ) -> AmbientProfile:
     """Estimate a sample- or lane-indexed ambient ADT profile across multiple capture lanes.
 
@@ -715,14 +701,12 @@ def estimate_adt_ambient_per_sample(
         first available lane's ``adt_features`` or ``feature_names``.
     index_key
         Name of the metadata axis indexing the returned profile (e.g. ``"sample"`` or ``"lane"``).
-    method, prob, min_raw_counts, iterations, umi_bounds, min_empty_droplets
+    method, umi_bounds, min_empty_droplets
         Passed through to :func:`estimate_adt_ambient` for each lane.
     shrinkage
         ``"none"`` (default) keeps raw per-lane compositions; ``"empirical_bayes"``
         shrinks each lane's composition toward the pooled cohort composition with
-        Dirichlet prior strength ``eb_prior_strength``.
-    eb_prior_strength
-        Total prior pseudo-counts for ``shrinkage="empirical_bayes"`` (must be > 0; default ``50.0``).
+        Dirichlet prior strength ``50.0``.
     max_adt_umi
         Passed to :func:`estimate_adt_ambient` for each lane.
     missing_lane_fallback
@@ -731,33 +715,30 @@ def estimate_adt_ambient_per_sample(
         :class:`~hdprovi.AmbientProfileError`; ``"pooled"`` fills missing lanes with
         the pooled empty-droplet profile across available lanes; ``"rna_weighted"``
         weights available lanes by softmax cosine similarity of ``lane_rna_profiles``
-        (blended ``0.9 * weighted + 0.1 * pooled``) and emits a :class:`UserWarning`.
+        (temperature ``0.01``, blended ``0.9 * weighted + 0.1 * pooled``) and emits a
+        :class:`UserWarning`.
     lane_rna_profiles
         Per-lane RNA summary vectors (from :func:`compute_lane_rna_profiles`) required
         when ``missing_lane_fallback="rna_weighted"``.
-    rna_weight_temperature
-        Positive softmax temperature for cosine similarities under
-        ``missing_lane_fallback="rna_weighted"`` (default ``0.01``).
 
     Returns
     -------
     :class:`~hdprovi.AmbientProfile`
         Multi-row indexed ambient profile with ``index_key=index_key``.
     """
+    prob = 0.995
+    min_raw_counts = 2
+    iterations = 3
+    eb_prior_strength = 50.0
+    rna_weight_temperature = 0.01
     if not lanes:
         raise AmbientProfileError("lanes must contain at least one sample or capture lane.")
     if shrinkage not in {"none", "empirical_bayes"}:
         raise AmbientProfileError(f"shrinkage must be 'none' or 'empirical_bayes'; got {shrinkage!r}.")
-    if shrinkage == "empirical_bayes" and (not np.isfinite(eb_prior_strength) or eb_prior_strength <= 0):
-        raise AmbientProfileError("eb_prior_strength must be finite and > 0.")
     if missing_lane_fallback not in {"error", "pooled", "rna_weighted"}:
         raise AmbientProfileError(
             f"missing_lane_fallback must be 'error', 'pooled', or 'rna_weighted'; got {missing_lane_fallback!r}."
         )
-    if missing_lane_fallback == "rna_weighted" and (
-        not np.isfinite(rna_weight_temperature) or float(rna_weight_temperature) <= 0.0
-    ):
-        raise AmbientProfileError("rna_weight_temperature must be finite and > 0.")
 
     lane_keys: list[str] = []
     seen_keys: set[str] = set()
@@ -804,9 +785,6 @@ def estimate_adt_ambient_per_sample(
             cell_barcodes=cell_barcodes,
             feature_names=feature_names,
             adt_features=lane_adt,
-            prob=prob,
-            min_raw_counts=min_raw_counts,
-            iterations=iterations,
             method=method,
             umi_bounds=umi_bounds,
             max_adt_umi=max_adt_umi,

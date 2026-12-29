@@ -32,18 +32,16 @@ class _DiagnosticsMixin:
         adata: AnnData | MuData | None = None,
         *,
         k: int = 15,
-        quantile: float = 0.95,
-        severe_ratio: float = 1.5,
         batch_size: int = 256,
     ) -> pd.DataFrame:
         """Score query cells for out-of-distribution shift against reference ``u`` space.
 
         Computes kNN distance from each query cell in ``u`` to the reference ``u`` manifold
         (when available from :meth:`load_query_data`), flags cells exceeding the reference
-        ``quantile`` threshold as ``is_ood``, and adds ``distance_ratio``
+        95th-percentile threshold as ``is_ood``, and adds ``distance_ratio``
         (``knn_distance_to_ref / ref_threshold``) plus ``support_tier`` (``"in_support"``,
-        ``"moderate_shift"``, ``"severe_ood"``) to distinguish mild cross-study protocol shift
-        from true out-of-distribution cells.
+        ``"moderate_shift"``, ``"severe_ood"`` at ``distance_ratio > 1.5``) to distinguish
+        mild cross-study protocol shift from true out-of-distribution cells.
 
         Parameters
         ----------
@@ -51,10 +49,6 @@ class _DiagnosticsMixin:
             The query cells. Defaults to the object the model was set up with.
         k
             Number of nearest neighbours.
-        quantile
-            Quantile of the reference cells' own distances above which a query cell is flagged.
-        severe_ratio
-            ``distance_ratio`` above which a cell is ``"severe_ood"``. It must exceed 1.
         batch_size
             Cells per minibatch. It changes speed and memory only.
         """
@@ -62,10 +56,8 @@ class _DiagnosticsMixin:
 
         if isinstance(k, bool) or int(k) < 1:
             raise ValueError(f"k must be a positive integer; got {k!r}.")
-        if isinstance(quantile, bool) or not np.isfinite(quantile) or not (0.0 < float(quantile) < 1.0):
-            raise ValueError(f"quantile must lie strictly in (0, 1); got {quantile!r}.")
-        if isinstance(severe_ratio, bool) or not np.isfinite(severe_ratio) or float(severe_ratio) <= 1.0:
-            raise ValueError(f"severe_ratio must be finite and > 1.0; got {severe_ratio!r}.")
+        quantile = 0.95
+        severe_ratio = 1.5
 
         self._check_if_trained(warn=False)
         target = self._validate_anndata(adata)
@@ -173,15 +165,15 @@ class _DiagnosticsMixin:
         drop_isotypes: bool = True,
         quantiles: Sequence[float] | None = None,
         random_state: int = 0,
-        native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "gamma_poisson",
-        outlier_bg_prob: float = 0.01,
     ) -> dict[str, pd.DataFrame]:
         """Expected protein components on the raw count scale plus Bayes posterior positivity.
 
-        Returns DataFrames ``native``, ``ambient``, ``nonspecific``, ``observed``,
-        ``foreground_probability``, and ``positive_probability`` (cells x proteins), each
-        averaged over ``n_draws`` posterior draws. ``positive_probability`` is the exact
-        Bayes posterior responsibility ``P(fg | y, z, c, h)`` given observed counts ``y``.
+        Returns DataFrames ``native``, ``native_posterior``, ``ambient``, ``nonspecific``,
+        ``observed``, ``foreground_probability``, and ``positive_probability`` (cells x proteins),
+        each averaged over ``n_draws`` posterior draws. ``native_posterior`` uses the conjugate
+        Gamma-Poisson foreground posterior conditioned on observed counts ``y`` and
+        ``positive_probability`` is the robust Bayes posterior responsibility
+        ``P(fg | y, z, c, h)`` with a 1% heavy-tailed aggregate-contaminant mixture weight.
         Isotype controls are dropped from the protein columns unless ``drop_isotypes=False``. Unmeasured proteins are
         ``NaN`` when ``impute_unmeasured=False`` (and ``positive_probability`` is always
         ``NaN`` on unmeasured or flat proteins).
@@ -214,12 +206,6 @@ class _DiagnosticsMixin:
             Levels in (0, 1) for per-cell intervals of native counts.
         random_state
             Seed of the interval draws.
-        native_posterior_mode
-            ``"gamma_poisson"`` (default) uses the conjugate Gamma-Poisson foreground posterior
-            conditioned on ``y``. ``"prior_mean"`` uses ``P(fg | y) * native_mean``.
-        outlier_bg_prob
-            Probability weight in ``[0, 0.5)`` for a heavy-tailed aggregate-contaminant
-            component mixed into the background likelihood of ``positive_probability`` (default ``0.01``).
         """
         self._check_if_trained(warn=False)
         if isinstance(n_draws, bool) or not isinstance(n_draws, (int, np.integer)) or n_draws < 1:
@@ -243,8 +229,8 @@ class _DiagnosticsMixin:
             size_factor=size_factor,
             impute_unmeasured=impute_unmeasured,
             drop_isotypes=drop_isotypes,
-            native_posterior_mode=native_posterior_mode,
-            outlier_bg_prob=outlier_bg_prob,
+            native_posterior_mode="gamma_poisson",
+            outlier_bg_prob=0.01,
         )
         if quantiles is not None:
             from ._protein_intervals import protein_native_intervals
@@ -258,8 +244,6 @@ class _DiagnosticsMixin:
                 batch_size=batch_size,
                 drop_isotypes=drop_isotypes,
                 random_state=random_state,
-                native_posterior_mode=native_posterior_mode,
-                outlier_bg_prob=outlier_bg_prob,
             )
             factor = None
             if size_factor == "total_adt":
@@ -281,8 +265,6 @@ class _DiagnosticsMixin:
         min_fold_over_background: float | None = None,
         n_draws: int = 25,
         batch_size: int = 256,
-        native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "gamma_poisson",
-        outlier_bg_prob: float = 0.01,
     ) -> pd.DataFrame:
         """Call binary protein positivity from Bayes posterior ``positive_probability >= threshold``.
 
@@ -309,12 +291,6 @@ class _DiagnosticsMixin:
             Posterior draws averaged per cell.
         batch_size
             Cells per minibatch. It changes speed and memory only.
-        native_posterior_mode
-            ``"gamma_poisson"`` (default) uses the conjugate Gamma-Poisson foreground posterior
-            conditioned on ``y``. ``"prior_mean"`` uses ``P(fg | y) * native_mean``.
-        outlier_bg_prob
-            Probability weight in ``[0, 0.5)`` for a heavy-tailed aggregate-contaminant
-            component mixed into the background likelihood of ``positive_probability`` (default ``0.01``).
         """
         if isinstance(threshold, bool) or not np.isfinite(threshold) or not (0.0 <= float(threshold) <= 1.0):
             raise ValueError(f"threshold must lie in [0, 1]; got {threshold!r}.")
@@ -333,8 +309,6 @@ class _DiagnosticsMixin:
             indices=indices,
             n_draws=n_draws,
             batch_size=batch_size,
-            native_posterior_mode=native_posterior_mode,
-            outlier_bg_prob=outlier_bg_prob,
         )
         pos_prob = decomp["positive_probability"]
         arr = pos_prob.to_numpy(dtype=np.float64)
@@ -706,7 +680,6 @@ class _DiagnosticsMixin:
         *,
         layer: str | None = None,
         min_mean: float = 0.05,
-        heterogeneity_quantile: float = 0.10,
     ) -> pd.DataFrame:
         """Summarize fitted cell-level RNA NB dispersion ``theta`` as a heterogeneity/bimodality diagnostic.
 
@@ -715,7 +688,8 @@ class _DiagnosticsMixin:
         cell-to-cell variance not explained by ``z`` — making low ``theta_cell`` (high
         ``overdispersion = 1 / theta_cell``) a high-sensitivity detector of bimodal,
         bursty, or sub-state-variable genes and quantifying Gamma-Poisson posterior shrinkage
-        (``shrinkage_weight = mean_count / (mean_count + theta_cell)``).
+        (``shrinkage_weight = mean_count / (mean_count + theta_cell)``). The lowest 10%
+        of ``theta_cell`` among expressed genes are flagged as ``high_heterogeneity_flag=True``.
 
         .. warning::
             **Do NOT plug cell-level ``theta_cell`` into donor-level pseudobulk DE**
@@ -737,10 +711,6 @@ class _DiagnosticsMixin:
         min_mean
             Minimum mean raw count per cell for a gene to receive a ``bimodality_score`` and
             be eligible for ``high_heterogeneity_flag`` (default ``0.05``).
-        heterogeneity_quantile
-            Lower tail quantile of ``theta_cell`` in ``(0, 1)`` among expressed genes
-            (``mean_count >= min_mean``) flagged as ``high_heterogeneity_flag=True``
-            (default ``0.10``).
 
         Returns
         -------
@@ -755,12 +725,7 @@ class _DiagnosticsMixin:
         self._check_if_trained(warn=False)
         if isinstance(min_mean, bool) or not np.isfinite(min_mean) or float(min_mean) < 0.0:
             raise ValueError(f"min_mean must be finite and >= 0; got {min_mean!r}.")
-        if (
-            isinstance(heterogeneity_quantile, bool)
-            or not np.isfinite(heterogeneity_quantile)
-            or not (0.0 < float(heterogeneity_quantile) < 1.0)
-        ):
-            raise ValueError(f"heterogeneity_quantile must lie in (0, 1); got {heterogeneity_quantile!r}.")
+        heterogeneity_quantile = 0.10
 
         target = self._validate_anndata(adata)
         manager = self.get_anndata_manager(target)

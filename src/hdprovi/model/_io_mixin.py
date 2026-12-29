@@ -224,8 +224,6 @@ class _IOMixin:
         batch_size: int = 256,
         drop_isotypes: bool = True,
         impute_unmeasured: bool = False,
-        native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "gamma_poisson",
-        outlier_bg_prob: float = 0.01,
         copy: bool = False,
     ) -> AnnData | MuData:
         """Write HDProVI latent embeddings and protein posteriors onto an AnnData or MuData object.
@@ -259,12 +257,6 @@ class _IOMixin:
             Return model predictions for proteins a sample did not measure. By default they are ``NaN``.
             When ``True``, unmeasured protein entries (where no count ``y`` was observed) are filled with
             their latent-conditioned prior predictions (``native`` and ``foreground_probability``).
-        native_posterior_mode
-            ``"gamma_poisson"`` (default) uses the conjugate Gamma-Poisson foreground posterior
-            conditioned on ``y``. ``"prior_mean"`` uses ``P(fg | y) * native_mean``.
-        outlier_bg_prob
-            Probability weight in ``[0, 0.5)`` for a heavy-tailed aggregate-contaminant
-            component mixed into the background likelihood of ``positive_probability`` (default ``0.01``).
         copy
             When ``True``, write onto a copy of ``adata`` and return it instead of mutating in place.
 
@@ -288,8 +280,6 @@ class _IOMixin:
             batch_size=batch_size,
             impute_unmeasured=impute_unmeasured,
             drop_isotypes=drop_isotypes,
-            native_posterior_mode=native_posterior_mode,
-            outlier_bg_prob=outlier_bg_prob,
         )
         nat_df = decomp["native_posterior"]
         pos_df = decomp["positive_probability"]
@@ -326,8 +316,8 @@ class _IOMixin:
             )
             target.uns[qc_key] = {
                 "protein_noise_model": str(getattr(self.module, "protein_noise_model", "totalvi")),
-                "native_posterior_mode": str(native_posterior_mode),
-                "outlier_bg_prob": float(outlier_bg_prob),
+                "native_posterior_mode": "gamma_poisson",
+                "outlier_bg_prob": 0.01,
                 "impute_unmeasured": bool(impute_unmeasured),
                 "n_draws": int(n_draws),
                 "n_obs": int(target.n_obs),
@@ -554,7 +544,6 @@ class _IOMixin:
         n_draws: int = 25,
         batch_size: int = 256,
         random_state: int = 0,
-        prior_conflict_alpha: float = 1e-4,
     ) -> dict[str, pd.DataFrame]:
         """True RNA rate of each gene in each cell, with a credible interval.
 
@@ -567,16 +556,16 @@ class _IOMixin:
         The interval covers counting noise and the uncertainty of ``u`` for each cell's realized
         Gamma-Poisson rate (not the pre-Gamma group/lineage mean ``mu``, which differs by biological
         overdispersion ``mu^2 / theta`` at high counts). It does not cover differences between
-        training seeds, and ambient RNA counts as expression.
+        training seeds, and ambient RNA counts as expression unless ``rna_ambient_profile`` was supplied.
 
         .. warning::
             Do not use it for a gene that is very high in a few cells where the decoder expects almost
             none, such as the antibody genes of a single plasma cell clone. The posterior can then be far
             too low: in one test cell it gave 37 for a count of 6,739. Extreme clonal spikes present
             inside the training set can also deflate a gene's fitted dispersion ``theta``, so pair
-            the returned ``prior_conflict`` boolean table (which flags entries whose observed count
-            falls in the extreme upper or lower tail of the decoder's Negative Binomial
-            prior-predictive law) with raw-count inspection on known immunoglobulin/TCR genes.
+            the returned ``prior_conflict`` boolean table (which flags entries in the two-sided
+            ``1e-4`` tail of the decoder's Negative Binomial prior-predictive law) with raw-count
+            inspection on known immunoglobulin/TCR genes.
 
         Parameters
         ----------
@@ -597,10 +586,6 @@ class _IOMixin:
             Cells per minibatch. It changes speed and memory only.
         random_state
             Seed of all draws. The global random state is left as it was.
-        prior_conflict_alpha
-            Two-sided Negative Binomial prior-predictive tail threshold in ``(0, 0.5)`` used to flag
-            extreme clonal outliers in ``prior_conflict`` (flags entries with upper- or lower-tail
-            probability ``< prior_conflict_alpha / 2``).
 
         Returns
         -------
@@ -624,12 +609,7 @@ class _IOMixin:
             raise ValueError(f"credible_mass must lie in (0, 1); got {credible_mass!r}.")
         if library_size is not None and not (np.isfinite(library_size) and library_size > 0):
             raise ValueError(f"library_size must be None or finite and > 0; got {library_size!r}.")
-        if (
-            isinstance(prior_conflict_alpha, bool)
-            or not np.isfinite(prior_conflict_alpha)
-            or not (0.0 < float(prior_conflict_alpha) < 0.5)
-        ):
-            raise ValueError(f"prior_conflict_alpha must lie in (0, 0.5); got {prior_conflict_alpha!r}.")
+        prior_conflict_alpha = 1e-4
         from scipy.special import betainc
 
         adata = self._validate_anndata(adata)
@@ -758,12 +738,9 @@ class _IOMixin:
         ref_batch: Any | None = None,
         n_draws: int = 10,
         batch_size: int = 256,
-        clip_ratio: tuple[float, float] = (0.1, 10.0),
-        gate_ambient: bool = True,
         sparse_rna: bool | Literal["auto"] = "auto",
         drop_isotypes: bool = True,
         impute_unmeasured: bool = False,
-        outlier_bg_prob: float = 0.01,
         random_state: int = 0,
     ) -> dict[str, Any]:
         """Compute batch-corrected RNA and protein count matrices.
@@ -772,11 +749,11 @@ class _IOMixin:
         the geometric mean across all registered batches so no single batch is privileged):
 
         * ``mode="ratio"`` (default): variance- and sparsity-preserving multiplicative ratio
-          correction ``x_clean * clamp(rate_ref / rate_orig, clip_ratio)`` (per-cell
+          correction ``x_clean * clamp(rate_ref / rate_orig, (0.1, 10.0))`` (per-cell
           library-rescaled on RNA; applied to ``native_posterior`` on protein). Every zero
           in raw RNA stays exact ``0`` (zero fill-in; strictly sparser when ``rna_ambient``
-          and ``gate_ambient=True`` zero out off-lineage ambient soup), and with default
-          ``sparse_rna="auto"`` the returned ``"rna"`` matrix is a
+          is enabled because entries with ``native_share < 0.5`` are gated to ``0``), and
+          with default ``sparse_rna="auto"`` the returned ``"rna"`` matrix is a
           :class:`scipy.sparse.csr_matrix` assembled in ``O(nnz)`` memory with
           ``nnz(rna_bc) <= nnz(X)``.
         * ``mode="decoder"``: smooth counterfactual decoder expectation decoded in the
@@ -811,12 +788,6 @@ class _IOMixin:
             Posterior draws averaged per cell.
         batch_size
             Cells per minibatch. It changes speed and memory only.
-        clip_ratio
-            ``(low, high)`` multiplicative clamp applied in ``mode="ratio"``.
-        gate_ambient
-            When ``True`` (default) and the model has ``rna_ambient`` enabled, zeros out
-            off-lineage ambient RNA entries with posterior ``native_share < 0.5`` before
-            ratio rescaling so batch-corrected RNA remains strictly sparse.
         sparse_rna
             Whether to return ``"rna"`` as a :class:`scipy.sparse.csr_matrix`. ``"auto"``
             (default) returns ``csr_matrix`` for ``mode="ratio"`` and a dense
@@ -826,8 +797,6 @@ class _IOMixin:
             Drop isotype-control columns from the returned ``"protein"`` DataFrame.
         impute_unmeasured
             Keep model predictions for proteins unmeasured in a sample; by default they are ``NaN``.
-        outlier_bg_prob
-            Heavy-tailed aggregate contaminant weight in ``[0, 0.5)`` for protein posterior positivity.
         random_state
             Seed for Monte Carlo draws; global random state is preserved.
 
@@ -851,11 +820,9 @@ class _IOMixin:
         emit_sparse_rna = (mode == "ratio") if sparse_rna == "auto" else bool(sparse_rna)
         if isinstance(n_draws, bool) or not isinstance(n_draws, (int, np.integer)) or int(n_draws) < 1:
             raise ValueError(f"n_draws must be an integer >= 1; got {n_draws!r}.")
-        lo_c, hi_c = clip_ratio
-        if not (np.isfinite(lo_c) and np.isfinite(hi_c) and 0.0 < float(lo_c) <= float(hi_c)):
-            raise ValueError(f"clip_ratio must be finite with 0 < low <= high; got {clip_ratio!r}.")
-        if not (0.0 <= float(outlier_bg_prob) < 0.5):
-            raise ValueError(f"outlier_bg_prob must lie in [0, 0.5); got {outlier_bg_prob!r}.")
+        lo_c, hi_c = 0.1, 10.0
+        gate_ambient = True
+        outlier_bg_prob = 0.01
 
         adata = self._validate_anndata(adata)
         indices = _as_indices(adata, indices)
@@ -1045,9 +1012,6 @@ class _IOMixin:
         min_cells: int = 10,
         epochs: int = 80,
         batch_size: int = 512,
-        lr: float = 5e-3,
-        n_hidden: int = 256,
-        eb_theta_prior_sd: float | None = 1.0,
         seed: int = 0,
         accelerator: str = "auto",
         device: str | int = "auto",
@@ -1081,14 +1045,6 @@ class _IOMixin:
             Number of AdamW training epochs (default ``80``).
         batch_size
             Sparse minibatch size during training (default ``512``).
-        lr
-            Initial AdamW learning rate with cosine annealing (default ``5e-3``).
-        n_hidden
-            Hidden width of the 2-layer MLP decoder (default ``256``).
-        eb_theta_prior_sd
-            Optional empirical-Bayes Gaussian prior SD on ``log(theta)`` across genes
-            to stabilize dispersion estimates on low-count non-HVG genes (default ``1.0``;
-            pass ``None`` to disable).
         seed
             Random seed for decoder initialization and minibatch shuffling.
         accelerator
@@ -1113,9 +1069,6 @@ class _IOMixin:
             min_cells=min_cells,
             epochs=epochs,
             batch_size=batch_size,
-            lr=lr,
-            n_hidden=n_hidden,
-            eb_theta_prior_sd=eb_theta_prior_sd,
             seed=seed,
             accelerator=accelerator,
             device=device,

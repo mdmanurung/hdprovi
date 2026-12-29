@@ -161,7 +161,6 @@ def test_sample_covariate_effects_ridge_ols(trained_multidonor_model):
     eff = model.get_sample_covariate_effects(
         adata,
         sample_cov_keys=["condition", "age"],
-        ridge_alpha=1e-2,
         include_features=True,
         cell_type_key="cell_type",
     )
@@ -194,8 +193,6 @@ def test_donor_bootstrapped_de_recovers_planted_and_rejects_ambient_confounders(
         n_bootstrap=400,
         delta=0.75,
         fdr_target=0.05,
-        protein_pseudocount=1.0,
-        exclude_switched_off=True,
         switched_off_proteins=["P_8"],
         random_state=0,
     )
@@ -236,7 +233,7 @@ def test_donor_bootstrapped_de_recovers_planted_and_rejects_ambient_confounders(
         n_bootstrap=400,
         delta=0.5,
         fdr_target=0.05,
-        exclude_switched_off=False,
+        switched_off_proteins=[],
         random_state=1,
     )
     assert float(de_null["rna"]["is_de_fdr"].mean()) <= 0.10

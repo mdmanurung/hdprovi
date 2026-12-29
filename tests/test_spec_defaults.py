@@ -47,19 +47,13 @@ def test_new_default_architecture(adata):
     assert module.qz_kwargs["dropout_rate"] == 0.03
     assert module.qz.stop_gradients_mlp is True and module.qz.dropout_rate == 0.03
     assert module.qu_kwargs["n_layers"] == 2  # MrVI two-layer qu (p05)
-    assert model.init_params_["non_kwargs"]["qu_kwargs"] == {"n_layers": 2}  # saved resolved
 
 
-def test_user_kwargs_override_per_key(adata):
-    model = HDProVI(
-        adata,
-        sample_key="sample",
-        qz_kwargs={"dropout_rate": 0.0},
-        qu_kwargs={"n_hidden": 16},
-    )
-    assert model.module.qz.dropout_rate == 0.0
-    assert model.module.qz.stop_gradients_mlp is True  # default key kept
-    assert model.module.qu_kwargs == {"n_layers": 2, "n_hidden": 16}  # default key kept
+def test_locked_arch_kwargs_rejected_and_isomorphic_u_supported(adata):
+    with pytest.raises(TypeError, match="locked"):
+        HDProVI(adata, sample_key="sample", qz_kwargs={"dropout_rate": 0.0})
+    with pytest.raises(TypeError, match="locked"):
+        HDProVI(adata, sample_key="sample", qu_kwargs={"n_hidden": 16})
     assert HDProVI(adata, sample_key="sample", n_latent_u=None).module.qz.fc is None
 
 
@@ -103,7 +97,6 @@ def test_conflicting_plan_values_warn_without_changing_precedence(adata, monkeyp
     model = HDProVI(
         adata,
         sample_key="sample",
-        u_prior="standard",
         empirical_protein_background_prior=False,
     )
     seen = {}
@@ -132,7 +125,7 @@ def test_conflicting_plan_values_warn_without_changing_precedence(adata, monkeyp
 
 
 def test_matching_plan_values_do_not_warn(adata, monkeypatch):
-    model = HDProVI(adata, sample_key="sample", u_prior="standard", empirical_protein_background_prior=False)
+    model = HDProVI(adata, sample_key="sample", empirical_protein_background_prior=False)
     monkeypatch.setattr(model, "_train_runner_cls", lambda _model, **kwargs: lambda: None)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")

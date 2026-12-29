@@ -481,7 +481,7 @@ def estimate_rna_ambient_level(
     if n_cells < 2 * FALLBACK_CLUSTER_SIZE or n_genes < 2:
         return _fallback()
 
-    k_use = min(int(n_clusters), max(2, n_cells // FALLBACK_CLUSTER_SIZE))
+    k_use = min(int(n_clusters), max(2, n_cells // MIN_CLUSTER_SIZE))
     n_pcs = min(20, n_cells - 1, n_genes - 1)
     x_norm = _log1p_cp10k(x)
     pcs = TruncatedSVD(n_components=n_pcs, random_state=int(seed)).fit_transform(x_norm)
@@ -490,6 +490,10 @@ def estimate_rna_ambient_level(
     sizes = np.array([(labels == k).sum() for k in range(k_use)])
     valid_k = np.flatnonzero(sizes >= MIN_CLUSTER_SIZE)
     if valid_k.size < 2:
+        valid_k = np.flatnonzero(sizes >= FALLBACK_CLUSTER_SIZE)
+    if valid_k.size < 2 and k_use > 2:
+        labels = MiniBatchKMeans(n_clusters=2, random_state=int(seed), n_init=3).fit_predict(pcs)
+        sizes = np.array([(labels == k).sum() for k in range(2)])
         valid_k = np.flatnonzero(sizes >= FALLBACK_CLUSTER_SIZE)
     if valid_k.size < 2:
         return _fallback()
@@ -538,9 +542,6 @@ def estimate_rna_ambient(
     min_empty_counts: int = DEFAULT_RNA_MIN_EMPTY_COUNTS,
     max_empty_counts: int | None = None,
     min_empty_droplets: int = MIN_CELL_FREE_DROPLETS,
-    quantile: float = DEFAULT_RNA_BURDEN_QUANTILE,
-    n_clusters: int = 12,
-    seed: int = 42,
 ) -> RnaAmbientProfile:
     """Estimate a whole-transcriptome ambient RNA profile from unfiltered droplets.
 
@@ -579,19 +580,15 @@ def estimate_rna_ambient(
         ``max(int(median_cell_umi / 10), min_empty_counts)``.
     min_empty_droplets
         Minimum number of empty droplets required (default ``50``).
-    quantile
-        Lower quantile in ``(0, 1)`` for :func:`estimate_rna_ambient_level`
-        (default ``0.15``).
-    n_clusters
-        Number of unsupervised clusters for :func:`estimate_rna_ambient_level`.
-    seed
-        Random seed for clustering in :func:`estimate_rna_ambient_level`.
 
     Returns
     -------
     :class:`~hdprovi.RnaAmbientProfile`
         Pooled whole-transcriptome (or projected) ambient RNA profile and burden prior.
     """
+    quantile = DEFAULT_RNA_BURDEN_QUANTILE
+    n_clusters = 12
+    seed = 42
     raw_bc = np.asarray(raw_barcodes).astype(str)
     if raw_bc.ndim != 1 or len(set(raw_bc)) != raw_bc.size:
         raise AmbientProfileError("raw_barcodes must be 1D and unique.")
@@ -757,9 +754,6 @@ def estimate_rna_ambient_per_sample(
     min_empty_counts: int = DEFAULT_RNA_MIN_EMPTY_COUNTS,
     max_empty_counts: int | None = None,
     min_empty_droplets: int = MIN_CELL_FREE_DROPLETS,
-    quantile: float = DEFAULT_RNA_BURDEN_QUANTILE,
-    n_clusters: int = 12,
-    seed: int = 42,
 ) -> RnaAmbientProfile:
     """Estimate a batch-, lane-, or sample-indexed ambient RNA profile across capture lanes.
 
@@ -781,7 +775,7 @@ def estimate_rna_ambient_per_sample(
         Optional subset of gene names to project every lane onto.
     model_gene_ids
         Optional stable gene identifiers aligned with ``model_genes``.
-    min_empty_counts, max_empty_counts, min_empty_droplets, quantile, n_clusters, seed
+    min_empty_counts, max_empty_counts, min_empty_droplets
         Forwarded to :func:`estimate_rna_ambient` for each lane.
 
     Returns
@@ -789,6 +783,7 @@ def estimate_rna_ambient_per_sample(
     :class:`~hdprovi.RnaAmbientProfile`
         Multi-row indexed ambient RNA profile with ``index_key=index_key``.
     """
+    quantile = DEFAULT_RNA_BURDEN_QUANTILE
     if not lanes:
         raise AmbientProfileError("lanes must contain at least one batch, lane, or sample.")
 
@@ -838,9 +833,6 @@ def estimate_rna_ambient_per_sample(
             min_empty_counts=min_empty_counts,
             max_empty_counts=max_empty_counts,
             min_empty_droplets=min_empty_droplets,
-            quantile=quantile,
-            n_clusters=n_clusters,
-            seed=seed,
         )
 
     # Align all lanes to a common gene axis (by gene_ids when all lanes carry gene_ids, else gene_names).

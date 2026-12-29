@@ -53,7 +53,13 @@ def test_decomposition_rejects_bad_n_samples(sim, n_samples):
 
 @pytest.mark.parametrize("start_training", [True, False])
 def test_decomposition_keeps_batchnorm_state_and_flag(sim, start_training):
-    model = _model(sim, protein_noise_model="ambient", use_batch_norm="both")
+    from hdprovi.model._hdprovi import _LOADING_CHECKPOINT
+
+    tok = _LOADING_CHECKPOINT.set(True)
+    try:
+        model = _model(sim, protein_noise_model="ambient", use_batch_norm="both")
+    finally:
+        _LOADING_CHECKPOINT.reset(tok)
     model.is_trained_ = True
     model.module.train(start_training)
     before = _bn_counters(model.module)
@@ -65,7 +71,13 @@ def test_decomposition_keeps_batchnorm_state_and_flag(sim, start_training):
 
 
 def test_feature_correlation_and_normalized_expression_keep_batchnorm_state(sim):
-    model = _model(sim, use_batch_norm="both")
+    from hdprovi.model._hdprovi import _LOADING_CHECKPOINT
+
+    tok = _LOADING_CHECKPOINT.set(True)
+    try:
+        model = _model(sim, use_batch_norm="both")
+    finally:
+        _LOADING_CHECKPOINT.reset(tok)
     model.is_trained_ = True
     model.module.train()
     before = _bn_counters(model.module)
@@ -103,5 +115,12 @@ def test_non_finite_calibration_statistics_are_refused(sim, field):
 
 @pytest.mark.parametrize("prior", [(0.0, 0.0), (0.0, -1.0), (0.0, float("nan")), (float("inf"), 2.0)])
 def test_bad_ambient_burden_prior_is_refused(sim, prior):
+    model = _model(sim, protein_noise_model="ambient")
     with pytest.raises(ValueError, match="ambient_burden_prior"):
-        _model(sim, protein_noise_model="ambient", ambient_burden_prior=prior)
+        model._configure_protein_noise(
+            protein_noise_model="ambient",
+            ambient_profile=sim[1],
+            isotype_names=None,
+            ambient_burden_prior=prior,
+            n_nuisance=1,
+        )

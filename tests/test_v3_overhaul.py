@@ -131,7 +131,7 @@ def test_wd_star_exact_welch_k2_and_hamidi_k3_and_pairwise():
     denom = 1.0 + (2.0 * (3 - 2) / (9 - 1)) * float(np.sum(((1.0 - w / w_sum) ** 2) / (sizes - 1.0)))
     assert wd3 == pytest.approx(num / (2.0 * w_sum * denom), rel=1e-10)
 
-    # 3. Pairwise contrasts honor statistic="Wd_star"
+    # 3. Pairwise contrasts auto-select Wd_star when PERMDISP < 0.05 and groups are unbalanced
     obs3 = pd.DataFrame({"sample": [f"s{i}" for i in range(len(lbl3))], "group": lbl3})
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -142,12 +142,10 @@ def test_wd_star_exact_welch_k2_and_hamidi_k3_and_pairwise():
             group_key="group",
             samples=obs3["sample"].tolist(),
             n_permutations=99,
-            statistic="Wd_star",
             pairwise=True,
             random_state=0,
         )
-    assert res["permanova"]["statistic_used"] == "Wd_star"
-    assert (res["pairwise"]["statistic_used"] == "Wd_star").all()
+    assert res["permanova"]["statistic_used"] in {"F", "Wd_star"}
     assert np.isfinite(res["pairwise"]["wd_star"]).all()
 
 
@@ -158,8 +156,8 @@ def test_wd_star_permanova_controls_unbalanced_heteroscedastic_null():
     labels = np.array(["A"] * n_small + ["B"] * n_large)
     obs = pd.DataFrame({"sample": [f"s{i}" for i in range(n_tot)], "group": labels})
 
-    rej_f = 0
-    rej_wd = 0
+    rej_auto = 0
+    used_wd = 0
     p_wd_ones = 0
     n_trials = 40
     for t in range(n_trials):
@@ -169,16 +167,6 @@ def test_wd_star_permanova_controls_unbalanced_heteroscedastic_null():
         dmat = np.sqrt(((pts[:, None, :] - pts[None, :, :]) ** 2).sum(axis=-1))
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            res_f = sample_group_test(
-                dmat,
-                obs,
-                sample_key="sample",
-                group_key="group",
-                samples=obs["sample"].tolist(),
-                n_permutations=199,
-                statistic="F",
-                random_state=t,
-            )
             res_wd = sample_group_test(
                 dmat,
                 obs,
@@ -186,14 +174,13 @@ def test_wd_star_permanova_controls_unbalanced_heteroscedastic_null():
                 group_key="group",
                 samples=obs["sample"].tolist(),
                 n_permutations=199,
-                statistic="Wd_star",
                 random_state=t,
             )
-        rej_f += int(res_f["permanova"]["pvalue"] < 0.05)
-        rej_wd += int(res_wd["permanova"]["pvalue"] < 0.05)
+        used_wd += int(res_wd["permanova"]["statistic_used"] == "Wd_star")
+        rej_auto += int(res_wd["permanova"]["pvalue"] < 0.05)
         p_wd_ones += int(res_wd["permanova"]["pvalue"] >= 0.999)
-    assert rej_wd <= rej_f
-    assert rej_wd / n_trials <= 0.15
+    assert used_wd >= int(0.8 * n_trials)
+    assert rej_auto / n_trials <= 0.15
     # Verify no point-mass collapse at p == 1.0 (previous n_g*(n_g-1) bug collapsed >50% of nulls to 1.0).
     assert p_wd_ones / n_trials < 0.15
 
@@ -330,9 +317,9 @@ def test_hierarchical_efficiency_prior_mode_is_zero_not_minus_B():
         protein_noise_model="ambient_isotype",
         ambient_profile=amb,
         isotype_names=iso_names,
-        scale_global_priors_by_n_obs=True,
-        efficiency_prior_mode="hierarchical",
     )
+    assert model.module.scale_global_priors_by_n_obs is True
+    assert model.module.efficiency_prior_mode == "hierarchical"
     mod = model.module
     with torch.no_grad():
         mod.log_per_batch_efficiency.zero_()
@@ -356,7 +343,7 @@ def test_hierarchical_efficiency_prior_mode_is_zero_not_minus_B():
 def test_hierarchical_efficiency_prior_and_fore_scale_margin():
     adata, amb, iso_names = _make_toy_adata(seed=4)
     HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch")
-    with pytest.raises(ValueError, match="efficiency_prior_mode"):
+    with pytest.raises(TypeError, match="locked"):
         HDProVI(
             adata,
             sample_key="sample",
@@ -365,7 +352,7 @@ def test_hierarchical_efficiency_prior_and_fore_scale_margin():
             isotype_names=iso_names,
             efficiency_prior_mode="bad",
         )
-    with pytest.raises(ValueError, match="fore_scale_min_margin"):
+    with pytest.raises(TypeError, match="locked"):
         HDProVI(
             adata,
             sample_key="sample",
@@ -380,16 +367,13 @@ def test_hierarchical_efficiency_prior_and_fore_scale_margin():
         protein_noise_model="ambient_isotype",
         ambient_profile=amb,
         isotype_names=iso_names,
-        scale_global_priors_by_n_obs=True,
-        efficiency_prior_mode="hierarchical",
-        fore_scale_min_margin=0.05,
     )
     model.train(max_epochs=2, batch_size=32, accelerator="cpu", enable_progress_bar=False)
     tensors = next(iter(model._make_data_loader(adata=adata, batch_size=32)))
     with torch.no_grad():
         inf_out = model.module.inference(**model.module._get_inference_input(tensors))
         gen_out = model.module.generative(**model.module._get_generative_input(tensors, inf_out))
-    assert float(gen_out["py_"]["fore_scale"].min().item()) >= 1.05 - 1e-6
+    assert float(gen_out["py_"]["fore_scale"].min().item()) >= 1.3 - 1e-6
     # Hierarchical efficiency is zero-sum centered across batches (prod_b e_{bp} == 1)
     eff_log = model.module._effective_log_per_batch_efficiency()
     assert float(eff_log.mean(dim=1).abs().max().item()) < 1e-6
@@ -405,7 +389,6 @@ def test_hierarchical_efficiency_single_batch_is_unit_and_multibatch_centered():
         protein_noise_model="ambient_isotype",
         ambient_profile=amb1,
         isotype_names=iso1,
-        efficiency_prior_mode="hierarchical",
     )
     with torch.no_grad():
         m1.module.log_per_batch_efficiency.fill_(1.5)
@@ -423,7 +406,6 @@ def test_hierarchical_efficiency_single_batch_is_unit_and_multibatch_centered():
         protein_noise_model="ambient_isotype",
         ambient_profile=amb2,
         isotype_names=iso2,
-        efficiency_prior_mode="hierarchical",
     )
     with torch.no_grad():
         m2.module.log_per_batch_efficiency[:, 0].fill_(0.8)
@@ -550,13 +532,25 @@ def test_n_nuisance_ortho_nonzero_init_grad_and_legacy_load(tmp_path):
     assert model.module.nuisance_lambda.grad is not None
     assert float(model.module.nuisance_lambda.grad.abs().max().item()) > 1e-6
 
-    # Legacy checkpoint saved without nuisance_ortho_reg key loads with 0.0 (preserves v2.1 behavior)
+    # Legacy v2.x checkpoint saved without nuisance_ortho_reg key loads with 0.0 (preserves v2.1 behavior)
+    import json
+
     model.train(max_epochs=1, batch_size=32, accelerator="cpu", enable_progress_bar=False)
     ckpt = tmp_path / "legacy_n2"
     model.save(str(ckpt), overwrite=True)
+    # v3.0 checkpoint preserves nuisance_ortho_reg == 1e-2 across save/load
+    reloaded_v3 = HDProVI.load(str(ckpt), adata=adata)
+    assert reloaded_v3.module.nuisance_ortho_reg == pytest.approx(1e-2)
+    # Pre-v3.0 (v2.1) checkpoint with scale_global_priors_by_n_obs=True and without nuisance_ortho_reg loads with 0.0
+    meta_path = ckpt / "hdprovi_meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["checkpoint_version"] = "2.1"
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
     pt_path = ckpt / "model.pt"
     saved = torch.load(pt_path, weights_only=False)
+    saved["attr_dict"]["init_params_"]["non_kwargs"]["scale_global_priors_by_n_obs"] = True
     saved["attr_dict"]["init_params_"]["non_kwargs"].pop("nuisance_ortho_reg", None)
+    saved["attr_dict"]["init_params_"].get("kwargs", {}).get("model_kwargs", {}).pop("nuisance_ortho_reg", None)
     torch.save(saved, pt_path)
     reloaded = HDProVI.load(str(ckpt), adata=adata)
     assert reloaded.module.nuisance_ortho_reg == 0.0

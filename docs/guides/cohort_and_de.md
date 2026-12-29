@@ -34,7 +34,7 @@ da = model.differential_abundance_test(
 {meth}`~hdprovi.HDProVI.get_sample_divergence` computes pairwise divergence between donors' cell clouds in `z` (default) or `u` (`latent="u"`). Pair it with {meth}`~hdprovi.HDProVI.get_sample_embedding` (classical MDS with Procrustes bootstrap stability), {meth}`~hdprovi.HDProVI.sample_group_test` (PERMANOVA / PERMDISP), {meth}`~hdprovi.HDProVI.decompose_sample_divergence` (composition vs. within-type cell-state shifts), and {meth}`~hdprovi.HDProVI.audit_sample_effects` (half-sample null floor):
 
 ```python
-div = model.get_sample_divergence(adata, density_estimator="knn", k=15, latent="z", max_cells_per_sample=250)
+div = model.get_sample_divergence(adata, k=15, latent="z", max_cells_per_sample=250)
 div_donors = div.loc[donor_ids, donor_ids].copy()
 div_donors.attrs = dict(div.attrs)
 
@@ -108,6 +108,6 @@ Left: donor-bootstrapped counterfactual RNA DE (`pseudocount=0.5`) in CD4 T cell
 
 - **Null behaviour of `differential_expression()` and denoised protein GLMs**: with the default RNA `pseudocount=0.5`, shuffled 10-vs-10 donor splits on Mulè PBMCs call at least one gene in `17` of `100` random splits (`0.32` genes per split) and `9` of `100` sex-balanced splits; at `pseudocount=0.01` the counts are `69` and `56` of `100` (`experiments/figures/output/tables/fig4_de_null_100.tsv`). On simulated cohorts with 4 donors per group the false discovery proportion is `44-52%` at every pseudocount (`ed5_de_power_fdr.tsv`). For formal frequentist error control, run PyDESeq2, edgeR or dreamlet on raw RNA counts (`.X` / `.layers["counts"]`) and, for proteins, on `.obsm["protein_raw"]` with `batch` and `.obs["mean_log_ambient_burden"]` covariates rather than treating rounded `.obsm["protein_native"]` directly as raw NB counts (across 50 random 10-vs-10 Mulè CD4 T-cell null splits, unadjusted edgeR QL rejected in `28%` of splits on `native_posterior` and `20%` on `native` vs. `4%` on `protein_raw`). `n_permutations` also gives donor-level p-values, but over thousands of genes a call needs very many permutations; a warning says how many genes must tie. Ungrouped DE without `group1`/`group2` is disabled.
 - **MDS axis shares & sample sizes**: Label MDS axes with `emb.attrs["variance_share"]` and equalize cells per sample with `max_cells_per_sample`. Always pair `get_sample_divergence(latent="z")` with `audit_sample_effects()` or compare against `latent="u"`.
-- **Rounding with `density_estimator="gmm"`**: the mixtures are fitted on one thread for speed. Results with and without this limit agree within a relative difference of `1e-4` (`tests/test_gloscope.py`).
+- **kNN parity with R GloScope**: `get_sample_divergence()` uses the k-nearest-neighbour estimator, which matches R GloScope 1.4.0 and 2.0.1 to `1e-13` (`tests/test_gloscope.py`).
 - **Shift decomposition estimator**: In `decompose_sample_divergence()`, prefer `method="knn"` over `method="gaussian"` (which is sensitive to `ridge`).
 - **Matched estimands across seeds**: `combine_hdprovi_seed_results()` verifies that every seed used identical `library_size`, `transform_batch`, `ambient_clean`, `impute_unmeasured`, and `protein_noise_model`.

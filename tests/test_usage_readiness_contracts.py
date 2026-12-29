@@ -42,20 +42,14 @@ def _setup(adata, *, labels: bool = False):
     )
 
 
-@pytest.mark.parametrize("prior", ["standard", "mog"])
-def test_supported_u_priors_construct_cleanly(prior):
+def test_default_u_prior_is_mog_and_override_is_locked():
     adata = _adata()
     _setup(adata)
-    model = HDProVI(adata, sample_key="sample", u_prior=prior)
-    assert model.module.u_prior_type == prior
-
-
-@pytest.mark.parametrize("bad_prior", ["vamp", "unknown"])
-def test_unsupported_u_prior_raises(bad_prior):
-    adata = _adata()
-    _setup(adata)
-    with pytest.raises(ValueError, match="u_prior"):
-        HDProVI(adata, sample_key="sample", u_prior=bad_prior)
+    model = HDProVI(adata, sample_key="sample")
+    assert model.module.u_prior_type == "mog"
+    for bad_prior in ("standard", "vamp", "unknown"):
+        with pytest.raises(TypeError, match="locked"):
+            HDProVI(adata, sample_key="sample", u_prior=bad_prior)
 
 
 @pytest.mark.parametrize(

@@ -8,7 +8,7 @@ This walkthrough demonstrates HDProVI's core denoising and quality-control workf
 
 ## 1. Fit `ambient_isotype` with v2 defaults
 
-Estimate the ambient profile from empty droplets with {func}`~hdprovi.preprocessing.estimate_adt_ambient` (or {func}`~hdprovi.preprocessing.estimate_adt_ambient_per_sample` for per-lane soup), register `AnnData` (or `MuData`), and train. By default, HDProVI enables **modality dropout** (`protein_dropout_rate=0.15`) on the cell-state encoder `qu` (improving both CITE-seq denoising and RNA-only query alignment) and **KL-warm-up-gated early stopping** (`early_stopping_after_kl_warmup=True`):
+Estimate the ambient profile from empty droplets with {func}`~hdprovi.preprocessing.estimate_adt_ambient` (or {func}`~hdprovi.preprocessing.estimate_adt_ambient_per_sample` for per-lane soup), register `AnnData` (or `MuData`), and train. HDProVI automatically enables **modality dropout** (`0.15`) on the cell-state encoder `qu` (improving both CITE-seq denoising and RNA-only query alignment) and **KL-warm-up-gated early stopping**:
 
 ```python
 from hdprovi import HDProVI
@@ -32,8 +32,6 @@ model = HDProVI(
     protein_noise_model="ambient_isotype",
     ambient_profile=ambient_profile,
     isotype_names=isotypes,
-    # Optional for heavy nonspecific binding:
-    # nonspecific_nonnegative=True, nonspecific_isotype_reg=0.2,
 )
 model.train()  # 150 epochs, KL warm-up over the first 100
 ```
@@ -174,5 +172,5 @@ Pre- vs. post-decontamination summary on the Mulè PBMC cohort. Left: `log1p` de
 ## Practical caveats
 
 - **Check switched-off proteins & empty-droplet QC**: Inspect `report.switched_off_proteins` and `diff["feature_diff"]` before concluding a protein is biologically absent. Rare-population markers with `p995_pos_prob >= 0.50` are protected by default (`DiagnosticThresholds.rare_marker_fg_p995`). When estimating ambient profiles from raw droplets, `estimate_adt_ambient(..., max_adt_umi=...)` can filter upper-tail antibody aggregates.
-- **Heavy nonspecific binding**: On cohorts with high Fc/nonspecific background, passing `nonspecific_nonnegative=True, nonspecific_isotype_reg=0.2` anchors target nonspecific parameters to isotype controls. On Mulè PBMCs the benchmark removal score on unstained cells kept out of training (median over 8 markers) was `0.33-0.38` across `nonspecific_isotype_reg` from `0` to `1`. Seeds differed as much as settings did (3 seeds, `0.28-0.45`; `experiments/figures/output/png/ed_fig2.png`), so a benefit is not shown on this cohort.
+- **High-background gating**: On cohorts with high Fc/nonspecific background, tighten binary calls with `gate_proteins(..., min_native_counts=1.0, min_fold_over_background=2.0)`.
 - **Plotting dependency**: Plotting helpers import `matplotlib` lazily; install `matplotlib` or the `plots` extra ([installation](../installation.md)).

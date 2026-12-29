@@ -207,12 +207,10 @@ class _CohortMixin:
         cell_type_key: str,
         adata: AnnData | MuData | None = None,
         *,
-        density_estimator: Literal["knn"] = "knn",
         k: int = 50,
         sample_subset: list[str] | None = None,
         batch_size: int = 128,
         min_samples_per_group: int = 8,
-        max_exact: int = 10000,
         n_permutations: int = 9999,
         donor_key: str | None = None,
         strata_key: str | None = None,
@@ -220,11 +218,11 @@ class _CohortMixin:
     ) -> pd.DataFrame:
         """Donor-level permutation test of differential abundance per cell group.
 
-        The per-cell score is the log-enrichment of one level of the two-level sample
+        The per-cell score is the kNN log-enrichment of one level of the two-level sample
         covariate ``group_key`` against the other, as in :meth:`differential_abundance`.
         The statistic of each cell group in ``cell_type_key`` (for example cell-type labels) is the
         mean score over its cells. Sample labels are permuted, never cells: every split when
-        there are at most ``max_exact`` (an exact test), else ``n_permutations`` random splits
+        there are at most 10,000 (an exact test), else ``n_permutations`` random splits
         with ``p = (1 + b) / (1 + n)``. The test is two-sided, and ``padj`` is
         Benjamini-Hochberg over the cell groups.
 
@@ -236,9 +234,6 @@ class _CohortMixin:
             Cell-level ``adata.obs`` column defining the cell groups tested.
         adata
             AnnData object. Defaults to the object used to initialise the model.
-        density_estimator
-            ``"knn"``. ``"posterior"`` is refused: under an
-            equal-population null it puts most cells beyond a twofold density ratio.
         k
             As in :meth:`differential_abundance`.
         sample_subset
@@ -248,10 +243,8 @@ class _CohortMixin:
             Dataloader batch size.
         min_samples_per_group
             Smallest number of samples allowed per level (default 8).
-        max_exact
-            Enumerate every split when there are at most this many.
         n_permutations
-            Random splits otherwise.
+            Random splits when exact enumeration exceeds 10,000.
         donor_key
             Column in ``adata.obs`` of the donor behind each sample; ``None`` uses the
             ``donor_key`` given to ``setup_anndata``. With donors that each have one level of
@@ -293,17 +286,17 @@ class _CohortMixin:
             group_key=group_key,
             cell_type_key=cell_type_key,
             validated_sample_order=selected_samples,
-            density_estimator=density_estimator,
+            density_estimator="knn",
             k=k,
             batch_size=batch_size,
             min_samples_per_group=min_samples_per_group,
-            max_exact=max_exact,
+            max_exact=10000,
             n_permutations=n_permutations,
             donor_key=donor_key,
             strata_key=strata_key,
             random_state=random_state,
         )
-        result.attrs["density_estimator"] = density_estimator
+        result.attrs["density_estimator"] = "knn"
         return result
 
     def get_outlier_cell_sample_pairs(
@@ -368,30 +361,22 @@ class _CohortMixin:
         self,
         adata: AnnData | MuData | None = None,
         indices: npt.ArrayLike | None = None,
-        density_estimator: Literal["knn", "gmm"] = "knn",
         dist_metric: Literal["KL", "JS"] = "KL",
-        n_draws: int = 10000,
-        num_components: tuple[int, ...] = (5, 10, 15, 20),
         k: int = 50,
         random_state: int | None = 0,
         batch_size: int | None = None,
-        gmm_model: Literal["full"] = "full",
         min_cells: int | None = None,
         max_cells_per_sample: int | None = None,
         latent: Literal["z", "u"] = "z",
     ) -> xr.DataArray:
-        """GloScope divergence between the cell distributions of every pair of samples.
+        """GloScope kNN divergence between the cell distributions of every pair of samples.
 
         Each sample is the distribution of its cells' posterior-mean ``z`` (the
         sample-aware latent of :meth:`get_latent_representation`), so the divergence
         reflects both cell-state composition and within-state sample shifts. This ports
-        GloScope (Wang et al., Genome Biol 2024, doi:10.1186/s13059-024-03398-1); parity was
-        checked against GloScope 1.4.0 and 2.0.1. ``density_estimator="knn"`` is the estimator with exact R
-        parity (verified on Mule to 1e-13). ``density_estimator="gmm"`` does not match R GloScope. The
-        mixture (``gmm_model="full"``) is scikit-learn ``GaussianMixture`` with full covariance
-        (mclust ``VVV`` with k-means initialisation, not GloScope's ``VVE``). As in R, the Monte Carlo component
-        counts follow the hard-classification shares of the sample's cells, and fresh draws
-        are made for every sample pair and direction.
+        GloScope's k-nearest-neighbour estimator (Wang et al., Genome Biol 2024,
+        doi:10.1186/s13059-024-03398-1; verified against R GloScope 1.4.0 and 2.0.1 to
+        1e-13).
 
         Parameters
         ----------
@@ -399,34 +384,21 @@ class _CohortMixin:
             AnnData object. Defaults to the object used to initialise the model.
         indices
             Indices of observations to use.
-        density_estimator
-            ``"gmm"`` (R GloScope ``dens="GMM"``, its default) fits a full-covariance Gaussian
-            mixture per sample. ``"knn"`` (R ``dens="KNN"``) uses k-nearest-neighbour
-            estimators with no density fit.
         dist_metric
             ``"KL"`` (GloScope default): ``KL(p||q) + KL(q||p)``. ``"JS"``:
             Jensen-Shannon divergence.
-        n_draws
-            Monte Carlo draws per sample pair and direction (GMM only). GloScope default.
-        num_components
-            Candidate GMM component counts, chosen by BIC. GloScope default.
         k
-            Neighbour rank for ``density_estimator="knn"``. GloScope default. Samples with ``k`` or
-            fewer cells get NaN.
+            Neighbour rank for the kNN density estimator (GloScope default ``50``).
+            Samples with ``k`` or fewer cells get NaN.
         random_state
-            Seed of the GMM fits and Monte Carlo draws. ``None`` uses
-            :attr:`scvi.settings.seed`. Each (pair, direction) draw has its own stream derived
-            from the seed and the sorted-label rank of the samples, so results do not depend
-            on the order of samples or on pair scheduling.
+            Seed for ``max_cells_per_sample`` subsampling. ``None`` uses
+            :attr:`scvi.settings.seed`.
         batch_size
             Minibatch size for encoding.
-        gmm_model
-            Covariance model of the GMM. ``"full"`` (default): full covariances.
         min_cells
             Leave out samples with fewer cells than this, with a warning that names them. ``None``
             (default) keeps every sample; ``MIN_CELLS`` (500) is the size below which GloScope
-            warns. With ``density_estimator="knn"`` a sample needs more than ``k`` cells whatever this is set to;
-            a smaller one gets NaN.
+            warns. A sample needs more than ``k`` cells whatever this is set to; a smaller one gets NaN.
         max_cells_per_sample
             Draw this many cells at random, without replacement, from every sample that has more.
             The k-NN estimators use neighbour distances, which grow when a sample has few cells, so
@@ -495,13 +467,10 @@ class _CohortMixin:
             z,
             sample_ids,
             samples=samples,
-            density_estimator=density_estimator,
+            density_estimator="knn",
             dist_metric=dist_metric,
-            n_draws=n_draws,
-            num_components=num_components,
             k=k,
             random_state=random_state,
-            gmm_model=gmm_model,
         )
         return xr.DataArray(
             values,
@@ -513,13 +482,10 @@ class _CohortMixin:
             },
             name="sample_divergence",
             attrs={
-                "density_estimator": density_estimator,
+                "density_estimator": "knn",
                 "dist_metric": dist_metric,
                 "latent": latent,
                 "k": int(k),
-                "n_draws": int(n_draws),
-                "num_components": list(num_components),
-                "gmm_model": gmm_model,
                 "max_cells_per_sample": max_cells_per_sample,
                 "dropped": dropped,
                 "cell_indices": np.asarray(positions, dtype=np.int64),
@@ -662,14 +628,17 @@ class _CohortMixin:
         strata_key: str | None = None,
         batch_key: str | None = None,
         min_samples_per_group: int = 8,
-        max_exact: int = 10000,
         n_permutations: int = 9999,
         pairwise: bool = True,
-        statistic: Literal["auto", "F", "Wd_star"] = "auto",
         random_state: int | None = 0,
         **divergence_kwargs,
     ) -> dict[str, Any]:
         """Donor-aware PERMANOVA + PERMDISP + confounder audit on sample divergences.
+
+        Uses exact permutation enumeration when the total number of splits is at most
+        10,000, else ``n_permutations`` random draws, and automatically selects the
+        heteroscedastic ``Wd_star`` statistic when PERMDISP ``p < 0.05`` with unequal
+        group sizes (otherwise classical pseudo-F).
 
         ``**divergence_kwargs`` go to :meth:`get_sample_divergence` when ``divergence`` is
         ``None``; with a ``divergence`` they raise a ``ValueError``, so a misspelled design
@@ -692,15 +661,10 @@ class _CohortMixin:
             Column checked for full confounding with ``group_key``.
         min_samples_per_group
             Smallest group size (donors in a between-donor design).
-        max_exact
-            Enumerate all permutations when there are at most this many.
         n_permutations
-            Random permutations drawn otherwise.
+            Random permutations drawn when exact enumeration exceeds 10,000.
         pairwise
             With more than two groups, also test each pair, with Benjamini-Hochberg adjustment.
-        statistic
-            ``"F"``, ``"Wd_star"``, or ``"auto"`` (uses ``"Wd_star"`` when PERMDISP ``p < 0.05``
-            and group sizes are unequal).
         random_state
             Seed of the permutations.
         """
@@ -723,10 +687,8 @@ class _CohortMixin:
             strata_key=strata_key,
             batch_key=batch_key,
             min_samples_per_group=min_samples_per_group,
-            max_exact=max_exact,
             n_permutations=n_permutations,
             pairwise=pairwise,
-            statistic=statistic,
             random_state=random_state,
         )
 
@@ -737,22 +699,13 @@ class _CohortMixin:
         *,
         indices: npt.ArrayLike | None = None,
         latent: Literal["z", "u"] = "z",
-        method: Literal["knn", "gaussian"] = "knn",
         k: int = 20,
-        min_cells_per_type: int = 5,
         batch_size: int | None = None,
-        ridge: float = 1e-4,
     ) -> xr.Dataset:
-        """Chain-rule decomposition of sample KL into cell-type composition vs within-type state shift.
+        """Chain-rule kNN decomposition of sample KL into cell-type composition vs within-type state shift.
 
-        See :func:`hdprovi.decompose_sample_divergence` for the outputs. With
-        ``method="gaussian"``, ``ridge`` is added to each within-type covariance. When the
-        latent's within-type variances lie below it, as they often do in ``z``, the ridge sets
-        the absolute size of ``cell_state`` (roughly tenfold smaller per tenfold larger
-        ridge on one public cohort), while the ranking of sample pairs is stable. Compare
-        ``cell_state`` and ``state_fraction`` only at one ridge, and do not read the size of
-        ``cell_state`` against ``composition`` as a ratio of effects. ``method="knn"`` does
-        not use the ridge.
+        See :func:`hdprovi.decompose_sample_divergence` for the outputs. Each cell type
+        requires at least ``k + 1`` cells in both samples to enter ``cell_state``.
 
         Parameters
         ----------
@@ -764,16 +717,10 @@ class _CohortMixin:
             Positions of the cells to use. Defaults to all cells.
         latent
             ``"z"`` includes the donor effect. ``"u"`` is the shared cell state.
-        method
-            ``"knn"`` or ``"gaussian"``; see above.
         k
-            Number of nearest neighbours.
-        min_cells_per_type
-            Smallest number of cells per sample and type for ``method="gaussian"``. ``"knn"`` needs ``k + 1``.
+            Number of nearest neighbours (requires at least ``k + 1`` cells per cell type and sample).
         batch_size
             Cells per minibatch. It changes speed and memory only.
-        ridge
-            Added to each covariance diagonal with ``method="gaussian"``.
         """
         self._check_if_trained(warn=False)
         if latent not in ("z", "u"):
@@ -799,10 +746,7 @@ class _CohortMixin:
             sids,
             cts,
             samples=present,
-            method=method,
             k=k,
-            min_cells_per_type=min_cells_per_type,
-            ridge=ridge,
         )
 
     def audit_sample_effects(
@@ -813,7 +757,6 @@ class _CohortMixin:
         latent: Literal["z", "u"] = "z",
         k: int = 20,
         n_splits: int = 5,
-        density_estimator: Literal["knn", "gmm"] = "knn",
         dist_metric: Literal["KL", "JS"] = "KL",
         random_state: int = 0,
         batch_size: int | None = None,
@@ -832,8 +775,6 @@ class _CohortMixin:
             Number of nearest neighbours.
         n_splits
             Number of random half splits.
-        density_estimator
-            Density estimator, as in :meth:`~hdprovi.HDProVI.get_sample_divergence`.
         dist_metric
             ``"KL"`` (symmetric) or ``"JS"``.
         random_state
@@ -861,7 +802,6 @@ class _CohortMixin:
             samples=present,
             k=k,
             n_splits=n_splits,
-            density_estimator=density_estimator,
             dist_metric=dist_metric,
             random_state=random_state,
         )

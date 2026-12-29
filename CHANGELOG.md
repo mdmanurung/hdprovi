@@ -11,6 +11,10 @@ Changes that affect how you use the package.
 - Dual batch-corrected RNA and protein count readouts via `HDProVI.get_batch_corrected_counts(mode="ratio" | "decoder", ref_batch=None)`: variance- and sparsity-preserving multiplicative ratio (`"ratio"`, default, returning RNA as a `scipy.sparse.csr_matrix` with exact zero preservation `nnz <= nnz(X)` and `gate_ambient=True`) and smooth dense counterfactual decoder (`"decoder"`) modes against the geometric-mean batch reference (or a named `ref_batch`), paired with explicit DE guidance (use raw + batch or ambient-clean RNA + batch for frequentist pseudobulk DE rather than batch-corrected or plug-in denoised ADT counts).
 - Learned RNA NB dispersion heterogeneity/bimodality diagnostic via `HDProVI.get_rna_dispersion_diagnostics()` reporting `theta_cell`, `overdispersion`, `mean_count`, `shrinkage_weight`, `bimodality_score`, and `high_heterogeneity_flag` with an explicit warning never to plug cell-level `theta_cell` into donor-level pseudobulk DE.
 
+### Changed
+
+- Simplified public API signatures across `HDProVI`, `WholeTranscriptomeDecoder`, ambient preprocessing, and cohort/counterfactual methods to expose only dataset-specific and user-tuned arguments while locking empirically settled internal constants (`HDProVI.__init__` `29 -> 12` explicit args + `**model_kwargs`, `train` `20 -> 11` + `**kwargs`, `load_query_data` `11 -> 7`; locked `native_posterior_mode="gamma_poisson"`, `outlier_bg_prob=0.01`, `prior_conflict_alpha=1e-4`, `clip_ratio=(0.1, 10.0)`, `gate_ambient=True`, `density_estimator="knn"`, `decompose_sample_divergence` `method="knn"`, `statistic="auto"`, `max_exact=10000`, scAR/EB/RNA-ambient internal constants). Every dataset/panel/depth/cohort parameter (`rna_dispersion_floor`, `min_group_mean`, `switched_off_proteins`, `n_permutations`, `discordance_lfc_threshold`, `umi_bounds`, `max_adt_umi`, `min_empty_counts`/`max_empty_counts`, `min_cells`, `k`, `min_samples_per_group`, `threshold`, `min_native_counts`, `min_fold_over_background`, etc.) remains exposed, and `HDProVI.load()` remains 100% compatible with saved `v2.x` and `v3.0` checkpoints.
+
 ## 3.0.0 (2026-12-28)
 
 ### Added

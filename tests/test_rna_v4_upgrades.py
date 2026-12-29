@@ -187,8 +187,6 @@ def test_estimate_rna_ambient_whole_transcriptome_and_projection():
         gene_ids=lane0["gene_ids"],
         min_empty_counts=10,
         min_empty_droplets=30,
-        n_clusters=2,
-        seed=0,
     )
     assert isinstance(prof_wt, RnaAmbientProfile)
     assert prof_wt.is_pooled
@@ -223,8 +221,6 @@ def test_estimate_rna_ambient_whole_transcriptome_and_projection():
         model_gene_ids=hvg_ids,
         min_empty_counts=10,
         min_empty_droplets=30,
-        n_clusters=2,
-        seed=0,
     )
     assert np.allclose(prof_direct.profile, prof_hvg.profile)
     assert prof_direct.gene_names == hvg_names
@@ -268,8 +264,6 @@ def test_estimate_rna_ambient_per_sample_intersects_gene_ids():
             index_key="batch",
             min_empty_counts=10,
             min_empty_droplets=30,
-            n_clusters=2,
-            seed=0,
         )
     assert prof_multi.index == ("B0", "B1")
     assert prof_multi.index_key == "batch"
@@ -287,8 +281,6 @@ def test_estimate_rna_ambient_per_sample_intersects_gene_ids():
         l0["gene_names"],
         min_empty_counts=10,
         min_empty_droplets=30,
-        n_clusters=2,
-        seed=0,
     )
     with pytest.raises(AmbientProfileError, match="silently broadcast"):
         pooled.align_to_groups(["B0", "B1"])
@@ -301,8 +293,6 @@ def test_hdprovi_rna_ambient_train_posterior_and_save_load_roundtrip(tmp_path):
         index_key="batch",
         min_empty_counts=10,
         min_empty_droplets=30,
-        n_clusters=2,
-        seed=0,
     )
     adata_hvg = bundle["adata_hvg"].copy()
     HDProVI.setup_anndata(
@@ -322,7 +312,6 @@ def test_hdprovi_rna_ambient_train_posterior_and_save_load_roundtrip(tmp_path):
         ambient_profile=bundle["prot_amb"],
         isotype_names=bundle["isotypes"],
         rna_ambient_profile=rna_amb_wt,
-        rna_ambient_prior_sd=0.5,
     )
     assert model.module.rna_ambient is True
     assert model.module.rna_profile.shape == (2, 50)
@@ -420,8 +409,6 @@ def test_whole_transcriptome_decoder_and_scverse_immutability(tmp_path):
         index_key="batch",
         min_empty_counts=10,
         min_empty_droplets=30,
-        n_clusters=2,
-        seed=0,
     )
     adata_hvg = bundle["adata_hvg"].copy()
     adata_wt = bundle["adata_wt"].copy()
@@ -466,7 +453,6 @@ def test_whole_transcriptome_decoder_and_scverse_immutability(tmp_path):
         min_cells=5,
         epochs=25,
         batch_size=64,
-        n_hidden=64,
         seed=0,
         accelerator="cpu",
     )
@@ -662,7 +648,7 @@ def test_batch_corrected_counts_and_dispersion_diagnostics():
         model.get_batch_corrected_counts(adata_hvg, ref_batch="UNKNOWN_BATCH")
 
     # RNA dispersion diagnostics: bimodal bursty genes (G_20..29) should have low theta_cell (high bimodality_score)
-    diag = model.get_rna_dispersion_diagnostics(adata_hvg, min_mean=0.05, heterogeneity_quantile=0.20)
+    diag = model.get_rna_dispersion_diagnostics(adata_hvg, min_mean=0.05)
     assert list(diag.columns) == [
         "theta_cell",
         "overdispersion",
@@ -718,8 +704,6 @@ def test_rna_ambient_cuda_graph_capture_and_wt_decoder_gpu():
         index_key="batch",
         min_empty_counts=10,
         min_empty_droplets=30,
-        n_clusters=2,
-        seed=0,
     )
     adata_hvg = bundle["adata_hvg"].copy()
     HDProVI.setup_anndata(
@@ -767,7 +751,6 @@ def test_rna_ambient_cuda_graph_capture_and_wt_decoder_gpu():
         min_cells=5,
         epochs=5,
         batch_size=64,
-        n_hidden=64,
         seed=0,
         accelerator="gpu",
     )

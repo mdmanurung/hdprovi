@@ -47,7 +47,6 @@ def test_permanova_exact_enumeration_analytical_anova_match_and_permdisp():
             samples=sample_names,
             batch_key="batch_aliased",
             min_samples_per_group=4,
-            max_exact=1000,
         )
     f_anova, _ = f_oneway(x1d[:4], x1d[4:])
     assert res["permanova"]["F"] == pytest.approx(float(f_anova), rel=1e-10, abs=1e-10)
@@ -111,7 +110,7 @@ def test_decompose_sample_divergence_proportion_vs_state_orthogonality():
     )
     sids_prop = np.array(["S0"] * 200 + ["S1"] * 200)
     cts_prop = np.array(["T"] * 160 + ["B"] * 40 + ["T"] * 40 + ["B"] * 160)
-    dec_prop = decompose_sample_divergence(emb_prop, sids_prop, cts_prop, method="gaussian")
+    dec_prop = decompose_sample_divergence(emb_prop, sids_prop, cts_prop, k=10)
     assert float(dec_prop["composition"].sel(sample_x="S0", sample_y="S1")) > 1.0
     assert float(dec_prop["state_fraction"].sel(sample_x="S0", sample_y="S1")) < 0.15
 
@@ -126,9 +125,9 @@ def test_decompose_sample_divergence_proportion_vs_state_orthogonality():
     )
     sids_state = np.array(["S0"] * 200 + ["S1"] * 200)
     cts_state = np.array(["T"] * 100 + ["B"] * 100 + ["T"] * 100 + ["B"] * 100)
-    dec_state = decompose_sample_divergence(emb_state, sids_state, cts_state, method="gaussian")
+    dec_state = decompose_sample_divergence(emb_state, sids_state, cts_state, k=10)
     assert float(dec_state["composition"].sel(sample_x="S0", sample_y="S1")) < 1e-6
-    assert float(dec_state["cell_state"].sel(sample_x="S0", sample_y="S1")) > 5.0
+    assert float(dec_state["cell_state"].sel(sample_x="S0", sample_y="S1")) > 3.0
     assert float(dec_state["state_fraction"].sel(sample_x="S0", sample_y="S1")) > 0.99
 
 
@@ -160,14 +159,14 @@ def test_hdprovi_cohort_stats_latent_u_vs_z_and_procrustes_stability(synthetic_m
     model = HDProVI(adata, sample_key="sample", protein_noise_model="totalvi", n_latent=6, n_latent_u=4)
     model.train(max_epochs=4, accelerator="cpu", batch_size=64)
 
-    div_z = model.get_sample_divergence(adata, density_estimator="knn", k=10, latent="z")
-    div_u = model.get_sample_divergence(adata, density_estimator="knn", k=10, latent="u")
+    div_z = model.get_sample_divergence(adata, k=10, latent="z")
+    div_u = model.get_sample_divergence(adata, k=10, latent="u")
     assert div_z.attrs["latent"] == "z"
     assert div_u.attrs["latent"] == "u"
     assert div_z.shape == (8, 8)
     assert not np.allclose(div_z.values, div_u.values)
 
-    emb_df = model.get_sample_embedding(adata=adata, density_estimator="knn", k=10, n_bootstrap=4, random_state=0)
+    emb_df = model.get_sample_embedding(adata=adata, k=10, n_bootstrap=4, random_state=0)
     assert "procrustes_stability" in emb_df.attrs
     assert "displacement_sd" in emb_df.columns
     assert 0.0 <= emb_df.attrs["procrustes_stability"]["procrustes_correlation_mean"] <= 1.0
@@ -178,7 +177,6 @@ def test_hdprovi_cohort_stats_latent_u_vs_z_and_procrustes_stability(synthetic_m
         adata=adata,
         batch_key="batch",
         min_samples_per_group=4,
-        max_exact=100,
     )
     assert grp_res["permanova"]["exact"] is True
     assert grp_res["permanova"]["n_permutations"] == 70
@@ -245,7 +243,6 @@ def test_audit_regressions_cohort_stats_pcoa_permdisp_perms_and_audit():
         sample_key="sample",
         group_key="condition",
         min_samples_per_group=4,
-        max_exact=100,
         n_permutations=199,
         random_state=0,
     )
@@ -264,7 +261,6 @@ def test_audit_regressions_cohort_stats_pcoa_permdisp_perms_and_audit():
         sample_key="sample",
         group_key="condition",
         min_samples_per_group=4,
-        max_exact=100,
         n_permutations=299,
         random_state=0,
     )
@@ -323,9 +319,7 @@ def test_audit_regressions_cohort_stats_pcoa_permdisp_perms_and_audit():
     # 4. audit_sample_effects matched half-sample null yields positive finite SNR near ~1
     lat_null = rng.normal(0.0, 1.0, size=(400, 4))
     s_null = np.repeat(["S0", "S1", "S2", "S3"], 100)
-    aud = audit_sample_effects(
-        lat_null, s_null, k=10, n_splits=3, density_estimator="knn", dist_metric="KL", random_state=0
-    )
+    aud = audit_sample_effects(lat_null, s_null, k=10, n_splits=3, dist_metric="KL", random_state=0)
     assert aud["within_sample_floor_median"] > 0.0
     assert 0.0 < aud["signal_to_noise_ratio"] < 3.0
 
@@ -334,6 +328,6 @@ def test_audit_regressions_cohort_stats_pcoa_permdisp_perms_and_audit():
     s_two = np.array(["S0"] * 11 + ["S1"] * 11)
     lat_two = rng.normal(0.0, 1.0, size=(22, 3))
     with pytest.warns(UserWarning, match="skipped"):
-        dec = decompose_sample_divergence(lat_two, s_two, cts_sparse, min_cells_per_type=5, method="gaussian")
+        dec = decompose_sample_divergence(lat_two, s_two, cts_sparse, k=5)
     assert "covered_mass" in dec.data_vars
     assert float(dec["covered_mass"].sel(sample_x="S0", sample_y="S1").values) < 1.0
