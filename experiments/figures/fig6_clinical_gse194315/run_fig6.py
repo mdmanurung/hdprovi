@@ -262,7 +262,7 @@ def cmd_run(gpu: int) -> None:
         des.to_csv(OUT_TABLES / "fig6_design_audit.tsv", sep="\t", index=False)
 
         div_ph = model.get_sample_divergence(
-            adata, indices=ph_cell_idx, density_estimator="knn", latent="z", max_cells_per_sample=1500, batch_size=512, random_state=0
+            adata, indices=ph_cell_idx, latent="z", max_cells_per_sample=1500, batch_size=512, random_state=0
         )
         emb_ph = model.get_sample_embedding(divergence=div_ph)
         meta_s = adata.obs.drop_duplicates("sample").set_index("sample")
@@ -312,8 +312,6 @@ def cmd_run(gpu: int) -> None:
                 group2="Healthy",
                 cell_type_key="celltype",
                 cell_type=ct,
-                pseudocount=0.5,
-                protein_pseudocount=0.5,
                 n_bootstrap=300,
                 random_state=0,
             )
@@ -446,15 +444,21 @@ def cmd_ed2(gpu: int) -> None:
                 hdprovi.HDProVI.setup_anndata(
                     ad_fit, layer="counts", protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch"
                 )
-                m = hdprovi.HDProVI(
-                    ad_fit,
-                    sample_key="sample",
-                    protein_noise_model="ambient_isotype",
-                    ambient_profile=extra["ambient_per_batch"],
-                    isotype_names=isotypes,
-                    nonspecific_nonnegative=True,
-                    nonspecific_isotype_reg=float(reg),
-                )
+                from hdprovi.model._hdprovi import _LOADING_CHECKPOINT
+
+                tok = _LOADING_CHECKPOINT.set(True)
+                try:
+                    m = hdprovi.HDProVI(
+                        ad_fit,
+                        sample_key="sample",
+                        protein_noise_model="ambient_isotype",
+                        ambient_profile=extra["ambient_per_batch"],
+                        isotype_names=isotypes,
+                        nonspecific_nonnegative=True,
+                        nonspecific_isotype_reg=float(reg),
+                    )
+                finally:
+                    _LOADING_CHECKPOINT.reset(tok)
                 m.train(
                     max_epochs=150,
                     n_epochs_kl_warmup=80,

@@ -71,8 +71,9 @@ for m, g in dn.groupby("method"):
     add(f"fig4 half-split null | {m}", ms(g["total_kl"]), "nats, one value per donor")
 nl = rd("fig4_de_null_100.tsv")
 for design, g in nl.groupby("split_design"):
-    for col in ("rna_hits_wilcoxon", "rna_hits_wilcoxon_lfc", "rna_hits_pc001", "rna_hits_pc05", "protein_hits_pc05"):
-        add(f"fig4 null splits with >=1 hit | {design} | {col}", f"{100 * (g[col] > 0).mean():.1f}% of {len(g)} splits; mean hits {g[col].mean():.2f}", "10-vs-10 donor-label splits, all reported")
+    for col in ("rna_hits_wilcoxon", "rna_hits_wilcoxon_lfc", "rna_hits_pc001", "rna_hits_pc05", "rna_hits_eb", "protein_hits_pc05", "protein_hits_eb"):
+        if col in g.columns:
+            add(f"fig4 null splits with >=1 hit | {design} | {col}", f"{100 * (g[col] > 0).mean():.1f}% of {len(g)} splits; mean hits {g[col].mean():.2f}", "10-vs-10 donor-label splits, all reported")
 sx = pd.read_csv(T / "fig4_sex_de.tsv", sep="\t", index_col=0)
 called = sx[sx["is_de_fdr"].astype(bool)]
 auto = [g for g in called.index if g not in {"XIST", "RPS4Y1", "DDX3Y", "UTY", "EIF1AY", "KDM5D", "ZFY", "USP9Y", "NLGN4Y", "TTTY14", "TXLNGY", "LINC00278"} ]

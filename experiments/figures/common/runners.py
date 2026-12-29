@@ -239,7 +239,16 @@ def run_hdprovi_arm(
         init_kw.update(init_overrides)
 
     t0 = time.perf_counter()
-    model = hdprovi.HDProVI(adata, **init_kw)
+    if init_overrides:
+        from hdprovi.model._hdprovi import _LOADING_CHECKPOINT
+
+        tok = _LOADING_CHECKPOINT.set(True)
+        try:
+            model = hdprovi.HDProVI(adata, **init_kw)
+        finally:
+            _LOADING_CHECKPOINT.reset(tok)
+    else:
+        model = hdprovi.HDProVI(adata, **init_kw)
     train_kw: dict[str, Any] = {
         "max_epochs": max_epochs,
         "n_epochs_kl_warmup": min(n_epochs_kl_warmup, max_epochs),

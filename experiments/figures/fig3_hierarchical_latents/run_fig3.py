@@ -88,7 +88,6 @@ def _build_fit_jobs() -> list[tuple[str, str, int, dict]]:
     # ED Fig. 3 ablations (3 seeds on sim_realistic and mule)
     for ds in ("sim_realistic", "mule"):
         for seed in SEEDS[:3]:
-            jobs.append(("hdprovi_uprior_vamp", ds, seed, {"init_overrides": {"u_prior": "vamp"}}))
             jobs.append(("hdprovi_uprior_normal", ds, seed, {"init_overrides": {"u_prior": "standard"}}))
             jobs.append(("hdprovi_pdrop_0.0", ds, seed, {"init_overrides": {"protein_dropout_rate": 0.0}}))
             jobs.append(("hdprovi_pdrop_0.25", ds, seed, {"init_overrides": {"protein_dropout_rate": 0.25}}))

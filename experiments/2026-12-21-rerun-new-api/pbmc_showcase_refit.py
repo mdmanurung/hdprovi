@@ -474,7 +474,7 @@ def main() -> None:
     major_cts = ct_counts[ct_counts >= 1500].index.tolist()
     da_all = m1.differential_abundance_test(adata=adata, group_key="age_group", cell_type_key="celltypist", sample_subset=donor_ids, k=30, min_samples_per_group=5, n_permutations=199)
     da = da_all.loc[da_all.index.isin(major_cts)]
-    div = m1.get_sample_divergence(adata, density_estimator="knn", k=15, latent="z", max_cells_per_sample=250)
+    div = m1.get_sample_divergence(adata, k=15, latent="z", max_cells_per_sample=250)
     div_d = div.loc[donor_ids, donor_ids].copy()
     div_d.attrs = dict(div.attrs)
     emb = m1.get_sample_embedding(divergence=div_d, n_bootstrap=3)

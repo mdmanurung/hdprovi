@@ -139,14 +139,29 @@ def _fit_or_load_ref(ad_ref: ad.AnnData, ambient, isotypes: list[str], p_drop: f
     ad_fit = ad_ref.copy()
     ad_fit.uns.pop("_scvi_uuid", None)
     hdprovi.HDProVI.setup_anndata(ad_fit, protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch")
-    model = hdprovi.HDProVI(
-        ad_fit,
-        sample_key="sample",
-        protein_noise_model="ambient_isotype",
-        ambient_profile=ambient,
-        isotype_names=isotypes,
-        protein_dropout_rate=p_drop,
-    )
+    if abs(float(p_drop) - 0.15) < 1e-9:
+        model = hdprovi.HDProVI(
+            ad_fit,
+            sample_key="sample",
+            protein_noise_model="ambient_isotype",
+            ambient_profile=ambient,
+            isotype_names=isotypes,
+        )
+    else:
+        from hdprovi.model._hdprovi import _LOADING_CHECKPOINT
+
+        tok = _LOADING_CHECKPOINT.set(True)
+        try:
+            model = hdprovi.HDProVI(
+                ad_fit,
+                sample_key="sample",
+                protein_noise_model="ambient_isotype",
+                ambient_profile=ambient,
+                isotype_names=isotypes,
+                protein_dropout_rate=p_drop,
+            )
+        finally:
+            _LOADING_CHECKPOINT.reset(tok)
     model.train(max_epochs=150, n_epochs_kl_warmup=100, accelerator="gpu", devices=1, batch_size=256, enable_progress_bar=False)
     r_dir.mkdir(parents=True, exist_ok=True)
     model.save(r_dir, save_anndata=True, overwrite=True)

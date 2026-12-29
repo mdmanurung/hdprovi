@@ -108,12 +108,13 @@ def _fit_or_load_sim_realistic(gpu: int = 0):
 
 
 def _null_split_table(model, ad_s, idx, X_log, keep_genes, ids_6k, splits, design: str, seed: int) -> pd.DataFrame:
-    """Donor-label null splits: HDProVI DE at two pseudocounts, and cell-level Wilcoxon with and without an LFC cutoff."""
+    """Donor-label null splits: HDProVI DE (EB-t and bootstrap) and cell-level Wilcoxon."""
     donors_meta = ad_s.obs.drop_duplicates("sample").set_index("sample")
     rows = []
     for it, (g1, g2) in enumerate(splits):
-        r05 = model.differential_expression(group1=g1, group2=g2, indices=idx, pseudocount=0.5, exclude_switched_off=False, random_state=seed)
-        r001 = model.differential_expression(group1=g1, group2=g2, indices=idx, pseudocount=0.01, exclude_switched_off=False, random_state=seed)
+        r05 = model.differential_expression(
+            group1=g1, group2=g2, indices=idx, switched_off_proteins=[], random_state=seed
+        )
         m1, m2 = np.isin(ids_6k, g1), np.isin(ids_6k, g2)
         p_wil = mannwhitneyu(X_log[m1][:, keep_genes], X_log[m2][:, keep_genes], axis=0, alternative="two-sided").pvalue
         # log2 fold change of the group means on the CP10k scale; the same |LFC| >= 0.5 cutoff HDProVI uses as delta
@@ -124,10 +125,11 @@ def _null_split_table(model, ad_s, idx, X_log, keep_genes, ids_6k, splits, desig
                 "split_design": design,
                 "perm": it,
                 "male_diff": int((donors_meta.loc[g1, "sex"] == "M").sum() - (donors_meta.loc[g2, "sex"] == "M").sum()),
+                "rna_hits_eb": int(r05["rna"]["is_de_eb"].sum()),
                 "rna_hits_pc05": int(r05["rna"]["is_de_fdr"].sum()),
-                "rna_hits_pc001": int(r001["rna"]["is_de_fdr"].sum()),
                 "rna_hits_wilcoxon": int(sig.sum()),
                 "rna_hits_wilcoxon_lfc": int((sig & (np.abs(lfc) >= 0.5)).sum()),
+                "protein_hits_eb": int(r05["protein"]["is_de_eb"].sum()),
                 "protein_hits_pc05": int(r05["protein"]["is_de_fdr"].sum()),
             }
         )
@@ -209,14 +211,14 @@ def cmd_run(gpu: int) -> None:
     ids = ad_s.obs["sample"].astype(str).to_numpy()
     ct = ad_s.obs["celltypist"].astype(str).to_numpy()
 
-    # 1-2. Divergence, embedding, PERMANOVA, audit and half-split null: kept from the 12-18 run of this same cached model
+    # 1-2. Divergence, embedding, PERMANOVA, audit and half-split null
     if not (OUT_TABLES / "fig4_sample_embedding.tsv").exists():
-        div = model.get_sample_divergence(density_estimator="knn", random_state=seed)
+        div = model.get_sample_divergence(random_state=seed)
         emb = model.get_sample_embedding(divergence=div, n_components=2, n_bootstrap=10)
         emb.join(donors_meta).to_csv(OUT_TABLES / "fig4_sample_embedding.tsv", sep="\t")
         perm = model.sample_group_test("age_group", divergence=div, adata=ad_s, n_permutations=999)
         pd.DataFrame([{"contrast": "age_group", "r2": float(perm["permanova"]["R2"]), "p_value": float(perm["permanova"]["pvalue"])}]).to_csv(OUT_TABLES / "fig4_group_test.tsv", sep="\t", index=False)
-        audit = model.audit_sample_effects(adata=ad_s, density_estimator="knn", random_state=seed)
+        audit = model.audit_sample_effects(adata=ad_s, random_state=seed)
         pd.DataFrame([{"between_sample": float(audit["between_sample_median"]), "within_sample_null": float(audit["within_sample_floor_median"]), "snr": float(audit["signal_to_noise_ratio"])}]).to_csv(OUT_TABLES / "fig4_audit_snr.tsv", sep="\t", index=False)
     if not (OUT_TABLES / "fig4_decompose_null.tsv").exists():
         z = model.get_latent_representation(give_z=True)
@@ -225,9 +227,8 @@ def cmd_run(gpu: int) -> None:
         for s in sorted(np.unique(ids)):
             rows = rng.permutation(np.flatnonzero(ids == s))
             half = np.where(np.arange(len(rows)) < len(rows) // 2, "A", "B")
-            for meth in ("knn", "gaussian"):
-                d = hdprovi.decompose_sample_divergence(z[rows], half, ct[rows], method=meth, min_cells_per_type=20)
-                dec_rows.append({"donor": s, "method": meth, "composition": float(d.composition[0, 1]), "cell_state": float(d.cell_state[0, 1]), "total_kl": float(d.composition[0, 1] + d.cell_state[0, 1])})
+            d = hdprovi.decompose_sample_divergence(z[rows], half, ct[rows], random_state=seed)
+            dec_rows.append({"donor": s, "method": "knn", "composition": float(d.composition[0, 1]), "cell_state": float(d.cell_state[0, 1]), "total_kl": float(d.composition[0, 1] + d.cell_state[0, 1])})
         pd.DataFrame(dec_rows).to_csv(OUT_TABLES / "fig4_decompose_null.tsv", sep="\t", index=False)
 
     # 3. Aging DA: the cross-batch donor d209 is left out and permutations stay within capture batch
@@ -312,10 +313,10 @@ def cmd_run(gpu: int) -> None:
         case = [d for c in sorted(lv["condition"].unique()) for d in lv[lv["condition"] == c].sort_values("level", ascending=False, kind="stable").index[:k]]
         ctrl = [d for c in sorted(lv["condition"].unique()) for d in lv[lv["condition"] == c].sort_values("level", kind="stable").index[:k]]
         case, ctrl = [str(d) for d in case], [str(d) for d in ctrl]
-        for pc in (0.01, 0.1, 0.5, 1.0):
-            rna_s = sim_model.differential_expression(group1=case, group2=ctrl, cell_type_key="cell_type", cell_type=prog_ct, delta=0.2, pseudocount=pc, n_bootstrap=250, random_state=seed)["rna"]
-            called = set(rna_s.index[rna_s["is_de_fdr"]])
-            ed5_rows.append({"method": f"HDProVI pc={pc}", "n_donors_per_group": n_per, "pseudocount": pc, "tpr_planted_de": len(called & prog_genes) / max(len(prog_genes), 1), "empirical_fdp": len(called - prog_genes) / max(len(called), 1), "n_called": len(called)})
+        rna_s = sim_model.differential_expression(group1=case, group2=ctrl, cell_type_key="cell_type", cell_type=prog_ct, delta=0.2, n_bootstrap=250, random_state=seed)["rna"]
+        for lbl_h, col_h in (("HDProVI EB-t", "is_de_eb"), ("HDProVI pc=0.5", "is_de_fdr")):
+            called = set(rna_s.index[rna_s[col_h]])
+            ed5_rows.append({"method": lbl_h, "n_donors_per_group": n_per, "pseudocount": 0.5, "tpr_planted_de": len(called & prog_genes) / max(len(prog_genes), 1), "empirical_fdp": len(called - prog_genes) / max(len(called), 1), "n_called": len(called)})
         pb_sim = sim_model.export_pseudobulk(cell_type_key="cell_type", min_cells=10)[prog_ct]
         pb_c = pd.DataFrame(pb_sim.X.toarray() if hasattr(pb_sim.X, "toarray") else np.asarray(pb_sim.X), index=pb_sim.obs_names, columns=pb_sim.var_names)
         keep = pb_c.index.isin(case + ctrl)
@@ -372,19 +373,30 @@ def cmd_plot() -> None:
 
     # 4c: same-donor half-split null divergence, one point per donor
     ax_c = axes[0, 2]
-    for i, (meth, col) in enumerate((("knn", "#0072B2"), ("gaussian", "#D55E00"))):
-        v = dec.loc[dec["method"] == meth, "total_kl"].to_numpy()
-        ax_c.scatter(np.full(len(v), i) + np.random.default_rng(0).normal(0, 0.05, len(v)), v, s=8, color=col, alpha=0.7)
-        ax_c.hlines(v.mean(), i - 0.25, i + 0.25, color="#111111", lw=1.2)
-    ax_c.set_xticks([0, 1])
-    ax_c.set_xticklabels(["kNN", "Gaussian"], fontsize=5.5)
+    if (dec["method"] == "gaussian").any():
+        for i, (meth, col) in enumerate((("knn", "#0072B2"), ("gaussian", "#D55E00"))):
+            v = dec.loc[dec["method"] == meth, "total_kl"].to_numpy()
+            ax_c.scatter(np.full(len(v), i) + np.random.default_rng(0).normal(0, 0.05, len(v)), v, s=8, color=col, alpha=0.7)
+            ax_c.hlines(v.mean(), i - 0.25, i + 0.25, color="#111111", lw=1.2)
+        ax_c.set_xticks([0, 1])
+        ax_c.set_xticklabels(["kNN", "Gaussian"], fontsize=5.5)
+    else:
+        for i, (col_k, lbl_k, clr_k) in enumerate((("composition", "Comp.", "#0072B2"), ("cell_state", "State", "#009E73"), ("total_kl", "Total", "#D55E00"))):
+            v = dec[col_k].to_numpy()
+            ax_c.scatter(np.full(len(v), i) + np.random.default_rng(i).normal(0, 0.05, len(v)), v, s=8, color=clr_k, alpha=0.7)
+            ax_c.hlines(v.mean(), i - 0.25, i + 0.25, color="#111111", lw=1.2)
+        ax_c.set_xticks([0, 1, 2])
+        ax_c.set_xticklabels(["Comp.", "State", "Total"], fontsize=5.5)
     ax_c.set_ylabel("Half-split null divergence (nats)")
     ax_c.set_title("Same-donor null\n(points = donors, bar = mean)", fontsize=6)
     ax_c.grid(True, axis="y")
 
     # 4d: null splits with >= 1 DE hit, all splits reported, random vs sex-stratified
     ax_d = axes[1, 0]
-    readouts = [("rna_hits_wilcoxon", "Wilcoxon\n(cell)"), ("rna_hits_wilcoxon_lfc", "Wilcoxon\n+|LFC|"), ("rna_hits_pc001", "HDP RNA\npc=0.01"), ("rna_hits_pc05", "HDP RNA\npc=0.5"), ("protein_hits_pc05", "HDP prot\npc=0.5")]
+    if "rna_hits_eb" in null_df.columns:
+        readouts = [("rna_hits_wilcoxon", "Wilcoxon\n(cell)"), ("rna_hits_wilcoxon_lfc", "Wilcoxon\n+|LFC|"), ("rna_hits_pc05", "HDP RNA\nboot"), ("rna_hits_eb", "HDP RNA\nEB-t"), ("protein_hits_eb", "HDP prot\nEB-t")]
+    else:
+        readouts = [("rna_hits_wilcoxon", "Wilcoxon\n(cell)"), ("rna_hits_wilcoxon_lfc", "Wilcoxon\n+|LFC|"), ("rna_hits_pc001", "HDP RNA\npc=0.01"), ("rna_hits_pc05", "HDP RNA\npc=0.5"), ("protein_hits_pc05", "HDP prot\npc=0.5")]
     for j, (design, col) in enumerate((("random", "#999999"), ("sex_stratified", "#0072B2"))):
         sub = null_df[null_df["split_design"] == design]
         rates = [100 * float((sub[c] > 0).mean()) for c, _ in readouts]
@@ -415,7 +427,8 @@ def cmd_plot() -> None:
     # 4f: planted-program power and false discovery, 8 donors per group
     ax_f = axes[1, 2]
     e8 = ed5[ed5["n_donors_per_group"] == 8]
-    pick = [("HDProVI pc=0.5", "#0072B2"), ("edgeR pseudobulk", "#009E73"), ("PyDESeq2 pseudobulk", "#CC79A7")]
+    pick = [("HDProVI EB-t", "#0072B2"), ("HDProVI pc=0.5", "#56B4E9"), ("edgeR pseudobulk", "#009E73"), ("PyDESeq2 pseudobulk", "#CC79A7")]
+    pick = [(m_, col) for m_, col in pick if (e8["method"] == m_).any()]
     for i, (m_, col) in enumerate(pick):
         r_ = e8[e8["method"] == m_]
         if len(r_):
@@ -425,7 +438,7 @@ def cmd_plot() -> None:
             ax_f.text(i - 0.19, rec + 1.5, f"{rec:.0f}", ha="center", va="bottom", fontsize=4.8)
             ax_f.text(i + 0.19, fdp + 1.5, f"{fdp:.0f}", ha="center", va="bottom", fontsize=4.8)
     ax_f.set_xticks(range(len(pick)))
-    ax_f.set_xticklabels(["HDProVI\npc=0.5", "edgeR", "PyDESeq2"], fontsize=5.0)
+    ax_f.set_xticklabels([m_.replace(" pseudobulk", "").replace(" ", "\n") for m_, _ in pick], fontsize=4.8)
     ax_f.set_ylabel("Recall (solid) / FDP (hatched), %")
     ax_f.set_ylim(0, 112)
     ax_f.set_title("Simulated program, 8 vs 8 donors", fontsize=6)
