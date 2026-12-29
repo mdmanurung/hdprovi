@@ -4,11 +4,11 @@ Read this page before you fit your own data. It says what the package answers, w
 
 ## The question it answers
 
-Given CITE-seq cells from several donors, HDProVI estimates three things:
+Given CITE-seq cells from several donors, HDProVI estimates:
 
-1. a cell state `u` for maps and clustering;
-2. a donor-aware state `z` for comparing donors within a cell state;
-3. how much of each protein count is native signal, ambient antibody or nonspecific binding.
+1. a cell state `u` for maps, clustering, and reference mapping;
+2. a donor-aware state `z = z_base(u) + eps(u, sample)` for comparing donors within a cell state and counterfactual decoding;
+3. how much of each protein count is native signal, ambient antibody, or nonspecific binding (plus optional whole-transcriptome-anchored ambient RNA denoising, post-fit sparse whole-transcriptome decoding, and sparsity-preserving batch-corrected counts).
 
 ## What it assumes
 
@@ -28,10 +28,31 @@ These are the ranges of the ten benchmark data sets. They show where evidence ex
 | Donors | 1 to 51 | more donors |
 | Proteins | 17 to 277 | larger panels |
 | Batches or captures | 1 to 13 | more batches |
-| Genes | 4,000 on real data, 200 in simulations | whole transcriptome |
+| Genes | 2,000–22,000 on real data (4,000 HVG training + post-fit `WholeTranscriptomeDecoder` recommended), 200 in simulations | unexpressed genes filtered by `min_cells` |
 | Donors per group in tests | 4 to 20 | very unequal groups |
 | Tissue | blood, and one dissociated tumour | other tissues |
 | Training | 150 epochs, 100-epoch KL warm-up (now the default) | other schedules |
+
+## Comparison with existing packages
+
+| Capability | **HDProVI** | **totalVI** (`scvi-tools`) | **MrVI** (`scvi-tools`) | **dsb** (R) | **scAR** | **CellBender / SoupX / decontX** | **Seurat WNN / Harmony** |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **Modalities** | RNA + ADT (`AnnData` / `MuData`) | RNA + ADT | RNA only | ADT only | RNA or ADT | RNA (CellBender also ADT) | RNA + ADT (graph / PCs) |
+| **Hierarchical donor space (`u -> z`) & counterfactuals** | Yes | No (flat `z`) | Yes (RNA only) | No | No | No | No |
+| **ADT ambient + isotype nonspecific decomposition** | Yes (empty droplets + isotypes + unstained anchor + aggregate-robust Bayes posterior) | No (2-comp NB mixture, no empty/isotype anchor) | No | Yes (empty droplets + isotypes, per-cell z-score) | Ambient only (no isotype Fc factor) | Ambient only (no isotype Fc factor) | No |
+| **Whole-transcriptome ambient RNA denoising** | Yes (opt-in RT-coupled + `p >= 0.5`) | No | No | No | Yes | Yes (CellBender also calls cells) | No |
+| **Whole-transcriptome non-HVG denoising (sparse CSR)** | Yes (post-fit frozen-`z` `WholeTranscriptomeDecoder`, `O(nnz)` CSR) | No (retrain all genes) | No | N/A | Yes (all genes) | Yes (all genes) | No |
+| **Sparsity-preserving batch-corrected counts (RNA + ADT)** | Yes (`mode="ratio"` CSR RNA + ADT; `mode="decoder"` dense) | Dense decoder only | Dense decoder only | No (per-batch only) | No | No | No (dense / PCs) |
+| **Partial-panel & RNA-only query mapping + OOD tiers** | Yes (`protein_dropout_rate=0.15`, `sample_protein_mask`, OOD tiers) | Partial (no RNA-only dropout/OOD) | RNA only | No | No | No | TransferAnchors (no generative protein noise model) |
+| **Sample-level cohort tests (`Wd_star` PERMANOVA, composition vs state)** | Yes | No | Partial (distances/DA, no `Wd_star`/multimodal) | No | No | No | External (`Milo` / `crumblr`) |
+| **Built-in failure diagnostics & seed-interval calibration** | Yes (two-tier `WARN`/`FAIL`, PPC, clonal `prior_conflict`) | No | No | No | No | Basic QC only | No |
+
+### When to choose another tool
+
+- **Formal donor-level frequentist DE (`edgeR` QL, `PyDESeq2`, `dreamlet`):** Run count-GLM DE on raw pseudobulk (+ `batch` and `mean_log_ambient_burden` for ADT; raw or `ambient_clean` RNA + `batch`) via {meth}`~hdprovi.HDProVI.export_pseudobulk` rather than neural decoder or batch-corrected counts.
+- **Standalone RNA-only raw droplet cleanup or cell calling (`CellBender`, `SoupX`, `decontX`):** Better fit when you have no ADT modality, no donor hierarchy, or need empty-droplet cell calling (HDProVI takes called cell barcodes as input).
+- **Quick single-lane exploration or neighborhood DA (`Seurat WNN`, `scanpy`, `Milo`, `crumblr`):** Lighter when you do not need generative protein decontamination, donor counterfactuals, or partial-panel integration.
+- **No empty droplets and no isotype controls (`totalVI`, `dsb` without controls):** HDProVI falls back to `protein_noise_model="totalvi"`, losing its physical empty-droplet and isotype noise decomposition.
 
 ## Do not rely on it for
 
