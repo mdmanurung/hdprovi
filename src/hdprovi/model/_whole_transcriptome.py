@@ -110,7 +110,76 @@ def _to_csr_f32(mat: Any) -> sp.csr_matrix:
         return mat.tocsr().astype(np.float32, copy=False)
     if isinstance(mat, pd.DataFrame):
         return sp.csr_matrix(mat.to_numpy(dtype=np.float32, copy=False))
+    if not isinstance(mat, np.ndarray) and hasattr(mat, "__getitem__"):
+        mat = mat[:]
+        if sp.issparse(mat):
+            return mat.tocsr().astype(np.float32, copy=False)
     return sp.csr_matrix(np.asarray(mat, dtype=np.float32))
+
+
+def _subset_adata_for_model(
+    adata_full: AnnData | MuData,
+    model: HDProVI,
+    *,
+    layer: str | None = None,
+    rna_modality: str = "rna",
+) -> AnnData | MuData:
+    """Subset a full-transcriptome AnnData/MuData onto ``model``'s registered HVGs without mutating input."""
+    setup_args = model.adata_manager.registry.get("setup_args", {})
+    reg_genes = [str(g) for g in model.adata_manager.get_state_registry(REGISTRY_KEYS.X_KEY).column_names]
+    model_rna_ad = model.adata
+    model_is_mudata = hasattr(model_rna_ad, "mod")
+    model_rna_mod = (setup_args.get("modalities") or {}).get("rna_layer", rna_modality) if model_is_mudata else None
+    if model_is_mudata and model_rna_mod is not None:
+        model_rna_ad = model_rna_ad.mod[model_rna_mod]
+
+    rna_ad = _extract_rna_adata(adata_full, rna_modality)
+    # Match registered HVGs by gene_ids when available on both model and full object, else by var_names.
+    model_ids: list[str] | None = None
+    if "gene_ids" in model_rna_ad.var.columns:
+        cand = [str(g) for g in model_rna_ad.var["gene_ids"]]
+        if len(cand) == len(reg_genes) and len(set(cand)) == len(cand):
+            model_ids = cand
+    if model_ids is None:
+        m_prof = getattr(model, "_rna_ambient_profile", None)
+        if m_prof is not None and m_prof.gene_ids is not None and len(m_prof.gene_ids) == len(reg_genes):
+            model_ids = [str(g) for g in m_prof.gene_ids]
+
+    if model_ids is not None and "gene_ids" in rna_ad.var.columns:
+        hvg_pos = pd.Index(rna_ad.var["gene_ids"].astype(str)).get_indexer(model_ids)
+    else:
+        hvg_pos = pd.Index(rna_ad.var_names.astype(str)).get_indexer(reg_genes)
+    if (hvg_pos < 0).any():
+        n_miss = int((hvg_pos < 0).sum())
+        raise FeatureMismatchError(
+            f"adata_full is missing {n_miss} registered HVG gene(s) required by model.adata; "
+            "cannot encode new/query cells without all reference HVGs."
+        )
+
+    sub_view = rna_ad[:, hvg_pos]
+    rna_sub = sub_view.to_memory() if getattr(rna_ad, "isbacked", False) else sub_view.copy()
+    rna_sub.var_names = pd.Index(reg_genes)
+
+    reg_rna_layer = setup_args.get("rna_layer") if model_is_mudata else setup_args.get("layer")
+    if reg_rna_layer is not None and reg_rna_layer not in rna_sub.layers:
+        src = rna_sub.X if layer is None else rna_sub.layers[layer]
+        rna_sub.layers[reg_rna_layer] = src.copy()
+
+    if model_is_mudata and hasattr(adata_full, "mod"):
+        import mudata as md
+
+        mods = {k: v.copy() for k, v in adata_full.mod.items() if k != rna_modality}
+        mods[model_rna_mod or rna_modality] = rna_sub
+        out_md = md.MuData(mods)
+        for col in adata_full.obs.columns:
+            if col not in out_md.obs.columns:
+                out_md.obs[col] = adata_full.obs[col].reindex(out_md.obs_names)
+        for k, v in adata_full.uns.items():
+            if not str(k).startswith("_scvi"):
+                out_md.uns[k] = v
+        return out_md
+
+    return rna_sub
 
 
 class WholeTranscriptomeDecoder:
@@ -210,6 +279,7 @@ class WholeTranscriptomeDecoder:
         obs_df: pd.DataFrame | None = None,
         sample_key: str | None = None,
         batch_key: str | None = None,
+        allow_missing_samples: bool = False,
     ) -> tuple[np.ndarray, np.ndarray, bool]:
         """Resolve ``(ambient_rows, log_total_rows, by_sample)`` for the decoder."""
         if profile.is_pooled:
@@ -221,16 +291,84 @@ class WholeTranscriptomeDecoder:
         if profile.index_key in {"batch", batch_key}:
             rates, log_tot = profile.align_to_groups(batch_categories)
             return rates.astype(np.float32), log_tot.astype(np.float32), False
+
+        def _align_with_fallback(
+            targets: list[str], group_map: dict[str, str] | None = None
+        ) -> tuple[np.ndarray, np.ndarray]:
+            prof_2d = np.atleast_2d(profile.profile)
+            idx_map = {_coerce_row_key(k): i for i, k in enumerate(profile.index or ())}
+            mean_prof = prof_2d.mean(axis=0)
+            mean_prof = mean_prof / max(float(mean_prof.sum()), 1e-12)
+            mean_lt = float(np.mean(profile.log_ambient_total))
+            out_r = np.empty((len(targets), prof_2d.shape[1]), dtype=np.float32)
+            out_lt = np.empty(len(targets), dtype=np.float32)
+            for i, tgt in enumerate(targets):
+                key = _coerce_row_key(tgt)
+                if group_map is not None:
+                    key = group_map.get(key, "")
+                if key in idx_map:
+                    pos = idx_map[key]
+                    out_r[i] = prof_2d[pos]
+                    out_lt[i] = profile.log_ambient_total[pos]
+                else:
+                    out_r[i] = mean_prof
+                    out_lt[i] = mean_lt
+            return out_r, out_lt
+
         if profile.index_key in {"sample", sample_key}:
+            if allow_missing_samples:
+                rates, log_tot = _align_with_fallback(sample_categories)
+                return rates, log_tot, True
             rates, log_tot = profile.align_to_groups(sample_categories)
             return rates.astype(np.float32), log_tot.astype(np.float32), True
         if obs_df is not None and sample_key is not None and profile.index_key in obs_df.columns:
             tmp = obs_df[[sample_key, profile.index_key]].drop_duplicates(subset=[sample_key])
             gmap = {_coerce_row_key(r[sample_key]): _coerce_row_key(r[profile.index_key]) for _, r in tmp.iterrows()}
+            if allow_missing_samples:
+                rates, log_tot = _align_with_fallback(sample_categories, group_map=gmap)
+                return rates, log_tot, True
             rates, log_tot = profile.align_to_groups(sample_categories, group_map=gmap)
             return rates.astype(np.float32), log_tot.astype(np.float32), True
+        if allow_missing_samples:
+            rates, log_tot = _align_with_fallback(sample_categories)
+            return rates, log_tot, True
         rates, log_tot = profile.align_to_groups(batch_categories)
         return rates.astype(np.float32), log_tot.astype(np.float32), False
+
+    @staticmethod
+    def _resolve_mass_in_genes(
+        profile: RnaAmbientProfile,
+        *,
+        batch_categories: list[str],
+        sample_categories: list[str],
+        by_sample: bool,
+        obs_df: pd.DataFrame | None = None,
+        sample_key: str | None = None,
+        batch_key: str | None = None,
+    ) -> np.ndarray:
+        """Return ``mass_in_genes`` aligned 1:1 with the rows produced by ``_resolve_ambient_arrays``."""
+        targets = sample_categories if by_sample else batch_categories
+        if profile.is_pooled:
+            return np.full(len(targets), float(profile.mass_in_genes[0]), dtype=np.float64)
+        idx_map = {_coerce_row_key(k): i for i, k in enumerate(profile.index or ())}
+        mean_m = float(np.mean(profile.mass_in_genes))
+        gmap: dict[str, str] | None = None
+        if (
+            by_sample
+            and profile.index_key not in {"sample", sample_key}
+            and obs_df is not None
+            and sample_key is not None
+            and profile.index_key in obs_df.columns
+        ):
+            tmp = obs_df[[sample_key, profile.index_key]].drop_duplicates(subset=[sample_key])
+            gmap = {_coerce_row_key(r[sample_key]): _coerce_row_key(r[profile.index_key]) for _, r in tmp.iterrows()}
+        out = np.empty(len(targets), dtype=np.float64)
+        for i, tgt in enumerate(targets):
+            key = _coerce_row_key(tgt)
+            if gmap is not None:
+                key = gmap.get(key, "")
+            out[i] = float(profile.mass_in_genes[idx_map[key]]) if key in idx_map else mean_m
+        return out
 
     @staticmethod
     def _estimate_rho_full(
@@ -242,25 +380,49 @@ class WholeTranscriptomeDecoder:
         amb_log_tot: np.ndarray,
         gene_names_full: list[str],
         *,
+        gene_ids_full: list[str] | None = None,
+        wt_mass_in_genes: np.ndarray | None = None,
         indices: np.ndarray | None = None,
         batch_size: int = 256,
     ) -> np.ndarray:
         """Estimate deterministic per-cell whole-transcriptome ambient fraction ``rho_full``."""
+        safe_g = np.clip(np.asarray(group_codes, dtype=np.int64), 0, max(amb_rates.shape[0] - 1, 0))
         if getattr(model.module, "rna_ambient", False):
-            # Extract per-cell posterior-mean c_eff from the HVG model and divide by the soup mass
-            # fraction carried by the HVG model inside the whole-transcriptome gene axis.
+            # Extract per-cell posterior-mean c_eff = E[exp(log_c_rna + alpha * log_lib_ratio)] from
+            # the HVG model and divide by the soup mass ratio (mass_HVG / mass_full).
+            from ._cohort import _loader_order
+
             rna_mod_ad = model.adata
             if hasattr(rna_mod_ad, "mod"):
                 rna_mod_name = model.adata_manager.registry["setup_args"]["modalities"]["rna_layer"]
                 rna_mod_ad = rna_mod_ad.mod[rna_mod_name]
             hvg_names = [str(g) for g in rna_mod_ad.var_names]
-            full_idx = pd.Index(gene_names_full).get_indexer(hvg_names)
+            hvg_ids: list[str] | None = None
+            if gene_ids_full is not None and "gene_ids" in rna_mod_ad.var.columns:
+                cand = [str(g) for g in rna_mod_ad.var["gene_ids"]]
+                if len(cand) == len(hvg_names) and len(set(cand)) == len(cand):
+                    hvg_ids = cand
+            elif gene_ids_full is not None:
+                m_prof = getattr(model, "_rna_ambient_profile", None)
+                if m_prof is not None and m_prof.gene_ids is not None and len(m_prof.gene_ids) == len(hvg_names):
+                    hvg_ids = [str(g) for g in m_prof.gene_ids]
+
+            if hvg_ids is not None and gene_ids_full is not None:
+                full_idx = pd.Index(gene_ids_full).get_indexer(hvg_ids)
+            else:
+                full_idx = pd.Index(gene_names_full).get_indexer(hvg_names)
             valid = full_idx >= 0
-            if valid.any():
-                mass_hvg_in_full = amb_rates[:, full_idx[valid]].sum(axis=1)
-                mass_hvg_in_full = np.maximum(mass_hvg_in_full, 1e-6)
-                # Compute deterministic per-cell posterior-mean c_eff in one eval pass
+
+            model_prof = getattr(model, "_rna_ambient_profile", None)
+            use_mass_ratio = (
+                model_prof is not None
+                and wt_mass_in_genes is not None
+                and bool(np.all(model_prof.mass_in_genes < 1.0 - 1e-6))
+            )
+            if use_mass_ratio or valid.any():
+                loader_indices, inverse = _loader_order(adata_model, indices)
                 c_parts: list[np.ndarray] = []
+                amb_idx_parts: list[np.ndarray] = []
                 mod = model.module
                 was_training = mod.training
                 mod.eval()
@@ -268,7 +430,7 @@ class WholeTranscriptomeDecoder:
                     alpha = torch.sigmoid(mod.rna_rt_alpha_logit)
                     with torch.inference_mode():
                         for tensors in model._make_data_loader(
-                            adata=adata_model, indices=indices, batch_size=batch_size
+                            adata=adata_model, indices=loader_indices, batch_size=batch_size
                         ):
                             tensors = {
                                 k: v.to(model.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()
@@ -281,15 +443,52 @@ class WholeTranscriptomeDecoder:
                             )
                             amb_idx = inf["rna_amb_index"]
                             log_lib_ratio = torch.log(lib_g.clamp_min(1.0)) - mod.rna_log_lib_med[amb_idx]
-                            c_eff = torch.exp((inf["qc_rna"].loc + alpha * log_lib_ratio).clamp(max=20.0))
+                            qc_rna = inf["qc_rna"]
+                            c_eff = torch.exp(
+                                (qc_rna.loc + 0.5 * qc_rna.scale.square() + alpha * log_lib_ratio).clamp(max=20.0)
+                            )
                             c_parts.append(c_eff.reshape(-1).cpu().numpy())
+                            amb_idx_parts.append(amb_idx.reshape(-1).cpu().numpy())
                 finally:
                     mod.train(was_training)
                 c_hvg = np.concatenate(c_parts, axis=0)
-                c_full = c_hvg / mass_hvg_in_full[group_codes]
+                model_amb_idx = np.concatenate(amb_idx_parts, axis=0).astype(np.int64)
+                if inverse is not None:
+                    c_hvg = c_hvg[inverse]
+                    model_amb_idx = model_amb_idx[inverse]
+
+                if use_mass_ratio and model_prof is not None and wt_mass_in_genes is not None:
+                    n_m_rows = int(mod.rna_profile.shape[0])
+                    m_by_sample = bool(getattr(mod, "rna_ambient_by_sample", False))
+                    m_batch_cats = [
+                        _coerce_row_key(b)
+                        for b in model.adata_manager.get_state_registry(REGISTRY_KEYS.BATCH_KEY).categorical_mapping
+                    ]
+                    m_sample_cats = [
+                        _coerce_row_key(s)
+                        for s in model.adata_manager.get_state_registry(REGISTRY_KEYS.SAMPLE_KEY).categorical_mapping
+                    ]
+                    m_mass_rows = WholeTranscriptomeDecoder._resolve_mass_in_genes(
+                        model_prof,
+                        batch_categories=m_batch_cats,
+                        sample_categories=m_sample_cats,
+                        by_sample=m_by_sample,
+                        obs_df=model._get_obs_df(model.adata),
+                        sample_key=model.sample_key,
+                        batch_key=model.adata_manager.registry.get("setup_args", {}).get("batch_key"),
+                    )
+                    if m_mass_rows.size != n_m_rows:
+                        m_mass_rows = np.full(n_m_rows, float(np.mean(model_prof.mass_in_genes)), dtype=np.float64)
+                    m_hvg_cell = m_mass_rows[np.clip(model_amb_idx, 0, max(n_m_rows - 1, 0))]
+                    m_full_cell = wt_mass_in_genes[np.clip(safe_g, 0, max(len(wt_mass_in_genes) - 1, 0))]
+                    mass_ratio = np.clip(m_hvg_cell / np.maximum(m_full_cell, 1e-6), 1e-6, 1.0)
+                    c_full = c_hvg / mass_ratio
+                else:
+                    mass_hvg_in_full = np.maximum(amb_rates[:, full_idx[valid]].sum(axis=1), 1e-6)
+                    c_full = c_hvg / mass_hvg_in_full[safe_g]
                 return np.clip(c_full / np.maximum(lib_full, 1.0), 0.0, MAX_RHO).astype(np.float32)
 
-        c_prior = np.exp(amb_log_tot)[group_codes]
+        c_prior = np.exp(amb_log_tot)[safe_g]
         return np.clip(c_prior / np.maximum(lib_full, 1.0), 0.0, MAX_RHO).astype(np.float32)
 
     @classmethod
@@ -400,6 +599,15 @@ class WholeTranscriptomeDecoder:
                 sample_key=model.sample_key,
                 batch_key=registered_batch_key,
             )
+            wt_mass = cls._resolve_mass_in_genes(
+                aligned_amb,
+                batch_categories=batch_cats,
+                sample_categories=sample_cats,
+                by_sample=amb_by_sample,
+                obs_df=model._get_obs_df(model.adata),
+                sample_key=model.sample_key,
+                batch_key=registered_batch_key,
+            )
             group_codes = sample_codes if amb_by_sample else batch_codes
             rho_full = cls._estimate_rho_full(
                 model,
@@ -409,6 +617,8 @@ class WholeTranscriptomeDecoder:
                 amb_rates,
                 amb_log_tot,
                 kept_genes,
+                gene_ids_full=kept_ids,
+                wt_mass_in_genes=wt_mass,
             )
 
         dev = _resolve_device(accelerator, device)
@@ -695,7 +905,10 @@ class WholeTranscriptomeDecoder:
                     adata_for_rho = resolved_model.adata
                     rho_indices = pos_in_model
                 else:
-                    val_ad = resolved_model._validate_anndata(adata_full)
+                    hvg_input = _subset_adata_for_model(
+                        adata_full, resolved_model, layer=layer, rna_modality=rna_modality
+                    )
+                    val_ad = resolved_model._validate_anndata(hvg_input)
                     z_arr = resolved_model.get_latent_representation(val_ad, give_mean=True, give_z=True)
                     mgr = resolved_model.get_anndata_manager(val_ad)
                     b_arr = np.asarray(mgr.get_from_registry(REGISTRY_KEYS.BATCH_KEY), dtype=np.int64).ravel()
@@ -705,11 +918,15 @@ class WholeTranscriptomeDecoder:
             z_arr = np.asarray(z, dtype=np.float32)
             if z_arr.shape != (n_cells, self.n_latent):
                 raise ValueError(f"z has shape {z_arr.shape}; expected ({n_cells}, {self.n_latent}).")
-            b_arr = (
-                np.zeros(n_cells, dtype=np.int64)
-                if batch_codes is None
-                else np.asarray(batch_codes, dtype=np.int64).ravel()
-            )
+            if batch_codes is None:
+                if self.n_batch > 1:
+                    raise ValueError(
+                        f"batch_codes is required when passing explicit `z` to a multi-batch "
+                        f"WholeTranscriptomeDecoder (n_batch={self.n_batch})."
+                    )
+                b_arr = np.zeros(n_cells, dtype=np.int64)
+            else:
+                b_arr = np.asarray(batch_codes, dtype=np.int64).ravel()
             s_arr = (
                 np.zeros(n_cells, dtype=np.int64)
                 if sample_codes is None
@@ -719,6 +936,8 @@ class WholeTranscriptomeDecoder:
 
         if b_arr.shape != (n_cells,):
             raise ValueError(f"batch_codes has shape {b_arr.shape}; expected ({n_cells},).")
+        if b_arr.size and (int(b_arr.min()) < 0 or int(b_arr.max()) >= self.n_batch):
+            raise ValueError(f"batch_codes out of bounds for n_batch={self.n_batch}.")
 
         amb_t: torch.Tensor | None = None
         rho_t: torch.Tensor | None = None
@@ -731,15 +950,55 @@ class WholeTranscriptomeDecoder:
                 if resolved_model is not None
                 else None
             )
+            wt_sample_cats = self.sample_categories or self.batch_categories
             amb_rates, amb_log_tot, amb_by_sample = self._resolve_ambient_arrays(
                 self.rna_ambient_profile,
                 batch_categories=self.batch_categories,
-                sample_categories=self.sample_categories or self.batch_categories,
+                sample_categories=wt_sample_cats,
+                obs_df=obs_df,
+                sample_key=resolved_model.sample_key if resolved_model is not None else None,
+                batch_key=reg_bkey,
+                allow_missing_samples=True,
+            )
+            wt_mass = self._resolve_mass_in_genes(
+                self.rna_ambient_profile,
+                batch_categories=self.batch_categories,
+                sample_categories=wt_sample_cats,
+                by_sample=amb_by_sample,
                 obs_df=obs_df,
                 sample_key=resolved_model.sample_key if resolved_model is not None else None,
                 batch_key=reg_bkey,
             )
-            g_arr = s_arr if amb_by_sample else b_arr
+            if amb_by_sample:
+                # Append one mean-reference fallback row so mapped query / unseen samples never trigger IndexError.
+                n_known = int(amb_rates.shape[0])
+                mean_rate = amb_rates.mean(axis=0, keepdims=True)
+                mean_rate = mean_rate / np.maximum(mean_rate.sum(axis=1, keepdims=True), 1e-12)
+                amb_rates = np.vstack([amb_rates, mean_rate.astype(np.float32)])
+                amb_log_tot = np.concatenate([amb_log_tot, np.array([float(np.mean(amb_log_tot))], dtype=np.float32)])
+                wt_mass = np.concatenate([wt_mass, np.array([float(np.mean(wt_mass))], dtype=np.float64)])
+                if resolved_model is not None:
+                    model_s_cats = [
+                        _coerce_row_key(s)
+                        for s in resolved_model.adata_manager.get_state_registry(
+                            REGISTRY_KEYS.SAMPLE_KEY
+                        ).categorical_mapping
+                    ]
+                    wt_s_map = {_coerce_row_key(s): i for i, s in enumerate(wt_sample_cats)}
+                    row_lookup = np.array([wt_s_map.get(s, n_known) for s in model_s_cats], dtype=np.int64)
+                    g_arr = np.where(
+                        (s_arr >= 0) & (s_arr < row_lookup.size),
+                        row_lookup[np.clip(s_arr, 0, max(row_lookup.size - 1, 0))],
+                        n_known,
+                    )
+                else:
+                    if s_arr.shape != (n_cells,):
+                        raise ValueError(f"sample_codes has shape {s_arr.shape}; expected ({n_cells},).")
+                    if s_arr.size and int(s_arr.min()) < 0:
+                        raise ValueError("sample_codes must be non-negative.")
+                    g_arr = np.where(s_arr < n_known, s_arr, n_known)
+            else:
+                g_arr = b_arr
             if resolved_model is not None and adata_for_rho is not None:
                 rho_full = self._estimate_rho_full(
                     resolved_model,
@@ -749,6 +1008,8 @@ class WholeTranscriptomeDecoder:
                     amb_rates,
                     amb_log_tot,
                     self.gene_names,
+                    gene_ids_full=self.gene_ids,
+                    wt_mass_in_genes=wt_mass,
                     indices=rho_indices,
                 )
             else:
@@ -803,6 +1064,7 @@ class WholeTranscriptomeDecoder:
                     s_ref_b, _ = self.module(z_b, torch.full_like(bt_b, b_ref))
                     log_ref_all = log_ref_all + torch.log(s_ref_b.clamp_min(1e-10))
                 scale_ref_all = torch.exp(log_ref_all / len(ref_batches))
+                scale_ref_all = scale_ref_all / scale_ref_all.sum(dim=-1, keepdim=True).clamp_min(1e-12)
 
             # 1) Pure O(nnz) sparse path for zero-preserving outputs (counts_denoised, ambient_clean, bc_ratio).
             if sparse_keys:
