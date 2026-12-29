@@ -15,7 +15,10 @@ This page says which output to use, what scale it is on, and what to do when a d
 | Bimodal / bursty RNA gene heterogeneity QC | `get_rna_dispersion_diagnostics()` | `theta_cell`, `bimodality_score` |
 | Positive or negative cells | `gate_proteins()` | true, false or missing |
 | Uncertainty of native counts | `protein_native_intervals()` on several seeds | counts |
-| Tests between donor groups | `export_pseudobulk()` (`X` for RNA, or `get_rna_posterior()["ambient_clean"]` + `batch` when RNA ambient is confounded with condition; `protein_raw` + `batch`/`mean_log_ambient_burden` covariates for formal protein NB tests, `protein_native` for effect sizes) | raw / ambient-clean counts |
+| Exploratory counterfactual DE screening | `differential_expression()` (`eb_lfc`, `eb_t_stat`, `eb_pvalue`, `eb_fdr`, `is_de_eb`; exploratory only) | log2 fold change / moderated t & FDR |
+| Counterfactual predictions for unseen/target covariates | `predict_covariate_counterfactual()` (`z_cf`, `rna_rate`, `protein_native`, `leverage`, `is_extrapolation`, `is_unseen_combination`) | latent / library-scaled counts / leverage |
+| Per-cell paired treatment effects across groups | `ot_counterfactual_pairing()` (`coupling`, `ite_rna`, `ite_protein_native`, `low_support`, `summary`) | transport mass / paired differences |
+| Formal tests between donor groups | `export_pseudobulk()` (raw integer `.X` / `layers["counts"]` + `batch` for RNA, using `layers["rna_ambient_clean"]` for effect sizes / soup diagnostics; `obsm["protein_raw"]` + `batch`/`mean_log_ambient_burden` covariates for formal protein NB tests, `obsm["protein_native"]` for effect sizes) | raw integer counts |
 
 ## Scale of each output
 
@@ -34,7 +37,9 @@ This page says which output to use, what scale it is on, and what to do when a d
 | the same, `foreground_probability` | probability of signal before seeing the count | probability | `C x P` |
 | the same, `positive_probability` | probability of signal given the count | probability | `C x P` |
 | `differential_abundance_test` | mean log enrichment per cell type, with `pvalue` and `padj` | log ratio | one row per cell type |
-| `differential_expression` | `lfc_mean`, `prob_de`, `expected_fdr` | log2 fold change; ranking scores | one row per feature |
+| `differential_expression` | `limma::treat` composite-null EB-t columns (`eb_lfc`, `eb_t_stat`, `eb_pvalue`, `eb_fdr`, `is_de_eb`, exploratory screening), legacy donor-bootstrap (`lfc_mean`, `prob_de`, `expected_fdr`, `is_de_fdr`), and optional permutation columns (`permutation_pvalue`, `permutation_fdr`, `is_de_permutation`) | log2 fold change; moderated t, p-value, FDR | one row per feature |
+| `predict_covariate_counterfactual` | `xarray.Dataset` with `z_cf`, `rna_rate`, `protein_native`, `protein_foreground_probability`, plus per-profile `leverage`, `is_extrapolation`, and `is_unseen_combination` | latent / library-scaled counts / leverage | `profile x C x ...` |
+| `ot_counterfactual_pairing` | dict with `coupling` transport plan, `group1_cells`, `group2_cells`, `ite_rna`, `ite_protein_native` (with `low_support` cells masked to `NaN`), and `summary` | transport mass / paired count & log differences | dict of arrays & DataFrames |
 | `get_sample_divergence` | distance between two samples' cell clouds | nats | `S x S` |
 | `get_sample_embedding` | map of those distances | arbitrary axes | one row per sample |
 | `get_feature_correlation_matrix` | correlation of sampled denoised values | none | `(G+P) x (G+P)` |
@@ -52,6 +57,7 @@ Proteins a donor did not measure are missing (`NaN`), unless you pass `impute_un
 | `PROTEIN_SWITCHED_OFF` | almost no count was called native | Plot raw counts. If a known population is positive, do not use the denoised values of this protein |
 | `PROTEIN_LOW_SIGNAL` | little native signal, or a rare positive population | Check that the positive cells are the expected type |
 | `ISOTYPE_LEAKAGE` | an isotype control has native signal | Check `isotype_names` |
+| `ISOTYPE_CALIBRATION_DRIFT` | fitted isotype background/nonspecific expectation deviates substantially from observed isotype counts | Inspect observed vs. predicted isotype counts, verify `isotype_names`, and check ambient/nuisance calibration before trusting nonspecific subtraction |
 | `AMBIENT_DOMINANCE` | most of a protein's counts were called ambient | Compare with its count in empty droplets |
 | `AMBIENT_CALIBRATION_DRIFT` | fitted ambient differs from the empty droplets | Check that each lane has its own profile |
 | `AMBIENT_PROFILE_MISALIGNED` | ambient profile has near-zero/negative Spearman rank correlation (`< 0.10`) with mean cell protein counts, or weak correlation (`< 0.20`) paired with collapsed `median_ambient_fraction < 0.05` | Check that `ambient_profile` protein ordering matches the registered panel and empty droplets are valid |
@@ -66,7 +72,7 @@ Proteins a donor did not measure are missing (`NaN`), unless you pass `impute_un
 
 ## Common failures and what you see
 
-These messages come from one small simulated cohort (`experiments/2026-12-22-release-checks/07_failure-messages.py`; texts in `runs/failure-messages.tsv`).
+Common runtime errors and warnings when inputs, study designs, or cohort sizes violate model assumptions:
 
 | Problem | What the package says | What to do |
 | --- | --- | --- |

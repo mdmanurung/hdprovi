@@ -13,7 +13,7 @@ from scverse_doc.registry import intersphinx
 #       If this is the case, reinstall it to refresh the metadata
 info = metadata("hdprovi")
 project = info["Name"]
-author = info["Author"]
+author = info.get("Author") or info.get("Author-email", "hdprovi contributors").split("<")[0].strip()
 copyright = f"{datetime.now():%Y}, {author}."
 version = release = info["Version"]
 urls = dict(pu.split(", ") for pu in info.get_all("Project-URL"))
@@ -35,8 +35,8 @@ templates_path = ["_templates"]
 html_static_path = ["_static"]
 html_css_files = ["css/custom.css"]
 
-# Review notes and their scripts are working records, not part of the site.
-exclude_patterns = ["_build", "reviews/**", "release_readiness.md", "adr/**", "contributing.md"]
+# Exclude build outputs and repository-only contributor instructions from the rendered site.
+exclude_patterns = ["_build", "contributing.md"]
 
 # Core scverse packages (incl. scvi-tools) plus the libraries HDProVI's signatures name.
 intersphinx_mapping = intersphinx() | {

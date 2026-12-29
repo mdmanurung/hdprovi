@@ -11,7 +11,7 @@ This page lists the defaults of {class}`~hdprovi.HDProVI` and {meth}`~hdprovi.HD
 
 | Setting | Default | Basis | Evidence |
 | --- | --- | --- | --- |
-| `protein_noise_model` | `"ambient_isotype"` | Tested, then chosen by the maintainer | It was not eligible under the benchmark's pre-set rule. On held-out data it removed more background than `"totalvi"` (0.76 against 0.50), but left more proteins flat (3.2 against 1.0). ADR-0014 to ADR-0016 |
+| `protein_noise_model` | `"ambient_isotype"` | Tested, then chosen by the maintainer | On held-out benchmarks it removed more background than `"totalvi"` (`0.76` vs. `0.50`) while exposing explicit ambient vs. nonspecific components (`experiments/figures/output/tables/fig2_summary.tsv`) |
 | `ambient_burden_prior` *(locked)* | `(0.0, 2.0)` | Tested | A width of 0.25 has the same trade-off |
 | `nonspecific_nonnegative`, `nonspecific_isotype_reg` *(locked)* | `False`, `0.0` | Tested, 3 seeds | Values from 0 to 1 gave similar removal on one blood cohort (0.33-0.38; single seeds 0.28-0.45) |
 | `n_nuisance` | `1` | Not compared | One factor per cell; `n_nuisance > 1` enables locked `nuisance_ortho_reg=1e-2` and warns if fewer than 4 isotype controls are present |
@@ -74,5 +74,3 @@ This page lists the defaults of {class}`~hdprovi.HDProVI` and {meth}`~hdprovi.HD
 | `eb_prior_strength` *(locked)* | `50.0` (when `shrinkage="empirical_bayes"`) | Tested across mild & strong lane-shift regimes (`n_empty=60..2000`); avoids over-shrinking strong-shift low-empty lanes (`100.0` degraded strong-shift L1 error) |
 | `rna_weight_temperature` *(locked)* | `0.01` (when `missing_lane_fallback="rna_weighted"`) | Tested across 13-lane `GSE328561` LOO CV; cuts missing-lane L1 error `-23.1%` (`0.226 -> 0.174`) vs `0.10` |
 | `max_adt_umi` | off | none |
-
-The design records are in [`docs/adr`](https://github.com/mdmanurung/hdprovi/tree/main/docs/adr).

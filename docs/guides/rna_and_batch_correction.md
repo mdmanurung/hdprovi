@@ -97,7 +97,7 @@ adt_bc = bc["protein"]       # cells x proteins DataFrame
 bc_dense = model.get_batch_corrected_counts(adata_hvg, mode="decoder", ref_batch=None)
 ```
 
-Use batch-corrected counts for cross-batch UMAPs, heatmaps, clustering, and RNA–ADT correlation. For **frequentist donor-level pseudobulk DE** (`edgeR` QL, `PyDESeq2`, `dreamlet`), test **raw counts** with `~ batch + condition` via {meth}`~hdprovi.HDProVI.export_pseudobulk` (or `ambient_clean` RNA counts with `~ batch + condition` when RNA soup is confounded with condition; raw ADT with `~ batch + mean_log_ambient_burden + condition`).
+Use batch-corrected counts for cross-batch UMAPs, heatmaps, clustering, and RNA–ADT correlation. For **frequentist donor-level pseudobulk DE** (`edgeR` QL, `PyDESeq2`, `dreamlet`), test **raw integer RNA counts** (`.X` / `layers["counts"]`) with `~ batch + condition` via {meth}`~hdprovi.HDProVI.export_pseudobulk` (use `layers["rna_ambient_clean"]` for ambient-clean effect sizes and soup diagnostics rather than feeding float counts into NB GLMs; test raw ADT `obsm["protein_raw"]` with `~ batch + mean_log_ambient_burden + condition`).
 
 ## 4. RNA dispersion heterogeneity diagnostics
 

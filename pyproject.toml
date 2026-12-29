@@ -9,10 +9,10 @@ readme = "README.md"
 keywords = [ "CITE-seq", "scvi-tools", "single-cell", "totalVI", "variational-autoencoder" ]
 license = { file = "LICENSE" }
 maintainers = [
-  { name = "mdmanurung" },
+  { name = "Mikhael Manurung", email = "mikhael.manurung@gmail.com" },
 ]
 authors = [
-  { name = "mdmanurung" },
+  { name = "Mikhael Manurung", email = "mikhael.manurung@gmail.com" },
 ]
 requires-python = ">=3.12"
 classifiers = [
@@ -123,9 +123,6 @@ envs.hatch-test.dependency-groups = [ "dev", "test" ]
 line-length = 120
 src = [ "src" ]
 extend-include = [ "*.ipynb" ]
-# Checksum-sealed provenance from the scvi-tools fork; never reformat.
-# Design records stay verbatim.
-extend-exclude = [ "docs/adr", "tests/legacy_oracle/generate_legacy_oracle.py" ]
 format.docstring-code-format = true
 lint.select = [
   "B",      # flake8-bugbear
@@ -156,9 +153,7 @@ lint.ignore = [
   "E741", # allow I, O, l as variable names -> I is the identity matrix
 ]
 lint.per-file-ignores."*/__init__.py" = [ "F401" ]
-lint.per-file-ignores."benchmarks/test_*.py" = [ "D" ]
 lint.per-file-ignores."docs/*" = [ "I" ]
-lint.per-file-ignores."docs/reviews/*" = [ "D", "I" ]
 lint.per-file-ignores."tests/*" = [ "D" ]
 lint.pydocstyle.convention = "numpy"
 

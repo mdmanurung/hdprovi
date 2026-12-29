@@ -5,10 +5,10 @@ We recommend [uv][], which installs Python for you and keeps each project’s de
 
 ## Release
 
-hdprovi is not on PyPI yet. Install the 3.0.0 release from its GitHub tag:
+hdprovi is not on PyPI yet. Install the 4.1.0 release from its GitHub tag:
 
 ```bash
-pip install git+https://github.com/mdmanurung/hdprovi.git@v3.0.0
+pip install git+https://github.com/mdmanurung/hdprovi.git@v4.1.0
 ```
 
 2.0.0 defaults to `protein_noise_model="ambient_isotype"` (1.0.0 defaulted to `"auto"`). Pass `protein_noise_model="totalvi"` if you do not have empty droplets or isotype controls.
@@ -61,7 +61,7 @@ Mean of three runs per size, with the default model and schedule (150 epochs). T
 | 50,000 | 95 s | 2 s | 10 s | 0.9 GiB | 3.3 GiB |
 | 100,000 | 186 s | 4 s | 21 s | 1.6 GiB | 4.1 GiB |
 
-These are subsets of one public blood data set with 4,000 genes and 87 proteins; the largest was resampled with repeated cells. `get_sample_divergence()` took 14 to 60 s and did not follow the number of cells. Figure: `experiments/2026-12-22-release-checks/fig_resources.png`.
+These are subsets of one public blood data set with 4,000 genes and 87 proteins; the largest was resampled with repeated cells. `get_sample_divergence()` took 14 to 60 s and did not follow the number of cells (see `experiments/figures/output/tables/fig3_scaling.tsv`).
 
 `get_feature_correlation_matrix()` needs far more memory than training. It stops above 4 GiB; pass a random subset of cells or raise `max_gb`.
 

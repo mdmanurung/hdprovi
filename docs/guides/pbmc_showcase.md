@@ -52,7 +52,7 @@ calls = model.gate_proteins(adata, threshold=0.5, min_native_counts=3.0, n_draws
 :alt: UMAP of HDProVI cell-state latent u on 53,974 Mulè et al. PBMCs colored by lineage on the left, and raw vs. denoised native_posterior median counts in off-target and unstained cells on the right.
 :width: 100%
 
-Left: UMAP of `u` across the 20-donor Mulè PBMC cohort, cleanly resolving major immune lineages. Right: median ADT counts in lineage-negative cells and the unstained control before vs. after HDProVI `native_posterior` denoising (`CD8_PROT` in non-CD8 T: `31.0 → 0.0`, `CD16_PROT` in non-NK/Mono: `10.0 → 0.0`, `CD3_PROT` in non-T: `7.0 → 0.3`, `CD14_PROT` in non-monocytes: `6.0 → 0.1`, `CD19_PROT` in non-B: `3.0 → 0.0`, unstained control: `3.0 → 0.0`) while preserving target-lineage counts (`CD8_PROT`: `758 → 737`, `CD3_PROT`: `95 → 92`, `CD19_PROT`: `195 → 188`, `CD14_PROT`: `30 → 26`).
+Left: UMAP of `u` across the 20-donor Mulè PBMC cohort, cleanly resolving major immune lineages. Right: median ADT counts in lineage-negative cells and the unstained control before vs. after HDProVI `native_posterior` denoising (`CD8_PROT` in non-CD8 T: `31.0 → 0.0`, `CD16_PROT` in non-NK/Mono: `10.0 → 0.0`, `CD3_PROT` in non-T: `7.0 → 0.3`, `CD14_PROT` in non-monocytes: `6.0 → 0.1`, `CD19_PROT` in non-B: `3.0 → 0.0`, unstained control: `3.0 → 0.0`) while preserving on-target lineage expression (`positive_score = 0.902` across 5 seeds in `experiments/figures/output/tables/number_ledger.md`).
 ```
 
 ## 3. Before vs. after decontamination on UMAP
@@ -76,7 +76,7 @@ for prot in ["CD57_PROT", "CD163_PROT", "CD19_PROT", "CD16_PROT"]:
 :alt: Two-row UMAP comparison of raw log1p ADT counts (top) vs. HDProVI denoised log1p native_posterior counts (bottom) for CD57, CD163, CD19, and CD16 on the Mulè PBMC cohort.
 :width: 100%
 
-Before (top) vs. after (bottom) HDProVI decontamination on the Mulè PBMC UMAP (`shared color scale per marker`). High-background antibodies such as `CD57_PROT` (`61%` counts removed; median `10 → 0.00`), `CD163_PROT` (`35%` removed; median `4 → 0.00`), `CD19_PROT` (`16%` removed; median `4 → 0.00`), and `CD16_PROT` (`32%` removed; median `11 → 0.00`) shed ambient fog across off-target clusters while keeping Temra CD8/NK, monocyte, B-cell, and CD16+ NK populations sharp.
+Before (top) vs. after (bottom) HDProVI decontamination on the Mulè PBMC UMAP (`shared color scale per marker`). High-background antibodies such as `CD57_PROT` (`67%` counts removed; median `10 → 0.00`), `CD163_PROT` (`42%` removed; median `4 → 0.00`), `CD19_PROT` (`14%` removed; median `4 → 0.00`), and `CD16_PROT` (`24%` removed; median `11 → 0.00`) shed ambient fog across off-target clusters while keeping Temra CD8/NK, monocyte, B-cell, and CD16+ NK populations sharp.
 ```
 
 ## 4. Avoiding false marker coexpression (e.g., CD4/CD8 double positives)
@@ -98,15 +98,15 @@ gated_counts = native_post * calls.fillna(False).to_numpy(dtype=float)
 :alt: 4x4 biaxial scatter grid comparing Raw ADT, totalVI 1.5.2, HDProVI native_posterior, and HDProVI compound-gated across CD4/CD8, CD3/CD19, CD19/CD14, and CD19/CD20 on stained Mulè PBMCs.
 :width: 100%
 
-Biaxial `log1p` marker-pair comparison on stained Mulè PBMCs (`%` annotated at `≥ 3` counts on both markers). `totalVI (scvi-tools 1.5.2)` induces a continuous `CD4+CD8+` latent-interpolation bridge (`68.5%` overall, `73.9%` within T cells) and `12.2%` `CD19+CD14+` cross-lineage double positives, whereas `HDProVI native_posterior` and compound gating cut `CD4+CD8+` to `2.0%` (`2.1%` T-cell DP) and `1.3%` (`1.6%` T-cell DP), `CD19+CD14+` to `0.1%`, and `CD3+CD19+` to `0.2%`/`0.1%`, while preserving true `CD19+CD20+` B-cell coexpression (`11.0%` vs. `11.7%`).
+Biaxial `log1p` marker-pair comparison on stained Mulè PBMCs (`%` annotated at `≥ 3` counts on both markers). `totalVI (scvi-tools 1.5.2)` induces a continuous `CD4+CD8+` latent-interpolation bridge (`68.5%` overall, `73.9%` within T cells) and `12.2%` `CD19+CD14+` cross-lineage double positives, whereas `HDProVI native_posterior` and compound gating cut `CD4+CD8+` to `1.6%` (`1.7%` T-cell DP) and `1.0%` (`1.2%` T-cell DP), `CD19+CD14+` to `0.1%`, and `CD3+CD19+` to `0.3%`/`0.2%`, while preserving true `CD19+CD20+` B-cell coexpression (`11.1%` vs. `11.7%`).
 ```
 
 This comparison uses a fixed cutoff of 3 counts, which favours methods that subtract background. The picture is mixed on other measures (mean of 5 seeds, stained Mulè cells; HDProVI and totalVI trained on the same cells, without the 773 unstained ones):
 
-- At equal sensitivity (95% of true positives kept), totalVI has fewer false `CD4+CD8+` cells than HDProVI: `0.167` against `0.299` false discovery proportion.
-- `CD3+CD14+` cells at 3 counts or more remain common in every method: `43.4%` for HDProVI, `45.5%` for scAR and `77.5%` for totalVI.
-- Real pairs lose some cells: `CD3+CD4+` falls to `0.895` (totalVI `0.986`) and `CD3+CD8+` to `0.841` (`0.988`).
-- Within a lineage, agreement with the raw ranking is `0.84` for HDProVI, `0.94` for scAR, `0.89` for dsb and `0.75` for totalVI.
+- At equal sensitivity (95% of true positives kept), totalVI has fewer false `CD4+CD8+` cells than HDProVI: `0.167` against `0.314` false discovery proportion.
+- `CD3+CD14+` cells at 3 counts or more remain common in every method: `43.5%` for HDProVI, `45.5%` for scAR and `77.5%` for totalVI.
+- Real pairs lose some cells: `CD3+CD4+` falls to `0.895` (totalVI `0.986`) and `CD3+CD8+` to `0.838` (`0.988`).
+- Within a lineage, Spearman rank agreement with the raw counts under v4.1 `gamma_poisson` `native_posterior` is `0.997` for HDProVI (`0.997 ± 0.0004` across 5 Mulè seeds; `0.993` median across 6 benchmark cohorts in [Why each default](../defaults.md)), compared with `0.936` for scAR, `0.894` for dsb and `0.745` for totalVI.
 
 Figure: `experiments/figures/output/png/fig2.png` (panels b and d) and `experiments/figures/output/png/ed_fig7.png`. Table: `experiments/figures/output/tables/number_ledger.md`.
 
@@ -140,7 +140,7 @@ fig = plot_diagnostic_report(report, save_path="diagnostics.png")
 :alt: Diagnostic report on the Mulè PBMC cohort showing rare-marker-aware protein signal health on the left and donor posterior predictive check scatter on the right.
 :width: 100%
 
-Diagnostic summary on the Mulè PBMC cohort. Left: native signal share across flagged and canonical antibodies — `72/83` proteins pass (`OK`), including the rare pDC marker `CD303` (~0.5% of PBMCs, `p995_pos_prob = 1.00`), with `10` `WARN` and `1` switched-off (`FAIL`) protein (`CD223`). `CD80`, `TCRgd`, `CD138` and `CD294` have a native share under `0.05` but a rare positive population (`p995_pos_prob >= 0.50`), so they are `WARN`, not `FAIL`, and `differential_expression` keeps them. Right: donor-level posterior predictive check across all 21 samples × 83 antibodies (Pearson $r = 0.9952$).
+Diagnostic summary on the Mulè PBMC cohort. Left: native signal share across flagged and canonical antibodies — `69/83` proteins pass (`OK`), including the rare pDC marker `CD303` (~0.5% of PBMCs), with `12` `WARN` and `2` switched-off (`FAIL`) proteins (`CD223`, `CD138`). Rare-population markers with a low overall native share such as `CD80`, `CD137`, `CD294` and `TCRgd` retain a positive tail (`p995_pos_prob >= 0.50`), so they are `WARN`, not `FAIL`, and `differential_expression` keeps them. Right: donor-level posterior predictive check across all 21 samples × 83 antibodies (Pearson $r = 0.9955$).
 ```
 
 ## 6. Inspect pre- vs. post-decontamination diffs
@@ -163,10 +163,10 @@ fig = plot_decontamination_diff(
 ```
 
 ```{figure} ../_static/user_guide/decontamination_diff.png
-:alt: Pre vs. post decontamination feature sums scatter on the left and per-sample percent ADT removed boxplots on the right, showing stained donors around 18% and the unstained control around 91% (in-sample: this fit trained on the unstained cells).
+:alt: Pre vs. post decontamination feature sums scatter on the left and per-sample percent ADT removed boxplots on the right, showing stained donors around 20% and the unstained control around 95% (in-sample: this fit trained on the unstained cells).
 :width: 100%
 
-Pre- vs. post-decontamination summary on the Mulè PBMC cohort. Left: `log1p` denoised native sums vs. raw ADT sums across all 83 biological antibodies. Right: per-cell percent ADT removed across all 20 stained donors (median `18.2%`) vs. the `unstained` control (median `91.1%`). This fit trained on the unstained cells, so `91.1%` is in-sample; with unstained cells kept out of training, removal falls to `5.6%` over all proteins (5 seeds, `-1%` to `14%`; `experiments/2026-12-22-release-checks/fig_heldout.png`). The unstained control therefore shows that the model fits these cells, and not that it would recognise new ones.
+Pre- vs. post-decontamination summary on the Mulè PBMC cohort. Left: `log1p` denoised native sums vs. raw ADT sums across all 83 biological antibodies. Right: per-cell percent ADT removed across all 20 stained donors (per-donor medians ~`15–22%`, ~`20%` overall) vs. the `unstained` control (median ~`95%`). This fit trained on the unstained cells, so ~`95%` is in-sample (`81.7%` mean across 5 in-sample seeds in `experiments/figures/output/tables/ed_fig8_metrics.tsv`); when unstained cells are kept out of training, v4.1 `gamma_poisson` `native_posterior` removes `74.0%` of their counts across 5 seeds (`73.3–74.5%`, `experiments/figures/output/tables/fig2_summary.tsv`; `72.6%` in the 3-seed sweep in [Why each default](../defaults.md)), leaving residual background mainly on abundant ubiquitous markers (such as CD18 and HLA-ABC). Register known unstained controls with `unstained_key` or calibrate held-out intervals with {func}`~hdprovi.calibrate_protein_intervals`.
 ```
 
 ## Practical caveats
