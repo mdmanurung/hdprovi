@@ -8,8 +8,8 @@ authors:
 repository-code: "https://github.com/mdmanurung/hdprovi"
 url: "https://hdprovi.readthedocs.io/"
 license: BSD-3-Clause
-version: 3.0.0
-date-released: 2026-12-28
+version: 4.0.0
+date-released: 2026-12-29
 # DOI SLOT: add `doi:` only after Zenodo issues one (Q53b is open).
 references:
   - type: article
