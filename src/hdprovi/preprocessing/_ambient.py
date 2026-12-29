@@ -46,6 +46,9 @@ class LaneAmbientInput:
         Ordered feature names corresponding to columns of ``raw_counts``.
     adt_features
         Optional subset of ``feature_names`` to profile; defaults to ``feature_names``.
+    gene_ids
+        Optional stable gene identifiers aligned with ``feature_names`` (forwarded when
+        reusing this input for RNA ambient estimation).
     """
 
     raw_counts: Any
@@ -53,6 +56,7 @@ class LaneAmbientInput:
     cell_barcodes: Sequence[str] | np.ndarray
     feature_names: Sequence[str]
     adt_features: Sequence[str] | None = None
+    gene_ids: Sequence[str] | None = None
 
 
 def _coerce_row_key(value: Any) -> str:
@@ -204,7 +208,13 @@ class AmbientProfile:
         return pd.DataFrame(data.copy(), index=row_index, columns=list(self.feature_names))
 
     def align_to_features(self, names: Sequence[Any]) -> AmbientProfile:
-        """Return a copy reordered to ``names``; raises :class:`~hdprovi.FeatureMismatchError` on mismatch."""
+        """Return a copy reordered to ``names``; raises :class:`~hdprovi.FeatureMismatchError` on mismatch.
+
+        Parameters
+        ----------
+        names
+            Ordered target protein names to align this profile to.
+        """
         target = [str(n) for n in names]
         own = list(self.feature_names)
         if sorted(target) != sorted(own) or len(set(target)) != len(target):
@@ -241,6 +251,15 @@ class AmbientProfile:
         cohorts unless ``allow_pooled_broadcast=True`` is explicitly passed. When
         ``index_key`` indexes capture lanes or batches rather than samples directly,
         supply ``sample_to_group`` (mapping each sample ID to its lane/batch ID).
+
+        Parameters
+        ----------
+        sample_names
+            Ordered registered sample identifiers to align rows to.
+        sample_to_group
+            Optional mapping from each sample ID to its lane or batch key in ``self.index``.
+        allow_pooled_broadcast
+            If ``True``, allow broadcasting a single pooled profile across multiple samples.
         """
         ordered_samples = [_coerce_row_key(s) for s in sample_names]
         if not ordered_samples:
@@ -299,7 +318,13 @@ class AmbientProfile:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> AmbientProfile:
-        """Reconstruct an :class:`~hdprovi.AmbientProfile` from :meth:`to_dict` output."""
+        """Reconstruct an :class:`~hdprovi.AmbientProfile` from :meth:`to_dict` output.
+
+        Parameters
+        ----------
+        data
+            Serialized dictionary produced by :meth:`to_dict`.
+        """
         feature_names = [str(n) for n in data["feature_names"]]
         stored_digest = data.get("feature_digest")
         if stored_digest is not None and stored_digest != feature_digest(feature_names):
@@ -397,18 +422,30 @@ def estimate_adt_ambient(
     missing = sorted(set(adt_list) - set(feature_list))
     if missing:
         raise FeatureMismatchError(f"adt_features not in feature_names: {missing}.")
-    counts = sp.csr_matrix(raw_counts, dtype=np.float64)
-    if counts.shape != (raw_barcodes_arr.size, len(feature_list)):
+    if sp.issparse(raw_counts):
+        raw_csr = sp.csr_matrix(raw_counts)
+    else:
+        raw_csr = sp.csr_matrix(np.asarray(raw_counts))
+    if raw_csr.shape != (raw_barcodes_arr.size, len(feature_list)):
         raise AmbientProfileError(
-            f"raw_counts has shape {counts.shape}; expected ({raw_barcodes_arr.size}, {len(feature_list)})."
+            f"raw_counts has shape {raw_csr.shape}; expected ({raw_barcodes_arr.size}, {len(feature_list)})."
         )
-    data = counts.data
-    if (
-        not np.all(np.isfinite(data))
-        or (data.size and data.min() < 0)
-        or not np.allclose(data, np.rint(data), rtol=0.0, atol=1e-8)
-    ):
+    if np.issubdtype(raw_csr.dtype, np.bool_):
         raise AmbientProfileError("raw_counts must be finite non-negative integer counts.")
+    data = raw_csr.data
+    if np.issubdtype(data.dtype, np.integer):
+        if data.size and int(data.min()) < 0:
+            raise AmbientProfileError("raw_counts must be finite non-negative integer counts.")
+    elif data.size:
+        chunk_sz = 262_144
+        for start in range(0, data.size, chunk_sz):
+            chunk = np.asarray(data[start : start + chunk_sz], dtype=np.float64)
+            if (
+                not np.all(np.isfinite(chunk))
+                or chunk.min() < 0.0
+                or not np.allclose(chunk, np.rint(chunk), rtol=0.0, atol=1e-8)
+            ):
+                raise AmbientProfileError("raw_counts must be finite non-negative integer counts.")
     if min_empty_droplets < 2:
         raise AmbientProfileError("min_empty_droplets must be at least 2.")
     if max_adt_umi is not None and (isinstance(max_adt_umi, bool) or not np.isfinite(max_adt_umi) or max_adt_umi <= 0):
@@ -425,7 +462,7 @@ def estimate_adt_ambient(
             "pass only the cells that are rows of raw_counts."
         )
 
-    totals_all = np.asarray(counts.sum(axis=1)).ravel()
+    totals_all = np.asarray(raw_csr.sum(axis=1)).ravel()
     keep = totals_all >= (min_raw_counts if method == "scar" else 1)
     if umi_bounds is not None:
         low, high = umi_bounds
@@ -433,7 +470,7 @@ def estimate_adt_ambient(
             raise AmbientProfileError(f"Invalid umi_bounds={umi_bounds}; require 0 <= low <= high.")
         keep = keep & (totals_all >= low) & (totals_all <= high)
 
-    candidates = counts[keep & ~is_cell]
+    candidates = raw_csr[keep & ~is_cell].tocsr().astype(np.float64, copy=False)
     if candidates.shape[0] < min_empty_droplets:
         raise AmbientProfileError(
             f"Only {candidates.shape[0]} non-cell droplets pass min_raw_counts={min_raw_counts}; "
@@ -443,12 +480,12 @@ def estimate_adt_ambient(
     if method == "scar":
         from scipy.special import gammaln
 
-        pooled = np.asarray(counts[keep].sum(axis=0)).ravel()
+        pooled = np.asarray(raw_csr[keep].sum(axis=0), dtype=np.float64).ravel()
         pooled_total = float(pooled.sum())
         if pooled_total <= 0.0:
             raise AmbientProfileError("No positive counts found across retained droplets for scAR ambient estimation.")
         profile_all = pooled / pooled_total
-        threshold = np.log(prob) * counts.shape[1]
+        threshold = np.log(prob) * raw_csr.shape[1]
         totals = np.asarray(candidates.sum(axis=1)).ravel()
         log_coef = (
             gammaln(totals + 1)
@@ -460,9 +497,10 @@ def estimate_adt_ambient(
             selected = log_prob >= threshold
             if selected.sum() < min_empty_droplets:
                 raise AmbientProfileError(
-                    f"Only {int(selected.sum())} cell-free droplets at prob={prob} over "
-                    f"{counts.shape[1]} features; at least {min_empty_droplets} are needed. "
-                    "scAR's cutoff assumes droplets scored over the whole transcriptome."
+                    f"Only {int(selected.sum())} cell-free droplets pass scAR's multinomial cutoff over "
+                    f"{raw_csr.shape[1]} features; at least {min_empty_droplets} are needed. "
+                    "scAR's cutoff assumes droplets scored over the whole transcriptome; pass "
+                    "method='umi_window' (with umi_bounds=...) when scoring an ADT-only matrix."
                 )
             summed = np.asarray(candidates[selected].sum(axis=0)).ravel()
             summed_total = float(summed.sum())
@@ -531,7 +569,7 @@ def estimate_adt_ambient(
             "iterations": iterations,
             "umi_bounds": list(umi_bounds) if umi_bounds is not None else None,
             "max_adt_umi": float(max_adt_umi) if max_adt_umi is not None else None,
-            "n_selection_features": int(counts.shape[1]),
+            "n_selection_features": int(raw_csr.shape[1]),
             "n_candidates": int(candidates.shape[0]),
             "qc": {
                 "mean_adt_umi": mean_adt_umi,

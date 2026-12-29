@@ -11,7 +11,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -375,7 +375,13 @@ class RnaAmbientProfile:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> RnaAmbientProfile:
-        """Reconstruct an :class:`~hdprovi.RnaAmbientProfile` from :meth:`to_dict` output."""
+        """Reconstruct an :class:`~hdprovi.RnaAmbientProfile` from :meth:`to_dict` output.
+
+        Parameters
+        ----------
+        data
+            Serialized dictionary produced by :meth:`to_dict`.
+        """
         gene_names = [str(g) for g in data["gene_names"]]
         stored_digest = data.get("gene_feature_digest")
         if stored_digest is not None and stored_digest != feature_digest(gene_names):
@@ -787,7 +793,7 @@ def estimate_rna_ambient(
 
 
 def estimate_rna_ambient_per_sample(
-    lanes: Mapping[Any, LaneAmbientInput | RnaAmbientProfile | Mapping[str, Any]],
+    lanes: Mapping[Any, LaneAmbientInput | RnaAmbientProfile | Mapping[str, Any] | None],
     *,
     index_key: str = "batch",
     model_genes: Sequence[str] | None = None,
@@ -795,20 +801,25 @@ def estimate_rna_ambient_per_sample(
     min_empty_counts: int = DEFAULT_RNA_MIN_EMPTY_COUNTS,
     max_empty_counts: int | None = None,
     min_empty_droplets: int = MIN_CELL_FREE_DROPLETS,
+    missing_lane_fallback: Literal["error", "pooled"] = "error",
 ) -> RnaAmbientProfile:
     """Estimate a batch-, lane-, or sample-indexed ambient RNA profile across capture lanes.
 
     Supports lanes with slightly different annotation releases by intersecting shared
     ``gene_ids`` (when provided across all lanes) or shared ``gene_names``, while
-    keeping exact whole-transcriptome soup mass scaling per lane.
+    keeping exact whole-transcriptome soup mass scaling per lane. When a lane is passed
+    as a combined RNA+ADT :class:`~hdprovi.LaneAmbientInput` with ``adt_features`` set,
+    those ADT columns are automatically excluded before estimating the RNA soup.
 
     Parameters
     ----------
     lanes
         Mapping from batch, lane, or sample ID to either an already-estimated
         :class:`~hdprovi.RnaAmbientProfile`, a :class:`~hdprovi.LaneAmbientInput`,
-        or a dict holding ``raw_counts`` (or ``raw_X``), ``raw_barcodes``,
-        ``cell_barcodes``, ``gene_names`` (or ``feature_names``), and optional ``gene_ids``.
+        a dict holding ``raw_counts`` (or ``raw_X``), ``raw_barcodes``,
+        ``cell_barcodes``, ``gene_names`` (or ``feature_names``), and optional ``gene_ids``
+        / ``adt_features``, or ``None`` when raw droplets are unavailable for a lane
+        (handled according to ``missing_lane_fallback``).
     index_key
         Metadata axis indexing rows of the returned profile (default ``"batch"``;
         can also be ``"sample"`` or ``"lane"``).
@@ -818,6 +829,12 @@ def estimate_rna_ambient_per_sample(
         Optional stable gene identifiers aligned with ``model_genes``.
     min_empty_counts, max_empty_counts, min_empty_droplets
         Forwarded to :func:`estimate_rna_ambient` for each lane.
+    missing_lane_fallback
+        How to handle lanes with missing raw droplet inputs (``None`` entry or
+        ``raw_counts=None``). ``"error"`` (default, fail-closed) raises
+        :class:`~hdprovi.AmbientProfileError`; ``"pooled"`` fills missing lanes with
+        the empty-droplet-weighted pooled profile across available lanes and emits a
+        :class:`UserWarning`.
 
     Returns
     -------
@@ -827,9 +844,12 @@ def estimate_rna_ambient_per_sample(
     quantile = DEFAULT_RNA_BURDEN_QUANTILE
     if not lanes:
         raise AmbientProfileError("lanes must contain at least one batch, lane, or sample.")
+    if missing_lane_fallback not in {"error", "pooled"}:
+        raise AmbientProfileError(f"missing_lane_fallback must be 'error' or 'pooled'; got {missing_lane_fallback!r}.")
 
     lane_keys: list[str] = []
     seen_keys: set[str] = set()
+    missing_keys: list[str] = []
     per_lane: dict[str, RnaAmbientProfile] = {}
 
     for raw_key, spec in lanes.items():
@@ -839,29 +859,59 @@ def estimate_rna_ambient_per_sample(
         seen_keys.add(key)
         lane_keys.append(key)
 
+        if spec is None:
+            missing_keys.append(key)
+            continue
+
         if isinstance(spec, RnaAmbientProfile):
             if not spec.is_pooled:
                 raise AmbientProfileError(f"Lane {key!r} received a multi-row RnaAmbientProfile; pass pooled profiles.")
             per_lane[key] = spec
             continue
 
+        adt_to_exclude: Sequence[str] | None = None
         if isinstance(spec, LaneAmbientInput):
+            if spec.raw_counts is None:
+                missing_keys.append(key)
+                continue
             raw_counts = spec.raw_counts
             raw_barcodes = spec.raw_barcodes
             cell_barcodes = spec.cell_barcodes
-            g_names = spec.feature_names
-            g_ids = None
+            g_names = [str(f) for f in spec.feature_names]
+            g_ids = None if spec.gene_ids is None else [str(g) for g in spec.gene_ids]
+            adt_to_exclude = spec.adt_features
         elif isinstance(spec, Mapping):
-            raw_counts = spec["raw_counts"] if "raw_counts" in spec else spec["raw_X"]
+            raw_counts = spec["raw_counts"] if "raw_counts" in spec else spec.get("raw_X")
+            if raw_counts is None:
+                missing_keys.append(key)
+                continue
             raw_barcodes = spec["raw_barcodes"]
             cell_barcodes = spec["cell_barcodes"]
-            g_names = spec["gene_names"] if "gene_names" in spec else spec["feature_names"]
-            g_ids = spec.get("gene_ids")
+            has_explicit_genes = "gene_names" in spec
+            g_names = [str(f) for f in (spec["gene_names"] if has_explicit_genes else spec["feature_names"])]
+            raw_g_ids = spec.get("gene_ids")
+            g_ids = None if raw_g_ids is None else [str(g) for g in raw_g_ids]
+            if not has_explicit_genes:
+                adt_to_exclude = spec.get("adt_features")
         else:
             raise TypeError(
                 f"Each entry in lanes must be a RnaAmbientProfile, LaneAmbientInput, or mapping; "
                 f"got {type(spec).__name__} for {key!r}."
             )
+
+        if adt_to_exclude is not None:
+            adt_set = {str(f) for f in adt_to_exclude}
+            keep_idx = [i for i, name in enumerate(g_names) if name not in adt_set]
+            if not keep_idx:
+                raise AmbientProfileError(f"Lane {key!r} has no RNA features remaining after excluding adt_features.")
+            if len(keep_idx) < len(g_names):
+                if sp.issparse(raw_counts):
+                    raw_counts = raw_counts.tocsc()[:, keep_idx].tocsr()
+                else:
+                    raw_counts = np.asarray(raw_counts)[:, keep_idx]
+                g_names = [g_names[i] for i in keep_idx]
+                if g_ids is not None:
+                    g_ids = [g_ids[i] for i in keep_idx]
 
         per_lane[key] = estimate_rna_ambient(
             raw_counts=raw_counts,
@@ -876,13 +926,26 @@ def estimate_rna_ambient_per_sample(
             min_empty_droplets=min_empty_droplets,
         )
 
-    # Align all lanes to a common gene axis (by gene_ids when all lanes carry gene_ids, else gene_names).
-    first = per_lane[lane_keys[0]]
+    if missing_keys:
+        if missing_lane_fallback == "error":
+            raise AmbientProfileError(
+                f"Missing raw droplet inputs for {index_key} {missing_keys}; provide raw droplet counts "
+                "for every lane or pass missing_lane_fallback='pooled' explicitly."
+            )
+        if not per_lane:
+            raise AmbientProfileError(
+                f"Cannot apply missing_lane_fallback='pooled' for {index_key} {missing_keys}: "
+                "no available lanes have raw droplet counts."
+            )
+
+    # Align available lanes to a common gene axis (by gene_ids when all carry gene_ids, else gene_names).
+    avail_keys = [k for k in lane_keys if k in per_lane]
+    first = per_lane[avail_keys[0]]
     all_have_ids = all(p.gene_ids is not None for p in per_lane.values())
     if model_genes is not None:
         shared_names = [str(g) for g in model_genes]
         shared_ids = None if model_gene_ids is None else [str(g) for g in model_gene_ids]
-        aligned = [per_lane[k].project_to_genes(shared_names, gene_ids=shared_ids) for k in lane_keys]
+        aligned_avail = {k: per_lane[k].project_to_genes(shared_names, gene_ids=shared_ids) for k in avail_keys}
     elif all_have_ids:
         common_ids = set.intersection(*(set(p.gene_ids or ()) for p in per_lane.values()))
         if not common_ids:
@@ -892,12 +955,12 @@ def estimate_rna_ambient_per_sample(
         shared_names = [first.gene_names[i] for i in keep]
         if len(shared_ids) < len(first.gene_ids or ()):
             warnings.warn(
-                f"Intersected {len(shared_ids)} shared gene_ids across {len(lane_keys)} lanes "
-                f"(lane {lane_keys[0]!r} had {len(first.gene_ids or ())}).",
+                f"Intersected {len(shared_ids)} shared gene_ids across {len(avail_keys)} lanes "
+                f"(lane {avail_keys[0]!r} had {len(first.gene_ids or ())}).",
                 UserWarning,
                 stacklevel=2,
             )
-        aligned = [per_lane[k].project_to_genes(shared_names, gene_ids=shared_ids) for k in lane_keys]
+        aligned_avail = {k: per_lane[k].project_to_genes(shared_names, gene_ids=shared_ids) for k in avail_keys}
     else:
         common_names = set.intersection(*(set(p.gene_names) for p in per_lane.values()))
         if not common_names:
@@ -905,19 +968,65 @@ def estimate_rna_ambient_per_sample(
         shared_names = [g for g in first.gene_names if g in common_names]
         if len(shared_names) < len(first.gene_names):
             warnings.warn(
-                f"Intersected {len(shared_names)} shared gene_names across {len(lane_keys)} lanes "
-                f"(lane {lane_keys[0]!r} had {len(first.gene_names)}).",
+                f"Intersected {len(shared_names)} shared gene_names across {len(avail_keys)} lanes "
+                f"(lane {avail_keys[0]!r} had {len(first.gene_names)}).",
                 UserWarning,
                 stacklevel=2,
             )
-        aligned = [per_lane[k].project_to_genes(shared_names) for k in lane_keys]
-        shared_ids = aligned[0].gene_ids if all(p.gene_ids == aligned[0].gene_ids for p in aligned) else None
+        aligned_avail = {k: per_lane[k].project_to_genes(shared_names) for k in avail_keys}
+        first_al = aligned_avail[avail_keys[0]]
+        shared_ids = first_al.gene_ids if all(p.gene_ids == first_al.gene_ids for p in aligned_avail.values()) else None
 
+    if missing_keys:
+        avail_ns = np.array([int(sum(per_lane[k].n_empty_droplets.values())) for k in avail_keys], dtype=np.float64)
+        weights = avail_ns / max(float(avail_ns.sum()), 1.0)
+        avail_profs = np.stack(
+            [np.asarray(aligned_avail[k].profile, dtype=np.float64).reshape(-1) for k in avail_keys], axis=0
+        )
+        pooled_prof = weights @ avail_profs
+        pooled_prof = pooled_prof / float(pooled_prof.sum())
+        pooled_log_tot = float(weights @ np.array([float(aligned_avail[k].log_ambient_total[0]) for k in avail_keys]))
+        pooled_emp = float(weights @ np.array([float(aligned_avail[k].empty_median[0]) for k in avail_keys]))
+        pooled_mass = float(weights @ np.array([float(aligned_avail[k].mass_in_genes[0]) for k in avail_keys]))
+        pooled_n_empty = int(round(float(avail_ns.sum())))
+        pooled_lane = RnaAmbientProfile(
+            gene_names=shared_names,
+            profile=pooled_prof,
+            log_ambient_total=np.array([pooled_log_tot], dtype=np.float64),
+            empty_median=np.array([pooled_emp], dtype=np.float64),
+            n_empty_droplets={"pooled": pooled_n_empty},
+            mass_in_genes=np.array([min(pooled_mass, 1.0)], dtype=np.float64),
+            gene_ids=shared_ids,
+            index=None,
+            index_key=None,
+            settings={"method": "pooled_fallback"},
+        )
+        for mk in missing_keys:
+            aligned_avail[mk] = pooled_lane
+        warnings.warn(
+            f"Filled missing ambient RNA profiles for {index_key} {missing_keys} using the pooled "
+            f"empty-droplet profile across {len(avail_keys)} available lane(s).",
+            UserWarning,
+            stacklevel=2,
+        )
+
+    aligned = [aligned_avail[k] for k in lane_keys]
     stacked_prof = np.stack([np.asarray(p.profile, dtype=np.float64).reshape(-1) for p in aligned], axis=0)
     stacked_log_tot = np.array([float(p.log_ambient_total[0]) for p in aligned], dtype=np.float64)
     stacked_emp = np.array([float(p.empty_median[0]) for p in aligned], dtype=np.float64)
     stacked_mass = np.array([float(p.mass_in_genes[0]) for p in aligned], dtype=np.float64)
-    n_emp_map = {k: int(sum(per_lane[k].n_empty_droplets.values())) for k in lane_keys}
+    n_emp_map = {k: (int(sum(per_lane[k].n_empty_droplets.values())) if k in per_lane else 0) for k in lane_keys}
+
+    settings_out: dict[str, Any] = {
+        "method": "whole_transcriptome_per_lane",
+        "index_key": str(index_key),
+        "n_lanes": len(lane_keys),
+        "quantile": float(quantile),
+        "min_empty_counts": int(min_empty_counts),
+    }
+    if missing_keys:
+        settings_out["missing_lane_fallback"] = missing_lane_fallback
+        settings_out["fallback_lanes"] = list(missing_keys)
 
     return RnaAmbientProfile(
         gene_names=shared_names,
@@ -929,13 +1038,7 @@ def estimate_rna_ambient_per_sample(
         gene_ids=shared_ids,
         index=tuple(lane_keys),
         index_key=str(index_key),
-        settings={
-            "method": "whole_transcriptome_per_lane",
-            "index_key": str(index_key),
-            "n_lanes": len(lane_keys),
-            "quantile": float(quantile),
-            "min_empty_counts": int(min_empty_counts),
-        },
+        settings=settings_out,
     )
 
 

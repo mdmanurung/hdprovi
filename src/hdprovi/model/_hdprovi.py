@@ -486,7 +486,7 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
                 n_panels = max(max(int(k) for k in pbm) + 1, int(getattr(self.module, "n_panel", 0)), 1)
                 panel_mat = np.ones((n_panels, n_proteins), dtype=bool)
                 for k, vals in pbm.items():
-                    panel_mat[int(k)] = np.asarray(vals, dtype=bool)
+                    panel_mat[int(k)] = np.asarray(vals, dtype=bool).reshape(-1)
                 for b in range(n_batch):
                     b_mask = batch_codes == b
                     if not b_mask.any():
@@ -563,6 +563,7 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         self.sample_order = self.adata_manager.get_state_registry(REGISTRY_KEYS.SAMPLE_KEY).categorical_mapping
         self.sample_modal_batch_ = self._modal_batch_by_sample()
         self.sample_modal_batch_share_ = self._modal_batch_share_by_sample()
+        self.n_obs_per_batch_ = n_obs_per_batch.tolist()
         scale = None
         if getattr(self.module, "ambient_indexing", "batch") == "sample":
             scale = self.module.sample_ambient_log_scale.tolist()
@@ -1222,6 +1223,11 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
                 strict=True,
             )
         ]
+        saved_n_obs_batch = getattr(model, "n_obs_per_batch_", None)
+        if saved_n_obs_batch is not None:
+            saved_nb = torch.as_tensor(saved_n_obs_batch, dtype=torch.float32, device=model.device)
+            if saved_nb.ndim == 1 and int(saved_nb.shape[0]) == max(int(model.module.n_batch), 1):
+                model.module.register_buffer("n_obs_per_batch", saved_nb, persistent=False)
         if model.module.ambient_indexing == "sample":
             scale = np.asarray(model.ambient_log_scale_by_sample_, dtype=np.float64)
             scale = np.where(np.isfinite(scale), scale, np.asarray(model._ambient_log_scale_at_init))
@@ -1415,7 +1421,6 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         # Distribution argument checks only raise, never change a value, and on a GPU each
         # one waits for the device. Skip them while fitting and restore the setting after.
         validate_args = torch.distributions.Distribution._validate_args
-        torch.distributions.Distribution.set_default_validate_args(False)
         # scvi's default logger writes each logged value into a pandas DataFrame as it comes;
         # this one builds the same history once, when it is read. A logger, a log directory
         # or a strategy given by the caller keeps scvi's own choice.
@@ -1447,6 +1452,7 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             return all(torch.equal(value, u_encoder[name]) for name, value in self._u_encoder_state().items())
 
         try:
+            torch.distributions.Distribution.set_default_validate_args(False)
             self.module.train()
             resolved_datasplitter_kwargs = dict(datasplitter_kwargs or {})
             if issubclass(self._data_splitter_cls, DataSplitter):
@@ -2067,7 +2073,9 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         if protein_noise_model == "ambient_isotype":
             panels = self.module.protein_batch_mask or {}
             blind = sorted(
-                code for code, measured in panels.items() if not np.asarray(measured, bool)[isotype_mask].any()
+                code
+                for code, measured in panels.items()
+                if not np.asarray(measured, dtype=bool).reshape(-1)[isotype_mask].any()
             )
             if blind:
                 warnings.warn(

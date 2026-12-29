@@ -291,7 +291,7 @@ class HDProVAE(TOTALVAE):
             and self._panel_protein_mask.shape[0] >= self.n_batch
         ):
             init_batch_mask = self._panel_protein_mask[: self.n_batch].T.contiguous()
-        self.register_buffer("_batch_protein_mask", init_batch_mask, persistent=False)
+        self.register_buffer("_batch_protein_mask", init_batch_mask, persistent=True)
         self.register_buffer("n_obs_per_batch_protein", None, persistent=False)
 
         self.protein_noise_model = "totalvi"
@@ -442,7 +442,7 @@ class HDProVAE(TOTALVAE):
             n_bp = n_obs_per_batch_protein.float()
             dev = self.log_per_batch_efficiency.device
             self.register_buffer("n_obs_per_batch_protein", n_bp.to(dev), persistent=False)
-            self.register_buffer("_batch_protein_mask", (n_bp.T > 0).contiguous().to(dev), persistent=False)
+            self.register_buffer("_batch_protein_mask", (n_bp.T > 0).contiguous().to(dev), persistent=True)
         elif (
             self._panel_protein_mask is not None
             and self.panel_key == REGISTRY_KEYS.BATCH_KEY
@@ -452,11 +452,11 @@ class HDProVAE(TOTALVAE):
             dev = self.log_per_batch_efficiency.device
             self.register_buffer("n_obs_per_batch_protein", None, persistent=False)
             self.register_buffer(
-                "_batch_protein_mask", self._panel_protein_mask[: self.n_batch].T.contiguous().to(dev), persistent=False
+                "_batch_protein_mask", self._panel_protein_mask[: self.n_batch].T.contiguous().to(dev), persistent=True
             )
         else:
             self.register_buffer("n_obs_per_batch_protein", None, persistent=False)
-            self.register_buffer("_batch_protein_mask", None, persistent=False)
+            self.register_buffer("_batch_protein_mask", None, persistent=True)
 
     def _vamp_component_dist(self) -> Normal:
         """Run VampPrior pseudoinputs through qu to get K component distributions.
@@ -498,7 +498,7 @@ class HDProVAE(TOTALVAE):
         n_rows = max(max(keys) + 1, int(getattr(self, "n_panel", 0)), int(getattr(self, "n_batch", 0)), 1)
         table = torch.ones((n_rows, self.n_input_proteins), dtype=torch.bool)
         for k, vals in pbm.items():
-            table[int(k)] = torch.as_tensor(np.asarray(vals, dtype=bool), dtype=torch.bool)
+            table[int(k)] = torch.as_tensor(np.asarray(vals, dtype=bool).reshape(-1), dtype=torch.bool)
         return table
 
     def _refresh_batch_protein_measured_flag(self) -> None:
@@ -524,6 +524,30 @@ class HDProVAE(TOTALVAE):
             self._all_proteins_measured = True if tensor is None else bool(tensor.all().item())
         elif name in ("_batch_protein_mask", "n_obs_per_batch_protein", "n_obs_per_batch"):
             self._refresh_batch_protein_measured_flag()
+
+    def _load_from_state_dict(
+        self,
+        state_dict: dict[str, Any],
+        prefix: str,
+        local_metadata: dict[str, Any],
+        strict: bool,
+        missing_keys: list[str],
+        unexpected_keys: list[str],
+        error_msgs: list[str],
+    ) -> None:
+        """Keep v2.x/v3/v4.0 checkpoints missing persistent ``_batch_protein_mask`` loadable."""
+        mask_key = f"{prefix}_batch_protein_mask"
+        had_mask_in_state = mask_key in state_dict
+        if had_mask_in_state and self._batch_protein_mask is None:
+            saved = state_dict[mask_key]
+            dev = self.log_per_batch_efficiency.device
+            self.register_buffer("_batch_protein_mask", torch.empty_like(saved, device=dev), persistent=True)
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+        )
+        if not had_mask_in_state and mask_key in missing_keys:
+            missing_keys.remove(mask_key)
+        self._refresh_batch_protein_measured_flag()
 
     def _totalvi_encoder_is_replayable(self) -> bool:
         """Whether a training pass of the TotalVI encoder only draws RNG without mutating stats."""
@@ -926,7 +950,7 @@ class HDProVAE(TOTALVAE):
             for b in torch.unique(panel_index):
                 b_indices = (panel_index == b).reshape(-1)
                 pro_batch_mask_minibatch[b_indices] = torch.tensor(
-                    self.protein_batch_mask[str(int(b.item()))].astype(bool),
+                    np.asarray(self.protein_batch_mask[str(int(b.item()))], dtype=bool).reshape(-1),
                     device=y.device,
                 )
         else:
@@ -1856,8 +1880,10 @@ class HDProVAE(TOTALVAE):
         """Exact log-space Bayes posterior responsibility ``P(fg | y, z, c, h)``.
 
         Returns ``NaN`` where ``mu_fg <= mu_bg + 1e-7`` (flat/unidentifiable proteins).
-        When ``outlier_bg_prob > 0``, the background component is mixed with a heavy-tailed
-        contaminant NB (mean ``max(mu_fg, 50)``, dispersion ``0.5``) to resist aggregates.
+        When ``outlier_bg_prob > 0``, both background and foreground components share a
+        symmetric heavy-tailed outlier NB (mean ``max(mu_fg, 50)``, dispersion ``0.5``)
+        so negative cells with antibody aggregates revert to their low prior while bright
+        positive expressers never suffer tail inversion.
         """
         if not (0.0 <= float(outlier_bg_prob) < 0.5):
             raise ValueError(f"outlier_bg_prob must lie in [0, 0.5); got {outlier_bg_prob!r}.")
@@ -1867,14 +1893,17 @@ class HDProVAE(TOTALVAE):
         y_eval = y.unsqueeze(0).expand_as(mu_bg_safe) if mu_bg_safe.ndim > y.ndim else y
         y_safe = y_eval.clamp_min(0.0)
         log_nb_bg = NegativeBinomial(mu=mu_bg_safe, theta=theta_safe).log_prob(y_safe)
+        log_nb_fg = NegativeBinomial(mu=mu_fg_safe, theta=theta_safe).log_prob(y_safe)
         if outlier_bg_prob > 0.0:
             eps_t = torch.tensor(float(outlier_bg_prob), dtype=log_nb_bg.dtype, device=log_nb_bg.device)
             log_nb_agg = NegativeBinomial(
                 mu=torch.maximum(mu_fg_safe, torch.full_like(mu_fg_safe, 50.0)),
                 theta=torch.full_like(theta_safe, 0.5),
             ).log_prob(y_safe)
-            log_nb_bg = torch.logaddexp(torch.log1p(-eps_t) + log_nb_bg, torch.log(eps_t) + log_nb_agg)
-        log_nb_fg = NegativeBinomial(mu=mu_fg_safe, theta=theta_safe).log_prob(y_safe)
+            log_one_minus_eps = torch.log1p(-eps_t)
+            log_eps = torch.log(eps_t)
+            log_nb_bg = torch.logaddexp(log_one_minus_eps + log_nb_bg, log_eps + log_nb_agg)
+            log_nb_fg = torch.logaddexp(log_one_minus_eps + log_nb_fg, log_eps + log_nb_agg)
         if mixing_logits is not None:
             log_pi_bg = -F.softplus(-mixing_logits)
             log_pi_fg = -F.softplus(mixing_logits)

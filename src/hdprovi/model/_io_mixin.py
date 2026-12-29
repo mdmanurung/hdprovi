@@ -919,13 +919,13 @@ class _IOMixin:
                         if 0 <= int(b_m) < n_batch and s_i < sp_np.shape[0]:
                             row_m = sp_np[s_i]
                             if pbm_is_batch and str(int(b_m)) in pbm:
-                                row_m = row_m & np.asarray(pbm[str(int(b_m))], dtype=bool)
+                                row_m = row_m & np.asarray(pbm[str(int(b_m))], dtype=bool).reshape(-1)
                             batch_prot_measured[int(b_m)] |= row_m
                             seen_batch[int(b_m)] = True
                 for b_i in range(n_batch):
                     if not seen_batch[b_i]:
                         if pbm_is_batch and str(b_i) in pbm:
-                            batch_prot_measured[b_i] = np.asarray(pbm[str(b_i)], dtype=bool)
+                            batch_prot_measured[b_i] = np.asarray(pbm[str(b_i)], dtype=bool).reshape(-1)
                         else:
                             batch_prot_measured[b_i] = True
             prot_ref_w = batch_prot_measured[ref_batches].astype(np.float32)
