@@ -105,6 +105,7 @@ def test_batch_indexed_prior_scaling_uses_batch_cell_counts():
         ambient_profile=profile,
         isotype_names=ISOTYPES,
         scale_global_priors_by_n_obs=True,
+        efficiency_prior_mode="independent",
     )
     m_unscaled = HDProVI(
         adata,
@@ -113,6 +114,7 @@ def test_batch_indexed_prior_scaling_uses_batch_cell_counts():
         ambient_profile=profile,
         isotype_names=ISOTYPES,
         scale_global_priors_by_n_obs=False,
+        efficiency_prior_mode="independent",
     )
     n_b0 = 12.0
     n_b1 = float(adata.n_obs - 12)

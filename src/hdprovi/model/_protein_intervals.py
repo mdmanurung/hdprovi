@@ -39,8 +39,8 @@ def _native_count_draws(
     n_draws: int,
     generator: torch.Generator,
     *,
-    native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "prior_mean",
-    outlier_bg_prob: float = 0.0,
+    native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "gamma_poisson",
+    outlier_bg_prob: float = 0.01,
     estimand: Literal["count", "rate"] = "count",
 ) -> torch.Tensor:
     """Native-count or native-rate draws ``(n_draws, cells, proteins)`` given observed counts.
@@ -139,8 +139,8 @@ def protein_native_intervals(
     batch_size: int = 256,
     drop_isotypes: bool = True,
     random_state: int = 0,
-    native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "prior_mean",
-    outlier_bg_prob: float = 0.0,
+    native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "gamma_poisson",
+    outlier_bg_prob: float = 0.01,
     estimand: Literal["count", "rate"] = "count",
 ) -> dict[str, pd.DataFrame]:
     """Quantiles of native protein counts per cell, pooled across training seeds.
@@ -173,14 +173,15 @@ def protein_native_intervals(
     random_state
         Seed for the latent draws and the count splits.
     native_posterior_mode
-        ``"prior_mean"`` (default) uses ``Binomial(y, share)`` for ``estimand="count"`` or the
-        prior foreground native mean for ``estimand="rate"``. ``"gamma_poisson"`` uses the exact
-        shared-dispersion ``BetaBinomial(y, theta * share, theta * (1 - share))`` count split for
-        ``estimand="count"``, or ``p * Gamma(theta + y, theta / mu_fg + 1)`` with
-        ``p ~ Beta(theta * share, theta * (1 - share))`` for ``estimand="rate"``.
+        ``"gamma_poisson"`` (default) uses the exact shared-dispersion
+        ``BetaBinomial(y, theta * share, theta * (1 - share))`` count split for ``estimand="count"``,
+        or ``p * Gamma(theta + y, theta / mu_fg + 1)`` with
+        ``p ~ Beta(theta * share, theta * (1 - share))`` for ``estimand="rate"``. ``"prior_mean"``
+        uses ``Binomial(y, share)`` for ``estimand="count"`` or the prior foreground native mean for
+        ``estimand="rate"``.
     outlier_bg_prob
         Probability weight in ``[0, 0.5)`` for a heavy-tailed aggregate-contaminant component
-        mixed into the background likelihood of ``P(fg | y)``.
+        mixed into the background likelihood of ``P(fg | y)`` (default ``0.01``).
     estimand
         ``"count"`` (default) returns discrete realized native-count intervals bounded in ``[0, y]``
         compatible with :func:`calibrate_protein_intervals`. ``"rate"`` returns continuous

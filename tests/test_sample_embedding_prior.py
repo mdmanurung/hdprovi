@@ -37,8 +37,14 @@ ONE_STEP_SCRIPT = textwrap.dedent(
     import inspect
     params = inspect.signature(HDProVI).parameters
     noise = {"protein_noise_model": "totalvi"} if "protein_noise_model" in params else {}
-    if "protein_dropout_rate" in params:
-        noise["protein_dropout_rate"] = 0.0
+    for legacy_key, legacy_val in (
+        ("protein_dropout_rate", 0.0),
+        ("scale_global_priors_by_n_obs", False),
+        ("efficiency_prior_mode", "independent"),
+        ("fore_scale_min_margin", 0.0),
+    ):
+        if legacy_key in params:
+            noise[legacy_key] = legacy_val
     model = HDProVI(
         adata, sample_key="sample", n_latent=10, n_latent_u=None,
         qu_kwargs={"n_layers": 1},

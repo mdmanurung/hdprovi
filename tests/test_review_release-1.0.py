@@ -153,12 +153,24 @@ def test_b1_include_protein_background_is_the_count_scale_total(sim, mode, isoty
     # Independent expectation: the three count-scale components of the decomposition, same draws.
     expected = parts["native"] + parts["ambient"] + parts["nonspecific"]
     np.testing.assert_allclose(total[proteins].to_numpy(), expected[proteins].to_numpy(), rtol=1e-5)
-    # The total carries the batch efficiency (default ambient_efficiency="scaled"): doubling every
-    # efficiency doubles it.
+    # In default hierarchical mode, cross-batch centering makes uniform shifts invariant while
+    # a zero-sum batch contrast (+log 2 on batch 0, -log 2 on batch 1) scales each batch accordingly.
     model.module.log_per_batch_efficiency.data.add_(float(np.log(2.0)))
     scvi.settings.seed = 0
-    _, doubled = model.get_normalized_expression(n_samples=3, include_protein_background=True)
-    np.testing.assert_allclose(doubled[proteins].to_numpy(), 2.0 * total[proteins].to_numpy(), rtol=1e-4)
+    _, shifted_uniform = model.get_normalized_expression(n_samples=3, include_protein_background=True)
+    np.testing.assert_allclose(shifted_uniform[proteins].to_numpy(), total[proteins].to_numpy(), rtol=1e-4)
+
+    n_b = model.module.n_batch
+    assert n_b >= 2
+    model.module.log_per_batch_efficiency.data[:, 0].add_(float(np.log(2.0)))
+    model.module.log_per_batch_efficiency.data[:, 1].sub_(float(np.log(2.0)))
+    scvi.settings.seed = 0
+    _, contrasted = model.get_normalized_expression(n_samples=3, include_protein_background=True)
+    b_codes = model.adata.obs["batch"].cat.codes.to_numpy()
+    b0 = b_codes == 0
+    b1 = b_codes == 1
+    np.testing.assert_allclose(contrasted[proteins].to_numpy()[b0], 2.0 * total[proteins].to_numpy()[b0], rtol=1e-4)
+    np.testing.assert_allclose(contrasted[proteins].to_numpy()[b1], 0.5 * total[proteins].to_numpy()[b1], rtol=1e-4)
 
 
 @pytest.mark.parametrize("flag", [False, True])

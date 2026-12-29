@@ -200,9 +200,9 @@ class HDProVAE(TOTALVAE):
     n_latent_u
         Dimensionality of the shared cell-state representation ``u`` (defaults to ``n_latent``).
     u_prior
-        Prior over ``u``: ``"mog"`` (default), ``"vamp"``, or ``"standard"``.
+        Prior over ``u``: ``"mog"`` (default) or ``"standard"``.
     u_prior_mixture_k
-        Number of mixture components for ``"mog"`` or ``"vamp"`` priors.
+        Number of mixture components for the ``"mog"`` prior.
     **kwargs
         All remaining keyword arguments forwarded verbatim to
         :class:`~scvi.module._totalvae.TOTALVAE`.
@@ -226,10 +226,10 @@ class HDProVAE(TOTALVAE):
         qz_kwargs: dict | None = None,
         qu_kwargs: dict | None = None,
         protein_dropout_rate: float = 0.0,
-        scale_global_priors_by_n_obs: bool = False,
+        scale_global_priors_by_n_obs: bool = True,
         rna_dispersion_floor: float | None = None,
-        efficiency_prior_mode: str = "independent",
-        fore_scale_min_margin: float = 0.0,
+        efficiency_prior_mode: str = "hierarchical",
+        fore_scale_min_margin: float = 0.3,
         **kwargs,
     ) -> None:
         if kwargs.get("latent_distribution", "normal") != "normal":
@@ -239,8 +239,8 @@ class HDProVAE(TOTALVAE):
                 "additive residual hierarchy is invalid."
             )
         kwargs["latent_distribution"] = "normal"
-        if u_prior not in {"standard", "mog", "vamp"}:
-            raise ValueError("u_prior must be exactly one of {'standard', 'mog', 'vamp'}.")
+        if u_prior not in {"standard", "mog"}:
+            raise ValueError("u_prior must be exactly one of {'standard', 'mog'}.")
 
         n_continuous_cov = kwargs.get("n_continuous_cov", 0)
         n_cats_per_cov = kwargs.get("n_cats_per_cov", None)
@@ -312,17 +312,6 @@ class HDProVAE(TOTALVAE):
         self.n_continuous_cov = int(n_continuous_cov)
         self.n_cats_per_cov = list(n_cats_per_cov or [])
         self.qu_encode_covariates = bool(qu_encode_covariates)
-        if (
-            u_prior == "vamp"
-            and self.qu_encode_covariates
-            and (self.n_continuous_cov > 0 or len(self.n_cats_per_cov) > 0)
-        ):
-            raise ValueError(
-                "u_prior='vamp' cannot be combined with encode_covariates=True and "
-                "registered categorical or continuous covariates: the VampPrior "
-                "pseudo-inputs have no covariate values to feed qu. Use "
-                "u_prior='mog' or 'standard', or encode_covariates=False."
-            )
 
         if n_sample > 0:
             self._setup_hierarchy(n_sample, n_latent_sample)
@@ -878,16 +867,22 @@ class HDProVAE(TOTALVAE):
                     mask_b, lkl_protein_expressed, torch.zeros_like(lkl_protein_expressed)
                 )
 
-        if eff_prior_mode == "hierarchical" and self.n_batch > 1:
-            # Hierarchical Gaussian prior directly on log e_{bp}:
-            # log e_{bp} | mu_{e,p} ~ N(mu_{e,p}, sigma_w^2), mu_{e,p} ~ N(0, 1^2) -> marginal var(mu) = 1 + sigma_w^2 / B.
+        if eff_prior_mode == "hierarchical":
+            # Zero-sum centered hierarchical Gaussian prior on log e_{bp}:
+            # centered deviations delta_{bp} = raw_{bp} - mu_{e,p} ~ N(0, sigma_w^2) model batch titration
+            # ratios while enforcing prod_b e_{bp} = 1 (e_{0p} = 1 for single-batch cohorts) so global
+            # per-protein efficiency drift cannot distort the empty-droplet ambient ratio a_p / a_iso.
             # Drops the LogNormal Jacobian so prior MAP mode is log e_{bp}^* = 0 (e_{bp}^* = 1) for every B.
             sigma_w = 0.5
-            mu_var = 1.0 + (sigma_w**2) / float(self.n_batch)
+            mu_var = 1.0 + (sigma_w**2) / float(max(self.n_batch, 1))
             mu_e = self.log_per_batch_efficiency.mean(dim=1, keepdim=True).T  # (1, P)
             while mu_e.ndim < log_efficiency.ndim:
                 mu_e = mu_e.unsqueeze(0)
-            dev_term = 0.5 * ((log_efficiency - mu_e) / sigma_w).square() + math.log(sigma_w * math.sqrt(2.0 * math.pi))
+            dev_term = (
+                0.5 * (log_efficiency / sigma_w).square() + math.log(sigma_w * math.sqrt(2.0 * math.pi))
+                if self.n_batch > 1
+                else torch.zeros_like(log_efficiency)
+            )
             mean_term = 0.5 * mu_e.square() / mu_var + 0.5 * math.log(2.0 * math.pi * mu_var)
             if scale_global:
                 n_obs_b = self._batch_obs_counts(batch_index)
@@ -906,9 +901,9 @@ class HDProVAE(TOTALVAE):
                     )
                     lkl_back_pro_full = dev_term / denom + mean_term / n_obs_total
                 else:
-                    lkl_back_pro_full = dev_term + mean_term / float(self.n_batch)
+                    lkl_back_pro_full = dev_term + mean_term / float(max(self.n_batch, 1))
             else:
-                lkl_back_pro_full = dev_term + mean_term / float(self.n_batch)
+                lkl_back_pro_full = dev_term + mean_term / float(max(self.n_batch, 1))
             if mask_b is not None:
                 lkl_back_pro_full = torch.where(mask_b, lkl_back_pro_full, torch.zeros_like(lkl_back_pro_full))
         else:
@@ -1414,6 +1409,13 @@ class HDProVAE(TOTALVAE):
                 base["sample_index"] = tensors[REGISTRY_KEYS.SAMPLE_KEY]
         return base
 
+    def _effective_log_per_batch_efficiency(self) -> torch.Tensor:
+        """Per-batch log protein efficiency ``(P, B)``; zero-sum centered across batches in hierarchical mode."""
+        raw = self.log_per_batch_efficiency
+        if getattr(self, "efficiency_prior_mode", "independent") == "hierarchical":
+            return raw - raw.mean(dim=1, keepdim=True)
+        return raw
+
     @auto_move_data
     def generative(
         self,
@@ -1444,12 +1446,24 @@ class HDProVAE(TOTALVAE):
         rna_floor = getattr(self, "rna_dispersion_floor", None)
         if rna_floor is not None:
             out["px_"]["r"] = out["px_"]["r"] + rna_floor
+        eff_hier = getattr(self, "efficiency_prior_mode", "independent") == "hierarchical"
+        b_idx = batch_index if transform_batch is None else torch.full_like(batch_index, int(transform_batch))
+        if eff_hier:
+            eff_centered = torch.exp(
+                F.linear(
+                    F.one_hot(b_idx.squeeze(-1).to(torch.int64), self.n_batch).float(),
+                    self._effective_log_per_batch_efficiency(),
+                )
+            )
+            if out["per_batch_efficiency"].ndim == 3 and eff_centered.ndim == 2:
+                eff_centered = eff_centered.unsqueeze(0).expand_as(out["per_batch_efficiency"])
+            out["per_batch_efficiency"] = eff_centered
         py_ = out["py_"]
         margin = float(getattr(self, "fore_scale_min_margin", 0.0))
         if margin > 0.0:
             py_["fore_scale"] = py_["fore_scale"] + margin
         if mode == "totalvi":
-            if margin > 0.0 or unstained_mask is not None:
+            if eff_hier or margin > 0.0 or unstained_mask is not None:
                 eff = out["per_batch_efficiency"]
                 py_["rate_fore"] = py_["rate_back"] * py_["fore_scale"]
                 if unstained_mask is not None:
@@ -1460,7 +1474,6 @@ class HDProVAE(TOTALVAE):
             return out
         fore_scale = py_["fore_scale"]
         back_mean = torch.exp(py_["back_alpha"] + 0.5 * py_["back_beta"].square())
-        b_idx = batch_index if transform_batch is None else torch.full_like(batch_index, int(transform_batch))
         zeros = torch.zeros_like(fore_scale)
         unst: torch.Tensor | None = None
         if unstained_mask is not None:
@@ -1573,18 +1586,18 @@ class HDProVAE(TOTALVAE):
         tensors: dict[str, torch.Tensor],
         n_samples: int = 1,
         *,
-        native_posterior_mode: str = "prior_mean",
-        outlier_bg_prob: float = 0.0,
+        native_posterior_mode: str = "gamma_poisson",
+        outlier_bg_prob: float = 0.01,
     ) -> dict[str, torch.Tensor]:
         """Posterior expected protein components on the raw count scale.
 
         Returns ``native``, ``ambient``, ``nonspecific``, ``observed`` (their sum),
         ``foreground_probability``, and ``positive_probability``, each ``(cells, proteins)``,
         averaged over ``n_samples`` posterior draws. ``efficiency`` multiplies every component (C7).
-        With ``native_posterior_mode="gamma_poisson"``, ``native_posterior`` uses the exact
+        With ``native_posterior_mode="gamma_poisson"`` (default), ``native_posterior`` uses the exact
         conjugate Gamma-Poisson foreground posterior conditioned on the observed count ``y``.
-        With ``outlier_bg_prob > 0``, ``positive_probability`` mixes a heavy-tailed aggregate
-        component into the background likelihood.
+        With ``outlier_bg_prob > 0`` (default ``0.01``), ``positive_probability`` mixes a heavy-tailed
+        aggregate component into the background likelihood.
         """
         if native_posterior_mode not in {"prior_mean", "gamma_poisson"}:
             raise ValueError(
@@ -1956,7 +1969,7 @@ class HDProVAE(TOTALVAE):
                     batch_index.squeeze(-1).to(torch.int64),
                     self.n_batch,
                 ).float(),
-                self.log_per_batch_efficiency,
+                self._effective_log_per_batch_efficiency(),
             )
         )
         foreground_probability = 1.0 - torch.sigmoid(mixing)

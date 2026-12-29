@@ -219,8 +219,8 @@ class _IOMixin:
         batch_size: int = 256,
         drop_isotypes: bool = True,
         impute_unmeasured: bool = False,
-        native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "prior_mean",
-        outlier_bg_prob: float = 0.0,
+        native_posterior_mode: Literal["prior_mean", "gamma_poisson"] = "gamma_poisson",
+        outlier_bg_prob: float = 0.01,
         copy: bool = False,
     ) -> AnnData | MuData:
         """Write HDProVI latent embeddings and protein posteriors onto an AnnData or MuData object.
@@ -255,11 +255,11 @@ class _IOMixin:
             When ``True``, unmeasured protein entries (where no count ``y`` was observed) are filled with
             their latent-conditioned prior predictions (``native`` and ``foreground_probability``).
         native_posterior_mode
-            ``"prior_mean"`` (default) uses ``P(fg | y) * native_mean``. ``"gamma_poisson"``
-            uses the conjugate Gamma-Poisson foreground posterior conditioned on ``y``.
+            ``"gamma_poisson"`` (default) uses the conjugate Gamma-Poisson foreground posterior
+            conditioned on ``y``. ``"prior_mean"`` uses ``P(fg | y) * native_mean``.
         outlier_bg_prob
             Probability weight in ``[0, 0.5)`` for a heavy-tailed aggregate-contaminant
-            component mixed into the background likelihood of ``positive_probability``.
+            component mixed into the background likelihood of ``positive_probability`` (default ``0.01``).
         copy
             When ``True``, write onto a copy of ``adata`` and return it instead of mutating in place.
 

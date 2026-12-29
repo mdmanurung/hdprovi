@@ -76,6 +76,9 @@ logger = logging.getLogger(__name__)
 _LOADING_CHECKPOINT: ContextVar[bool] = ContextVar("hdprovi_loading_checkpoint", default=False)
 _LOADING_V2_MASK: ContextVar[np.ndarray | None] = ContextVar("hdprovi_loading_v2_mask", default=None)
 _LOADING_V2_AMBIENT: ContextVar[AmbientProfile | None] = ContextVar("hdprovi_loading_v2_ambient", default=None)
+_LOADING_MISSING_V3_DEFAULTS: ContextVar[frozenset[str]] = ContextVar(
+    "hdprovi_loading_missing_v3_defaults", default=frozenset()
+)
 
 
 DEFAULT_QZ_KWARGS: dict = {"stop_gradients_mlp": True, "dropout_rate": 0.03}
@@ -245,9 +248,9 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         ``n_latent`` by a linear layer inside :class:`~._components.EncoderUZ`. ``None``
         makes ``u`` and ``z`` isomorphic (``n_latent_u = n_latent``, no projection).
     u_prior
-        Prior over ``u``: ``"mog"`` (default), ``"vamp"``, or ``"standard"``.
+        Prior over ``u``: ``"mog"`` (default) or ``"standard"``.
     u_prior_mixture_k
-        Number of mixture components when ``u_prior`` is ``"mog"`` or ``"vamp"`` (default ``20``).
+        Number of mixture components when ``u_prior`` is ``"mog"`` (default ``20``).
     qz_kwargs
         Keyword arguments for :class:`~._components.EncoderUZ`, merged over
         ``DEFAULT_QZ_KWARGS`` (``stop_gradients_mlp=True``, ``dropout_rate=0.03``). Keys you pass win.
@@ -289,18 +292,18 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
     measured_proteins_by_sample
         Optional mapping from sample ID to measured protein names for partial-panel or RNA-only cohorts.
     scale_global_priors_by_n_obs
-        When ``True``, scales batch-indexed protein efficiency and nonspecific intercept priors by
-        per-batch cell counts ``N_{b(c)}`` and shared loadings by total cell count.
+        When ``True`` (default), scales batch-indexed protein efficiency and nonspecific intercept
+        priors by per-batch cell counts ``N_{b(c)}`` and shared loadings by total cell count.
     rna_dispersion_floor
         Optional positive lower offset added smoothly to RNA NB dispersion ``theta`` (``floor + exp(px_r)``)
         across training and inference to resist clonal-spike variance collapse.
     efficiency_prior_mode
-        ``"independent"`` (default) uses independent LogNormal(0, 1) batch-efficiency priors;
-        ``"hierarchical"`` places a hierarchical Gaussian partial-pooling prior directly on
-        ``log_per_batch_efficiency`` across batches.
+        ``"hierarchical"`` (default) places a hierarchical Gaussian partial-pooling prior directly on
+        ``log_per_batch_efficiency`` across batches; ``"independent"`` uses independent LogNormal(0, 1)
+        batch-efficiency priors.
     fore_scale_min_margin
-        Optional non-negative lower margin added to ``fore_scale`` (and enforced as a minimum
-        foreground-to-background separation in ``ambient_isotype`` mode).
+        Non-negative lower margin added to ``fore_scale`` (and enforced as a minimum
+        foreground-to-background separation in ``ambient_isotype`` mode; default ``0.3``).
     nuisance_ortho_reg
         Orthogonality regularization weight on row-normalized nonspecific loadings when ``n_nuisance > 1``
         (``None`` resolves to ``1e-2`` for new models with ``n_nuisance > 1``, ``0.0`` otherwise and on
@@ -337,7 +340,7 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         n_latent: int = 30,
         n_latent_sample: int = 16,
         n_latent_u: int | None = 10,
-        u_prior: Literal["mog", "vamp", "standard"] = "mog",
+        u_prior: Literal["mog", "standard"] = "mog",
         u_prior_mixture_k: int = 20,
         qz_kwargs: dict | None = None,
         qu_kwargs: dict | None = None,
@@ -353,10 +356,10 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         nonspecific_isotype_reg: float = 0.0,
         protein_dropout_rate: float = 0.15,
         measured_proteins_by_sample: Mapping[Any, Sequence[str]] | None = None,
-        scale_global_priors_by_n_obs: bool = False,
+        scale_global_priors_by_n_obs: bool = True,
         rna_dispersion_floor: float | None = None,
-        efficiency_prior_mode: Literal["independent", "hierarchical"] = "independent",
-        fore_scale_min_margin: float = 0.0,
+        efficiency_prior_mode: Literal["independent", "hierarchical"] = "hierarchical",
+        fore_scale_min_margin: float = 0.3,
         nuisance_ortho_reg: float | None = None,
         **model_kwargs,
     ) -> None:
@@ -366,6 +369,14 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             loading_checkpoint=_LOADING_CHECKPOINT.get(),
             u_prior=resolved_u_prior,
         )
+        if _LOADING_CHECKPOINT.get():
+            missing_v3 = _LOADING_MISSING_V3_DEFAULTS.get()
+            if "scale_global_priors_by_n_obs" in missing_v3:
+                scale_global_priors_by_n_obs = False
+            if "efficiency_prior_mode" in missing_v3:
+                efficiency_prior_mode = "independent"
+            if "fore_scale_min_margin" in missing_v3:
+                fore_scale_min_margin = 0.0
         if _LOADING_CHECKPOINT.get() and protein_noise_model == "ambient_isotype" and ambient_profile is None:
             protein_noise_model = "totalvi"
         qz_kwargs = {**DEFAULT_QZ_KWARGS, **(qz_kwargs or {})}
@@ -1014,14 +1025,21 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         query = bound.get("adata")
         prefix = bound.get("prefix")
         v2_meta, v2_ambient, v2_mask = read_v2_sidecars(dir_path, prefix=prefix)
+        attr_dict, trained_names, _, _ = _load_saved_files(
+            dir_path,
+            False,
+            prefix=prefix,
+            map_location="cpu",
+            backup_url=bound.get("backup_url"),
+        )
+        saved_init = attr_dict.get("init_params_", {}) if isinstance(attr_dict, dict) else {}
+        saved_init_keys = set(saved_init.get("non_kwargs", {})) | set(saved_init.get("kwargs", {}))
+        missing_v3_defaults = frozenset(
+            k
+            for k in ("scale_global_priors_by_n_obs", "efficiency_prior_mode", "fore_scale_min_margin")
+            if k not in saved_init_keys
+        )
         if query is not None:
-            attr_dict, trained_names, _, _ = _load_saved_files(
-                dir_path,
-                False,
-                prefix=prefix,
-                map_location="cpu",
-                backup_url=bound.get("backup_url"),
-            )
             saved_setup_args = (
                 attr_dict.get("registry_", {}).get("setup_args", {}) if isinstance(attr_dict, dict) else {}
             )
@@ -1084,9 +1102,11 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         token = _LOADING_CHECKPOINT.set(True)
         mask_token = _LOADING_V2_MASK.set(v2_mask)
         amb_token = _LOADING_V2_AMBIENT.set(v2_ambient)
+        v3_token = _LOADING_MISSING_V3_DEFAULTS.set(missing_v3_defaults)
         try:
             model = super().load(*bound_call.args, **bound_call.kwargs)
         finally:
+            _LOADING_MISSING_V3_DEFAULTS.reset(v3_token)
             _LOADING_V2_AMBIENT.reset(amb_token)
             _LOADING_V2_MASK.reset(mask_token)
             _LOADING_CHECKPOINT.reset(token)

@@ -139,11 +139,17 @@ def test_gamma_poisson_native_posterior_properties():
     y_lo[:, 0] = 0.0
     scvi.settings.seed = 0
     out_lo = model.module.protein_components(
-        {**tensors, REGISTRY_KEYS.PROTEIN_EXP_KEY: y_lo}, n_samples=1, native_posterior_mode="gamma_poisson"
+        {**tensors, REGISTRY_KEYS.PROTEIN_EXP_KEY: y_lo},
+        n_samples=1,
+        native_posterior_mode="gamma_poisson",
+        outlier_bg_prob=0.0,
     )
     scvi.settings.seed = 0
     out_hi = model.module.protein_components(
-        {**tensors, REGISTRY_KEYS.PROTEIN_EXP_KEY: y_hi}, n_samples=1, native_posterior_mode="gamma_poisson"
+        {**tensors, REGISTRY_KEYS.PROTEIN_EXP_KEY: y_hi},
+        n_samples=1,
+        native_posterior_mode="gamma_poisson",
+        outlier_bg_prob=0.0,
     )
     assert torch.all(out_hi["native_posterior"][:, 0] >= out_lo["native_posterior"][:, 0])
 

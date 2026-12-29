@@ -15,13 +15,22 @@ This page lists every default of {class}`~hdprovi.HDProVI` and {meth}`~hdprovi.H
 | `nonspecific_nonnegative`, `nonspecific_isotype_reg` | `False`, `0.0` | Tested, 3 seeds | Values from 0 to 1 gave similar removal on one blood cohort (0.33-0.38; single seeds 0.28-0.45) |
 | `n_nuisance` | `1` | Not compared | One factor per cell; `n_nuisance > 1` enables default `nuisance_ortho_reg=1e-2` and warns if fewer than 4 isotype controls are present |
 | `nuisance_ortho_reg` | `None` (`0.0` for `n_nuisance=1`, `1e-2` for `>1`) | Reasoned | Off-diagonal Gram penalty on row-normalized nuisance loadings to prevent factor collapse across FcR subclasses |
-| `efficiency_prior_mode` | `"independent"` | Tested, 5 seeds | Opt-in `"hierarchical"` places a hierarchical Gaussian partial-pooling prior on per-batch `log_per_batch_efficiency` whenever `n_batch > 1`. Paired with `scale_global_priors_by_n_obs=True` and `fore_scale_min_margin=0.01`, it cut `GSE328561` `CD3+CD14+` FDP95 `46.3% -> 0.84%`, `10x 5k` `dual>=3` `29.1% -> 3.0%` (removal `+13.8 pp`), and `sim_realistic` removal `+28.1 pp` with matched `u` UMAPs, but stays opt-in because `GSE328561` still showed `5.6 ± 1.1` flat proteins (down from `7.0 ± 1.2` unpooled, vs `0.8 ± 0.4` default) |
-| `fore_scale_min_margin` | `0.0` | Off | Opt-in lower margin above `1.0` on `fore_scale` (and minimum foreground separation in `ambient_isotype`) to prevent flat collapse on weak markers |
-| `rna_dispersion_floor` | `None` | Off | Opt-in smooth lower offset (`floor + exp(px_r)`) on RNA NB dispersion `theta` across training and inference to resist clonal-spike variance collapse |
+| `efficiency_prior_mode` | `"hierarchical"` | Tested, 6 cohorts × 3 seeds | Zero-sum cross-batch centered hierarchical Gaussian prior on `log_per_batch_efficiency` (`mean_b(log e_{bp}) = 0`, fixing `e_{0p} = 1` on single-batch cohorts while keeping batch-to-batch titration ratios `e_{b1,p}/e_{b2,p}` free so global per-protein drift cannot distort empty-droplet ratios `a_p / a_iso`). Combined with `scale_global_priors_by_n_obs=True`, `fore_scale_min_margin=0.3`, and `gamma_poisson` + `outlier_bg_prob=0.01`, it boosted 6-cohort background removal `52.9% -> 79.7%` (Mulè unstained `6.8% -> 72.6%`), cut `FDP95` `0.051 -> 0.020` and `dual>=3` `23.2% -> 11.5%`, lowered simulation MAE `15.7 -> 11.1`, rejected `4x` lane-confounded ambient DE (`P_2`/`P_3` LFC `0.00`), and kept `max_flat = 1` (`0` dead) |
+| `fore_scale_min_margin` | `0.3` | Tested, 6 cohorts × 3 seeds | Lower margin above `1.0` on `fore_scale` (and minimum foreground separation in `ambient_isotype`) preventing flat collapse under batch-scaled global priors (`max_flat = 1` across all 18 fits; `0` on `10x 5k`, `sim_realistic`, and `sim_stress`) |
+| `rna_dispersion_floor` | `None` | Tested, 5 cohorts × 3 seeds | Opt-in smooth lower offset (`floor + exp(px_r)`) on RNA NB dispersion `theta` to resist clonal-spike variance collapse; stays `None` because positive floors worsened general RNA RMSE and 90% interval coverage |
 | `measured_proteins_by_sample` | `None` | Off | Auto-infers partial-panel and RNA-only sample masks from zero columns when `None` |
-| `background_mixing_reg` | `1e-3` | Inherited (totalVI) | none |
-| `protein_dropout_rate` | `0.15` | Tested, 5 seeds | On held-out Mulè donors (5 seeds), `0.15` cut the `u` L2 gap between RNA-only and CITE-seq queries by `43%` (`0.458 -> 0.260`, cosine `0.992 -> 0.997`), trading modest full-panel `prior_mean` unstained-removal headroom (`45.4%` at `0.0` vs. `36.1%` at `0.15`) |
-| `scale_global_priors_by_n_obs` | `False` | Off (tested, 5 seeds) | Opt-in `1 / N_{b(c)}` scaling for batch-indexed protein efficiency and nonspecific intercept priors (and `1 / N` for shared nonspecific loadings). Slashes `GSE328561` `CD3+CD14+` FDP95 (`16.0% -> 1.9%`) and `10x 5k` `dual>=3` (`50.3% -> 4.1%`), but stays default `False` because it left `7.0` flat proteins on `GSE328561` (`3.4` under `gp_agg_robust`) |
+| `background_mixing_reg` | `1e-3` | Tested, 5 cohorts × 3 seeds | `0.0` inflated `GSE328561` `FDP95` to `0.436`; `1e-2` caused dead proteins on Mulè (`0.67/3` fits) |
+| `protein_dropout_rate` | `0.15` | Tested, 5 cohorts × 3 seeds | On held-out Mulè donors, `0.15` cut the `u` L2 gap between RNA-only and CITE-seq queries by `43%` (`0.458 -> 0.260`, cosine `0.992 -> 0.997`) without hurting full-panel denoising (`0.10`/`0.20` did not improve) |
+| `scale_global_priors_by_n_obs` | `True` | Tested, 6 cohorts × 3 seeds | `1 / N_{b(c)}` scaling for batch-indexed protein efficiency and nonspecific intercept priors (and `1 / N` for shared nonspecific loadings). Paired with `efficiency_prior_mode="hierarchical"` and `fore_scale_min_margin=0.3`, cuts `10x 5k` `dual>=3` `46.8% -> 4.3%` and `GSE328561` `FDP95` `0.135 -> 0.019` |
+
+## Protein readout & intervals
+
+| Setting | Default | Basis | Evidence |
+| --- | --- | --- | --- |
+| `native_posterior_mode` | `"gamma_poisson"` | Tested, 6 cohorts × 3 seeds | Conjugate Gamma-Poisson foreground posterior conditioned on observed count `y`; lifts within-lineage Spearman `0.652 -> 0.993`, cuts simulation MAE `-29.7%`, jumps Mulè blinded unstained removal `6.8% -> 72.6%`, and improves raw interval coverage while keeping `GSE328561` `FDP95 = 0.019` under the v3.0 model defaults |
+| `outlier_bg_prob` | `0.01` | Tested, 6 cohorts × 3 seeds | Heavy-tailed aggregate-contaminant mixture weight in `positive_probability`; zero runtime cost, improves removal (`+0.8` to `+17.4 pp`), Brier score across all 4 real cohorts, `pdc101` `FDP95`, and Mulè calibration offset (`4 -> 2`) |
+| `gate_proteins` (`threshold`, `min_native_counts`, `min_fold_over_background`) | `0.5`, `0.0`, `None` | Tested, 6 cohorts × 3 seeds | Pure Bayes positivity reaches `0.935` real-cohort balanced accuracy under v3.0 defaults without clipping dim markers on shallow panels (`gse328561_holdout`: `0.924` vs `0.904`). Pass opt-in `min_native_counts=1.0, min_fold_over_background=2.0` on high-background panels |
+| `n_draws` (decomposition / intervals) | `25` / `100` | Tested, 6 cohorts × 3 seeds | `25` matches `100` to `< 0.001` on decomposition metrics; `100` keeps 95% interval tails stable (`estimand="count"`) |
 
 ## Latent space
 
@@ -59,6 +68,8 @@ This page lists every default of {class}`~hdprovi.HDProVI` and {meth}`~hdprovi.H
 | --- | --- | --- |
 | Variable genes | 2,000 in the quickstart, 4,000 in the benchmarks | The two were not compared |
 | Empty-droplet method | `"scar"`; `"umi_window"` for protein-only matrices | Compared on one benchmark figure, with no effect claimed here |
+| `eb_prior_strength` | `50.0` (when `shrinkage="empirical_bayes"`) | Tested across mild & strong lane-shift regimes (`n_empty=60..2000`); avoids over-shrinking strong-shift low-empty lanes (`100.0` degraded strong-shift L1 error) |
+| `rna_weight_temperature` | `0.01` (when `missing_lane_fallback="rna_weighted"`) | Tested across 13-lane `GSE328561` LOO CV; cuts missing-lane L1 error `-23.1%` (`0.226 -> 0.174`) vs `0.10` |
 | `max_adt_umi` | off | none |
 
 The design records are in [`docs/adr`](https://github.com/mdmanurung/hdprovi/tree/main/docs/adr).
