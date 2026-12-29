@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 import time
@@ -17,17 +16,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import scanpy as sc
-from scipy.spatial.distance import pdist
-from scipy.stats import spearmanr
-from sklearn.decomposition import PCA
-from sklearn.metrics import silhouette_score
-from sklearn.neighbors import NearestNeighbors
-
 from common.datasets import load_dataset
 from common.metrics import (
     RNA_CONTRASTS,
     RNA_GROUPS,
-    SORTED_CONTRASTS,
     capture_mixing_within_donor,
     clr_transform,
     dead_proteins,
@@ -38,7 +30,6 @@ from common.metrics import (
     z_donor_program_slope,
 )
 from common.runners import (
-    fit_dir,
     has_cached_fit,
     load_cached_matrix,
     run_dsb_arm,
@@ -60,6 +51,11 @@ from common.style import (
     apply_nature_style,
     save_pub_figure,
 )
+from scipy.spatial.distance import pdist
+from scipy.stats import spearmanr
+from sklearn.decomposition import PCA
+from sklearn.metrics import silhouette_score
+from sklearn.neighbors import NearestNeighbors
 
 PHASE2_DATASETS = ["sim_realistic", "sim_stress", "mule", "pdc101", "gse328561_holdout"]
 N_SCIB = 20000
@@ -95,6 +91,7 @@ def _build_fit_jobs() -> list[tuple[str, str, int, dict]]:
 
 
 def cmd_fit(gpu: int, shard: int, n_shards: int = 2) -> None:
+    """Run sharded model fits for Figure 3 and Extended Data Figure 3."""
     jobs = _build_fit_jobs()
     my_jobs = [j for idx, j in enumerate(jobs) if idx % n_shards == shard]
     print(f"[fig3 fit] GPU={gpu} shard={shard}/{n_shards}: {len(my_jobs)} jobs (total {len(jobs)})", flush=True)
@@ -129,7 +126,7 @@ def cmd_scaling(gpu: int) -> None:
     pooled = np.clip(pooled, 1e-12, None) / np.clip(pooled, 1e-12, None).sum()
     rng = np.random.default_rng(SEEDS[0])
     sizes = [5000, 15000, 30000, adata_full.n_obs, 100000]
-    work = REPO_ROOT / "experiments" / "2026-12-20-figure-suite-fixes" / "scaling_tmp"
+    work = REPO_ROOT / "experiments" / "figures" / "output" / "cache" / "scaling_tmp"
     seed = SEEDS[0]
     max_epochs = 150  # same budget as the benchmark fits
     rows: list[dict] = []
@@ -185,7 +182,7 @@ def cmd_scaling(gpu: int) -> None:
         print(f"  [scaling] n={n_cells} done", flush=True)
 
     pd.DataFrame(rows).to_csv(OUT_TABLES / "fig3_scaling.tsv", sep="\t", index=False)
-    postfit_tsv = REPO_ROOT / "experiments" / "2026-12-14-postfit-speed" / "timings.tsv"
+    postfit_tsv = Path(os.environ.get("HDPROVI_DATA_DIR", REPO_ROOT / "data")) / "postfit_timings.tsv"
     if postfit_tsv.exists():
         pd.read_csv(postfit_tsv, sep="\t").to_csv(OUT_TABLES / "ed6_postfit_speedup.tsv", sep="\t", index=False)
     print("Saved scaling tables to", OUT_TABLES, flush=True)
@@ -249,6 +246,7 @@ def _knn_purity(emb: np.ndarray, labels: np.ndarray, k: int = 15) -> float:
 
 
 def cmd_score() -> None:
+    """Score latent integration, protein subset purity, stability, and ablations."""
     latent_rows: list[dict] = []
     subset_rows: list[dict] = []
     stability_rows: list[dict] = []
@@ -433,7 +431,7 @@ def cmd_score() -> None:
             unst = (ad_d.obs["sample"].astype(str) == "unstained").to_numpy()
             grp_d = ad_d.obs["celltypist"].astype(str).map(RNA_GROUPS).where(~unst)
             pos_d, _ = marker_masks(prot_d, grp_d, RNA_CONTRASTS)
-            rem_d = pd.DataFrame({p: unst for p in pos_d.columns}, index=ad_d.obs_names)
+            rem_d = pd.DataFrame(dict.fromkeys(pos_d.columns, unst), index=ad_d.obs_names)
             skip_iso = iso_d
         else:
             nat_d = ex_d["truth"]["native"].loc[ad_d.obs_names, prot_d]
@@ -475,6 +473,7 @@ def cmd_score() -> None:
 
 
 def cmd_plot() -> None:
+    """Render Figure 3 and Extended Data Figures 3 and 6."""
     apply_nature_style()
     lat = pd.read_csv(OUT_TABLES / "fig3_latent_metrics.tsv", sep="\t")
     sub = pd.read_csv(OUT_TABLES / "fig3_protein_subsets.tsv", sep="\t")
@@ -609,6 +608,7 @@ def cmd_plot() -> None:
 
 
 def main() -> None:
+    """CLI entry point for Figure 3 fitting, scaling, scoring, and plotting."""
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_fit = sub.add_parser("fit")

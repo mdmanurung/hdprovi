@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import pickle
 import sys
 from pathlib import Path
@@ -13,16 +14,13 @@ import numpy as np
 
 from hdprovi.preprocessing import AmbientProfile, estimate_adt_ambient
 
+from .metrics import ISOTYPES
+from .simulate import simulate_citeseq_v3
 from .style import CFG, REPO_ROOT
 
-ARCHIVE_BENCH = Path("/exports/archive/hg-funcgenom-research/mdmanurung/mrtotalvi_bench")
+ARCHIVE_BENCH = Path(os.environ.get("HDPROVI_DATA_DIR", REPO_ROOT / "data"))
 PREPARED_DIR = ARCHIVE_BENCH / "prepared"
 WORK_SIM_CACHE = REPO_ROOT / "experiments" / "figures" / "output" / "cache" / "sim"
-BENCH_DIR = REPO_ROOT / "benchmarks"
-if str(BENCH_DIR) not in sys.path:
-    sys.path.insert(0, str(BENCH_DIR))
-
-from metrics import ISOTYPES  # noqa: E402
 
 
 def _load_pickle_compat(path: Path) -> Any:
@@ -46,8 +44,6 @@ def _sim_cache_dir(scenario: str, data_seed: int) -> Path:
 
 def load_simulation(scenario: str = "realistic", data_seed: int = 301) -> tuple[ad.AnnData, AmbientProfile, list[str], dict[str, Any]]:
     """Load or deterministically generate ``sim_realistic`` / ``sim_stress``."""
-    from simulate import simulate_citeseq_v3
-
     ds_key = f"sim_{scenario}"
     ds_cfg = CFG["datasets"][ds_key]
     cache_dir = _sim_cache_dir(scenario, data_seed)
@@ -89,16 +85,18 @@ def load_simulation(scenario: str = "realistic", data_seed: int = 301) -> tuple[
 
 def load_mule() -> tuple[ad.AnnData, AmbientProfile, list[str], dict[str, Any]]:
     """Load Mulè et al. (2022) PBMC cohort (53,974 cells, 20 donors + unstained)."""
-    pub = REPO_ROOT / "experiments" / "2026-12-14-public-data-function-tests"
-    h5_local = pub / "rest_unchecked" / "backed_copy.h5ad"
-    amb_local = pub / "cohort_de" / "fit" / "ambient_profile.json"
-    if h5_local.exists() and amb_local.exists():
-        adata = ad.read_h5ad(h5_local)
+    ds_cfg = CFG["datasets"]["mule"]
+    h5_local = Path(os.environ.get("HDPROVI_MULE_H5AD", PREPARED_DIR / "mule" / "adata.h5ad"))
+    amb_local = Path(os.environ.get("HDPROVI_MULE_AMBIENT", PREPARED_DIR / "mule" / "ambient_profile.json"))
+    if not h5_local.exists():
+        h5_local = Path(os.path.expandvars(ds_cfg["path"]))
+    if not amb_local.exists():
+        amb_local = Path(os.path.expandvars(ds_cfg["ambient_path"]))
+    adata = ad.read_h5ad(h5_local)
+    if amb_local.suffix == ".json":
         ambient = AmbientProfile.from_dict(json.loads(amb_local.read_text()))
     else:
-        ds_cfg = CFG["datasets"]["mule"]
-        adata = ad.read_h5ad(ds_cfg["path"])
-        ambient = _load_pickle_compat(Path(ds_cfg["ambient_path"]))
+        ambient = _load_pickle_compat(amb_local)
     adata.uns.pop("_scvi_uuid", None)
     return adata, ambient, list(ISOTYPES["mule"]), {"h5_path": str(h5_local)}
 

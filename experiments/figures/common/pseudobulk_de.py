@@ -1,18 +1,20 @@
-"""Purpose: donor-level pseudobulk DE with edgeR (quasi-likelihood) and PyDESeq2, for the HDProVI concordance checks.
+"""Donor-level pseudobulk DE with edgeR (quasi-likelihood) and PyDESeq2.
+
 Run:     imported by fig4_cohort_and_de/run_fig4.py
 Inputs:  a samples x genes integer count matrix and one two-level group label per sample
 Outputs: DataFrame indexed by gene with columns log2fc, pvalue, fdr (Benjamini-Hochberg over the tested genes)
 """
 
+import os
 import subprocess
+import sys
 import tempfile
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-R_BIN = "/exports/archive/hg-funcgenom-research/mdmanurung/conda/envs/R4_51/bin/Rscript"
-PY_DESEQ2 = "/exports/archive/hg-funcgenom-research/mdmanurung/conda/envs/scvi-test/bin/python"
+R_BIN = os.environ.get("HDPROVI_RSCRIPT", "Rscript")
+PY_DESEQ2 = os.environ.get("HDPROVI_PYDESEQ2_PYTHON", sys.executable)
 
 # edgeR: filterByExpr, TMM, glmQLFit/glmQLFTest on the second level vs the first
 EDGER = """
@@ -52,7 +54,7 @@ def pseudobulk_de(counts: pd.DataFrame, group: pd.Series, engine: str) -> pd.Dat
     """Two-group pseudobulk test, second sorted level vs first; ``engine`` is ``"edger"`` or ``"pydeseq2"``."""
     if list(counts.index) != list(group.index):
         raise ValueError("counts rows and group index must be the same samples in the same order.")
-    with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[3] / "experiments" / "2026-12-20-figure-suite-fixes") as tmp:
+    with tempfile.TemporaryDirectory() as tmp:
         counts.round().astype(int).to_csv(f"{tmp}/counts.csv")
         pd.DataFrame({"sample": group.index, "group": group.astype(str).to_numpy()}).to_csv(f"{tmp}/group.csv", index=False)
         if engine == "edger":

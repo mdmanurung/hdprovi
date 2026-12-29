@@ -1,19 +1,18 @@
-"""Download and prepare missing public benchmark datasets onto archive storage.
+"""Download and prepare public benchmark datasets under ``$HDPROVI_DATA_DIR``.
 
-Stores all downloaded raw files, prepared AnnData objects, and empty-droplet
-matrices under ``/exports/archive/hg-funcgenom-research/mdmanurung/mrtotalvi_bench/``
-(30 TB free), keeping ``/exports/para-lipg-hpc`` lean.
+Stores downloaded raw files, prepared AnnData objects, and empty-droplet matrices
+under ``$HDPROVI_DATA_DIR`` (defaulting to ``data/`` at the repository root).
 """
 
 from __future__ import annotations
 
 import argparse
 import gzip
-import json
 import os
 import pickle
 import shutil
 import subprocess
+import sys
 import tarfile
 import urllib.request
 from pathlib import Path
@@ -27,11 +26,12 @@ import scipy.sparse as sp
 
 from hdprovi.preprocessing import estimate_adt_ambient
 
-ARCHIVE_BENCH = Path("/exports/archive/hg-funcgenom-research/mdmanurung/mrtotalvi_bench")
+REPO_ROOT = Path(__file__).resolve().parents[3]
+ARCHIVE_BENCH = Path(os.environ.get("HDPROVI_DATA_DIR", REPO_ROOT / "data"))
 RAW_10X_DIR = ARCHIVE_BENCH / "raw_10x"
 PREPARED_DIR = ARCHIVE_BENCH / "prepared"
 SCRATCH_TMP = Path("/tmp/hdprovi_bench_scratch")
-SCVI_TEST_PY = Path("/exports/archive/hg-funcgenom-research/mdmanurung/conda/envs/scvi-test/bin/python")
+SCVI_TEST_PY = Path(os.environ.get("HDPROVI_CELLTYPIST_PYTHON", sys.executable))
 
 TENX_URLS = {
     "tenx_3p_v3": (
@@ -103,6 +103,7 @@ def _annotate_celltypist(adata: ad.AnnData) -> None:
 
 
 def prepare_tenx(key: str) -> None:
+    """Download and prepare a 10x Genomics public CITE-seq dataset."""
     prefix, filt_url, raw_url = TENX_URLS[key]
     out_dir = PREPARED_DIR / key
     if (out_dir / "adata.h5ad").exists() and (out_dir / "ambient_pooled.pkl").exists() and (out_dir / "empty_adt.npz").exists():
@@ -174,6 +175,7 @@ def _map_pdc101_lineage(cell_id: str) -> str:
 
 
 def prepare_pdc101() -> None:
+    """Download and prepare the GEO GSE229791 PDC101 FACS-sorted CITE-seq dataset."""
     out_dir = PREPARED_DIR / "pdc101"
     if (out_dir / "adata.h5ad").exists() and (out_dir / "ambient_pooled.pkl").exists():
         print("[pdc101] already prepared.", flush=True)
@@ -225,7 +227,7 @@ def prepare_pdc101() -> None:
             ena_txt = resp.read().decode("utf-8")
         (raw_dir / "ena_prjna955827.tsv").write_text(ena_txt)
         print(f"[pdc101] ENA runs logged ({len(ena_txt.splitlines()) - 1} rows)", flush=True)
-    except Exception as exc:
+    except (OSError, urllib.error.URLError) as exc:
         print(f"[pdc101] ENA query note: {exc}", flush=True)
 
     # Construct empty-droplet / background ambient profile from isotype-anchored low-UMI cells if no raw droplets
@@ -234,8 +236,6 @@ def prepare_pdc101() -> None:
     low_tot = prot_df.sum(axis=1).to_numpy()
     q_cut = np.quantile(low_tot, 0.05)
     bg_cells = prot_df.iloc[low_tot <= q_cut].to_numpy(dtype=np.float64)
-    dc = bg_cells.sum(axis=0)
-    prof = dc / max(dc.sum(), 1e-12)
     cell_block = sp.hstack([adata.X, sp.csr_matrix(prot_df.to_numpy(dtype=np.float32))])
     bg_block = sp.hstack([sp.csr_matrix((bg_cells.shape[0], adata.n_vars)), sp.csr_matrix(bg_cells.astype(np.float32))])
     ambient = estimate_adt_ambient(
@@ -256,8 +256,6 @@ def prepare_pdc101() -> None:
 
 def prepare_gse328561_holdout() -> None:
     """Download and prepare GSE328561 (7 longitudinal infant donors, 13 captures)."""
-    import sys
-
     import h5py
 
     out_dir = PREPARED_DIR / "gse328561_holdout"
@@ -265,8 +263,7 @@ def prepare_gse328561_holdout() -> None:
         print("[gse328561_holdout] already prepared.", flush=True)
         return
 
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "benchmarks"))
-    from metrics import ISOTYPES
+    from common.metrics import ISOTYPES
 
     raw_dir = ARCHIVE_BENCH / "raw_gse328561"
     extracted = raw_dir / "extracted"
@@ -406,9 +403,8 @@ def prepare_gse194315_spA() -> None:
         print("[gse194315_spA] already prepared.", flush=True)
         return
 
-    repo_root = Path(__file__).resolve().parents[3]
-    showcase = repo_root / "experiments" / "2026-12-13-gse194315-showcase"
     raw_dir = ARCHIVE_BENCH / "raw_gse194315"
+    meta_dir = Path(os.environ.get("HDPROVI_GSE194315_META_DIR", raw_dir / "meta"))
     proc_dir = raw_dir / "processed"
     fastq_dir = raw_dir / "fastq"
     counts_dir = raw_dir / "counts"
@@ -452,16 +448,14 @@ def prepare_gse194315_spA() -> None:
                                 break
                         break
 
-    lanes_df = pd.read_csv(showcase / "meta/lanes.tsv", sep="\t", header=None, names=["lane", "srr"])
+    lanes_df = pd.read_csv(meta_dir / "lanes.tsv", sep="\t", header=None, names=["lane", "srr"])
     md5_map: dict[str, str] = {}
-    for line in (showcase / "meta/fastq_md5.txt").read_text().splitlines():
+    for line in (meta_dir / "fastq_md5.txt").read_text().splitlines():
         if line.strip():
             digest, fname = line.strip().split()
             md5_map[fname] = digest
 
-    ab_tsv = showcase / "meta/antibody_final.tsv"
-    count_script = showcase / "scripts/count_adt.py"
-    venv_py = str(repo_root / ".venv" / "bin" / "python")
+    ab_tsv = meta_dir / "antibody_final.tsv"
 
     def _md5_file(p: Path) -> str:
         h = hashlib.md5()
@@ -487,7 +481,7 @@ def prepare_gse194315_spA() -> None:
     def _download_lane_fastqs(lane: str, srr: str) -> tuple[Path, Path]:
         r1 = fastq_dir / f"{srr}_1.fastq.gz"
         r2 = fastq_dir / f"{srr}_2.fastq.gz"
-        for read_idx, fq in ((1, r1), (2, r2)):
+        for _read_idx, fq in ((1, r1), (2, r2)):
             fname = fq.name
             expected = md5_map[fname]
             url = f"https://ftp.sra.ebi.ac.uk/vol1/fastq/{srr[:6]}/0{srr[-2:]}/{srr}/{fname}"
@@ -543,12 +537,9 @@ def prepare_gse194315_spA() -> None:
     cnt_exec = ThreadPoolExecutor(max_workers=3)
 
     def _count_adt_stream(r1: Path, r2: Path, out_npz: Path) -> None:
-        import sys
         from itertools import islice
 
-        if str(count_script.parent) not in sys.path:
-            sys.path.insert(0, str(count_script.parent))
-        from count_adt import encode, mismatch_table
+        from common.count_pdc101_adt import encode, mismatch_table
 
         sequences = [line.split("\t")[0] for line in ab_tsv.read_text().splitlines()[1:]]
         table_codes, table_ids = mismatch_table(sequences)
@@ -571,7 +562,7 @@ def prepare_gse194315_spA() -> None:
             if not b1 or not b2:
                 break
             n = min(len(b1), len(b2))
-            pairs = [(s1[:28], s2[:15]) for s1, s2 in zip(b1[:n], b2[:n]) if len(s1) >= 29 and len(s2) >= 16]
+            pairs = [(s1[:28], s2[:15]) for s1, s2 in zip(b1[:n], b2[:n], strict=True) if len(s1) >= 29 and len(s2) >= 16]
             if not pairs:
                 continue
             a = np.frombuffer(b"".join(p[0] for p in pairs), dtype=np.uint8).reshape(len(pairs), 28)
@@ -805,6 +796,7 @@ def prepare_gse194315_spA() -> None:
 
 
 def main() -> None:
+    """CLI entry point for fetching and preparing public benchmark datasets."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--targets", nargs="+", default=["tenx_3p_v3", "malt", "pbmc5p", "pbmc3p31", "pdc101"])
     args = parser.parse_args()

@@ -1,8 +1,7 @@
-# Single source of truth for HDProVI v2.0 Methods Manuscript benchmarks and figures
+# Single source of truth for HDProVI manuscript evaluations and figures
 manuscript:
   package: hdprovi
-  version: "2.0.0"
-  reference_commit: "687ccd0"
+  version: "4.1.0"
   training_seeds: [20261107, 20261108, 20261109, 20261110, 20261111]
   mc_samples_eval: 25
   metric_ddof: 1
@@ -52,14 +51,14 @@ style:
     "Raw / CLR": "#999999"
 
 environments:
-  hdprovi_venv: "/exports/para-lipg-hpc/mdmanurung/mrtotalvi/.venv/bin/python"
-  r_dsb_edger: "/exports/archive/hg-funcgenom-research/mdmanurung/conda/envs/R4_51/bin/Rscript"
-  scar_scpda_decontpro: "/exports/archive/hg-funcgenom-research/mdmanurung/conda/envs/codex/bin/python"
-  cached_bench_fits: "/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/bench_default_20261208/fits"
+  hdprovi_venv: ".venv/bin/python"
+  r_dsb_edger: "${HDPROVI_RSCRIPT:-Rscript}"
+  scar_scpda_decontpro: "${HDPROVI_SCAR_PYTHON:-python}"
+  cached_bench_fits: "$HDPROVI_DATA_DIR/cache/fits"
 
 datasets:
   sim_realistic:
-    generator: "benchmarks/simulate.py"
+    generator: "experiments/figures/common/simulate.py"
     scenario: "realistic"
     rna_batch_sd: 0.15
     adt_batch_sd: 0.15
@@ -71,7 +70,7 @@ datasets:
     figures: ["fig2", "fig3", "fig4", "ed3", "ed5", "ed7"]
 
   sim_stress:
-    generator: "benchmarks/simulate.py"
+    generator: "experiments/figures/common/simulate.py"
     scenario: "stress"
     rna_batch_sd: 0.50
     adt_batch_sd: 0.50
@@ -83,10 +82,10 @@ datasets:
     figures: ["fig2", "fig3", "ed3", "ed7"]
 
   mule:
-    path: "/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/bench_p3_20261201/P3.2-mule-unstained/data/dsb_plus_unstained.h5ad"
-    sha256: "a9f6b2d57c4e59967a608890cde17514e3b4d9d850f322a9c4986ceabaa6a1f8"
-    ambient_path: "/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/public_citeseq_20261125/data/ambient/dsb_pooled.pkl"
-    ambient_sha256: "a8b67165948faebe1f66e4bd6b973cc8895179ef26bb7b8de81ca66486561af4"
+    path: "$HDPROVI_DATA_DIR/prepared/mule/adata.h5ad"
+    sha256: "3612f76c2bbe4f0f5ba6552f8a9395fd380d3d0172a90feda9873b4f29a74dd4"
+    ambient_path: "$HDPROVI_DATA_DIR/prepared/mule/ambient_profile.json"
+    ambient_sha256: "d08326d046b4b701c831970c7944e9b67cd7e359ca30a570f7b26377b667ceab"
     n_cells: 53974
     n_donors: 20
     n_unstained_cells: 773
@@ -99,62 +98,62 @@ datasets:
     figures: ["fig2", "fig3", "fig4", "fig5", "ed1", "ed2", "ed3", "ed4", "ed5", "ed6", "ed7"]
 
   pdc101:
-    path: "/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/pdc101_confirm_20261130/data/prepared/pdc101.h5ad"
-    sha256: "9ff05629c2d6a19f14f5cdb653fbffd49a83df710e9a470214044ef03c4a1dec"
-    ambient_path: "/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/pdc101_confirm_20261130/data/ambient/pdc101_pooled.pkl"
-    ambient_sha256: "14868824b634a1897bdeb1d2c120750d1b5c50e0a038625a47c745e76d0b4caf"
+    path: "$HDPROVI_DATA_DIR/prepared/pdc101/adata.h5ad"
+    sha256: "ca0ab3f3746889db5e76141017682c0e54547c7ed69db7750e358894a2e56ab7"
+    ambient_path: "$HDPROVI_DATA_DIR/prepared/pdc101/ambient_pooled.pkl"
+    ambient_sha256: "19e82f42358ca4ad6ad346282b9471c0f2b6928851c1d5b3a54b2ddce840b2ea"
     truth_role: "FACS-sorted immune lineages providing simultaneous ground-truth positive and negative ADT markers"
     figures: ["fig2", "fig3", "ed7"]
 
   malt:
-    path: "/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/public_citeseq_20261125/data/prepared/malt.h5ad"
-    sha256: "c2a004b42bb0b503953cb65d0d51dd3aa12489a7933b82677f96af63d68e6330"
-    ambient_path: "/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/public_citeseq_20261125/data/ambient/malt_pooled.pkl"
-    ambient_sha256: "595a984c2561934b16603088325aa3cfff36805765840f9a1eeac5b0c87d8583"
-    raw_10x_dir: "/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/public_citeseq_20261125/data/10x"
+    path: "$HDPROVI_DATA_DIR/prepared/malt/adata.h5ad"
+    sha256: "d9abfcb5202389e952ac7f28aa63df99e53bcf531aac2d5ecb4f16ffe28bc45a"
+    ambient_path: "$HDPROVI_DATA_DIR/prepared/malt/ambient_pooled.pkl"
+    ambient_sha256: "e3d45819e41b8f4d6e1eb5a937e782bc7a93287ae09bad784825ea96b7c41ecc"
+    raw_10x_dir: "$HDPROVI_DATA_DIR/raw_10x"
     tissue: "MALT B-cell lymphoma (dissociated solid tumor)"
     truth_role: "Heavy-debris solid-tissue denoising & malignant B-cell biological OOD query positive control"
     figures: ["fig2", "fig5", "ed2"]
 
   tenx_3p_v3:
-    path: "/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/public_citeseq_20261125/data/prepared/tenx.h5ad"
-    sha256: "c8b2646b7a56b462fd202532366ba3472a63b8ef1da8bbf643a1f5f68ebc009e"
-    ambient_path: "/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/public_citeseq_20261125/data/ambient/tenx_pooled.pkl"
-    ambient_sha256: "10d6cb3af53f2b587fd1853792d82e1fdec86ae05bbc5af891b9d24df71d6abd"
+    path: "$HDPROVI_DATA_DIR/prepared/tenx_3p_v3/adata.h5ad"
+    sha256: "98a05dbf8a2ffca6bc253ec24ef7c574d49771a818f2adbc50e96d2e6f1e0d6f"
+    ambient_path: "$HDPROVI_DATA_DIR/prepared/tenx_3p_v3/ambient_pooled.pkl"
+    ambient_sha256: "90d31421ad092f795aeaf50d7b5c2a0aa843983dba992b503087b44ebbc230e2"
     raw_10x_prefix: "5k_pbmc_protein_v3_nextgem"
     truth_role: "Cross-chemistry 10x 3' v3 partial-panel query mapping onto Mulè reference"
     figures: ["fig5"]
 
   pbmc5p:
-    path: "/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/public_citeseq_20261125/data/prepared/pbmc5p.h5ad"
-    sha256: "91793c0dbb4f13e44e740456713ccd516b8efbbe42473a1b93e7f55efc5efdb8"
-    ambient_path: "/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/public_citeseq_20261125/data/ambient/pbmc5p_pooled.pkl"
-    ambient_sha256: "04df064f157da7d176b9a11d12bd202256e696881500b08a3b58103a710c112e"
+    path: "$HDPROVI_DATA_DIR/prepared/pbmc5p/adata.h5ad"
+    sha256: "dec5eb332ecf13d5809bf09f0c6eb766f09f3cf24527b400f0cebe40d5877c54"
+    ambient_path: "$HDPROVI_DATA_DIR/prepared/pbmc5p/ambient_pooled.pkl"
+    ambient_sha256: "31aac6a1b8f7058e5ec75c83acd806a73e77bd20513b043b77e3854685507c09"
     raw_10x_prefix: "sc5p_v2_hs_PBMC_10k"
     truth_role: "Cross-chemistry 10x 5' v2 partial-panel query mapping onto Mulè reference"
     figures: ["fig5"]
 
   pbmc3p31:
-    path: "/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/public_citeseq_20261125/data/prepared/pbmc3p31.h5ad"
-    sha256: "8bcfdd0399e191cc39331c4e4a3e0259c2b456d8fecf88ca239f42757a334588"
-    ambient_path: "/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/public_citeseq_20261125/data/ambient/pbmc3p31_pooled.pkl"
-    ambient_sha256: "b4320d88d0a5568aae7f246ee7a264ef233a3fce4a6ef0960cd30401e220e217"
+    path: "$HDPROVI_DATA_DIR/prepared/pbmc3p31/adata.h5ad"
+    sha256: "98717a9997fb49202c687d7a7ad1c631fb26c47d587a25eb45d60836017b598a"
+    ambient_path: "$HDPROVI_DATA_DIR/prepared/pbmc3p31/ambient_pooled.pkl"
+    ambient_sha256: "93b6bc4e5ea5a27431adb205a9c7b37f2be2c10a405acc6ca029c8b22bf8d317"
     raw_10x_prefix: "vdj_v1_hs_pbmc3"
     truth_role: "Cross-chemistry 10x partial-panel query mapping onto Mulè reference"
     figures: ["fig5"]
 
   gse328561_holdout:
-    path: "/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/bench_default_20261208/data/holdout/adata.h5ad"
-    ambient_dir: "/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/bench_default_20261208/data/holdout"
+    path: "$HDPROVI_DATA_DIR/prepared/gse328561_holdout/adata.h5ad"
+    ambient_dir: "$HDPROVI_DATA_DIR/prepared/gse328561_holdout"
     n_donors: 7
     n_captures: 13
     truth_role: "Longitudinal infant cohort with repeated donors across 2-3 captures for capture_mixing_within_donor"
     figures: ["fig3"]
 
   gse194315_spA:
-    path: "/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/public_donors_gse194315_20261213/data/adata.h5ad"
-    ambient_path: "/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/public_donors_gse194315_20261213/data/ambient_by_run.pkl"
-    alevin_dir: "/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/public_donors_gse194315_20261213/alevin"
+    path: "$HDPROVI_DATA_DIR/prepared/gse194315_spA/adata.h5ad"
+    ambient_path: "$HDPROVI_DATA_DIR/prepared/gse194315_spA/ambient_per_lane.pkl"
+    alevin_dir: "$HDPROVI_DATA_DIR/raw_gse194315/alevin"
     runs: ["PBMC-02", "PBMC-03", "PBMC-04", "PBMC-05"]
     n_proteins: 239
     n_isotypes: 5

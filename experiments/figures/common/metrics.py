@@ -2,36 +2,151 @@
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 from scipy.stats import spearmanr
+from sklearn.metrics import roc_auc_score
 from sklearn.neighbors import NearestNeighbors
 
-BENCH_DIR = Path(__file__).resolve().parents[3] / "benchmarks"
-if str(BENCH_DIR) not in sys.path:
-    sys.path.insert(0, str(BENCH_DIR))
+DETECT = 1.0
+DEAD = 1e-3
+MIN_GROUP = 50
+NEIGHBOURS = 15
 
-from metrics import (  # noqa: E402
-    DEAD,
-    DETECT,
-    ISOTYPES,
-    MIN_GROUP,
-    RNA_CONTRASTS,
-    RNA_GROUPS,
-    SORTED_CONTRASTS,
-    STEM_ALIASES,
-    capture_mixing_within_donor,
-    dead_proteins,
-    detection_rate,
-    flat_proteins,
-    lineage_auroc,
-    native_log1p_rmse,
-    removal,
-)
+_TENX = ["IgG1", "IgG2a", "IgG2b"]
+ISOTYPES = {
+    "mule": [
+        "MouseIgG1kappaisotype_PROT",
+        "MouseIgG2akappaisotype_PROT",
+        "Mouse IgG2bkIsotype_PROT",
+        "RatIgG2bkIsotype_PROT",
+    ],
+    "pdc101": [
+        "Armenian-Hamster-IgG-Isotype-Ctrl_control_ADT",
+        "Mouse-IgG1--isotype-Ctrl_control_ADT",
+        "Mouse-IgG2a--isotype-Ctrl_control_ADT",
+        "Mouse-IgG2b--isotype-Ctrl_control_ADT",
+        "Rat-IgG1--Isotype-Ctrl_control_ADT",
+        "Rat-IgG1-k-Isotype-Ctrl_control_ADT",
+        "Rat-IgG2a--Isotype-Ctrl_control_ADT",
+        "Rat-IgG2b--Isotype-Ctrl_control_ADT",
+        "Rat-IgG2c--Isotype-Ctrl_control_ADT",
+    ],
+    "malt": [f"{x}_control_ADT" for x in _TENX],
+    "pbmc3p31": [f"{x}_control_ADT" for x in _TENX],
+    "pbmc5p": [f"{x}_control_ADT" for x in _TENX],
+    "tenx": [f"{x}_control_TotalSeqB" for x in _TENX],
+    "sim": ["IgG1_iso", "IgG2a_iso"],
+    "holdout": [
+        f"{x}_control_ADT"
+        for x in ["Mouse-IgG1", "Mouse-IgG2a", "Mouse-IgG2b", "Rat-IgG1", "Rat-IgG2a", "Rat-IgG2b", "Hamster-IgG"]
+    ],
+}
+
+RNA_GROUPS = {
+    "Tcm/Naive helper T cells": "CD4 T",
+    "Tem/Effector helper T cells": "CD4 T",
+    "Regulatory T cells": "CD4 T",
+    "Tcm/Naive cytotoxic T cells": "CD8 T",
+    "Tem/Trm cytotoxic T cells": "CD8 T",
+    "Tem/Temra cytotoxic T cells": "CD8 T",
+    "MAIT cells": "other T",
+    "B cells": "B",
+    "Naive B cells": "B",
+    "Memory B cells": "B",
+    "Age-associated B cells": "B",
+    "Germinal center B cells": "B",
+    "Proliferative germinal center B cells": "B",
+    "CD16+ NK cells": "NK",
+    "NK cells": "NK",
+    "Classical monocytes": "classical mono",
+    "Non-classical monocytes": "non-classical mono",
+}
+_NOT_B = ["CD4 T", "CD8 T", "other T", "NK", "classical mono", "non-classical mono"]
+RNA_CONTRASTS = {
+    "CD3": (["CD4 T", "CD8 T", "other T"], ["B", "NK", "classical mono", "non-classical mono"]),
+    "CD4": (["CD4 T"], ["CD8 T", "B", "NK"]),
+    "CD8": (["CD8 T"], ["CD4 T", "B", "classical mono", "non-classical mono"]),
+    "CD14": (["classical mono"], ["CD4 T", "CD8 T", "other T", "B", "NK"]),
+    "CD16": (["NK", "non-classical mono"], ["CD4 T", "CD8 T", "B"]),
+    "CD19": (["B"], _NOT_B),
+    "CD20": (["B"], _NOT_B),
+    "CD56": (["NK"], ["CD4 T", "CD8 T", "B", "classical mono", "non-classical mono"]),
+}
+SORTED_CONTRASTS = {
+    "CD3": (["CD4 T", "CD8 T"], ["monocyte"]),
+    "CD4": (["CD4 T"], ["CD8 T"]),
+    "CD8": (["CD8 T"], ["CD4 T"]),
+    "CD14": (["monocyte"], ["CD4 T", "CD8 T"]),
+}
+STEM_ALIASES = {"CD8a": "CD8", "CD8A": "CD8", "CD3D": "CD3", "FCGR3A": "CD16", "MS4A1": "CD20", "NCAM1": "CD56"}
+
+
+def removal(raw: pd.DataFrame, denoised: pd.DataFrame, negative: pd.DataFrame) -> float:
+    """Share of raw counts removed from cells that should be empty (median over proteins)."""
+    values = {}
+    for protein in negative.columns:
+        cells = negative.index[negative[protein]]
+        before = raw.loc[cells, protein].mean()
+        if before > 0:
+            values[protein] = 1 - denoised.loc[cells, protein].mean() / before
+    return float(np.median(list(values.values())))
+
+
+def detection_rate(denoised: pd.DataFrame, mask: pd.DataFrame) -> float:
+    """Mean over proteins of the share of masked cells with value >= ``DETECT``."""
+    rates = [(denoised.loc[mask.index[mask[p]], p] >= DETECT).mean() for p in mask.columns if mask[p].any()]
+    return float(np.mean(rates))
+
+
+def lineage_auroc(values: pd.DataFrame, positive: pd.DataFrame, negative: pd.DataFrame) -> float:
+    """Mean over markers of the AUROC of positive against negative cells."""
+    scores = []
+    for protein in positive.columns:
+        pos = positive.index[positive[protein]]
+        neg = negative.index[negative[protein]]
+        v = values.loc[pos.append(neg), protein]
+        truth = np.r_[np.ones(len(pos)), np.zeros(len(neg))]
+        scores.append(roc_auc_score(truth, v))
+    return float(np.mean(scores))
+
+
+def native_log1p_rmse(estimate: pd.DataFrame, truth: pd.DataFrame) -> float:
+    """Simulation RMSE of ``log1p(native)`` against ``log1p`` of the planted native rate."""
+    error = np.log1p(estimate) - np.log1p(truth.loc[estimate.index, estimate.columns])
+    return float(np.sqrt(np.mean(error.to_numpy() ** 2)))
+
+
+def dead_proteins(denoised: pd.DataFrame, isotypes: list[str]) -> list[str]:
+    """Non-isotype proteins whose max denoised count stays below ``DEAD``."""
+    specific = denoised.drop(columns=isotypes, errors="ignore")
+    return sorted(specific.columns[specific.max() < DEAD])
+
+
+def flat_proteins(raw: pd.DataFrame, denoised: pd.DataFrame, isotypes: list[str]) -> list[str]:
+    """Non-isotype proteins whose Spearman rank correlation with raw falls below 0.1."""
+    specific = denoised.drop(columns=isotypes, errors="ignore")
+    rho = specific.rank().corrwith(raw.loc[specific.index, specific.columns].rank())
+    return sorted(rho.index[~(rho >= 0.1)])
+
+
+def capture_mixing_within_donor(latent: np.ndarray, donor: np.ndarray, batch: np.ndarray, label: np.ndarray) -> float:
+    """Observed over expected share of other-capture neighbours within the same donor and cell type."""
+    nn = NearestNeighbors(n_neighbors=NEIGHBOURS + 1).fit(latent)
+    idx = nn.kneighbors(latent, return_distance=False)[:, 1:]
+    same = (donor[idx] == donor[:, None]) & (label[idx] == label[:, None])
+    other = same & (batch[idx] != batch[:, None])
+    cells = pd.DataFrame({"donor": donor, "label": label, "batch": batch})
+    group_size = cells.groupby(["donor", "label"])["batch"].transform("size")
+    own_size = cells.groupby(["donor", "label", "batch"])["batch"].transform("size")
+    expected = ((group_size - own_size) / (group_size - 1)).to_numpy()
+    use = (expected > 0) & (same.sum(axis=1) > 0)
+    if not use.any():
+        return float("nan")
+    observed = other.sum(axis=1)[use] / same.sum(axis=1)[use]
+    return float(observed.sum() / expected[use].sum())
 
 __all__ = [
     "DEAD",
@@ -296,7 +411,7 @@ def z_donor_program_slope(
     truth: dict[str, Any],
 ) -> float:
     """Linear slope of pairwise donor Euclidean distances in ``z`` vs planted donor-level gaps."""
-    from scipy.spatial.distance import pdist, squareform
+    from scipy.spatial.distance import pdist
 
     ct = str(truth["donor_program_cell_type"])
     levels = truth["donor_levels"]["level"]

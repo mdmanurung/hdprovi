@@ -7,7 +7,6 @@ import hashlib
 import sys
 from pathlib import Path
 
-import anndata as ad
 import numpy as np
 import pandas as pd
 
@@ -15,7 +14,7 @@ FIG_DIR = Path(__file__).resolve().parents[1]
 if str(FIG_DIR) not in sys.path:
     sys.path.insert(0, str(FIG_DIR))
 
-from common.datasets import ARCHIVE_BENCH, PREPARED_DIR, load_dataset  # noqa: E402
+from common.datasets import PREPARED_DIR, load_dataset  # noqa: E402
 from common.style import CFG, OUT_PDF, OUT_PNG, OUT_TABLES  # noqa: E402
 
 
@@ -40,7 +39,7 @@ def build_table_s1() -> pd.DataFrame:
             amb_p = PREPARED_DIR / f"sim_{scen}_s301" / "ambient_pooled.pkl"
         elif ds_key == "mule":
             h5_p = Path(extra["h5_path"])
-            amb_p = h5_p.parents[1] / "cohort_de" / "fit" / "ambient_profile.json"
+            amb_p = h5_p.parent / "ambient_profile.json"
         else:
             ds_dir = Path(extra["prepared_dir"])
             h5_p = ds_dir / "adata.h5ad"
@@ -194,6 +193,7 @@ def build_table_s5() -> pd.DataFrame:
 
 
 def audit_deliverables() -> None:
+    """Verify that all expected figure and supplementary table outputs exist."""
     expected_figs = [f"fig{i}" for i in range(1, 7)] + [f"ed_fig{i}" for i in range(1, 9)]
     missing = []
     for name in expected_figs:
@@ -222,6 +222,7 @@ def audit_deliverables() -> None:
 
 
 def main() -> None:
+    """CLI entry point for generating Supplementary Tables S1-S5 and auditing deliverables."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--audit-only", action="store_true")
     args = parser.parse_args()

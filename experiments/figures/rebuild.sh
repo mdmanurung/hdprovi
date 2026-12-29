@@ -10,13 +10,15 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 PY=${PY:-.venv/bin/python}
 F=experiments/figures
-export PYTHONPATH=src:benchmarks:$F JAX_PLATFORMS=cpu CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
+export HDPROVI_DATA_DIR=${HDPROVI_DATA_DIR:-data}
+export PYTHONPATH=src:$F JAX_PLATFORMS=cpu CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 
 # Inputs -----------------------------------------------------------------------
 # the sums in table S1 must match the files on disk
 "$PY" - <<'PYTHON'
 import hashlib
+import os
 import sys
 from pathlib import Path
 
@@ -25,8 +27,9 @@ import pandas as pd
 table = pd.read_csv("experiments/figures/output/tables/table_s1_datasets.tsv", sep="\t")
 bad = []
 for row in table.itertuples():
-    for path, want in ((row.h5ad_path, row.h5ad_sha256), (row.ambient_path, row.ambient_sha256)):
-        if not Path(path).exists():
+    for raw_path, want in ((row.h5ad_path, row.h5ad_sha256), (row.ambient_path, row.ambient_sha256)):
+        path = Path(os.path.expandvars(str(raw_path)))
+        if not path.exists():
             bad.append(f"missing: {path}")
             continue
         with open(path, "rb") as handle:
@@ -53,7 +56,7 @@ steps=(
   "supp/make_ed_fig8.py"
   "supp/make_ed_and_tables.py"
   "supp/make_number_ledger.py"
-  "../2026-12-21-rerun-new-api/pbmc_showcase_refit.py"
+  "pbmc_showcase_refit.py"
 )
 for step in "${steps[@]}"; do
   read -r script args <<<"$step"

@@ -30,7 +30,9 @@ from hdprovi import (
 from hdprovi.preprocessing import AmbientProfile
 
 ROOT = Path(__file__).resolve().parents[2]
-PUB = ROOT / "experiments" / "2026-12-14-public-data-function-tests"
+DATA_DIR = Path(os.environ.get("HDPROVI_DATA_DIR", ROOT / "data"))
+MULE_H5AD = Path(os.environ.get("HDPROVI_MULE_H5AD", DATA_DIR / "prepared" / "mule" / "adata.h5ad"))
+MULE_AMBIENT = Path(os.environ.get("HDPROVI_MULE_AMBIENT", DATA_DIR / "prepared" / "mule" / "ambient_profile.json"))
 OUT = ROOT / "docs" / "_static" / "user_guide"
 OUT.mkdir(parents=True, exist_ok=True)
 
@@ -105,8 +107,9 @@ def _fit_full(adata_base: ad.AnnData, amb: AmbientProfile, seed: int) -> tuple[H
 
 
 def main() -> None:
-    adata_base = ad.read_h5ad(PUB / "rest_unchecked" / "backed_copy.h5ad")
-    amb = AmbientProfile.from_dict(json.loads((PUB / "cohort_de" / "fit" / "ambient_profile.json").read_text()))
+    """Refit Mulè PBMC showcase models and regenerate user-guide figures."""
+    adata_base = ad.read_h5ad(MULE_H5AD)
+    amb = AmbientProfile.from_dict(json.loads(MULE_AMBIENT.read_text()))
 
     m1, adata = _fit_full(adata_base, amb, seed=0)
     m2, adata2 = _fit_full(adata_base, amb, seed=1)
@@ -524,7 +527,7 @@ def main() -> None:
     }
     print(f"  Age PERMANOVA R2={perm['permanova']['R2']:.3f}, p={perm['permanova']['pvalue']:.3f}, SNR={snr:.2f}, procrustes={proc_r:.3f}", flush=True)
 
-    # 7. Calibrated Sex DE (pseudocount=0.5 default!) + two-seed stability of native_posterior
+    # 7. Sex DE + two-seed stability of native_posterior
     print("7/8 Generating sex_de_and_stability.png...", flush=True)
     de_sex = m1.differential_expression(adata, group1="M", group2="F", group_key="sex", cell_type_key="celltypist", cell_type="Tcm/Naive helper T cells", n_bootstrap=200)
     rna_de = de_sex["rna"].dropna(subset=["lfc_mean", "prob_de"])

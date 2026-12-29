@@ -1,4 +1,5 @@
-"""Purpose: replace the PDC101 stand-in empty droplets (lowest 5% of real cells) with true empty droplets.
+"""Replace the PDC101 stand-in empty droplets with true empty droplets.
+
 Run:     python experiments/figures/common/build_pdc101_empty.py
 Inputs:  raw_pdc101/counts/facs_adt_library_{1,2}.npz, antibodies.tsv [count_pdc101_adt.py]
          raw_pdc101/GSE229791_PDC101.adt.matrix.txt.gz [GEO: filtered cell barcodes]
@@ -12,6 +13,7 @@ Outputs: prepared/pdc101/ambient_pooled.pkl   [AmbientProfile, umi_window method
 import gzip
 import hashlib
 import json
+import os
 import pickle
 import shutil
 from pathlib import Path
@@ -23,7 +25,7 @@ import scipy.sparse as sp
 
 from hdprovi.preprocessing import estimate_adt_ambient
 
-BENCH = Path("/exports/archive/hg-funcgenom-research/mdmanurung/mrtotalvi_bench")
+BENCH = Path(os.environ.get("HDPROVI_DATA_DIR", Path(__file__).resolve().parents[3] / "data"))
 RAW = BENCH / "raw_pdc101"
 OUT = BENCH / "prepared/pdc101"
 LANE_OF_SUFFIX = {"0": "1", "1": "2"}  # barcode suffix in the GEO matrix -> FACS ADT library
@@ -57,6 +59,7 @@ dec = {}  # cell sequence -> 2-bit code, to compare with the counted codes
 
 
 def encode_str(seq):
+    """2-bit encode an ACGT barcode string into an integer."""
     code = 0
     for base in seq:
         code = (code << 2) | "ACGT".index(base)

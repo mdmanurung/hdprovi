@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -19,15 +20,24 @@ from .style import CFG, MC_SAMPLES_EVAL, REPO_ROOT
 CACHE_FITS_DIR = ARCHIVE_BENCH / "cache_v2" / "fits"
 FALLBACK_FITS_DIR = REPO_ROOT / "experiments" / "figures" / "output" / "cache" / "fits"
 
-R_DSB_BIN = Path(CFG["environments"]["r_dsb_edger"])
-SCAR_PY_BIN = Path(CFG["environments"]["scar_scpda_decontpro"])
+
+def _resolve_tool(env_var: str, cfg_value: str, fallback: str) -> Path:
+    val = os.environ.get(env_var) or os.path.expandvars(cfg_value)
+    if "${" in val or not val:
+        val = fallback
+    found = shutil.which(val)
+    return Path(found) if found else Path(val)
+
+
+R_DSB_BIN = _resolve_tool("HDPROVI_RSCRIPT", CFG["environments"]["r_dsb_edger"], "Rscript")
+SCAR_PY_BIN = _resolve_tool("HDPROVI_SCAR_PYTHON", CFG["environments"]["scar_scpda_decontpro"], "python")
 DECONTX_RLIB = ARCHIVE_BENCH / "r_libs_decontx"
 
-TUSO_WS = Path("/exports/para-lipg-hpc/mdmanurung/mrtotalvi_bench/tuso_dsb_20261202/ws")
-SCPDA_SRC = TUSO_WS / "E_decontpro" / "src" / "scPDA"
-PRECOMP_MULE_DSB = TUSO_WS / "A_arbiter" / "arms" / "mule_unstained" / "base_unstained" / "dsb_iso__per_batch__s0" / "native.tsv.gz"
-PRECOMP_MULE_SCAR = TUSO_WS / "A_arbiter" / "arms" / "mule_unstained" / "base_unstained"
-PRECOMP_DCP = TUSO_WS / "E_decontpro" / "fits_arbiter"
+PRECOMP_DIR = Path(os.environ.get("HDPROVI_PRECOMP_DIR", ARCHIVE_BENCH / "precomputed"))
+SCPDA_SRC = PRECOMP_DIR / "E_decontpro" / "src" / "scPDA"
+PRECOMP_MULE_DSB = PRECOMP_DIR / "A_arbiter" / "arms" / "mule_unstained" / "base_unstained" / "dsb_iso__per_batch__s0" / "native.tsv.gz"
+PRECOMP_MULE_SCAR = PRECOMP_DIR / "A_arbiter" / "arms" / "mule_unstained" / "base_unstained"
+PRECOMP_DCP = PRECOMP_DIR / "E_decontpro" / "fits_arbiter"
 
 
 _DATA_CACHE: dict[tuple[str, int], Any] = {}
@@ -41,11 +51,13 @@ def _load_cached_dataset(dataset: str, data_seed: int) -> Any:
 
 
 def fit_dir(arm: str, dataset: str, seed: int) -> Path:
+    """Return cache directory for an ``(arm, dataset, seed)`` fit."""
     base = CACHE_FITS_DIR if ARCHIVE_BENCH.exists() else FALLBACK_FITS_DIR
     return base / arm / dataset / f"s{seed}"
 
 
 def has_cached_fit(arm: str, dataset: str, seed: int, *, require_latent: bool = False) -> bool:
+    """Check whether cached fit outputs exist for ``(arm, dataset, seed)``."""
     d = fit_dir(arm, dataset, seed)
     if not (d / "fit_info.json").exists():
         return False
@@ -83,7 +95,7 @@ def _extract_trainer_stats(model: Any) -> dict[str, Any]:
     if plan is not None:
         try:
             final_kl = float(plan)
-        except Exception:
+        except (TypeError, ValueError):
             final_kl = None
     return {"epochs": epochs, "final_kl_weight": final_kl}
 
@@ -189,8 +201,7 @@ def run_hdprovi_arm(
     # Mulè: the unstained N=0 cells are the evaluation truth; hide their label and keep them out of training
     blind_unstained = (dataset == "mule") if blind_unstained is None else blind_unstained
     holdout_unstained = (dataset == "mule") if holdout_unstained is None else holdout_unstained
-    # The split needs the true labels, so it is built before the relabelling below. Until 2026-12-22 it was
-    # built after it, found no unstained cell and returned None: earlier HDProVI fits trained on these cells.
+    # Build the holdout split before relabelling unstained cells so every unstained cell stays excluded from training.
     split = _unstained_holdout_split(adata, seed) if holdout_unstained else None
     if holdout_unstained and split is None:
         raise ValueError(f"holdout_unstained=True, but {dataset!r} has no cell labelled 'unstained'")
@@ -594,11 +605,11 @@ def _get_per_batch_ambient_profiles(dataset: str, adata: Any, proteins: list[str
     p = np.clip(p, 1e-12, None)
     p = p / p.sum()
     batches = sorted(adata.obs["batch"].astype(str).unique()) if "batch" in adata.obs else ["b0"]
-    return {b: p for b in batches}
+    return dict.fromkeys(batches, p)
 
 
 def run_scar_arm(dataset: str, seed: int, *, gpu: int = 0, data_seed: int = 301) -> Path | None:
-    """Run per-batch ``scAR 0.7.0`` (codex env) with batch-specific ambient profiles."""
+    """Run per-batch ``scAR 0.7.0`` (isolated scAR env) with batch-specific ambient profiles."""
     arm = "scar"
     out = fit_dir(arm, dataset, seed)
     if has_cached_fit(arm, dataset, seed):
@@ -770,7 +781,7 @@ def run_decontpro_arm(dataset: str, *, data_seed: int = 301) -> Path | None:
     t0 = time.perf_counter()
     parts = []
     env = dict(os.environ)
-    env["R_LIBS_USER"] = f"{DECONTX_RLIB}:/exports/para-lipg-hpc/mdmanurung/R/4.5"
+    env["R_LIBS_USER"] = os.environ.get("HDPROVI_R_LIBS_USER", str(DECONTX_RLIB))
     for b in batches:
         mask_b = (adata.obs["batch"].astype(str) == b).to_numpy() if has_batch_col else np.ones(adata.n_obs, dtype=bool)
         sub_df = prot_df.iloc[mask_b]

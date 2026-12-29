@@ -1,12 +1,14 @@
-"""Purpose: Extended Data Figure 8, HDProVI against other ADT denoisers, including where scPDA and scAR do better.
+"""Render Extended Data Figure 8 comparing HDProVI against other ADT denoisers.
+
 Run:     PYTHONPATH=src:experiments/figures .venv/bin/python -W ignore experiments/figures/supp/make_ed_fig8.py
-Inputs:  ../../2026-12-22-method-comparison/tables/denoise.tsv, denoise_pairs.tsv      [05_score_denoise.py]
-         ../../2026-12-22-method-comparison/umaps/protein_{tenx_3p_v3,mule}.parquet    [08_umap.py]
+Inputs:  $HDPROVI_METHOD_COMPARISON_DIR/tables/denoise.tsv, denoise_pairs.tsv
+         $HDPROVI_METHOD_COMPARISON_DIR/umaps/protein_{tenx_3p_v3,mule}.parquet
 Outputs: output/{png,pdf}/ed_fig8.{png,pdf}
          output/tables/ed_fig8_metrics.tsv   dataset x method x seed x metric, as drawn in panel a
          output/tables/ed_fig8_best.tsv      best method(s) per dataset and metric, the yellow rows of panel a
 """
 
+import os
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -14,7 +16,8 @@ import numpy as np
 import pandas as pd
 from common.style import DOUBLE_COL_IN, OUT_TABLES, apply_nature_style, save_pub_figure
 
-SOURCE = Path(__file__).resolve().parents[2] / "2026-12-22-method-comparison"
+_DATA_DIR = Path(os.environ.get("HDPROVI_DATA_DIR", Path(__file__).resolve().parents[3] / "data"))
+SOURCE = Path(os.environ.get("HDPROVI_METHOD_COMPARISON_DIR", _DATA_DIR / "method_comparison"))
 SEED = 20261107
 DATASETS = {"sim_realistic": "Simulation", "sim_stress": "Stress\nsimulation", "pdc101": "pdc101\n(FACS)", "mule": "Mulè\nPBMC", "malt": "MALT\ntumour", "tenx_3p_v3": "10x 5k\nPBMC"}
 ARMS = {
@@ -55,6 +58,7 @@ def best(long: pd.DataFrame) -> pd.DataFrame:
 
 
 def draw_metrics(fig, spec, long: pd.DataFrame, stars: pd.DataFrame):
+    """Draw Panel A multi-dataset, multi-metric denoiser comparison."""
     # A dataset lists only the methods that have a run or a stated gap there
     arms = {ds: [a for a in ARMS if a != "HDProVI (trained on all)" or ds == "mule"] for ds in DATASETS}
     axes = spec.subgridspec(len(DATASETS), len(METRICS), wspace=0.1, hspace=0.12, height_ratios=[len(a) for a in arms.values()]).subplots(sharex="col", sharey="row")
@@ -96,6 +100,7 @@ def draw_metrics(fig, spec, long: pd.DataFrame, stars: pd.DataFrame):
 
 
 def draw_maps(fig, spec):
+    """Draw Panel B protein UMAP embeddings across denoising methods."""
     frames = {ds: pd.read_parquet(SOURCE / "umaps" / f"protein_{ds}.parquet") for ds in ("tenx_3p_v3", "mule")}
     rows = [(ds, by) for ds in frames for by in ("cell_type", "CD3", "CD14")]
     axes = spec.subgridspec(len(rows), len(MAPS), wspace=0.05, hspace=0.06).subplots()
@@ -134,6 +139,7 @@ def draw_maps(fig, spec):
 
 
 def main() -> None:
+    """Build Extended Data Figure 8 and its metric summary tables."""
     apply_nature_style()
     long = metrics()
     stars = best(long)
