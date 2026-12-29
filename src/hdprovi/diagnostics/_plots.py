@@ -94,6 +94,7 @@ def plot_decontamination_diff(
     pct_diff_threshold: float = 25.0,
     num_features: int | None = None,
     label: bool = True,
+    max_labels: int | None = 25,
     save_path: str | None = None,
 ) -> Any:
     """Plot pre- vs. post-denoising protein counts (analog of ``scCustomize::CellBender_Diff_Plot``).
@@ -119,6 +120,9 @@ def plot_decontamination_diff(
         applying ``pct_diff_threshold``.
     label
         Whether to annotate highlighted proteins on Panel A (default ``True``).
+    max_labels
+        Maximum number of highlighted points to annotate when ``label=True``, ranked
+        by ``pct_diff`` (default ``25``; pass ``None`` to label all highlighted points).
     save_path
         Optional path to save the figure at 150 dpi.
 
@@ -176,7 +180,11 @@ def plot_decontamination_diff(
         ax_feat.plot([lo, hi], [lo, hi], color="black", linestyle="--", lw=1.0, alpha=0.7)
 
     if label:
-        for idx_pt in np.flatnonzero(highlight):
+        label_idx = np.flatnonzero(highlight)
+        if max_labels is not None and len(label_idx) > int(max_labels):
+            top_order = np.argsort(np.where(np.isfinite(pct_vals[label_idx]), pct_vals[label_idx], -np.inf))[::-1]
+            label_idx = label_idx[top_order[: max(int(max_labels), 0)]]
+        for idx_pt in label_idx:
             ax_feat.annotate(
                 names[idx_pt],
                 (x_vals[idx_pt], y_vals[idx_pt]),

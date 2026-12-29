@@ -967,3 +967,30 @@ def test_missing_reference_u_message_names_training_checkpoints(synthetic_multid
     model._ref_u_posterior_loc = None
     with pytest.raises(ValueError, match="checkpoint written during training"):
         model.get_query_ood_diagnostics(ref)
+
+
+def test_load_query_data_integer_gpu_device_index_forwarded_as_list(synthetic_multidonor_citeseq, monkeypatch):
+    import torch
+
+    import hdprovi._scvi_compat as scvi_compat
+
+    ref, query = _split(synthetic_multidonor_citeseq)
+    model = _fit(synthetic_multidonor_citeseq, ref, None)
+    prepared = HDProVI.prepare_query_anndata(query, model)
+
+    seen = {}
+
+    def _fake_parse_device_args(accelerator="auto", devices="auto", return_device="torch", validate_single_device=True):
+        seen["accelerator"] = accelerator
+        seen["devices"] = devices
+        return "cpu", 1, torch.device("cpu")
+
+    monkeypatch.setattr(scvi_compat, "parse_device_args", _fake_parse_device_args)
+    HDProVI.load_query_data(prepared, model, accelerator="gpu", device=0)
+    assert seen == {"accelerator": "gpu", "devices": [0]}
+
+    HDProVI.load_query_data(prepared, model, accelerator="cpu", device=0)
+    assert seen == {"accelerator": "cpu", "devices": 1}
+
+    with pytest.raises(ValueError, match="GPU device index must be >= 0"):
+        HDProVI.load_query_data(prepared, model, accelerator="gpu", device=-1)

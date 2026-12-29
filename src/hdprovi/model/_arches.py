@@ -1125,9 +1125,20 @@ def load_query_data(
     if accelerator != "auto" or device != "auto":
         from hdprovi._scvi_compat import parse_device_args
 
+        devices_arg: str | int | list[int] = device
+        if isinstance(device, int) and not isinstance(device, bool):
+            use_gpu_index = accelerator in {"gpu", "cuda"} or (
+                accelerator == "auto" and torch.cuda.is_available()
+            )
+            if use_gpu_index:
+                if device < 0:
+                    raise ValueError(f"GPU device index must be >= 0, got {device}.")
+                devices_arg = [device]
+            else:
+                devices_arg = 1
         _, _, target_device = parse_device_args(
             accelerator=accelerator,
-            devices=device,
+            devices=devices_arg,
             return_device="torch",
             validate_single_device=True,
         )

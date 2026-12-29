@@ -351,6 +351,22 @@ def test_pre_post_decontamination_diffs_and_plot(synthetic_multidonor_citeseq, s
     assert png_path.exists() and png_path.stat().st_size > 0
     plt.close(fig)
 
+    # Cap annotations on dense feature tables via max_labels (default 25, None = all)
+    big_feat = pd.DataFrame(
+        {
+            "protein": [f"P{i}" for i in range(60)],
+            "raw_sum": np.linspace(100.0, 5000.0, 60),
+            "native_sum": np.linspace(10.0, 500.0, 60),
+            "pct_diff": np.linspace(30.0, 90.0, 60),
+        }
+    )
+    fig_cap = plot_decontamination_diff(big_feat, pct_diff_threshold=25.0, max_labels=5)
+    assert len(fig_cap.axes[0].texts) == 5
+    plt.close(fig_cap)
+    fig_all = plot_decontamination_diff(big_feat, pct_diff_threshold=25.0, max_labels=None)
+    assert len(fig_all.axes[0].texts) == 60
+    plt.close(fig_all)
+
 
 def test_audit_regressions_diagnostics_json_integer_proteins_and_flags(synthetic_multidonor_citeseq):
     """Regressions for Batch 4 diagnostics findings: strict JSON, int protein names, PZ_SCALE_CLAMPED, DONOR_LEAKAGE_IN_U, xr.Dataset seed stability."""
