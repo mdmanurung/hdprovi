@@ -20,7 +20,6 @@ import pandas as pd
 import scipy.sparse as sp
 import torch
 from scvi import REGISTRY_KEYS
-from scvi.distributions import NegativeBinomial
 from torch import nn
 
 from hdprovi._contracts import validate_count_matrix
@@ -42,6 +41,24 @@ _LARGE_DENSE_ELEMS = 200_000_000  # warn above ~800 MB float32 per dense matrix
 _SPARSE_WT_OUTPUTS = frozenset({"counts_denoised", "ambient_clean", "bc_ratio"})
 _DENSE_WT_OUTPUTS = frozenset({"posterior", "posterior_total", "scale", "bc_decoder"})
 _ALL_WT_OUTPUTS = _SPARSE_WT_OUTPUTS | _DENSE_WT_OUTPUTS
+
+
+def _zero_skip_nb_nll(x: torch.Tensor, mu: torch.Tensor, theta: torch.Tensor) -> torch.Tensor:
+    """Exact Negative Binomial NLL summed over genes, evaluating ``lgamma`` only on ``x > 0``."""
+    mu_s = mu.clamp_min(1e-8)
+    th_s = theta.unsqueeze(0)
+    log_th_mu = torch.log(th_s + mu_s)
+    row_nll = (th_s * (log_th_mu - torch.log(th_s))).sum(dim=-1)
+    nz = x > 0
+    if nz.any():
+        row_i, col_j = nz.nonzero(as_tuple=True)
+        xv = x[row_i, col_j]
+        mv = mu_s[row_i, col_j]
+        tv = theta[col_j]
+        ltm = log_th_mu[row_i, col_j]
+        corr = xv * (ltm - torch.log(mv)) + torch.lgamma(xv + 1.0) + torch.lgamma(tv) - torch.lgamma(xv + tv)
+        row_nll = row_nll.index_add(0, row_i, corr)
+    return row_nll
 
 
 class _FrozenZDecoderModule(nn.Module):
@@ -515,9 +532,11 @@ class WholeTranscriptomeDecoder:
             raise ValueError(f"epochs must be an integer >= 1; got {epochs!r}.")
         if isinstance(batch_size, bool) or int(batch_size) < 1:
             raise ValueError(f"batch_size must be an integer >= 1; got {batch_size!r}.")
-        lr = 5e-3
+        lr = 3e-3
         n_hidden = 256
         eb_theta_prior_sd = 1.0
+        patience = 8
+        min_delta = 1e-3
 
         rna_ad = _extract_rna_adata(adata_full, rna_modality)
         if rna_ad.n_obs == 0 or rna_ad.n_vars == 0:
@@ -644,50 +663,104 @@ class WholeTranscriptomeDecoder:
         )
 
         opt = torch.optim.AdamW(dec.parameters(), lr=float(lr), weight_decay=1e-4)
-        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=int(epochs), eta_min=float(lr) * 0.1)
 
         rng = np.random.default_rng(int(seed))
         fork_devices = [dev] if dev.type == "cuda" else []
         if dev.type == "cuda":
             torch.cuda.reset_peak_memory_stats(dev)
 
+        # Permute cells once into contiguous CSR blocks so every minibatch is i.i.d. across
+        # batches/donors while avoiding O(batch_size) random CSR row gathers each epoch.
+        perm = rng.permutation(n_cells)
+        use_val = n_cells >= 200 and int(epochs) > 10
+        if use_val:
+            n_val = max(min(int(0.1 * n_cells), 2048), min(256, n_cells // 5))
+            val_idx = np.sort(perm[:n_val])
+            tr_idx = perm[n_val:]
+        else:
+            val_idx = np.empty(0, dtype=np.int64)
+            tr_idx = perm
+
+        n_tr = int(tr_idx.size)
+        x_tr_csr = x_csr[tr_idx].tocsr()
+        z_tr = z_t[tr_idx]
+        b_tr = b_t[tr_idx]
+        lib_tr = lib_t[tr_idx]
+        g_tr = g_t[tr_idx] if g_t is not None else None
+        rho_tr = rho_t[tr_idx] if rho_t is not None else None
+
+        if use_val:
+            x_val_csr = x_csr[val_idx].tocsr()
+            z_val = z_t[val_idx]
+            b_val = b_t[val_idx]
+            lib_val = lib_t[val_idx]
+            g_val = g_t[val_idx] if g_t is not None else None
+            rho_val = rho_t[val_idx] if rho_t is not None else None
+
+        bsz = int(batch_size)
+        blocks = [(s, min(s + bsz, n_tr)) for s in range(0, n_tr, bsz)]
+        best_val = float("inf")
+        best_state: dict[str, torch.Tensor] | None = None
+        bad_ep = 0
+        ep_done = 0
+        early_stopped = False
+
         t0 = time.perf_counter()
         final_loss = float("nan")
-        idx_all = np.arange(n_cells)
-        dec.train()
         with torch.random.fork_rng(devices=fork_devices):
             torch.manual_seed(int(seed))
-            for _ in range(int(epochs)):
-                rng.shuffle(idx_all)
+            for ep in range(1, int(epochs) + 1):
+                ep_done = ep
+                dec.train()
                 ep_loss = 0.0
                 ep_n = 0
-                for start in range(0, n_cells, int(batch_size)):
-                    sl = idx_all[start : start + int(batch_size)]
-                    x_b = torch.as_tensor(x_csr[sl].toarray(), dtype=torch.float32, device=dev)
-                    z_b = z_t[sl]
-                    bt_b = b_t[sl]
-                    lib_b = lib_t[sl]
-                    scale, theta = dec(z_b, bt_b)
-                    if amb_t is not None and rho_t is not None and g_t is not None:
-                        rate = lib_b * torch.lerp(scale, amb_t[g_t[sl]], rho_t[sl])
+                for bi in rng.permutation(len(blocks)):
+                    s, e = blocks[int(bi)]
+                    x_b = torch.as_tensor(x_tr_csr[s:e].toarray(), dtype=torch.float32, device=dev)
+                    scale, theta = dec(z_tr[s:e], b_tr[s:e])
+                    if amb_t is not None and rho_tr is not None and g_tr is not None:
+                        rate = lib_tr[s:e] * torch.lerp(scale, amb_t[g_tr[s:e]], rho_tr[s:e])
                     else:
-                        rate = lib_b * scale
-                    nll = (
-                        -NegativeBinomial(mu=rate.clamp_min(1e-8), theta=theta.unsqueeze(0))
-                        .log_prob(x_b)
-                        .sum(dim=-1)
-                        .mean()
-                    )
+                        rate = lib_tr[s:e] * scale
+                    nll = _zero_skip_nb_nll(x_b, rate, theta).mean()
                     if dec.eb_theta_prior_sd is not None:
                         mu_r = dec.px_r.mean()
-                        nll = nll + 0.5 * ((dec.px_r - mu_r) / dec.eb_theta_prior_sd).square().sum() / float(n_cells)
+                        nll = nll + 0.5 * ((dec.px_r - mu_r) / dec.eb_theta_prior_sd).square().sum() / float(n_tr)
                     opt.zero_grad(set_to_none=True)
                     nll.backward()
                     opt.step()
-                    ep_loss += float(nll.detach().item()) * len(sl)
-                    ep_n += len(sl)
-                sched.step()
+                    bs = e - s
+                    ep_loss += float(nll.detach().item()) * bs
+                    ep_n += bs
                 final_loss = ep_loss / max(ep_n, 1)
+
+                if use_val:
+                    dec.eval()
+                    vsum = 0.0
+                    n_val_i = int(val_idx.size)
+                    with torch.inference_mode():
+                        for vs in range(0, n_val_i, bsz):
+                            ve = min(vs + bsz, n_val_i)
+                            xv = torch.as_tensor(x_val_csr[vs:ve].toarray(), dtype=torch.float32, device=dev)
+                            v_scale, v_theta = dec(z_val[vs:ve], b_val[vs:ve])
+                            if amb_t is not None and rho_val is not None and g_val is not None:
+                                v_rate = lib_val[vs:ve] * torch.lerp(v_scale, amb_t[g_val[vs:ve]], rho_val[vs:ve])
+                            else:
+                                v_rate = lib_val[vs:ve] * v_scale
+                            vsum += float(_zero_skip_nb_nll(xv, v_rate, v_theta).sum().item())
+                    vnll = vsum / float(n_val_i)
+                    if vnll < best_val - min_delta:
+                        best_val = vnll
+                        bad_ep = 0
+                        best_state = {k: v.detach().cpu().clone() for k, v in dec.state_dict().items()}
+                    else:
+                        bad_ep += 1
+                        if bad_ep >= patience:
+                            early_stopped = True
+                            break
+
+        if best_state is not None:
+            dec.load_state_dict(best_state)
 
         sec = time.perf_counter() - t0
         peak_mib = torch.cuda.max_memory_allocated(dev) / 2**20 if dev.type == "cuda" else 0.0
@@ -698,6 +771,19 @@ class WholeTranscriptomeDecoder:
             model_rna = model_rna.mod[model.adata_manager.registry["setup_args"]["modalities"]["rna_layer"]]
         model_genes = [str(g) for g in model_rna.var_names]
 
+        summary: dict[str, float | int] = {
+            "decoder_sec": round(sec, 2),
+            "decoder_peak_mib": round(peak_mib, 1),
+            "final_loss": round(final_loss, 4),
+            "n_cells": int(n_cells),
+            "n_genes": int(n_genes),
+            "epochs": int(epochs),
+            "epochs_trained": int(ep_done),
+            "early_stopped": int(early_stopped),
+        }
+        if use_val and np.isfinite(best_val):
+            summary["best_val_nll"] = round(best_val, 4)
+
         return cls(
             module=dec,
             gene_names=kept_genes,
@@ -707,14 +793,7 @@ class WholeTranscriptomeDecoder:
             ambient_by_sample=amb_by_sample,
             sample_categories=sample_cats,
             model_gene_names=model_genes,
-            training_summary={
-                "decoder_sec": round(sec, 2),
-                "decoder_peak_mib": round(peak_mib, 1),
-                "final_loss": round(final_loss, 4),
-                "n_cells": int(n_cells),
-                "n_genes": int(n_genes),
-                "epochs": int(epochs),
-            },
+            training_summary=summary,
             parent_model=model,
         )
 

@@ -687,3 +687,61 @@ def test_rna_ambient_qual_genes_zero_warning_and_bounded_memory_validation():
     bad_csr.data[-1] = 1.5
     with pytest.raises(AmbientProfileError, match="finite, non-negative integer"):
         estimate_rna_ambient(bad_csr, raw_bcs, cell_bcs, genes, min_empty_counts=10, min_empty_droplets=30)
+
+
+def test_wt_zero_skip_nb_nll_matches_scvi_values_and_grads_and_early_stops(tmp_path):
+    """_zero_skip_nb_nll matches NegativeBinomial.log_prob in values & gradients, and WT validation early stopping round-trips."""
+    from scvi.distributions import NegativeBinomial
+
+    from hdprovi.model._whole_transcriptome import WholeTranscriptomeDecoder, _zero_skip_nb_nll
+
+    torch.manual_seed(0)
+    rng = np.random.default_rng(4109)
+    x_np = rng.poisson(0.25, size=(64, 120)).astype(np.float32)
+    x_t = torch.tensor(x_np, dtype=torch.float32)
+
+    mu_a = torch.rand(64, 120, dtype=torch.float32).mul(5.0).add(1e-4).requires_grad_(True)
+    th_a = torch.rand(120, dtype=torch.float32).mul(10.0).add(0.2).requires_grad_(True)
+    loss_fast = _zero_skip_nb_nll(x_t, mu_a, th_a)
+    loss_fast.mean().backward()
+
+    mu_b = mu_a.detach().clone().requires_grad_(True)
+    th_b = th_a.detach().clone().requires_grad_(True)
+    loss_ref = -NegativeBinomial(mu=mu_b.clamp_min(1e-8), theta=th_b.unsqueeze(0)).log_prob(x_t).sum(dim=-1)
+    loss_ref.mean().backward()
+
+    np.testing.assert_allclose(loss_fast.detach().numpy(), loss_ref.detach().numpy(), rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(mu_a.grad.numpy(), mu_b.grad.numpy(), rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(th_a.grad.numpy(), th_b.grad.numpy(), rtol=1e-4, atol=1e-4)
+
+    # Validation split & early stopping on n_cells >= 200 with epochs > 10 + save/load parity.
+    bundle = _make_multibatch_citeseq_with_raw(seed=4110, n_cells_per_batch=120)
+    adata_hvg = bundle["adata_hvg"].copy()
+    adata_wt = bundle["adata_wt"].copy()
+    HDProVI.setup_anndata(
+        adata_hvg, layer="counts", protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch"
+    )
+    model = HDProVI(
+        adata_hvg,
+        sample_key="sample",
+        n_latent=6,
+        n_latent_u=4,
+        protein_noise_model="ambient_isotype",
+        ambient_profile=bundle["prot_amb"],
+        isotype_names=bundle["isotypes"],
+    )
+    model.train(max_epochs=6, n_epochs_kl_warmup=3, batch_size=64, accelerator="cpu", early_stopping=False)
+
+    wt = model.fit_whole_transcriptome_decoder(
+        adata_wt, layer="counts", min_cells=5, epochs=35, batch_size=64, seed=0, accelerator="cpu"
+    )
+    assert "epochs_trained" in wt.training_summary_
+    assert "best_val_nll" in wt.training_summary_
+    assert 1 <= int(wt.training_summary_["epochs_trained"]) <= 35
+
+    wt_dir = tmp_path / "wt_p3"
+    wt.save(wt_dir, overwrite=True)
+    wt_loaded = WholeTranscriptomeDecoder.load(wt_dir, parent_model=model)
+    p1 = wt.predict(adata_wt, layer="counts", outputs=("posterior",))["posterior"]
+    p2 = wt_loaded.predict(adata_wt, layer="counts", outputs=("posterior",))["posterior"]
+    np.testing.assert_allclose(p1.to_numpy(), p2.to_numpy(), rtol=1e-6, atol=1e-6)
