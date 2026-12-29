@@ -479,10 +479,49 @@ def test_whole_transcriptome_decoder_and_scverse_immutability(tmp_path):
     z_after = model.get_latent_representation(adata_hvg, give_mean=True, give_z=True)
     assert np.allclose(z_before, z_after)
 
-    # Stream non-HVG markers (genes 70..85, never seen by HDProVI!)
+    # 1) Default sparse-first prediction across ALL genes (no dense (N, G_all) materialization)
+    pred_full = wt_dec.predict(adata_wt_shuf, layer="counts", compute_batch_corrected=True)
+    assert set(pred_full.keys()) == {"counts_denoised", "ambient_clean", "bc_ratio", "theta", "obs_names", "var_names"}
+    x_full_csr = adata_wt_shuf.layers["counts"].tocsr()
+    x_zero_mask = x_full_csr.toarray() == 0
+    for k in ("counts_denoised", "ambient_clean", "bc_ratio"):
+        assert sp.isspmatrix_csr(pred_full[k]), f"{k} must be a scipy.sparse.csr_matrix by default"
+        assert pred_full[k].shape == x_full_csr.shape
+        assert pred_full[k].nnz <= x_full_csr.nnz
+        dense_k = pred_full[k].toarray()
+        assert np.all(np.isfinite(dense_k))
+        assert (dense_k >= 0.0).all()
+        assert np.all(dense_k[x_zero_mask] == 0.0), f"{k} introduced nonzero fill-in at raw zero entries"
+    # Off-lineage ambient gating strictly reduces nnz below raw counts
+    assert pred_full["counts_denoised"].nnz < x_full_csr.nnz
+    assert pred_full["bc_ratio"].nnz <= pred_full["counts_denoised"].nnz
+    # Drops directly into an AnnData layer as a sparse CSR matrix
+    ad_layer_check = adata_wt_shuf[:, pred_full["var_names"]].copy()
+    ad_layer_check.layers["rna_bc"] = pred_full["bc_ratio"]
+    assert sp.isspmatrix_csr(ad_layer_check.layers["rna_bc"])
+
+    # 2) Subset sparse prediction matches full-transcriptome bc_ratio bit-for-bit
     non_hvg_genes = [f"G_{i}" for i in range(70, 86)]
-    pred_sub = wt_dec.predict(adata_wt_shuf, genes=non_hvg_genes, layer="counts", compute_batch_corrected=True)
+    pred_sub_sp = wt_dec.predict(adata_wt_shuf, genes=non_hvg_genes, layer="counts", compute_batch_corrected=True)
+    sub_col_pos = pd.Index(pred_full["var_names"]).get_indexer(non_hvg_genes)
+    assert sp.isspmatrix_csr(pred_sub_sp["bc_ratio"])
+    assert np.allclose(
+        pred_sub_sp["bc_ratio"].toarray(),
+        pred_full["bc_ratio"][:, sub_col_pos].toarray(),
+        atol=1e-5,
+    )
+
+    # 3) Opt-in outputs="all" + return_sparse=False returns dense DataFrames for all readouts
+    pred_sub = wt_dec.predict(
+        adata_wt_shuf,
+        genes=non_hvg_genes,
+        layer="counts",
+        outputs="all",
+        return_sparse=False,
+        compute_batch_corrected=True,
+    )
     for k in ("counts_denoised", "ambient_clean", "posterior", "posterior_total", "scale", "bc_ratio", "bc_decoder"):
+        assert isinstance(pred_sub[k], pd.DataFrame)
         assert pred_sub[k].shape == (adata_wt_shuf.n_obs, len(non_hvg_genes))
         assert list(pred_sub[k].index) == list(adata_wt_shuf.obs_names)
         assert list(pred_sub[k].columns) == non_hvg_genes
@@ -506,15 +545,18 @@ def test_whole_transcriptome_decoder_and_scverse_immutability(tmp_path):
         genes=non_hvg_genes,
         model=model,
         layer="counts",
+        outputs="all",
+        return_sparse=False,
         compute_batch_corrected=True,
     )
     assert np.allclose(pred_sub["posterior"].to_numpy(), pred_loaded["posterior"].to_numpy(), atol=1e-5)
     assert np.allclose(pred_sub["bc_ratio"].to_numpy(), pred_loaded["bc_ratio"].to_numpy(), atol=1e-5)
 
-    # Also works on MuData input
+    # Also works on MuData input (default sparse CSR)
     mdata_wt = md.MuData({"rna": adata_wt_shuf.copy()})
     pred_md = wt_dec.predict(mdata_wt, genes=non_hvg_genes, layer="counts", rna_modality="rna")
-    assert np.allclose(pred_sub["posterior"].to_numpy(), pred_md["posterior"].to_numpy(), atol=1e-5)
+    assert sp.isspmatrix_csr(pred_md["counts_denoised"])
+    assert np.allclose(pred_sub_sp["counts_denoised"].toarray(), pred_md["counts_denoised"].toarray(), atol=1e-5)
 
 
 def test_batch_corrected_counts_and_dispersion_diagnostics():
@@ -551,18 +593,43 @@ def test_batch_corrected_counts_and_dispersion_diagnostics():
     post_plain = model.get_rna_posterior(adata_hvg, n_draws=2, batch_size=64, random_state=0)
     assert set(post_plain.keys()) == {"mean", "lower", "upper", "log_mean", "log_sd", "prior_conflict"}
 
-    # Batch-corrected counts in both modes + n_draws=1 and explicit ref_batch
+    # Batch-corrected counts in both modes + n_draws=1, shuffled indices, and explicit ref_batch
     bc_ratio = model.get_batch_corrected_counts(adata_hvg, mode="ratio", n_draws=4, batch_size=64, random_state=0)
+    bc_ratio_dense = model.get_batch_corrected_counts(
+        adata_hvg, mode="ratio", sparse_rna=False, n_draws=4, batch_size=64, random_state=0
+    )
     bc_dec = model.get_batch_corrected_counts(adata_hvg, mode="decoder", n_draws=4, batch_size=64, random_state=0)
     bc_ref0 = model.get_batch_corrected_counts(adata_hvg, mode="ratio", ref_batch="B0", n_draws=1, random_state=0)
 
+    # Default mode="ratio" returns sparse CSR RNA with exact zero preservation (zero fill-in)
+    raw_hvg_csr = adata_hvg.layers["counts"].tocsr()
+    raw_hvg_arr = raw_hvg_csr.toarray()
+    assert sp.isspmatrix_csr(bc_ratio["rna"])
+    assert sp.isspmatrix_csr(bc_ref0["rna"])
+    assert isinstance(bc_ratio_dense["rna"], pd.DataFrame)
+    assert isinstance(bc_dec["rna"], pd.DataFrame)
+    assert bc_ratio["rna"].nnz <= raw_hvg_csr.nnz
+    assert np.all(bc_ratio["rna"].toarray()[raw_hvg_arr == 0] == 0.0)
+    assert np.allclose(bc_ratio["rna"].toarray(), bc_ratio_dense["rna"].to_numpy(), atol=1e-5)
+
+    # Non-monotonic index order preserves exact row correspondence on sparse CSR output
+    shuf_idx = np.array([15, 3, 42, 0, 99, 7])
+    bc_shuf = model.get_batch_corrected_counts(
+        adata_hvg, indices=shuf_idx, mode="ratio", n_draws=1, batch_size=64, random_state=0
+    )
+    assert sp.isspmatrix_csr(bc_shuf["rna"])
+    assert bc_shuf["rna"].shape == (len(shuf_idx), 50)
+    assert list(bc_shuf["protein"].index) == list(adata_hvg.obs_names[shuf_idx])
+    assert np.all(bc_shuf["rna"].toarray()[raw_hvg_arr[shuf_idx] == 0] == 0.0)
+
     for res in (bc_ratio, bc_dec, bc_ref0):
         assert set(res.keys()) == {"rna", "protein"}
-        assert res["rna"].shape == (adata_hvg.n_obs, 50)
+        rna_arr = res["rna"].toarray() if sp.issparse(res["rna"]) else res["rna"].to_numpy()
+        assert rna_arr.shape == (adata_hvg.n_obs, 50)
         assert res["protein"].shape == (adata_hvg.n_obs, 8)  # 2 isotypes dropped
-        assert np.all(np.isfinite(res["rna"].to_numpy()))
+        assert np.all(np.isfinite(rna_arr))
         assert np.all(np.isfinite(res["protein"].to_numpy()))
-        assert (res["rna"].to_numpy() >= 0.0).all()
+        assert (rna_arr >= 0.0).all()
         assert (res["protein"].to_numpy() >= 0.0).all()
 
     # Quantify batch log-ratio reduction on shifted RNA genes (30..49) and shifted ADT proteins (0..7)
@@ -574,8 +641,8 @@ def test_batch_corrected_counts_and_dispersion_diagnostics():
         m1 = np.log1p(arr[b1].mean(axis=0))
         return float(np.mean(np.abs(m1 - m0)))
 
-    raw_rna_shift = _mean_abs_batch_log_diff(adata_hvg.layers["counts"].toarray()[:, 30:50])
-    rat_rna_shift = _mean_abs_batch_log_diff(bc_ratio["rna"].to_numpy()[:, 30:50])
+    raw_rna_shift = _mean_abs_batch_log_diff(raw_hvg_arr[:, 30:50])
+    rat_rna_shift = _mean_abs_batch_log_diff(bc_ratio["rna"].toarray()[:, 30:50])
     dec_rna_shift = _mean_abs_batch_log_diff(bc_dec["rna"].to_numpy()[:, 30:50])
     assert rat_rna_shift < 0.6 * raw_rna_shift
     assert dec_rna_shift < 0.6 * raw_rna_shift
@@ -589,6 +656,8 @@ def test_batch_corrected_counts_and_dispersion_diagnostics():
     # Validation checks
     with pytest.raises(ValueError, match="mode must be"):
         model.get_batch_corrected_counts(adata_hvg, mode="invalid")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="inherently dense"):
+        model.get_batch_corrected_counts(adata_hvg, mode="decoder", sparse_rna=True)
     with pytest.raises(ValueError, match="ref_batch"):
         model.get_batch_corrected_counts(adata_hvg, ref_batch="UNKNOWN_BATCH")
 
@@ -687,6 +756,10 @@ def test_rna_ambient_cuda_graph_capture_and_wt_decoder_gpu():
     post = model.get_rna_posterior(adata_hvg, n_draws=2, batch_size=64, random_state=0)
     assert np.all(np.isfinite(post["counts_denoised"].to_numpy()))
 
+    bc_gpu = model.get_batch_corrected_counts(adata_hvg, mode="ratio", n_draws=2, batch_size=64, random_state=0)
+    assert sp.isspmatrix_csr(bc_gpu["rna"])
+    assert bc_gpu["rna"].nnz <= adata_hvg.layers["counts"].tocsr().nnz
+
     wt_dec = model.fit_whole_transcriptome_decoder(
         bundle["adata_wt"],
         layer="counts",
@@ -700,4 +773,5 @@ def test_rna_ambient_cuda_graph_capture_and_wt_decoder_gpu():
     )
     assert wt_dec.device.type == "cuda"
     pred = wt_dec.predict(bundle["adata_wt"], genes=[f"G_{i}" for i in range(70, 80)], compute_batch_corrected=True)
-    assert np.all(np.isfinite(pred["bc_ratio"].to_numpy()))
+    assert sp.isspmatrix_csr(pred["bc_ratio"])
+    assert np.all(np.isfinite(pred["bc_ratio"].data))

@@ -29,6 +29,8 @@ from hdprovi.preprocessing._ambient import _coerce_row_key
 from hdprovi.preprocessing._rna_ambient import RnaAmbientProfile
 
 if TYPE_CHECKING:
+    from typing import Literal
+
     from anndata import AnnData
     from mudata import MuData
 
@@ -36,7 +38,10 @@ if TYPE_CHECKING:
 
 MAX_RHO = 0.90
 DEFAULT_BC_RATIO_CLIP = (0.1, 10.0)
-_LARGE_DENSE_ELEMS = 200_000_000  # warn above ~800 MB float32 per matrix
+_LARGE_DENSE_ELEMS = 200_000_000  # warn above ~800 MB float32 per dense matrix
+_SPARSE_WT_OUTPUTS = frozenset({"counts_denoised", "ambient_clean", "bc_ratio"})
+_DENSE_WT_OUTPUTS = frozenset({"posterior", "posterior_total", "scale", "bc_decoder"})
+_ALL_WT_OUTPUTS = _SPARSE_WT_OUTPUTS | _DENSE_WT_OUTPUTS
 
 
 class _FrozenZDecoderModule(nn.Module):
@@ -513,11 +518,23 @@ class WholeTranscriptomeDecoder:
         layer: str | None = None,
         rna_modality: str = "rna",
         batch_size: int = 512,
+        outputs: Literal["sparse", "all"] | Sequence[str] = "sparse",
+        return_sparse: bool = True,
+        gate_ambient: bool = True,
         compute_batch_corrected: bool = False,
         ref_batch: Any | None = None,
         clip_ratio: tuple[float, float] = DEFAULT_BC_RATIO_CLIP,
-    ) -> dict[str, pd.DataFrame | pd.Series]:
-        """Stream whole-transcriptome denoised RNA readouts for selected (or all) genes.
+    ) -> dict[str, Any]:
+        """Stream whole-transcriptome denoised RNA readouts while preserving sparsity.
+
+        By default (``outputs="sparse"``, ``return_sparse=True``), computes only the
+        zero-preserving outputs directly on the sparse CSR nonzero coordinates of each
+        minibatch—never allocating a dense ``(n_cells, n_genes)`` array in RAM—and returns
+        :class:`scipy.sparse.csr_matrix` matrices with guaranteed ``nnz <= nnz(X)``
+        (``counts_denoised``, ``ambient_clean``, and ``bc_ratio`` when
+        ``compute_batch_corrected=True``). Dense dropout-imputing readouts
+        (``posterior``, ``posterior_total``, ``scale``, ``bc_decoder``) remain available
+        on opt-in via ``outputs="all"`` or an explicit sequence of output names.
 
         Parameters
         ----------
@@ -525,7 +542,7 @@ class WholeTranscriptomeDecoder:
             Full-transcriptome ``AnnData`` or ``MuData`` containing raw RNA counts. Never mutated.
         genes
             Optional subset of gene names to return. ``None`` predicts all genes modeled by
-            this decoder (emits a warning if ``n_cells * n_genes > 2e8``).
+            this decoder.
         model
             Parent :class:`~hdprovi.HDProVI` model used to obtain ``z`` and ``batch_codes``
             when ``z`` is not supplied directly. Defaults to the parent model that fit this decoder.
@@ -544,29 +561,72 @@ class WholeTranscriptomeDecoder:
             Modality name when ``adata_full`` is a ``MuData``.
         batch_size
             Cells per streaming minibatch.
+        outputs
+            Which readouts to compute: ``"sparse"`` (default: ``counts_denoised``,
+            ``ambient_clean``, plus ``bc_ratio`` when ``compute_batch_corrected=True``),
+            ``"all"`` (also computes dense ``posterior``, ``posterior_total``, ``scale``,
+            and ``bc_decoder`` when ``compute_batch_corrected=True``), or an explicit
+            sequence of names from
+            ``{"counts_denoised", "ambient_clean", "bc_ratio", "posterior", "posterior_total", "scale", "bc_decoder"}``.
+        return_sparse
+            When ``True`` (default), zero-preserving outputs (``counts_denoised``,
+            ``ambient_clean``, ``bc_ratio``) are returned as :class:`scipy.sparse.csr_matrix`
+            in exact ``obs_names x var_names`` order. When ``False``, all outputs are returned
+            as dense :class:`pandas.DataFrame` objects (still preserving exact ``0.0`` at raw zeros).
+        gate_ambient
+            When ``True`` (default) and an ``rna_ambient_profile`` is attached, computes
+            ``bc_ratio`` from ``p >= 0.5`` ambient-gated counts (``counts_denoised``) rather
+            than soft ``ambient_clean``, keeping batch-corrected whole-transcriptome counts
+            strictly sparse.
         compute_batch_corrected
-            When ``True``, also returns ``bc_ratio`` (variance-preserving multiplicative ratio)
-            and ``bc_decoder`` (counterfactual decoder) batch-corrected count DataFrames.
+            When ``True``, includes ``bc_ratio`` (and ``bc_decoder`` under ``outputs="all"``).
+            Also enabled automatically if ``"bc_ratio"`` or ``"bc_decoder"`` is named in ``outputs``.
         ref_batch
-            Reference batch category for ``compute_batch_corrected=True``. ``None`` (default)
-            uses the geometric mean across all registered batches.
+            Reference batch category for batch correction. ``None`` (default) uses the
+            geometric mean across all registered batches.
         clip_ratio
             ``(low, high)`` multiplicative ratio clamp for ``bc_ratio``.
 
         Returns
         -------
-        dict[str, pandas.DataFrame | pandas.Series]
-            DataFrames ``counts_denoised`` (``p >= 0.5`` ambient-gated), ``ambient_clean``
-            (soft ambient-cleaned), ``posterior`` (native Gamma-Poisson rate),
-            ``posterior_total`` (total Gamma-Poisson rate), ``scale`` (relative expression
-            simplex), plus ``theta`` (:class:`pandas.Series` of cell-level inverse dispersion),
-            and optionally ``bc_ratio`` and ``bc_decoder``.
+        dict[str, scipy.sparse.csr_matrix | pandas.DataFrame | pandas.Series | pandas.Index]
+            Requested readout matrices (sparse :class:`scipy.sparse.csr_matrix` by default for
+            ``counts_denoised``, ``ambient_clean``, ``bc_ratio``; :class:`pandas.DataFrame` for
+            dense readouts or when ``return_sparse=False``), plus ``theta``
+            (:class:`pandas.Series`), ``obs_names`` (:class:`pandas.Index`), and ``var_names``
+            (:class:`pandas.Index`).
         """
         if isinstance(batch_size, bool) or int(batch_size) < 1:
             raise ValueError(f"batch_size must be an integer >= 1; got {batch_size!r}.")
         lo_c, hi_c = clip_ratio
         if not (np.isfinite(lo_c) and np.isfinite(hi_c) and 0.0 < lo_c <= hi_c):
             raise ValueError(f"clip_ratio must be finite with 0 < low <= high; got {clip_ratio!r}.")
+
+        if isinstance(outputs, str):
+            if outputs == "sparse":
+                req_outputs = ["counts_denoised", "ambient_clean"]
+                if compute_batch_corrected:
+                    req_outputs.append("bc_ratio")
+            elif outputs == "all":
+                req_outputs = ["counts_denoised", "ambient_clean", "posterior", "posterior_total", "scale"]
+                if compute_batch_corrected:
+                    req_outputs += ["bc_ratio", "bc_decoder"]
+            else:
+                raise ValueError(f"outputs must be 'sparse', 'all', or a sequence of output names; got {outputs!r}.")
+        else:
+            req_outputs = list(dict.fromkeys(str(k) for k in outputs))
+            if not req_outputs:
+                raise ValueError("outputs sequence must not be empty.")
+            unknown_out = sorted(set(req_outputs) - _ALL_WT_OUTPUTS)
+            if unknown_out:
+                raise ValueError(f"Unknown outputs {unknown_out}; choose from {sorted(_ALL_WT_OUTPUTS)}.")
+
+        req_set = set(req_outputs)
+        sparse_keys = [k for k in req_outputs if k in _SPARSE_WT_OUTPUTS]
+        dense_keys = [k for k in req_outputs if k in _DENSE_WT_OUTPUTS]
+        need_bc_ratio = "bc_ratio" in req_set
+        need_bc_decoder = "bc_decoder" in req_set
+        need_any_bc = need_bc_ratio or need_bc_decoder
 
         rna_ad = _extract_rna_adata(adata_full, rna_modality)
         obs_names = pd.Index(rna_ad.obs_names.astype(str))
@@ -590,6 +650,7 @@ class WholeTranscriptomeDecoder:
         n_cells = x_csr.shape[0]
         lib_full = np.maximum(np.asarray(x_csr.sum(axis=1)).ravel().astype(np.float32), 1.0)
 
+        is_subset = genes is not None
         if genes is None:
             gene_idx = np.arange(self.n_genes, dtype=np.int64)
             out_genes = list(self.gene_names)
@@ -601,10 +662,12 @@ class WholeTranscriptomeDecoder:
                 raise FeatureMismatchError(f"Requested genes not in WholeTranscriptomeDecoder: {missing[:10]}.")
             out_genes = req
 
-        if n_cells * len(out_genes) > _LARGE_DENSE_ELEMS:
+        will_materialize_dense = bool(dense_keys) or (not return_sparse and bool(sparse_keys))
+        if will_materialize_dense and n_cells * len(out_genes) > _LARGE_DENSE_ELEMS:
             warnings.warn(
-                f"Predicting {n_cells:,} cells x {len(out_genes):,} genes materializes dense DataFrames "
-                f"(~{n_cells * len(out_genes) * 4 / 1e9:.1f} GB per output). Pass genes=[...] to stream a subset.",
+                f"Materializing dense output(s) for {n_cells:,} cells x {len(out_genes):,} genes "
+                f"(~{n_cells * len(out_genes) * 4 / 1e9:.1f} GB per matrix). Use outputs='sparse', "
+                "return_sparse=True or pass genes=[...] to bound memory.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -613,7 +676,6 @@ class WholeTranscriptomeDecoder:
         if z is None:
             if resolved_model is None:
                 raise ValueError("Pass either `model` or explicit `z` (and `batch_codes`) to predict().")
-            # Align model obs to adata_full if same cells; else encode adata_full directly when compatible
             model_obs = pd.Index(resolved_model.adata.obs_names.astype(str))
             if obs_names.equals(model_obs):
                 z_arr = resolved_model.get_latent_representation(resolved_model.adata, give_mean=True, give_z=True)
@@ -699,7 +761,7 @@ class WholeTranscriptomeDecoder:
             amb_t = torch.as_tensor(amb_rates, dtype=torch.float32, device=dev)
             rho_t = torch.as_tensor(rho_full, dtype=torch.float32, device=dev).reshape(-1, 1)
 
-        if compute_batch_corrected:
+        if need_any_bc:
             if ref_batch is None:
                 ref_batches = list(range(self.n_batch))
             else:
@@ -710,68 +772,141 @@ class WholeTranscriptomeDecoder:
         else:
             ref_batches = []
 
+        def _pack_csr(
+            vals_t: torch.Tensor, r_arr: np.ndarray, c_arr: np.ndarray, shape: tuple[int, int]
+        ) -> sp.csr_matrix:
+            vals_np = vals_t.cpu().numpy().astype(np.float32, copy=False)
+            pos = vals_np > 0.0
+            if not pos.any():
+                return sp.csr_matrix(shape, dtype=np.float32)
+            return sp.csr_matrix((vals_np[pos], (r_arr[pos], c_arr[pos])), shape=shape, dtype=np.float32)
+
         self.module.eval()
         keep = torch.as_tensor(gene_idx, dtype=torch.long, device=dev)
-        out_keys = ["counts_denoised", "ambient_clean", "posterior", "posterior_total", "scale"]
-        if compute_batch_corrected:
-            out_keys += ["bc_ratio", "bc_decoder"]
-        buf: dict[str, list[np.ndarray]] = {k: [] for k in out_keys}
+        sparse_buf: dict[str, list[sp.csr_matrix]] = {k: [] for k in sparse_keys}
+        dense_buf: dict[str, list[np.ndarray]] = {k: [] for k in dense_keys}
 
         for start in range(0, n_cells, int(batch_size)):
             end = min(start + int(batch_size), n_cells)
-            x_b = torch.as_tensor(x_csr[start:end, gene_idx].toarray(), dtype=torch.float32, device=dev)
+            b_len = end - start
             z_b = torch.as_tensor(z_arr[start:end], dtype=torch.float32, device=dev)
             bt_b = torch.as_tensor(b_arr[start:end], dtype=torch.long, device=dev)
             lib_b = torch.as_tensor(lib_full[start:end], dtype=torch.float32, device=dev).unsqueeze(-1)
+            gt_b = (
+                torch.as_tensor(g_arr[start:end], dtype=torch.long, device=dev)
+                if (amb_t is not None and g_arr is not None)
+                else None
+            )
 
             scale_all, theta_all = self.module(z_b, bt_b)
-            scale_sub = torch.index_select(scale_all, dim=-1, index=keep)
-            theta_sub = torch.index_select(theta_all, dim=-1, index=keep).unsqueeze(0)
-            if amb_t is not None and rho_t is not None and g_arr is not None:
-                gt_b = torch.as_tensor(g_arr[start:end], dtype=torch.long, device=dev)
-                amb_sub = torch.index_select(amb_t[gt_b], dim=-1, index=keep)
-                r_b = rho_t[start:end]
-                native_rate = lib_b * (1.0 - r_b) * scale_sub
-                rate = native_rate + lib_b * r_b * amb_sub
-            else:
-                r_b = torch.zeros_like(lib_b)
-                native_rate = lib_b * scale_sub
-                rate = native_rate
-
-            share = native_rate / rate.clamp_min(1e-12)
-            c_soft = x_b * share
-            c_thr = torch.where(share >= 0.5, c_soft, torch.zeros_like(c_soft))
-            post_tot = (theta_sub + x_b) / (theta_sub / rate.clamp_min(1e-12) + 1.0)
-            post = share * post_tot
-
-            buf["counts_denoised"].append(c_thr.cpu().numpy())
-            buf["ambient_clean"].append(c_soft.cpu().numpy())
-            buf["posterior"].append(post.cpu().numpy())
-            buf["posterior_total"].append(post_tot.cpu().numpy())
-            buf["scale"].append(scale_sub.cpu().numpy())
-
-            if compute_batch_corrected:
-                log_ref = torch.zeros_like(scale_sub)
+            # Precompute counterfactual reference batch log-scales only when needed.
+            scale_ref_all: torch.Tensor | None = None
+            if need_any_bc:
+                log_ref_all = torch.zeros_like(scale_all)
                 for b_ref in ref_batches:
-                    s_ref_all, _ = self.module(z_b, torch.full_like(bt_b, b_ref))
-                    s_ref_sub = torch.index_select(s_ref_all, dim=-1, index=keep)
-                    log_ref = log_ref + torch.log(s_ref_sub.clamp_min(1e-10))
-                scale_ref = torch.exp(log_ref / len(ref_batches))
-                bc_dec = lib_b * (1.0 - r_b) * scale_ref
-                ratio = (scale_ref / scale_sub.clamp_min(1e-10)).clamp(float(lo_c), float(hi_c))
-                bc_rat = c_soft * ratio
-                if len(out_genes) == self.n_genes:
-                    orig_tot = c_soft.sum(dim=-1, keepdim=True).clamp_min(1e-6)
-                    rat_tot = bc_rat.sum(dim=-1, keepdim=True).clamp_min(1e-6)
-                    bc_rat = bc_rat * (orig_tot / rat_tot)
-                buf["bc_ratio"].append(bc_rat.cpu().numpy())
-                buf["bc_decoder"].append(bc_dec.cpu().numpy())
+                    s_ref_b, _ = self.module(z_b, torch.full_like(bt_b, b_ref))
+                    log_ref_all = log_ref_all + torch.log(s_ref_b.clamp_min(1e-10))
+                scale_ref_all = torch.exp(log_ref_all / len(ref_batches))
 
-        result: dict[str, pd.DataFrame | pd.Series] = {
-            k: pd.DataFrame(np.concatenate(v, axis=0), index=obs_names, columns=out_genes) for k, v in buf.items()
-        }
+            # 1) Pure O(nnz) sparse path for zero-preserving outputs (counts_denoised, ambient_clean, bc_ratio).
+            if sparse_keys:
+                # When bc_ratio is requested on a gene subset, operate over full-row nonzeros first so
+                # per-cell library rescaling matches predicting all genes bit-for-bit, then slice columns.
+                use_full_csr = need_bc_ratio or not is_subset
+                x_b_csr = x_csr[start:end] if use_full_csr else x_csr[start:end, gene_idx]
+                coo = x_b_csr.tocoo()
+                n_cols_csr = x_b_csr.shape[1]
+                if coo.nnz == 0:
+                    empty_blk = sp.csr_matrix((b_len, len(out_genes)), dtype=np.float32)
+                    for k in sparse_keys:
+                        sparse_buf[k].append(empty_blk)
+                else:
+                    r_np = coo.row.astype(np.int64, copy=False)
+                    c_np = coo.col.astype(np.int64, copy=False)
+                    r_t = torch.as_tensor(r_np, dtype=torch.long, device=dev)
+                    c_t = torch.as_tensor(c_np, dtype=torch.long, device=dev)
+                    col_full_t = c_t if use_full_csr else keep[c_t]
+                    x_nz_t = torch.as_tensor(coo.data, dtype=torch.float32, device=dev)
+
+                    scale_nz = scale_all[r_t, col_full_t]
+                    if amb_t is not None and rho_t is not None and gt_b is not None:
+                        r_nz = rho_t[start:end].squeeze(-1)[r_t]
+                        lib_nz = lib_b.squeeze(-1)[r_t]
+                        amb_nz = amb_t[gt_b[r_t], col_full_t]
+                        nat_nz = lib_nz * (1.0 - r_nz) * scale_nz
+                        rate_nz = nat_nz + lib_nz * r_nz * amb_nz
+                        share_nz = (nat_nz / rate_nz.clamp_min(1e-12)).clamp(0.0, 1.0)
+                    else:
+                        share_nz = torch.ones_like(x_nz_t)
+
+                    c_soft_nz = x_nz_t * share_nz
+                    c_thr_nz = torch.where(share_nz >= 0.5, c_soft_nz, torch.zeros_like(c_soft_nz))
+
+                    slice_after = use_full_csr and is_subset
+                    if "counts_denoised" in sparse_buf:
+                        blk = _pack_csr(c_thr_nz, r_np, c_np, (b_len, n_cols_csr))
+                        sparse_buf["counts_denoised"].append(blk[:, gene_idx].tocsr() if slice_after else blk)
+                    if "ambient_clean" in sparse_buf:
+                        blk = _pack_csr(c_soft_nz, r_np, c_np, (b_len, n_cols_csr))
+                        sparse_buf["ambient_clean"].append(blk[:, gene_idx].tocsr() if slice_after else blk)
+                    if "bc_ratio" in sparse_buf and scale_ref_all is not None:
+                        c_base_nz = c_thr_nz if gate_ambient else c_soft_nz
+                        ratio_nz = (scale_ref_all[r_t, col_full_t] / scale_nz.clamp_min(1e-10)).clamp(
+                            float(lo_c), float(hi_c)
+                        )
+                        bc_rat_nz = c_base_nz * ratio_nz
+                        orig_tot = torch.zeros(b_len, dtype=torch.float32, device=dev).scatter_add_(0, r_t, c_base_nz)
+                        rat_tot = torch.zeros(b_len, dtype=torch.float32, device=dev).scatter_add_(0, r_t, bc_rat_nz)
+                        row_scale = torch.where(
+                            rat_tot > 1e-6, orig_tot / rat_tot.clamp_min(1e-6), torch.ones_like(rat_tot)
+                        )
+                        bc_rat_nz = bc_rat_nz * row_scale[r_t]
+                        blk = _pack_csr(bc_rat_nz, r_np, c_np, (b_len, n_cols_csr))
+                        sparse_buf["bc_ratio"].append(blk[:, gene_idx].tocsr() if slice_after else blk)
+
+            # 2) Opt-in dense path for dropout-imputing readouts (posterior, posterior_total, scale, bc_decoder).
+            if dense_keys:
+                scale_sub = torch.index_select(scale_all, dim=-1, index=keep)
+                if amb_t is not None and rho_t is not None and gt_b is not None:
+                    amb_sub = torch.index_select(amb_t[gt_b], dim=-1, index=keep)
+                    r_b = rho_t[start:end]
+                    native_rate = lib_b * (1.0 - r_b) * scale_sub
+                    rate = native_rate + lib_b * r_b * amb_sub
+                else:
+                    r_b = torch.zeros_like(lib_b)
+                    native_rate = lib_b * scale_sub
+                    rate = native_rate
+
+                if "scale" in dense_buf:
+                    dense_buf["scale"].append(scale_sub.cpu().numpy())
+                if "posterior" in dense_buf or "posterior_total" in dense_buf:
+                    x_b = torch.as_tensor(x_csr[start:end, gene_idx].toarray(), dtype=torch.float32, device=dev)
+                    theta_sub = torch.index_select(theta_all, dim=-1, index=keep).unsqueeze(0)
+                    post_tot = (theta_sub + x_b) / (theta_sub / rate.clamp_min(1e-12) + 1.0)
+                    if "posterior_total" in dense_buf:
+                        dense_buf["posterior_total"].append(post_tot.cpu().numpy())
+                    if "posterior" in dense_buf:
+                        share = (native_rate / rate.clamp_min(1e-12)).clamp(0.0, 1.0)
+                        dense_buf["posterior"].append((share * post_tot).cpu().numpy())
+                if "bc_decoder" in dense_buf and scale_ref_all is not None:
+                    scale_ref_sub = torch.index_select(scale_ref_all, dim=-1, index=keep)
+                    bc_dec = lib_b * (1.0 - r_b) * scale_ref_sub
+                    dense_buf["bc_decoder"].append(bc_dec.cpu().numpy())
+
+        result: dict[str, Any] = {}
+        for k, blocks in sparse_buf.items():
+            mat_csr = sp.vstack(blocks, format="csr")
+            mat_csr.eliminate_zeros()
+            if return_sparse:
+                result[k] = mat_csr
+            else:
+                result[k] = pd.DataFrame(mat_csr.toarray(), index=obs_names, columns=out_genes)
+        for k, parts in dense_buf.items():
+            result[k] = pd.DataFrame(np.concatenate(parts, axis=0), index=obs_names, columns=out_genes)
         theta_vals = torch.exp(self.module.px_r.detach().clamp(-6.0, 6.0))[gene_idx].cpu().numpy()
         result["theta"] = pd.Series(theta_vals, index=pd.Index(out_genes, name="gene"), name="theta_cell")
+        result["obs_names"] = obs_names
+        result["var_names"] = pd.Index(out_genes, name="gene")
         return result
 
     def save(self, dir_path: str | Path, *, overwrite: bool = False) -> None:

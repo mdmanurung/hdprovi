@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
+import scipy.sparse as sp
 import torch
 import xarray as xr
 from scvi import REGISTRY_KEYS
@@ -758,23 +759,31 @@ class _IOMixin:
         n_draws: int = 10,
         batch_size: int = 256,
         clip_ratio: tuple[float, float] = (0.1, 10.0),
+        gate_ambient: bool = True,
+        sparse_rna: bool | Literal["auto"] = "auto",
         drop_isotypes: bool = True,
         impute_unmeasured: bool = False,
         outlier_bg_prob: float = 0.01,
         random_state: int = 0,
-    ) -> dict[str, pd.DataFrame]:
+    ) -> dict[str, Any]:
         """Compute batch-corrected RNA and protein count matrices.
 
         Supports two modes evaluated against a counterfactual reference batch (by default
         the geometric mean across all registered batches so no single batch is privileged):
 
-        * ``mode="ratio"`` (default): variance-preserving multiplicative ratio correction
-          ``x_clean * clamp(rate_ref / rate_orig, clip_ratio)`` (per-cell library-rescaled
-          on RNA; applied to ``native_posterior`` on protein). Preserves individual cell
-          dispersion and rare clonal spikes while cutting cross-batch variance by 54–87%
-          on RNA and 95–99% on ADT.
+        * ``mode="ratio"`` (default): variance- and sparsity-preserving multiplicative ratio
+          correction ``x_clean * clamp(rate_ref / rate_orig, clip_ratio)`` (per-cell
+          library-rescaled on RNA; applied to ``native_posterior`` on protein). Every zero
+          in raw RNA stays exact ``0`` (zero fill-in; strictly sparser when ``rna_ambient``
+          and ``gate_ambient=True`` zero out off-lineage ambient soup), and with default
+          ``sparse_rna="auto"`` the returned ``"rna"`` matrix is a
+          :class:`scipy.sparse.csr_matrix` assembled in ``O(nnz)`` memory with
+          ``nnz(rna_bc) <= nnz(X)``.
         * ``mode="decoder"``: smooth counterfactual decoder expectation decoded in the
           reference batch (``lib * (1 - rho) * scale_ref`` for RNA, ``adt_ref`` for protein).
+          Because decoder expectations are strictly positive everywhere, ``mode="decoder"``
+          is inherently dense and returns a :class:`pandas.DataFrame` under
+          ``sparse_rna="auto"`` (passing ``sparse_rna=True`` raises ``ValueError``).
 
         .. warning::
             Use batch-corrected counts for cross-batch visualization, UMAPs, heatmaps,
@@ -793,7 +802,8 @@ class _IOMixin:
         indices
             Positions of the cells to use. Defaults to all cells.
         mode
-            ``"ratio"`` (default, variance-preserving) or ``"decoder"`` (smooth counterfactual).
+            ``"ratio"`` (default, variance- and sparsity-preserving) or ``"decoder"``
+            (smooth dense counterfactual).
         ref_batch
             Registered batch category to decode into. ``None`` (default) averages log rates
             across all registered batches (geometric-mean reference).
@@ -803,6 +813,15 @@ class _IOMixin:
             Cells per minibatch. It changes speed and memory only.
         clip_ratio
             ``(low, high)`` multiplicative clamp applied in ``mode="ratio"``.
+        gate_ambient
+            When ``True`` (default) and the model has ``rna_ambient`` enabled, zeros out
+            off-lineage ambient RNA entries with posterior ``native_share < 0.5`` before
+            ratio rescaling so batch-corrected RNA remains strictly sparse.
+        sparse_rna
+            Whether to return ``"rna"`` as a :class:`scipy.sparse.csr_matrix`. ``"auto"``
+            (default) returns ``csr_matrix`` for ``mode="ratio"`` and a dense
+            :class:`pandas.DataFrame` for ``mode="decoder"``. Passing ``True`` with
+            ``mode="decoder"`` raises ``ValueError`` because decoder expectations are dense.
         drop_isotypes
             Drop isotype-control columns from the returned ``"protein"`` DataFrame.
         impute_unmeasured
@@ -814,12 +833,22 @@ class _IOMixin:
 
         Returns
         -------
-        dict[str, pandas.DataFrame]
-            Dictionary with keys ``"rna"`` (cells x genes) and ``"protein"`` (cells x proteins).
+        dict[str, scipy.sparse.csr_matrix | pandas.DataFrame]
+            Dictionary with keys ``"rna"`` (:class:`scipy.sparse.csr_matrix` by default in
+            ``mode="ratio"``, or cells x genes :class:`pandas.DataFrame`) and ``"protein"``
+            (cells x proteins :class:`pandas.DataFrame`).
         """
         self._check_if_trained(warn=False)
         if mode not in {"ratio", "decoder"}:
             raise ValueError(f"mode must be 'ratio' or 'decoder'; got {mode!r}.")
+        if sparse_rna not in ("auto", True, False):
+            raise ValueError(f"sparse_rna must be 'auto', True, or False; got {sparse_rna!r}.")
+        if mode == "decoder" and sparse_rna is True:
+            raise ValueError(
+                "mode='decoder' outputs strictly positive counterfactual expectations and is inherently dense; "
+                "use mode='ratio' for sparsity-preserving batch-corrected RNA counts, or pass sparse_rna=False."
+            )
+        emit_sparse_rna = (mode == "ratio") if sparse_rna == "auto" else bool(sparse_rna)
         if isinstance(n_draws, bool) or not isinstance(n_draws, (int, np.integer)) or int(n_draws) < 1:
             raise ValueError(f"n_draws must be an integer >= 1; got {n_draws!r}.")
         lo_c, hi_c = clip_ratio
@@ -852,7 +881,7 @@ class _IOMixin:
 
         has_rna_ambient = bool(getattr(self.module, "rna_ambient", False))
         loader_indices, inverse = _loader_order(adata, indices)
-        rna_chunks: list[np.ndarray] = []
+        rna_chunks: list[Any] = []
         prot_chunks: list[np.ndarray] = []
         devices = [self.device] if self.device.type == "cuda" else []
         with _eval_mode(self.module), torch.random.fork_rng(devices=devices):
@@ -872,7 +901,11 @@ class _IOMixin:
 
                 if has_rna_ambient:
                     share_r = (px_orig["native_rate"] / px_orig["rate"].clamp_min(1e-12)).clamp(0.0, 1.0)
-                    rna_base = _mean_mc(x * share_r)
+                    rna_soft = _mean_mc(x * share_r)
+                    if gate_ambient:
+                        rna_base = torch.where(_mean_mc(share_r) >= 0.5, rna_soft, torch.zeros_like(rna_soft))
+                    else:
+                        rna_base = rna_soft
                     rho_mean = _mean_mc(px_orig["rho"])
                 else:
                     rna_base = x
@@ -947,25 +980,51 @@ class _IOMixin:
                     adt_bc = adt_ref
                 else:
                     rna_ratio = (scale_ref / scale_orig).clamp(float(lo_c), float(hi_c))
-                    rna_bc = rna_base * rna_ratio
-                    orig_tot = rna_base.sum(dim=-1, keepdim=True).clamp_min(1e-6)
-                    rat_tot = rna_bc.sum(dim=-1, keepdim=True).clamp_min(1e-6)
-                    rna_bc = rna_bc * (orig_tot / rat_tot)
+                    # Explicitly enforce exact zero preservation wherever raw x == 0.
+                    rna_bc = torch.where(x > 0, rna_base * rna_ratio, torch.zeros_like(rna_base))
+                    orig_tot = rna_base.sum(dim=-1, keepdim=True)
+                    rat_tot = rna_bc.sum(dim=-1, keepdim=True)
+                    row_scale = torch.where(
+                        rat_tot > 1e-6, orig_tot / rat_tot.clamp_min(1e-6), torch.ones_like(rat_tot)
+                    )
+                    rna_bc = rna_bc * row_scale
 
                     adt_ratio = (adt_ref / adt_nat_prior_orig.clamp_min(1e-8)).clamp(float(lo_c), float(hi_c))
                     adt_bc = adt_nat_post * adt_ratio
 
-                rna_chunks.append(rna_bc.cpu().numpy())
+                if emit_sparse_rna:
+                    nz_r, nz_c = torch.nonzero(rna_bc > 0, as_tuple=True)
+                    if nz_r.numel() == 0:
+                        rna_chunks.append(sp.csr_matrix(tuple(rna_bc.shape), dtype=np.float32))
+                    else:
+                        vals_np = rna_bc[nz_r, nz_c].cpu().numpy().astype(np.float32, copy=False)
+                        rna_chunks.append(
+                            sp.csr_matrix(
+                                (vals_np, (nz_r.cpu().numpy(), nz_c.cpu().numpy())),
+                                shape=tuple(rna_bc.shape),
+                                dtype=np.float32,
+                            )
+                        )
+                else:
+                    rna_chunks.append(rna_bc.cpu().numpy())
                 prot_chunks.append(adt_bc.cpu().numpy())
 
-        rna_arr = np.concatenate(rna_chunks, axis=0)
         prot_arr = np.concatenate(prot_chunks, axis=0)
         if inverse is not None:
-            rna_arr = rna_arr[inverse]
             prot_arr = prot_arr[inverse]
 
         row_idx = adata.obs_names[indices]
-        rna_df = pd.DataFrame(rna_arr, index=row_idx, columns=genes)
+        if emit_sparse_rna:
+            rna_out: Any = sp.vstack(rna_chunks, format="csr")
+            if inverse is not None:
+                rna_out = rna_out[inverse].tocsr()
+            rna_out.eliminate_zeros()
+        else:
+            rna_arr = np.concatenate(rna_chunks, axis=0)
+            if inverse is not None:
+                rna_arr = rna_arr[inverse]
+            rna_out = pd.DataFrame(rna_arr, index=row_idx, columns=genes)
+
         prot_df = pd.DataFrame(prot_arr, index=row_idx, columns=prot_names)
         if drop_isotypes and getattr(self, "isotype_names", None):
             keep_cols = [c for c in prot_df.columns if str(c) not in set(self.isotype_names)]
@@ -974,7 +1033,7 @@ class _IOMixin:
             prot_df = self._isotype_nan(prot_df)
         if not impute_unmeasured:
             prot_df = self._unavailable_nan(prot_df, adata, indices, list(prot_df.columns))
-        return {"rna": rna_df, "protein": prot_df}
+        return {"rna": rna_out, "protein": prot_df}
 
     def fit_whole_transcriptome_decoder(
         self,
