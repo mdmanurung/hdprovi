@@ -350,13 +350,20 @@ def run_diagnostics(
     thr = DiagnosticThresholds() if thresholds is None else thresholds
     target = model.adata if adata is None else adata
 
-    # Compute protein noise decomposition once and share across protein checks
-    decomp = model.get_protein_noise_decomposition(
+    # Compute protein noise decomposition once (with isotypes retained) and reuse across all checks.
+    full_decomp = model.get_protein_noise_decomposition(
         target,
         n_draws=n_draws,
         batch_size=batch_size,
         impute_unmeasured=False,
+        drop_isotypes=False,
     )
+    isotype_set = {str(x) for x in (getattr(model, "isotype_names", None) or ())}
+    if isotype_set:
+        target_cols = [c for c in full_decomp["native"].columns if str(c) not in isotype_set]
+        decomp = {k: df[target_cols] for k, df in full_decomp.items()}
+    else:
+        decomp = full_decomp
 
     flags: list[DiagnosticFlag] = []
     tables: dict[str, pd.DataFrame] = {}
@@ -374,7 +381,7 @@ def run_diagnostics(
     metrics.update(p_collapse.metrics)
 
     p_cal = check_ambient_isotype_calibration(
-        model, target, decomp=decomp, thresholds=thr, n_draws=n_draws, batch_size=batch_size
+        model, target, decomp=full_decomp, thresholds=thr, n_draws=n_draws, batch_size=batch_size
     )
     flags.extend(p_cal.flags)
     tables.update(p_cal.tables)

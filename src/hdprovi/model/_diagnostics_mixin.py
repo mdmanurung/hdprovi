@@ -221,7 +221,7 @@ class _DiagnosticsMixin:
                     UserWarning,
                     stacklevel=2,
                 )
-        result = self._protein_decomposition(
+        return self._protein_decomposition(
             adata,
             indices,
             n_draws,
@@ -231,28 +231,9 @@ class _DiagnosticsMixin:
             drop_isotypes=drop_isotypes,
             native_posterior_mode="gamma_poisson",
             outlier_bg_prob=0.01,
+            quantiles=quantiles,
+            random_state=random_state,
         )
-        if quantiles is not None:
-            from ._protein_intervals import protein_native_intervals
-
-            intervals = protein_native_intervals(
-                self,
-                adata,
-                indices,
-                quantiles=quantiles,
-                n_draws=n_draws,
-                batch_size=batch_size,
-                drop_isotypes=drop_isotypes,
-                random_state=random_state,
-            )
-            factor = None
-            if size_factor == "total_adt":
-                adata_v = self._validate_anndata(adata)
-                factor = self._protein_size_factor(adata_v)[_as_indices(adata_v, indices)]
-            for key, frame in intervals.items():
-                if key.startswith("q"):
-                    result[f"native_count_{key}"] = frame if factor is None else frame.div(factor, axis=0)
-        return result
 
     @torch.inference_mode()
     def gate_proteins(
@@ -324,10 +305,9 @@ class _DiagnosticsMixin:
             ].to_numpy(dtype=np.float64)
             fold = (nat_arr + bg_arr) / np.maximum(bg_arr, 1e-6)
             passed = passed & (fold >= float(min_fold_over_background))
-        cols = {}
-        for j, col in enumerate(pos_prob.columns):
-            col_vals = [bool(passed[i, j]) if valid[i, j] else pd.NA for i in range(arr.shape[0])]
-            cols[col] = pd.array(col_vals, dtype="boolean")
+        passed_t = np.ascontiguousarray(passed.T, dtype=np.bool_)
+        missing_t = np.ascontiguousarray((~valid).T, dtype=np.bool_)
+        cols = {col: pd.arrays.BooleanArray(passed_t[j], missing_t[j]) for j, col in enumerate(pos_prob.columns)}
         return pd.DataFrame(cols, index=pos_prob.index)
 
     def run_diagnostics(
@@ -522,8 +502,15 @@ class _DiagnosticsMixin:
         impute_unmeasured=False,
         native_posterior_mode: str = "gamma_poisson",
         outlier_bg_prob: float = 0.01,
+        quantiles: Sequence[float] | None = None,
+        random_state: int = 0,
     ) -> dict[str, pd.DataFrame]:
         """Body of :meth:`get_protein_noise_decomposition`, without the trained-model check."""
+        qs: tuple[float, ...] | None = None
+        if quantiles is not None:
+            from ._protein_intervals import _check_quantiles, _native_count_draws_from_generative
+
+            qs = _check_quantiles(quantiles)
         adata = self._validate_anndata(adata)
         indices = _as_indices(adata, indices)
         # Backed AnnData loads each cell once in ascending order; ``inverse`` maps the
@@ -537,15 +524,52 @@ class _DiagnosticsMixin:
         loader = self._make_data_loader(adata=adata, indices=loader_indices, batch_size=batch_size)
         chunks: dict[str, list] = {}
         with _eval_mode(self.module):
-            for tensors in loader:
-                out = self.module.protein_components(
-                    tensors,
-                    n_samples=n_draws,
-                    native_posterior_mode=native_posterior_mode,
-                    outlier_bg_prob=outlier_bg_prob,
-                )
-                for key, value in out.items():
-                    chunks.setdefault(key, []).append(value.cpu().numpy())
+            if qs is None:
+                for tensors in loader:
+                    out = self.module.protein_components(
+                        tensors,
+                        n_samples=n_draws,
+                        native_posterior_mode=native_posterior_mode,
+                        outlier_bg_prob=outlier_bg_prob,
+                    )
+                    for key, value in out.items():
+                        chunks.setdefault(key, []).append(value.cpu().numpy())
+            else:
+                generator = torch.Generator().manual_seed(int(random_state))
+                cuda_ids = [self.module.device.index or 0] if self.module.device.type == "cuda" else []
+                with torch.random.fork_rng(devices=cuda_ids):
+                    torch.manual_seed(int(random_state))
+                    for tensors in loader:
+                        tensors_dev = {
+                            k: v.to(self.module.device) if isinstance(v, torch.Tensor) else v
+                            for k, v in tensors.items()
+                        }
+                        inf_out = self.module.inference(
+                            **self.module._get_inference_input(tensors_dev), n_samples=int(n_draws)
+                        )
+                        with self.module._skip_rna_decoder():
+                            gen_out = self.module.generative(**self.module._get_generative_input(tensors_dev, inf_out))
+                        out = self.module._protein_components_from_generative(
+                            tensors_dev,
+                            gen_out,
+                            n_samples=int(n_draws),
+                            native_posterior_mode=native_posterior_mode,
+                            outlier_bg_prob=outlier_bg_prob,
+                        )
+                        for key, value in out.items():
+                            chunks.setdefault(key, []).append(value.cpu().numpy())
+                        draws = _native_count_draws_from_generative(
+                            self.module,
+                            tensors_dev,
+                            gen_out,
+                            int(n_draws),
+                            generator,
+                            native_posterior_mode=native_posterior_mode,
+                            outlier_bg_prob=outlier_bg_prob,
+                            estimand="count",
+                        ).numpy()
+                        for q, q_arr in zip(qs, np.quantile(draws, qs, axis=0), strict=True):
+                            chunks.setdefault(f"native_count_q{q:g}", []).append(np.asarray(q_arr, dtype=np.float32))
         index = adata.obs_names[indices]
         available = self._protein_available(adata, indices)
         result = {}
@@ -553,17 +577,27 @@ class _DiagnosticsMixin:
             values = np.concatenate(parts)
             if inverse is not None:
                 values = values[inverse]
-            if available is not None and (not impute_unmeasured or key in ("positive_probability", "native_posterior")):
+            if available is not None and (
+                not impute_unmeasured
+                or key in ("positive_probability", "native_posterior")
+                or key.startswith("native_count_")
+            ):
                 values = np.where(available, values, np.nan)
-            result[key] = pd.DataFrame(values[:, keep], index=index, columns=names[keep])
+            df = pd.DataFrame(values[:, keep], index=index, columns=names[keep])
+            if key.startswith("native_count_"):
+                df.attrs["estimand"] = "count"
+            result[key] = df
         if size_factor == "total_adt":
             factor = self._protein_size_factor(adata)[indices]
             if (factor == 0).any():
                 raise ValueError(
                     f"size_factor='total_adt': {int((factor == 0).sum())} requested cells have a raw protein total of 0."
                 )
-            for key in ("native", "native_posterior", "ambient", "nonspecific", "observed"):
-                result[key] = result[key].div(factor, axis=0)
+            for key in tuple(result):
+                if key in ("native", "native_posterior", "ambient", "nonspecific", "observed") or key.startswith(
+                    "native_count_"
+                ):
+                    result[key] = result[key].div(factor, axis=0)
         return result
 
     def _protein_size_factor(self, adata) -> np.ndarray:
@@ -637,9 +671,10 @@ class _DiagnosticsMixin:
 
     @torch.inference_mode()
     def get_protein_background_mean(self, adata=None, indices=None, batch_size=None, n_draws: int = 25):
-        """Protein background rate of each cell, averaged over ``n_draws`` posterior draws.
+        """Efficiency-scaled protein background rate of each cell, averaged over ``n_draws`` posterior draws.
 
-        The inherited method returns the rate of a single draw.
+        The inherited method returns the unscaled rate of a single draw. Proteins not measured
+        in a cell's batch/panel or sample are returned as ``NaN``.
 
         Parameters
         ----------
@@ -664,15 +699,22 @@ class _DiagnosticsMixin:
         loader_indices, inverse = _loader_order(adata, indices)
         loader = self._make_data_loader(adata=adata, indices=loader_indices, batch_size=batch_size)
         means = []
-        with _eval_mode(self.module):
+        n_samples = int(n_draws)
+        with _eval_mode(self.module), self.module._skip_rna_decoder():
             for tensors in loader:
-                total = 0
-                for _ in range(n_draws):
-                    _, generative_outputs = self.module.forward(tensors, compute_loss=False)
-                    total = total + generative_outputs["py_"]["rate_back"]
-                means.append((total / n_draws).cpu().numpy())
+                _, generative_outputs = self.module.forward(
+                    tensors,
+                    inference_kwargs={"n_samples": n_samples},
+                    compute_loss=False,
+                )
+                rate_back = generative_outputs["py_norm_"]["rate_back"]
+                if rate_back.ndim == 3:
+                    rate_back = rate_back.mean(dim=0)
+                means.append(rate_back.cpu().numpy())
         means = np.concatenate(means)
-        return means if inverse is None else means[inverse]
+        if inverse is not None:
+            means = means[inverse]
+        return self._unavailable_nan(means, adata, indices)
 
     def get_rna_dispersion_diagnostics(
         self,

@@ -67,8 +67,13 @@ class _HDProDecoderTOTALVI(DecoderTOTALVI):
     """
 
     skip_unread = False
+    skip_rna_decoder = False
 
     def forward(self, z: torch.Tensor, library_gene: torch.Tensor, *cat_list: int):
+        if self.skip_rna_decoder:
+            py_ = {}
+            log_pro_back_mean = self._protein_heads_eval(py_, z, *cat_list)
+            return ({}, py_, log_pro_back_mean)
         if not (self.skip_unread and self.training):
             return super().forward(z, library_gene, *cat_list)
         px_ = {}
@@ -92,6 +97,25 @@ class _HDProDecoderTOTALVI(DecoderTOTALVI):
         else:
             log_pro_back_mean = self._protein_heads(py_, z, *cat_list)
         return (px_, py_, log_pro_back_mean)
+
+    def _protein_heads_eval(self, py_: dict, z: torch.Tensor, *cat_list: int) -> torch.Tensor:
+        """Compute full protein heads without running the RNA decoder (bitwise identical ``py_``)."""
+        py_back = self.py_back_decoder(z, *cat_list)
+        py_back_cat_z = torch.cat([py_back, z], dim=-1)
+        py_["back_alpha"] = self.py_back_mean_log_alpha(py_back_cat_z, *cat_list)
+        py_["back_beta"] = self.activation_function_bg(self.py_back_mean_log_beta(py_back_cat_z, *cat_list)) + 1e-8
+        log_pro_back_mean = Normal(py_["back_alpha"], py_["back_beta"]).rsample()
+        py_["rate_back"] = torch.exp(log_pro_back_mean)
+        py_fore = self.py_fore_decoder(z, *cat_list)
+        py_fore_cat_z = torch.cat([py_fore, z], dim=-1)
+        py_["fore_scale"] = self.py_fore_scale_decoder(py_fore_cat_z, *cat_list) + 1 + 1e-8
+        py_["rate_fore"] = py_["rate_back"] * py_["fore_scale"]
+        p_mixing = self.sigmoid_decoder(z, *cat_list)
+        p_mixing_cat_z = torch.cat([p_mixing, z], dim=-1)
+        py_["mixing"] = self.py_background_decoder(p_mixing_cat_z, *cat_list)
+        protein_mixing = 1 / (1 + torch.exp(-py_["mixing"]))
+        py_["scale"] = F.normalize((1 - protein_mixing) * py_["rate_fore"], p=1, dim=-1)
+        return log_pro_back_mean
 
     def _protein_heads(self, py_: dict, z: torch.Tensor, *cat_list: int) -> torch.Tensor:
         """Fill ``py_`` with the lean protein outputs; return the background draw."""
@@ -257,6 +281,18 @@ class HDProVAE(TOTALVAE):
         self._replay_encoder_in_eval = False
         self._deferred_joins: list[torch.cuda.Stream] | None = None
         self._all_proteins_measured = True
+        self._all_batch_proteins_measured = True
+        self.register_buffer("_panel_protein_mask", self._build_panel_protein_mask(), persistent=False)
+        init_batch_mask = None
+        if (
+            self._panel_protein_mask is not None
+            and self.panel_key == REGISTRY_KEYS.BATCH_KEY
+            and self.n_batch > 0
+            and self._panel_protein_mask.shape[0] >= self.n_batch
+        ):
+            init_batch_mask = self._panel_protein_mask[: self.n_batch].T.contiguous()
+        self.register_buffer("_batch_protein_mask", init_batch_mask, persistent=False)
+        self.register_buffer("n_obs_per_batch_protein", None, persistent=False)
 
         self.protein_noise_model = "totalvi"
         self.ambient_indexing = "batch"
@@ -331,6 +367,7 @@ class HDProVAE(TOTALVAE):
         n_latent_sample: int | None = None,
         n_obs_per_sample: torch.Tensor | None = None,
         n_obs_per_batch: torch.Tensor | None = None,
+        n_obs_per_batch_protein: torch.Tensor | None = None,
     ) -> None:
         """Build / replace the u->z hierarchy after the base TOTALVAE is initialised."""
         if n_latent_sample is None:
@@ -340,6 +377,8 @@ class HDProVAE(TOTALVAE):
 
         self._n_sample = n_sample
         self._n_latent_sample = n_latent_sample
+        if self.use_observed_lib_size:
+            self.encoder.requires_grad_(False)
         if self.sample_ambient_rates.shape[0] != max(int(n_sample), 1):
             dev = self.sample_ambient_rates.device
             self.register_buffer(
@@ -399,6 +438,25 @@ class HDProVAE(TOTALVAE):
             self.register_buffer("n_obs_per_batch", n_obs_per_batch.float(), persistent=False)
         else:
             self.n_obs_per_batch = None
+        if n_obs_per_batch_protein is not None:
+            n_bp = n_obs_per_batch_protein.float()
+            dev = self.log_per_batch_efficiency.device
+            self.register_buffer("n_obs_per_batch_protein", n_bp.to(dev), persistent=False)
+            self.register_buffer("_batch_protein_mask", (n_bp.T > 0).contiguous().to(dev), persistent=False)
+        elif (
+            self._panel_protein_mask is not None
+            and self.panel_key == REGISTRY_KEYS.BATCH_KEY
+            and self.n_batch > 0
+            and self._panel_protein_mask.shape[0] >= self.n_batch
+        ):
+            dev = self.log_per_batch_efficiency.device
+            self.register_buffer("n_obs_per_batch_protein", None, persistent=False)
+            self.register_buffer(
+                "_batch_protein_mask", self._panel_protein_mask[: self.n_batch].T.contiguous().to(dev), persistent=False
+            )
+        else:
+            self.register_buffer("n_obs_per_batch_protein", None, persistent=False)
+            self.register_buffer("_batch_protein_mask", None, persistent=False)
 
     def _vamp_component_dist(self) -> Normal:
         """Run VampPrior pseudoinputs through qu to get K component distributions.
@@ -431,11 +489,41 @@ class HDProVAE(TOTALVAE):
     # Inference: u → (z_base, eps) → z
     # ------------------------------------------------------------------
 
+    def _build_panel_protein_mask(self) -> torch.Tensor | None:
+        """Build a ``(n_panel, P)`` boolean buffer from ``protein_batch_mask`` for device-side indexing."""
+        pbm = getattr(self, "protein_batch_mask", None)
+        if pbm is None or len(pbm) == 0:
+            return None
+        keys = [int(k) for k in pbm]
+        n_rows = max(max(keys) + 1, int(getattr(self, "n_panel", 0)), int(getattr(self, "n_batch", 0)), 1)
+        table = torch.ones((n_rows, self.n_input_proteins), dtype=torch.bool)
+        for k, vals in pbm.items():
+            table[int(k)] = torch.as_tensor(np.asarray(vals, dtype=bool), dtype=torch.bool)
+        return table
+
+    def _refresh_batch_protein_measured_flag(self) -> None:
+        """Cache whether every ``(batch, protein)`` is fully measured (avoids per-step ``.item()``)."""
+        b_mask = getattr(self, "_batch_protein_mask", None)
+        if b_mask is None:
+            self._all_batch_proteins_measured = True
+            return
+        if not bool(b_mask.all().item()):
+            self._all_batch_proteins_measured = False
+            return
+        n_bp = getattr(self, "n_obs_per_batch_protein", None)
+        n_b = getattr(self, "n_obs_per_batch", None)
+        if n_bp is not None and n_b is not None and n_b.shape[0] == n_bp.shape[0]:
+            self._all_batch_proteins_measured = bool((n_bp == n_b.unsqueeze(-1)).all().item())
+            return
+        self._all_batch_proteins_measured = True
+
     def register_buffer(self, name: str, tensor: torch.Tensor | None, persistent: bool = True) -> None:
-        """Keep ``_all_proteins_measured`` cached in Python to avoid per-step ``.item()`` host syncs."""
+        """Keep cached mask booleans in Python to avoid per-step ``.item()`` host syncs."""
         super().register_buffer(name, tensor, persistent=persistent)
         if name == "sample_protein_mask":
             self._all_proteins_measured = True if tensor is None else bool(tensor.all().item())
+        elif name in ("_batch_protein_mask", "n_obs_per_batch_protein", "n_obs_per_batch"):
+            self._refresh_batch_protein_measured_flag()
 
     def _totalvi_encoder_is_replayable(self) -> bool:
         """Whether a training pass of the TotalVI encoder only draws RNG without mutating stats."""
@@ -453,8 +541,15 @@ class HDProVAE(TOTALVAE):
         x: torch.Tensor,
         batch_index: torch.Tensor | None,
         panel_index: torch.Tensor | None,
+        n_samples: int = 1,
     ) -> dict[str, torch.Tensor | None]:
-        """Fast training/validation inference for observed library size preserving exact RNG offsets."""
+        """Fast inference for observed library size, skipping the dead TOTALVAE encoder.
+
+        Skips the unused 2.18M-parameter ``TOTALVAE.encoder`` in both training and ``eval()``
+        for any ``n_samples >= 1`` while advancing the RNG by the exact same ``Normal`` (and
+        training-mode dropout) draws so trajectories and ``eval()`` Monte Carlo draws remain
+        bitwise identical to ``super()._regular_inference``.
+        """
         n_cells = x.shape[0]
         encoder = self.encoder
         branches = (
@@ -464,25 +559,33 @@ class HDProVAE(TOTALVAE):
         deferred = self._deferred_stream(x)
         with torch.cuda.stream(deferred) if deferred is not None else contextlib.nullcontext():
             for fc_layers, head in branches:
-                for layers in fc_layers.fc_layers:
-                    weight = layers[0].weight
-                    for layer in layers:
-                        if isinstance(layer, nn.Dropout) and layer.training:
-                            mask_input = torch.empty(
-                                (n_cells, weight.shape[0]), dtype=weight.dtype, device=weight.device
-                            )
-                            F.dropout(mask_input, layer.p, True)
+                if self.training:
+                    for layers in fc_layers.fc_layers:
+                        weight = layers[0].weight
+                        for layer in layers:
+                            if isinstance(layer, nn.Dropout) and layer.training:
+                                mask_input = torch.empty(
+                                    (n_cells, weight.shape[0]), dtype=weight.dtype, device=weight.device
+                                )
+                                F.dropout(mask_input, layer.p, True)
                 _standard_normal((n_cells, head.out_features), dtype=head.weight.dtype, device=head.weight.device)
+            if n_samples > 1:
+                for _, head in branches:
+                    _standard_normal(
+                        (n_samples, n_cells, head.out_features), dtype=head.weight.dtype, device=head.weight.device
+                    )
 
         library_gene = x.sum(1).unsqueeze(1)
+        if n_samples > 1:
+            library_gene = library_gene.unsqueeze(0).expand((n_samples, library_gene.size(0), library_gene.size(1)))
         if self.protein_noise_model == "ambient_isotype":
             self.back_mean_prior = None
         elif self.n_panel > 0:
             py_back_alpha_prior = F.linear(
-                F.one_hot(panel_index.squeeze(-1), self.n_panel).float(), self.background_pro_alpha
+                F.one_hot(panel_index.squeeze(-1).to(torch.int64), self.n_panel).float(), self.background_pro_alpha
             )
             py_back_beta_prior = F.linear(
-                F.one_hot(panel_index.squeeze(-1), self.n_panel).float(),
+                F.one_hot(panel_index.squeeze(-1).to(torch.int64), self.n_panel).float(),
                 torch.exp(self.background_pro_log_beta),
             )
             self.back_mean_prior = Normal(py_back_alpha_prior, py_back_beta_prior)
@@ -544,19 +647,17 @@ class HDProVAE(TOTALVAE):
             ``qu`` always uses ``sample_index`` (real donor).
         """
         # Mask unmeasured protein entries before TotalVI's encoder pass so unmeasured
-        # counts / NaNs never leak into ql / library_gene (use_observed_lib_size=False).
-        cell_mask = self._cell_protein_mask(sample_index) if hasattr(self, "qz") else None
+        # counts / NaNs never leak into ql / library_gene (use_observed_lib_size=False)
+        # or qu (including panel-level masks when samples span panels).
+        cell_mask = self._cell_protein_mask(sample_index, panel_index=panel_index) if hasattr(self, "qz") else None
         y_safe = torch.where(cell_mask, y.clamp_min(0.0), torch.zeros_like(y)) if cell_mask is not None else y
 
-        if (
-            (self.training or self._replay_encoder_in_eval)
-            and n_samples == 1
-            and self.use_observed_lib_size
-            and hasattr(self, "qz")
-            and x.dim() == 2
-            and self._totalvi_encoder_is_replayable()
-        ):
-            out = self._observed_library_inference(x, batch_index, panel_index)
+        replay_train_or_val = (
+            (self.training or self._replay_encoder_in_eval) and n_samples == 1 and self._totalvi_encoder_is_replayable()
+        )
+        skip_eval = (not self.training) and (not self._replay_encoder_in_eval) and n_samples >= 1
+        if (replay_train_or_val or skip_eval) and self.use_observed_lib_size and hasattr(self, "qz") and x.dim() == 2:
+            out = self._observed_library_inference(x, batch_index, panel_index, n_samples=n_samples)
         else:
             # TotalVI encoder pass — we keep ql, library_gene, back_mean_prior, dispersions.
             # Its qz and z are discarded and replaced below.
@@ -684,17 +785,29 @@ class HDProVAE(TOTALVAE):
         """Compute ``KL(q(u|x,s) || p(u))`` under the configured prior."""
         return _kl_u(self, qu, sampled_u)
 
-    def _cell_protein_mask(self, sample_index: torch.Tensor | None) -> torch.Tensor | None:
-        """Return ``(batch, P)`` boolean mask for cells when partial-panel/RNA-only masking is active."""
-        if sample_index is None:
-            return None
-        mask_table = getattr(self, "sample_protein_mask", None)
-        if mask_table is None:
-            return None
-        if self._all_proteins_measured and not getattr(self.qu, "use_protein_mask_channels", False):
-            return None
-        idx = sample_index.reshape(-1).to(torch.long)
-        return mask_table[idx]
+    def _cell_protein_mask(
+        self,
+        sample_index: torch.Tensor | None,
+        panel_index: torch.Tensor | None = None,
+        *,
+        include_mask_channels: bool = True,
+    ) -> torch.Tensor | None:
+        """Return ``(batch, P)`` boolean mask combining sample-level and panel-level masks."""
+        mask: torch.Tensor | None = None
+        if sample_index is not None:
+            mask_table = getattr(self, "sample_protein_mask", None)
+            if mask_table is not None and (
+                not self._all_proteins_measured
+                or (include_mask_channels and getattr(self.qu, "use_protein_mask_channels", False))
+            ):
+                idx = sample_index.reshape(-1).to(torch.long)
+                mask = mask_table[idx]
+        panel_table = getattr(self, "_panel_protein_mask", None)
+        if panel_table is not None and panel_index is not None:
+            p_idx = panel_index.reshape(-1).to(torch.long)
+            p_mask = panel_table[p_idx]
+            mask = p_mask if mask is None else (mask & p_mask)
+        return mask
 
     def get_reconstruction_loss(
         self,
@@ -806,7 +919,9 @@ class HDProVAE(TOTALVAE):
         panel_index = tensors[self.panel_key]
         y = tensors[REGISTRY_KEYS.PROTEIN_EXP_KEY]
 
-        if self.protein_batch_mask is not None:
+        if self._panel_protein_mask is not None and panel_index is not None:
+            pro_batch_mask_minibatch = self._panel_protein_mask[panel_index.reshape(-1).to(torch.long)]
+        elif self.protein_batch_mask is not None and panel_index is not None:
             pro_batch_mask_minibatch = torch.zeros_like(y, dtype=torch.bool)
             for b in torch.unique(panel_index):
                 b_indices = (panel_index == b).reshape(-1)
@@ -818,7 +933,7 @@ class HDProVAE(TOTALVAE):
             pro_batch_mask_minibatch = None
 
         sample_index = tensors.get(REGISTRY_KEYS.SAMPLE_KEY)
-        cell_sample_mask = self._cell_protein_mask(sample_index)
+        cell_sample_mask = self._cell_protein_mask(sample_index, include_mask_channels=False)
         if cell_sample_mask is not None:
             if pro_batch_mask_minibatch is None:
                 pro_batch_mask_minibatch = cell_sample_mask
@@ -889,40 +1004,88 @@ class HDProVAE(TOTALVAE):
         if eff_prior_mode == "hierarchical":
             # Zero-sum centered hierarchical Gaussian prior on log e_{bp}:
             # centered deviations delta_{bp} = raw_{bp} - mu_{e,p} ~ N(0, sigma_w^2) model batch titration
-            # ratios while enforcing prod_b e_{bp} = 1 (e_{0p} = 1 for single-batch cohorts) so global
-            # per-protein efficiency drift cannot distort the empty-droplet ambient ratio a_p / a_iso.
+            # ratios while enforcing prod_{b in M_p} e_{bp} = 1 (e_{bp} = 1 when |M_p| <= 1 or unmeasured)
+            # so global per-protein efficiency drift cannot distort the empty-droplet ambient ratio a_p / a_iso.
             # Drops the LogNormal Jacobian so prior MAP mode is log e_{bp}^* = 0 (e_{bp}^* = 1) for every B.
             sigma_w = 0.5
-            mu_var = 1.0 + (sigma_w**2) / float(max(self.n_batch, 1))
-            mu_e = self.log_per_batch_efficiency.mean(dim=1, keepdim=True).T  # (1, P)
-            while mu_e.ndim < log_efficiency.ndim:
-                mu_e = mu_e.unsqueeze(0)
-            dev_term = (
-                0.5 * (log_efficiency / sigma_w).square() + math.log(sigma_w * math.sqrt(2.0 * math.pi))
-                if self.n_batch > 1
-                else torch.zeros_like(log_efficiency)
-            )
-            mean_term = 0.5 * mu_e.square() / mu_var + 0.5 * math.log(2.0 * math.pi * mu_var)
-            if scale_global:
-                n_obs_b = self._batch_obs_counts(batch_index)
-                if n_obs_b is not None:
-                    denom = n_obs_b.unsqueeze(-1)
-                    while denom.ndim < log_efficiency.ndim:
-                        denom = denom.unsqueeze(0)
-                    n_obs_total = (
-                        self.n_obs_per_sample.sum().clamp_min(1.0)
-                        if self.n_obs_per_sample is not None
-                        else (
-                            self.n_obs_per_batch.sum().clamp_min(1.0)
-                            if getattr(self, "n_obs_per_batch", None) is not None
-                            else n_obs_b.max().clamp_min(1.0)
+            if self._all_batch_proteins_measured:
+                mu_var = 1.0 + (sigma_w**2) / float(max(self.n_batch, 1))
+                mu_e = self.log_per_batch_efficiency.mean(dim=1, keepdim=True).T  # (1, P)
+                while mu_e.ndim < log_efficiency.ndim:
+                    mu_e = mu_e.unsqueeze(0)
+                dev_term = (
+                    0.5 * (log_efficiency / sigma_w).square() + math.log(sigma_w * math.sqrt(2.0 * math.pi))
+                    if self.n_batch > 1
+                    else torch.zeros_like(log_efficiency)
+                )
+                mean_term = 0.5 * mu_e.square() / mu_var + 0.5 * math.log(2.0 * math.pi * mu_var)
+                if scale_global:
+                    n_obs_b = self._batch_obs_counts(batch_index)
+                    if n_obs_b is not None:
+                        denom = n_obs_b.unsqueeze(-1)
+                        while denom.ndim < log_efficiency.ndim:
+                            denom = denom.unsqueeze(0)
+                        n_obs_total = (
+                            self.n_obs_per_sample.sum().clamp_min(1.0)
+                            if self.n_obs_per_sample is not None
+                            else (
+                                self.n_obs_per_batch.sum().clamp_min(1.0)
+                                if getattr(self, "n_obs_per_batch", None) is not None
+                                else n_obs_b.max().clamp_min(1.0)
+                            )
                         )
-                    )
-                    lkl_back_pro_full = dev_term / denom + mean_term / n_obs_total
+                        lkl_back_pro_full = dev_term / denom + mean_term / n_obs_total
+                    else:
+                        lkl_back_pro_full = dev_term + mean_term / float(max(self.n_batch, 1))
                 else:
                     lkl_back_pro_full = dev_term + mean_term / float(max(self.n_batch, 1))
             else:
-                lkl_back_pro_full = dev_term + mean_term / float(max(self.n_batch, 1))
+                # Masked-batch hierarchical prior centered strictly over measured batches M_p
+                m_f = self._batch_protein_mask.to(dtype=log_efficiency.dtype)  # (P, B)
+                k_p = m_f.sum(dim=1)  # (P,)
+                k_safe = k_p.clamp_min(1.0)
+                mu_e = ((self.log_per_batch_efficiency * m_f).sum(dim=1) / k_safe).unsqueeze(0)  # (1, P)
+                mu_var = (1.0 + (sigma_w**2) / k_safe).unsqueeze(0)  # (1, P)
+                k_row = k_p.unsqueeze(0)  # (1, P)
+                while mu_e.ndim < log_efficiency.ndim:
+                    mu_e = mu_e.unsqueeze(0)
+                    mu_var = mu_var.unsqueeze(0)
+                    k_row = k_row.unsqueeze(0)
+                dev_raw = 0.5 * (log_efficiency / sigma_w).square() + math.log(sigma_w * math.sqrt(2.0 * math.pi))
+                dev_term = torch.where(k_row > 1.0, dev_raw, torch.zeros_like(log_efficiency))
+                mean_raw = 0.5 * mu_e.square() / mu_var + 0.5 * (math.log(2.0 * math.pi) + torch.log(mu_var))
+                mean_term = torch.where(k_row > 0.0, mean_raw, torch.zeros_like(mu_e))
+                if scale_global:
+                    n_bp = getattr(self, "n_obs_per_batch_protein", None)
+                    if n_bp is not None:
+                        b_idx = batch_index.reshape(-1).to(torch.long).clamp(0, n_bp.shape[0] - 1)
+                        denom = n_bp[b_idx].clamp_min(1.0)
+                        n_obs_p = n_bp.sum(dim=0).clamp_min(1.0).unsqueeze(0)
+                        while denom.ndim < log_efficiency.ndim:
+                            denom = denom.unsqueeze(0)
+                        while n_obs_p.ndim < log_efficiency.ndim:
+                            n_obs_p = n_obs_p.unsqueeze(0)
+                        lkl_back_pro_full = dev_term / denom + mean_term / n_obs_p
+                    else:
+                        n_obs_b = self._batch_obs_counts(batch_index)
+                        if n_obs_b is not None:
+                            denom = n_obs_b.unsqueeze(-1)
+                            while denom.ndim < log_efficiency.ndim:
+                                denom = denom.unsqueeze(0)
+                            n_obs_total = (
+                                self.n_obs_per_sample.sum().clamp_min(1.0)
+                                if self.n_obs_per_sample is not None
+                                else (
+                                    self.n_obs_per_batch.sum().clamp_min(1.0)
+                                    if getattr(self, "n_obs_per_batch", None) is not None
+                                    else n_obs_b.max().clamp_min(1.0)
+                                )
+                            )
+                            lkl_back_pro_full = dev_term / denom + mean_term / n_obs_total
+                        else:
+                            lkl_back_pro_full = dev_term + mean_term / k_row.clamp_min(1.0)
+                else:
+                    lkl_back_pro_full = dev_term + mean_term / k_row.clamp_min(1.0)
             if mask_b is not None:
                 lkl_back_pro_full = torch.where(mask_b, lkl_back_pro_full, torch.zeros_like(lkl_back_pro_full))
         else:
@@ -931,12 +1094,20 @@ class HDProVAE(TOTALVAE):
             if mask_b is not None:
                 lkl_back_pro_full = torch.where(mask_b, lkl_back_pro_full, torch.zeros_like(lkl_back_pro_full))
             if scale_global:
-                n_obs_b = self._batch_obs_counts(batch_index)
-                if n_obs_b is not None:
-                    denom = n_obs_b.unsqueeze(-1)
+                n_bp = None if self._all_batch_proteins_measured else getattr(self, "n_obs_per_batch_protein", None)
+                if n_bp is not None:
+                    b_idx = batch_index.reshape(-1).to(torch.long).clamp(0, n_bp.shape[0] - 1)
+                    denom = n_bp[b_idx].clamp_min(1.0)
                     while denom.ndim < lkl_back_pro_full.ndim:
                         denom = denom.unsqueeze(0)
                     lkl_back_pro_full = lkl_back_pro_full / denom
+                else:
+                    n_obs_b = self._batch_obs_counts(batch_index)
+                    if n_obs_b is not None:
+                        denom = n_obs_b.unsqueeze(-1)
+                        while denom.ndim < lkl_back_pro_full.ndim:
+                            denom = denom.unsqueeze(0)
+                        lkl_back_pro_full = lkl_back_pro_full / denom
         kl_div_back_pro = (
             kl_div_back_pro_full.sum(dim=-1) + lkl_back_pro_full.sum(dim=-1) + lkl_protein_expressed.sum(dim=-1)
         )
@@ -965,7 +1136,7 @@ class HDProVAE(TOTALVAE):
         }
         extra_metrics = (
             {
-                "z": inference_outputs[MODULE_KEYS.Z_KEY],
+                "z": inference_outputs.get("u", inference_outputs[MODULE_KEYS.Z_KEY]),
                 "batch": tensors[REGISTRY_KEYS.BATCH_KEY],
                 "labels": tensors[REGISTRY_KEYS.LABELS_KEY],
             }
@@ -1054,6 +1225,7 @@ class HDProVAE(TOTALVAE):
             or self.protein_noise_model != "totalvi"
             or getattr(self, "rna_ambient", False)
             or has_sample_mask
+            or getattr(self, "_panel_protein_mask", None) is not None
             or getattr(self, "efficiency_prior_mode", "independent") != "independent"
             or getattr(self, "scale_global_priors_by_n_obs", False)
             or "unstained_mask" in tensors
@@ -1088,6 +1260,9 @@ class HDProVAE(TOTALVAE):
             reconst_losses = loss_out.reconstruction_loss
             kl_local = loss_out.kl_local
             extra_metrics = loss_out.extra_metrics
+            if self.extra_payload_autotune and "u" in inference_outputs:
+                extra_metrics = dict(extra_metrics)
+                extra_metrics["z"] = inference_outputs["u"]
 
         if "eps" not in inference_outputs:
             return loss_out
@@ -1502,11 +1677,28 @@ class HDProVAE(TOTALVAE):
         return base
 
     def _effective_log_per_batch_efficiency(self) -> torch.Tensor:
-        """Per-batch log protein efficiency ``(P, B)``; zero-sum centered across batches in hierarchical mode."""
+        """Per-batch log protein efficiency ``(P, B)``; zero-sum centered across measured batches."""
         raw = self.log_per_batch_efficiency
         if getattr(self, "efficiency_prior_mode", "independent") == "hierarchical":
-            return raw - raw.mean(dim=1, keepdim=True)
+            if self._all_batch_proteins_measured or getattr(self, "_batch_protein_mask", None) is None:
+                return raw - raw.mean(dim=1, keepdim=True)
+            m = self._batch_protein_mask
+            m_f = m.to(dtype=raw.dtype)
+            k_p = m_f.sum(dim=1, keepdim=True)
+            mu_e = (raw * m_f).sum(dim=1, keepdim=True) / k_p.clamp_min(1.0)
+            active = m & (k_p > 1.0)
+            return torch.where(active, raw - mu_e, torch.zeros_like(raw))
         return raw
+
+    @contextlib.contextmanager
+    def _skip_rna_decoder(self):
+        """Temporarily skip the unused RNA decoder branch during protein-only inference."""
+        prev = getattr(self.decoder, "skip_rna_decoder", False)
+        self.decoder.skip_rna_decoder = True
+        try:
+            yield
+        finally:
+            self.decoder.skip_rna_decoder = prev
 
     @auto_move_data
     def generative(
@@ -1528,7 +1720,8 @@ class HDProVAE(TOTALVAE):
     ):
         """TOTALVAE generative step, extended by the protein and optional RNA ambient noise models."""
         mode = getattr(self, "protein_noise_model", "totalvi")
-        self.decoder.skip_unread = mode == "ambient_isotype" and self.gene_likelihood == "nb"
+        skip_rna = bool(getattr(self.decoder, "skip_rna_decoder", False))
+        self.decoder.skip_unread = (not skip_rna) and mode == "ambient_isotype" and self.gene_likelihood == "nb"
         try:
             out = super().generative(
                 z, library_gene, batch_index, label, cont_covs, cat_covs, size_factor, transform_batch
@@ -1537,29 +1730,30 @@ class HDProVAE(TOTALVAE):
             self.decoder.skip_unread = False
         # Smooth dispersion floor: theta_g = floor + exp(px_r) > floor with non-zero gradient everywhere,
         # consistent across training loss, get_rna_posterior(), and posterior predictive sampling.
-        rna_floor = getattr(self, "rna_dispersion_floor", None)
-        if rna_floor is not None:
-            out["px_"]["r"] = out["px_"]["r"] + rna_floor
-        if getattr(self, "rna_ambient", False):
-            if log_c_rna is None:
-                raise NotImplementedError("rna_ambient=True needs log_c_rna from inference.")
-            px_ = out["px_"]
-            amb_idx = (
-                rna_amb_index
-                if rna_amb_index is not None
-                else self._rna_group_index(batch_index, z.shape[-2], z.device)
-            )
-            amb_b = self.rna_profile[amb_idx]
-            alpha = torch.sigmoid(self.rna_rt_alpha_logit)
-            log_lib_ratio = torch.log(library_gene.clamp_min(1.0)) - self.rna_log_lib_med[amb_idx]
-            c_eff = torch.exp((log_c_rna + alpha * log_lib_ratio).clamp(max=20.0))
-            rho = (c_eff / library_gene.clamp_min(1.0)).clamp(max=MAX_RNA_AMBIENT_RHO)
-            px_["rate"] = library_gene * torch.lerp(px_["scale"], amb_b, rho)
-            if not self.training:
-                px_["c_eff"] = c_eff
-                px_["rho"] = rho
-                px_["ambient_rate"] = library_gene * rho * amb_b
-                px_["native_rate"] = library_gene * (1.0 - rho) * px_["scale"]
+        if not skip_rna:
+            rna_floor = getattr(self, "rna_dispersion_floor", None)
+            if rna_floor is not None:
+                out["px_"]["r"] = out["px_"]["r"] + rna_floor
+            if getattr(self, "rna_ambient", False):
+                if log_c_rna is None:
+                    raise NotImplementedError("rna_ambient=True needs log_c_rna from inference.")
+                px_ = out["px_"]
+                amb_idx = (
+                    rna_amb_index
+                    if rna_amb_index is not None
+                    else self._rna_group_index(batch_index, z.shape[-2], z.device)
+                )
+                amb_b = self.rna_profile[amb_idx]
+                alpha = torch.sigmoid(self.rna_rt_alpha_logit)
+                log_lib_ratio = torch.log(library_gene.clamp_min(1.0)) - self.rna_log_lib_med[amb_idx]
+                c_eff = torch.exp((log_c_rna + alpha * log_lib_ratio).clamp(max=20.0))
+                rho = (c_eff / library_gene.clamp_min(1.0)).clamp(max=MAX_RNA_AMBIENT_RHO)
+                px_["rate"] = library_gene * torch.lerp(px_["scale"], amb_b, rho)
+                if not self.training:
+                    px_["c_eff"] = c_eff
+                    px_["rho"] = rho
+                    px_["ambient_rate"] = library_gene * rho * amb_b
+                    px_["native_rate"] = library_gene * (1.0 - rho) * px_["scale"]
         eff_hier = getattr(self, "efficiency_prior_mode", "independent") == "hierarchical"
         b_idx = batch_index if transform_batch is None else torch.full_like(batch_index, int(transform_batch))
         if eff_hier:
@@ -1725,7 +1919,27 @@ class HDProVAE(TOTALVAE):
         inf_in = self._get_inference_input(tensors)
         inf_out = self.inference(**inf_in, n_samples=n_samples)
         gen_in = self._get_generative_input(tensors, inf_out)
-        gen_out = self.generative(**gen_in)
+        with self._skip_rna_decoder():
+            gen_out = self.generative(**gen_in)
+        return self._protein_components_from_generative(
+            tensors,
+            gen_out,
+            n_samples=n_samples,
+            native_posterior_mode=native_posterior_mode,
+            outlier_bg_prob=outlier_bg_prob,
+        )
+
+    @torch.inference_mode()
+    def _protein_components_from_generative(
+        self,
+        tensors: dict[str, torch.Tensor],
+        gen_out: dict[str, Any],
+        *,
+        n_samples: int = 1,
+        native_posterior_mode: str = "gamma_poisson",
+        outlier_bg_prob: float = 0.01,
+    ) -> dict[str, torch.Tensor]:
+        """Compute expected protein components from pre-evaluated generative outputs."""
         py_ = gen_out["py_"]
         eff = gen_out["per_batch_efficiency"]
         if "native_mean" not in py_:

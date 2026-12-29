@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING
 
-from .model._hdprovi import HDProVI
+import numpy as np
+
+from .model._hdprovi import HDProVI, _reference_schedule
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -14,8 +17,23 @@ if TYPE_CHECKING:
     from mudata import MuData
 
     from .preprocessing._ambient import AmbientProfile
+    from .preprocessing._rna_ambient import RnaAmbientProfile
 
 GUARD_METRICS = ("residual_active_units", "residual_share")
+
+
+def _resolve_kl_warmup_epochs(train_params: Mapping[str, Any]) -> int | None:
+    """Resolve scalar KL warm-up epoch length from ``train_params`` when statically known."""
+    n_ep_kw = train_params.get("n_epochs_kl_warmup")
+    if isinstance(n_ep_kw, (int, np.integer)) and not isinstance(n_ep_kw, bool):
+        return int(n_ep_kw) if int(n_ep_kw) > 0 else None
+    if n_ep_kw is not None or train_params.get("n_steps_kl_warmup") is not None:
+        return None
+    max_ep = train_params.get("max_epochs")
+    if max_ep is not None and not (isinstance(max_ep, (int, np.integer)) and not isinstance(max_ep, bool)):
+        return None
+    _, warmup = _reference_schedule(None if max_ep is None else int(max_ep), None, None)
+    return warmup
 
 
 def run_autotune(
@@ -27,6 +45,7 @@ def run_autotune(
     *,
     protein_noise_model: str | None = None,
     ambient_profile: AmbientProfile | Mapping[Any, AmbientProfile] | None = None,
+    rna_ambient_profile: RnaAmbientProfile | None = None,
     isotype_names: Sequence[str] | None = None,
     measured_proteins_by_sample: Mapping[Any, Sequence[str]] | None = None,
     **kwargs,
@@ -36,16 +55,19 @@ def run_autotune(
     A thin wrapper of :func:`scvi.autotune.run_autotune` with ``model_cls=HDProVI``.
     Supports both :class:`~anndata.AnnData` (via :meth:`~hdprovi.HDProVI.setup_anndata`)
     and :class:`~mudata.MuData` (via :meth:`~hdprovi.HDProVI.setup_mudata`), and forwards
-    ``sample_key``, per-sample/lane ``ambient_profile``, ``isotype_names``, and
-    ``measured_proteins_by_sample`` into ``search_space["model_params"]``.
+    ``sample_key``, per-sample/lane ``ambient_profile``, ``rna_ambient_profile``,
+    ``isotype_names``, and ``measured_proteins_by_sample`` into
+    ``search_space["model_params"]``.
 
     When the primary metric is a logged Lightning metric (ending in ``_validation`` or
     ``_train``), it also reports ``residual_active_units`` and ``residual_share`` for the
     same stage to flag trials whose donor residual ``eps`` may have collapsed.
 
-    A scib-metrics target goes through scvi-tools' own scib callback, with two upstream
-    limits: it passes a zero ``X`` to the scib benchmarker, so pass ``solver="randomized"``
-    (ARPACK fails on it), and the reported score pools the latent of every epoch.
+    A scib-metrics target goes through scvi-tools' own scib callback, scoring the
+    donor-invariant cell-state representation ``u`` (emitted as ``"z"`` in the autotune
+    payload), with two upstream limits: it passes a zero ``X`` to the scib benchmarker,
+    so pass ``solver="randomized"`` (ARPACK fails on it), and the reported score pools
+    the latent of every epoch.
 
     Needs the optional extra: ``pip install "hdprovi[autotune]"``.
 
@@ -66,6 +88,9 @@ def run_autotune(
     ambient_profile
         Optional :class:`~hdprovi.AmbientProfile` (per-sample, per-lane, or 1D) forwarded
         into ``model_params`` so every Ray worker receives the exact empty-droplet prior.
+    rna_ambient_profile
+        Optional :class:`~hdprovi.RnaAmbientProfile` forwarded into ``model_params`` so
+        every Ray worker activates the same RNA ambient mixture prior.
     isotype_names
         Optional isotype control feature names forwarded into ``model_params``.
     measured_proteins_by_sample
@@ -92,6 +117,7 @@ def run_autotune(
     for key, val in (
         ("protein_noise_model", protein_noise_model),
         ("ambient_profile", ambient_profile),
+        ("rna_ambient_profile", rna_ambient_profile),
         ("isotype_names", None if isotype_names is None else list(isotype_names)),
         (
             "measured_proteins_by_sample",
@@ -106,6 +132,25 @@ def run_autotune(
             model_params[key] = val
 
     search_space = {**search_space, "model_params": model_params}
+
+    scheduler = kwargs.get("scheduler", "asha")
+    if scheduler == "asha":
+        sched_kw = kwargs.get("scheduler_kwargs") or {}
+        grace_period = sched_kw.get("grace_period", 1)
+        kl_warmup = _resolve_kl_warmup_epochs(search_space.get("train_params") or {})
+        if (
+            kl_warmup is not None
+            and isinstance(grace_period, (int, float, np.integer, np.floating))
+            and not isinstance(grace_period, bool)
+            and float(grace_period) < float(kl_warmup)
+        ):
+            warnings.warn(
+                f"ASHA scheduler grace_period={grace_period} is smaller than KL warm-up ({kl_warmup} epochs): "
+                "trials may be pruned while kl_weight < 1.0 before the u/eps priors finish warming up. "
+                f"Pass scheduler_kwargs={{'grace_period': {kl_warmup}}} or scheduler='fifo'.",
+                UserWarning,
+                stacklevel=2,
+            )
 
     metrics = [metrics] if isinstance(metrics, str) else list(metrics)
     if not metrics:

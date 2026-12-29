@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import torch
 from scipy import sparse
+from scipy.spatial import cKDTree
 from scipy.spatial.distance import pdist
 from scipy.stats import spearmanr
 from scvi import REGISTRY_KEYS
@@ -95,20 +96,29 @@ def _cv_balanced_accuracy(features: np.ndarray, labels: np.ndarray, *, max_split
 
 def _knn_label_entropy(features: np.ndarray, labels: np.ndarray, *, k: int = 15) -> float:
     """Normalized kNN label mixing entropy in ``[0, 1]`` (1 = maximally mixed across samples)."""
-    n_cells = features.shape[0]
-    n_classes = int(np.unique(labels).size)
+    feats = np.asarray(features, dtype=np.float64)
+    n_cells = feats.shape[0]
+    _, inv_labels = np.unique(labels, return_inverse=True)
+    n_classes = int(inv_labels.max()) + 1 if n_cells > 0 else 0
     if n_cells < 3 or n_classes < 2:
         return float("nan")
-    k_eff = min(k, n_cells - 1)
-    nn = NearestNeighbors(n_neighbors=k_eff + 1, metric="euclidean").fit(features)
-    indices = nn.kneighbors(features, return_distance=False)[:, 1:]
-    neigh_labels = labels[indices]
-    entropies = np.zeros(n_cells, dtype=np.float64)
-    for i in range(n_cells):
-        _, cnts = np.unique(neigh_labels[i], return_counts=True)
-        probs = cnts / cnts.sum()
-        entropies[i] = -float(np.sum(probs * np.log(np.clip(probs, 1e-12, None))))
-    return float(np.mean(entropies) / np.log(n_classes))
+    k_eff = min(int(k), n_cells - 1)
+    tree = cKDTree(feats)
+    _, indices = tree.query(feats, k=k_eff + 1, workers=-1)
+    neigh_labels = inv_labels[indices[:, 1:]]
+    # Exact multiplicity identity: H_i = -(1/k) * sum_m log(c_{i,m} / k) = -sum_g (n_g/k) log(n_g/k).
+    # Sorting each row and extracting run lengths gives the exact class counts across all rows in O(N k log k).
+    sorted_lbl = np.sort(neigh_labels, axis=1)
+    is_new = np.empty_like(sorted_lbl, dtype=np.bool_)
+    is_new[:, 0] = True
+    if k_eff > 1:
+        is_new[:, 1:] = sorted_lbl[:, 1:] != sorted_lbl[:, :-1]
+    starts = np.flatnonzero(is_new.ravel())
+    lengths = np.diff(np.append(starts, n_cells * k_eff))
+    probs = np.arange(1, k_eff + 1, dtype=np.float64) / float(k_eff)
+    ent_table = -probs * np.log(probs)
+    mean_entropy = float(ent_table[lengths - 1].sum()) / float(n_cells)
+    return float(mean_entropy / np.log(n_classes))
 
 
 def check_latent_disentanglement(
@@ -161,7 +171,15 @@ def check_latent_disentanglement(
         valid_ct = ct_series.notna().to_numpy()
         ct_labels = ct_series[valid_ct].astype(str).to_numpy()
         if np.unique(ct_labels).size >= 2 and len(ct_labels) > np.unique(ct_labels).size:
-            cell_type_sil = float(silhouette_score(u[valid_ct], ct_labels))
+            n_ct = len(ct_labels)
+            cell_type_sil = float(
+                silhouette_score(
+                    u[valid_ct],
+                    ct_labels,
+                    sample_size=min(10_000, n_ct),
+                    random_state=0,
+                )
+            )
 
     flags: list[DiagnosticFlag] = []
     if n_registered_samples >= 2:
@@ -319,39 +337,51 @@ def check_donor_ppc(
         strata_keys = [str(s) for s in sample_col]
 
     strata_arr = np.asarray(strata_keys, dtype=object)
-    unique_strata = sorted(set(strata_keys))
     prots = list(pred_df.columns)
+    raw_cols = [_lookup_col(raw_df, p) for p in prots]
+    pred_mat = pred_df.to_numpy(dtype=np.float64)
+    raw_mat = raw_df[raw_cols].to_numpy(dtype=np.float64)
+    valid_mat = np.isfinite(pred_mat)
+    pred_safe = np.where(valid_mat, pred_mat, 0.0)
+    raw_safe = np.where(valid_mat, raw_mat, 0.0)
+    n_obs = pred_mat.shape[0]
 
-    rows: list[dict[str, Any]] = []
     n_skipped_min_cells = 0
-    for stratum in unique_strata:
-        idx = strata_arr == stratum
-        for prot in prots:
-            pred_v = pred_df[prot].to_numpy(dtype=np.float64)[idx]
-            valid = np.isfinite(pred_v)
-            if not valid.any():
-                continue
-            if int(valid.sum()) < eff_min_cells:
-                n_skipped_min_cells += 1
-                continue
-            raw_v = raw_df[_lookup_col(raw_df, prot)].to_numpy(dtype=np.float64)[idx][valid]
-            p_v = pred_v[valid]
-            obs_mean = float(np.mean(raw_v))
-            pred_mean = float(np.mean(p_v))
-            log2_err = float(np.log2((obs_mean + 1.0) / (pred_mean + 1.0)))
-            rows.append(
+    if n_obs > 0 and len(prots) > 0:
+        unique_strata, strata_codes = np.unique(strata_arr, return_inverse=True)
+        n_strata = len(unique_strata)
+        st_ind = sparse.csr_matrix(
+            (np.ones(n_obs, dtype=np.float64), (strata_codes, np.arange(n_obs))),
+            shape=(n_strata, n_obs),
+        )
+        counts_mat = np.rint(st_ind @ valid_mat.astype(np.float64)).astype(np.int64)
+        obs_sum_mat = st_ind @ raw_safe
+        pred_sum_mat = st_ind @ pred_safe
+        has_any = counts_mat > 0
+        kept = counts_mat >= eff_min_cells
+        n_skipped_min_cells = int((has_any & ~kept).sum())
+        st_idx, p_idx = np.nonzero(kept)
+        if st_idx.size:
+            n_cells_vec = counts_mat[st_idx, p_idx]
+            obs_mean_vec = obs_sum_mat[st_idx, p_idx] / n_cells_vec
+            pred_mean_vec = pred_sum_mat[st_idx, p_idx] / n_cells_vec
+            log2_err_vec = np.log2((obs_mean_vec + 1.0) / (pred_mean_vec + 1.0))
+            ppc_table = pd.DataFrame(
                 {
-                    "stratum": stratum,
-                    "protein": prot,
-                    "n_cells": int(valid.sum()),
-                    "observed_mean": obs_mean,
-                    "predicted_mean": pred_mean,
-                    "log2_residual": log2_err,
-                    "abs_log2_residual": abs(log2_err),
+                    "stratum": unique_strata[st_idx].tolist(),
+                    "protein": [prots[j] for j in p_idx],
+                    "n_cells": n_cells_vec.astype(int),
+                    "observed_mean": obs_mean_vec,
+                    "predicted_mean": pred_mean_vec,
+                    "log2_residual": log2_err_vec,
+                    "abs_log2_residual": np.abs(log2_err_vec),
                 }
             )
+        else:
+            ppc_table = pd.DataFrame()
+    else:
+        ppc_table = pd.DataFrame()
 
-    ppc_table = pd.DataFrame(rows)
     if len(ppc_table):
         ppc_table = ppc_table.sort_values("abs_log2_residual", ascending=False).reset_index(drop=True)
         ppc_corr = _safe_spearman(
@@ -364,49 +394,44 @@ def check_donor_ppc(
         max_abs_res = float("nan")
 
     # Own-vs-permuted donor specificity on donor-level mean profiles (measured proteins)
-    donors = sorted(set(sample_col))
-    donor_obs_vecs: list[np.ndarray] = []
-    donor_pred_vecs: list[np.ndarray] = []
-    for sid in donors:
-        idx = sample_col == sid
-        p_mat = pred_df.to_numpy(dtype=np.float64)[idx]
-        r_mat = raw_df[[_lookup_col(raw_df, p) for p in prots]].to_numpy(dtype=np.float64)[idx]
-        if not np.isfinite(p_mat).any():
-            continue
-        valid_p = np.isfinite(p_mat)
-        cnt_p = valid_p.sum(axis=0)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            obs_sum = np.where(valid_p, np.log1p(r_mat), 0.0).sum(axis=0)
-            pred_sum = np.where(valid_p, np.log1p(np.clip(np.where(valid_p, p_mat, 0.0), 0.0, None)), 0.0).sum(axis=0)
-            obs_vec = np.where(cnt_p > 0, obs_sum / np.maximum(cnt_p, 1), np.nan)
-            pred_vec = np.where(cnt_p > 0, pred_sum / np.maximum(cnt_p, 1), np.nan)
-        donor_obs_vecs.append(obs_vec)
-        donor_pred_vecs.append(pred_vec)
-
     own_err = float("nan")
     other_err = float("nan")
     specificity_margin = float("nan")
-    if len(donor_obs_vecs) >= 2:
-        obs_arr = np.vstack(donor_obs_vecs)
-        pred_arr = np.vstack(donor_pred_vecs)
-        own_errs: list[float] = []
-        other_errs: list[float] = []
-        n_d = obs_arr.shape[0]
-        for i in range(n_d):
-            valid_i = np.isfinite(obs_arr[i]) & np.isfinite(pred_arr[i])
-            if not valid_i.any():
-                continue
-            own_errs.append(float(np.mean((obs_arr[i, valid_i] - pred_arr[i, valid_i]) ** 2)))
-            for j in range(n_d):
-                if i == j:
+    if n_obs > 0 and len(prots) > 0:
+        donors, donor_codes = np.unique(sample_col, return_inverse=True)
+        n_donors = len(donors)
+        d_ind = sparse.csr_matrix(
+            (np.ones(n_obs, dtype=np.float64), (donor_codes, np.arange(n_obs))),
+            shape=(n_donors, n_obs),
+        )
+        d_cnt = d_ind @ valid_mat.astype(np.float64)
+        log_raw = np.where(valid_mat, np.log1p(np.maximum(raw_safe, 0.0)), 0.0)
+        log_pred = np.where(valid_mat, np.log1p(np.maximum(pred_safe, 0.0)), 0.0)
+        d_obs_sum = d_ind @ log_raw
+        d_pred_sum = d_ind @ log_pred
+        active_donors = d_cnt.sum(axis=1) > 0
+        with np.errstate(invalid="ignore", divide="ignore"):
+            obs_arr = np.where(d_cnt > 0, d_obs_sum / np.maximum(d_cnt, 1.0), np.nan)[active_donors]
+            pred_arr = np.where(d_cnt > 0, d_pred_sum / np.maximum(d_cnt, 1.0), np.nan)[active_donors]
+        if obs_arr.shape[0] >= 2:
+            own_errs: list[float] = []
+            other_errs: list[float] = []
+            n_d = obs_arr.shape[0]
+            for i in range(n_d):
+                valid_i = np.isfinite(obs_arr[i]) & np.isfinite(pred_arr[i])
+                if not valid_i.any():
                     continue
-                valid_ij = np.isfinite(obs_arr[i]) & np.isfinite(pred_arr[j])
-                if valid_ij.any():
-                    other_errs.append(float(np.mean((obs_arr[i, valid_ij] - pred_arr[j, valid_ij]) ** 2)))
-        if own_errs and other_errs:
-            own_err = float(np.mean(own_errs))
-            other_err = float(np.mean(other_errs))
-            specificity_margin = other_err - own_err
+                own_errs.append(float(np.mean((obs_arr[i, valid_i] - pred_arr[i, valid_i]) ** 2)))
+                for j in range(n_d):
+                    if i == j:
+                        continue
+                    valid_ij = np.isfinite(obs_arr[i]) & np.isfinite(pred_arr[j])
+                    if valid_ij.any():
+                        other_errs.append(float(np.mean((obs_arr[i, valid_ij] - pred_arr[j, valid_ij]) ** 2)))
+            if own_errs and other_errs:
+                own_err = float(np.mean(own_errs))
+                other_err = float(np.mean(other_errs))
+                specificity_margin = other_err - own_err
 
     flags: list[DiagnosticFlag] = []
     if ppc_table.empty:

@@ -321,6 +321,17 @@ def check_protein_collapse(
     )
 
 
+def _stained_cell_mask(model: HDProVI, target: Any, row_index: pd.Index) -> np.ndarray:
+    """Boolean mask selecting stained (non-unstained-control) cells aligned to ``row_index``."""
+    mgr = model.get_anndata_manager(target, required=True)
+    if "unstained_mask" not in mgr.data_registry:
+        return np.ones(len(row_index), dtype=bool)
+    u_all = np.asarray(mgr.get_from_registry("unstained_mask"), dtype=np.float32).reshape(-1) > 0.5
+    if target.obs_names.equals(row_index):
+        return ~u_all
+    return ~pd.Series(u_all, index=target.obs_names).loc[row_index].to_numpy(dtype=bool)
+
+
 def _ambient_profile_observed_spearman(model: HDProVI, target: Any) -> float:
     """Spearman rank correlation between empty-droplet ambient profile and mean observed cell protein counts."""
     amb_buf = getattr(model.module, "ambient_profile", None)
@@ -350,7 +361,8 @@ def _ambient_profile_observed_spearman(model: HDProVI, target: Any) -> float:
         return float("nan")
 
     available = model._protein_available(target, np.arange(n_obs))
-    valid_code = (codes >= 0) & (codes < rates.shape[0])
+    stained_all = _stained_cell_mask(model, target, target.obs_names)
+    valid_code = (codes >= 0) & (codes < rates.shape[0]) & stained_all
     mean_raw = np.full(n_prot, np.nan, dtype=np.float64)
     mean_amb = np.full(n_prot, np.nan, dtype=np.float64)
     for j in range(n_prot):
@@ -393,21 +405,33 @@ def check_ambient_isotype_calibration(
     flags: list[DiagnosticFlag] = []
     metrics: dict[str, Any] = {}
 
+    isotypes = list(getattr(model, "isotype_names", None) or [])
     if decomp is None:
         decomp = model.get_protein_noise_decomposition(
-            target, n_draws=n_draws, batch_size=batch_size, impute_unmeasured=False
+            target,
+            n_draws=n_draws,
+            batch_size=batch_size,
+            impute_unmeasured=False,
+            drop_isotypes=False,
         )
 
     raw_df = _raw_protein_frame(model, target, row_index=decomp["ambient"].index)
+    stained_mask = _stained_cell_mask(model, target, decomp["ambient"].index)
     rows: list[dict[str, Any]] = []
 
     # 1. Isotype leakage check (only when isotypes are configured)
-    isotypes = list(getattr(model, "isotype_names", None) or [])
     if mode == "ambient_isotype" and isotypes:
-        full_decomp = model._protein_decomposition(
-            target, None, n_draws, batch_size, drop_isotypes=False, impute_unmeasured=False
-        )
-        full_raw_df = _raw_protein_frame(model, target, row_index=full_decomp["native"].index)
+        decomp_cols_str = {str(c) for c in decomp["native"].columns}
+        if all(str(iso) in decomp_cols_str for iso in isotypes):
+            full_decomp = decomp
+            full_raw_df = raw_df
+            full_stained_mask = stained_mask
+        else:
+            full_decomp = model._protein_decomposition(
+                target, None, n_draws, batch_size, drop_isotypes=False, impute_unmeasured=False
+            )
+            full_raw_df = _raw_protein_frame(model, target, row_index=full_decomp["native"].index)
+            full_stained_mask = _stained_cell_mask(model, target, full_decomp["native"].index)
         max_iso_native = float("nan")
         for iso in isotypes:
             try:
@@ -415,7 +439,7 @@ def check_ambient_isotype_calibration(
             except KeyError:
                 continue
             nat_iso = full_decomp["native"][iso_col].to_numpy(dtype=np.float64)
-            valid = np.isfinite(nat_iso)
+            valid = np.isfinite(nat_iso) & full_stained_mask
             if not valid.any():
                 continue
             iso_nat_mean = float(np.mean(np.abs(nat_iso[valid])))
@@ -451,7 +475,7 @@ def check_ambient_isotype_calibration(
             )
         metrics["max_isotype_native_mean"] = max_iso_native
 
-    # 2. Ambient calibration drift & ambient dominance across biological proteins
+    # 2. Ambient calibration drift & ambient dominance across biological proteins (stained cells only)
     isotype_set = {str(x) for x in isotypes}
     amb_fracs: list[float] = []
     for prot in decomp["ambient"].columns:
@@ -459,7 +483,7 @@ def check_ambient_isotype_calibration(
             continue
         amb = decomp["ambient"][prot].to_numpy(dtype=np.float64)
         obs = decomp["observed"][prot].to_numpy(dtype=np.float64)
-        valid = np.isfinite(amb) & np.isfinite(obs)
+        valid = np.isfinite(amb) & np.isfinite(obs) & stained_mask
         if not valid.any():
             continue
         mean_raw = float(np.mean(raw_df[_lookup_col(raw_df, prot)].to_numpy(dtype=np.float64)[valid]))

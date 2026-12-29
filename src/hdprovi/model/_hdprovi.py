@@ -467,11 +467,52 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         batch_counts = pd.Series(batch_codes).value_counts().reindex(range(n_batch), fill_value=0).sort_index()
         n_obs_per_batch = torch.tensor(batch_counts.values, dtype=torch.float32)
 
+        pbm = self.module.protein_batch_mask
+        if resolved_sample_mask.all() and pbm is None:
+            n_obs_per_batch_protein = None
+        else:
+            n_proteins = resolved_sample_mask.shape[1]
+            n_obs_bp = np.zeros((n_batch, n_proteins), dtype=np.float32)
+            panel_mat: np.ndarray | None = None
+            if pbm is None:
+                bs_counts = np.bincount(batch_codes * n_sample + sample_codes, minlength=n_batch * n_sample).reshape(
+                    n_batch, n_sample
+                )
+                n_obs_bp = (bs_counts @ resolved_sample_mask.astype(np.float64)).astype(np.float32)
+            else:
+                panel_codes = (
+                    np.asarray(self.adata_manager.get_from_registry(self.module.panel_key)).reshape(-1).astype(int)
+                )
+                n_panels = max(max(int(k) for k in pbm) + 1, int(getattr(self.module, "n_panel", 0)), 1)
+                panel_mat = np.ones((n_panels, n_proteins), dtype=bool)
+                for k, vals in pbm.items():
+                    panel_mat[int(k)] = np.asarray(vals, dtype=bool)
+                for b in range(n_batch):
+                    b_mask = batch_codes == b
+                    if not b_mask.any():
+                        continue
+                    pairs, pair_counts = np.unique(
+                        sample_codes[b_mask] * n_panels + panel_codes[b_mask], return_counts=True
+                    )
+                    s_u, p_u = divmod(pairs, n_panels)
+                    pair_mask = resolved_sample_mask[s_u] & panel_mat[p_u]
+                    n_obs_bp[b] = (pair_counts.astype(np.float64) @ pair_mask.astype(np.float64)).astype(np.float32)
+            if loading:
+                # When loading a checkpoint on a subset missing some batches, do not collapse absent batches.
+                for b in range(n_batch):
+                    if batch_counts.iloc[b] == 0:
+                        if panel_mat is not None and self.module.panel_key == REGISTRY_KEYS.BATCH_KEY:
+                            n_obs_bp[b] = panel_mat[b].astype(np.float32)
+                        else:
+                            n_obs_bp[b] = resolved_sample_mask.any(axis=0).astype(np.float32)
+            n_obs_per_batch_protein = torch.tensor(n_obs_bp, dtype=torch.float32)
+
         self.module._setup_hierarchy(
             n_sample=n_sample,
             n_latent_sample=n_latent_sample,
             n_obs_per_sample=n_obs_per_sample,
             n_obs_per_batch=n_obs_per_batch,
+            n_obs_per_batch_protein=n_obs_per_batch_protein,
         )
 
         if nuisance_ortho_reg is None:
