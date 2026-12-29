@@ -42,6 +42,7 @@ _ESTIMAND_ATTRS = (
     "transform_batch",
     "ambient_clean",
     "impute_unmeasured",
+    "whole_transcriptome",
 )
 
 # Settings added to result attrs after results were already being saved. A result that
@@ -300,6 +301,10 @@ def combine_hdprovi_seed_results(
         )
     combined = combined.assign(additions)
     combined.attrs = dict(template.attrs)
+    if "in_support" in combined.data_vars:
+        in_sup = np.asarray(combined["in_support"].to_numpy(), dtype=np.float64)
+        fin_sup = in_sup[np.isfinite(in_sup)]
+        combined.attrs["support_fraction"] = float(fin_sup.mean()) if fin_sup.size else float("nan")
     combined.attrs["uncertainty_separation"] = (
         "within-seed posterior draws and between-seed training variation are reported separately and never pooled"
     )

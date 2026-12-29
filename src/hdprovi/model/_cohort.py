@@ -895,15 +895,6 @@ def differential_abundance_test(
         )
         return df
 
-    def statistic(a_idx: np.ndarray) -> np.ndarray:
-        in_a = np.zeros(len(samples), dtype=bool)
-        in_a[a_idx] = True
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            score = aggregate(samples_arr[in_a]) - aggregate(samples_arr[~in_a])
-            return np.asarray([np.nanmean(score[m]) for m in members])
-
-    observed = statistic(np.flatnonzero(labels == level_a))
     if donor_arr is None and strata_arr is None:
         splits, exact = _label_permutations(n_a, len(samples), max_exact, n_permutations, rng)
         perm_a_indices = splits
@@ -919,9 +910,112 @@ def differential_abundance_test(
         )
         perm_a_indices = [np.flatnonzero(p == level_a) for p in perm_labels]
 
-    exceed = np.zeros(len(group_names))
-    for a_idx in perm_a_indices:
-        exceed += np.abs(statistic(a_idx)) >= np.abs(observed) - 1e-12
+    obs_a_idx = np.flatnonzero(labels == level_a)
+    knn_c = da_ds.attrs.get("_knn_counts") if da_ds is not None else None
+    knn_r = da_ds.attrs.get("_knn_n_ref") if da_ds is not None else None
+
+    if knn_c is not None and knn_r is not None:
+        # Chunk-vectorized donor-label permutations via BLAS SGEMM (knn_counts_f32 @ mask_mat)
+        # with exact complements c_b = k - c_a and r_b = tot_r - r_a.
+        sub_idx = np.flatnonzero(in_subset)
+        n_s = len(samples)
+        n_g = len(group_names)
+        cell_groups_sub = groups[sub_idx]
+        group_pos = [np.flatnonzero(cell_groups_sub == g) for g in group_names]
+        order = np.concatenate(group_pos)
+        group_slices: list[tuple[int, int]] = []
+        cursor = 0
+        for gp in group_pos:
+            nxt = cursor + int(gp.size)
+            group_slices.append((cursor, nxt))
+            cursor = nxt
+
+        kc_ord_int = knn_c[sub_idx][order]
+        kc_f32 = np.ascontiguousarray(kc_ord_int, dtype=np.float32)
+        tot_c = kc_ord_int.sum(axis=1)
+        use_lut = int(tot_c.min()) == int(k) and int(tot_c.max()) == int(k) and int(k) <= 10000
+        log_c_lut = (
+            np.log(np.arange(int(k) + 1, dtype=np.float64) + 0.5)
+            - np.log(int(k) - np.arange(int(k) + 1, dtype=np.float64) + 0.5)
+            if use_lut
+            else None
+        )
+
+        # Every cell of sample s shares the same leave-own-sample-out reference count row.
+        cell_sample_codes = pd.Index(samples).get_indexer(obs[sample_key].to_numpy()[sub_idx][order])
+        sample_sizes = np.bincount(cell_sample_codes, minlength=n_s).astype(np.float64)
+        kr_by_sample = np.tile(sample_sizes, (n_s, 1))
+        np.fill_diagonal(kr_by_sample, 0.0)
+        tot_r_by_sample = kr_by_sample.sum(axis=1, keepdims=True)
+        group_sample_frac = np.zeros((n_g, n_s), dtype=np.float64)
+        for g_i, (s0, s1) in enumerate(group_slices):
+            group_sample_frac[g_i] = np.bincount(cell_sample_codes[s0:s1], minlength=n_s) / max(s1 - s0, 1)
+
+        def _eval_masks(mask_f32: np.ndarray) -> np.ndarray:
+            c_a = kc_f32 @ mask_f32  # (N_sub, B), exact integer counts in 0..k
+            mask_f64 = mask_f32.astype(np.float64)
+            r_a_s = kr_by_sample @ mask_f64  # (S, B)
+            r_b_s = tot_r_by_sample - r_a_s  # (S, B)
+            out_stats = np.empty((n_g, mask_f32.shape[1]), dtype=np.float64)
+            if bool((r_a_s > 0.0).all() and (r_b_s > 0.0).all()):
+                log_r_ratio_s = np.log(r_b_s) - np.log(r_a_s)
+                r_term = group_sample_frac @ log_r_ratio_s
+                for g_i, (s0, s1) in enumerate(group_slices):
+                    if log_c_lut is not None:
+                        c_term = log_c_lut[np.rint(c_a[s0:s1]).astype(np.int32)].mean(axis=0)
+                    else:
+                        ca_g = c_a[s0:s1].astype(np.float64)
+                        cb_g = tot_c[s0:s1, None] - ca_g
+                        c_term = (np.log(ca_g + 0.5) - np.log(cb_g + 0.5)).mean(axis=0)
+                    out_stats[g_i] = c_term + r_term[g_i]
+            else:
+                valid_s = (r_a_s > 0.0) & (r_b_s > 0.0)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    log_r_ratio_s = np.where(valid_s, np.log(r_b_s) - np.log(r_a_s), 0.0)
+                for g_i, (s0, s1) in enumerate(group_slices):
+                    sc_g = cell_sample_codes[s0:s1]
+                    ok_g = valid_s[sc_g]
+                    if log_c_lut is not None:
+                        c_val_g = log_c_lut[np.rint(c_a[s0:s1]).astype(np.int32)]
+                    else:
+                        ca_g = c_a[s0:s1].astype(np.float64)
+                        cb_g = tot_c[s0:s1, None] - ca_g
+                        c_val_g = np.log(ca_g + 0.5) - np.log(cb_g + 0.5)
+                    sc_mat = np.where(ok_g, c_val_g + log_r_ratio_s[sc_g], 0.0)
+                    cnt_g = ok_g.sum(axis=0)
+                    out_stats[g_i] = np.where(cnt_g > 0, sc_mat.sum(axis=0) / np.maximum(cnt_g, 1), np.nan)
+            return out_stats
+
+        obs_mask = np.zeros((n_s, 1), dtype=np.float32)
+        obs_mask[obs_a_idx, 0] = 1.0
+        observed = _eval_masks(obs_mask)[:, 0]
+        abs_obs = np.abs(observed)[:, None] - 1e-12
+
+        exceed = np.zeros(n_g, dtype=np.float64)
+        n_total_perms = len(perm_a_indices)
+        chunk_size = max(1, min(n_total_perms, int(8_000_000 // max(int(sub_idx.size), 1))))
+        for start in range(0, n_total_perms, chunk_size):
+            batch_splits = perm_a_indices[start : start + chunk_size]
+            bsz = len(batch_splits)
+            mask_mat = np.zeros((n_s, bsz), dtype=np.float32)
+            for col_i, a_idx in enumerate(batch_splits):
+                mask_mat[a_idx, col_i] = 1.0
+            perm_stats = _eval_masks(mask_mat)
+            exceed += np.sum(np.abs(perm_stats) >= abs_obs, axis=1)
+    else:
+
+        def statistic(a_idx: np.ndarray) -> np.ndarray:
+            in_a = np.zeros(len(samples), dtype=bool)
+            in_a[a_idx] = True
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                score = aggregate(samples_arr[in_a]) - aggregate(samples_arr[~in_a])
+                return np.asarray([np.nanmean(score[m]) for m in members])
+
+        observed = statistic(obs_a_idx)
+        exceed = np.zeros(len(group_names))
+        for a_idx in perm_a_indices:
+            exceed += np.abs(statistic(a_idx)) >= np.abs(observed) - 1e-12
     pvalue = exceed / len(perm_a_indices) if exact else (1 + exceed) / (1 + len(perm_a_indices))
     finite = np.isfinite(observed)
     padj = np.full(len(group_names), np.nan)
@@ -1202,6 +1296,10 @@ def _knn_js(x: np.ndarray, y: np.ndarray, k: int) -> float:
     return float(term_x.mean() / 2 + term_y.mean() / 2)
 
 
+_DEFAULT_KNN_KL = _knn_kl
+_DEFAULT_KNN_JS = _knn_js
+
+
 def sample_divergence(
     embedding: npt.ArrayLike,
     sample_ids: npt.ArrayLike,
@@ -1295,9 +1393,12 @@ def sample_divergence(
             # one Euclidean cdist matrix per (s, t) pair to avoid BLAS thread thrashing and
             # redundant tree fits while preserving exact _knn_kl / _knn_js parity.
             d = x.shape[1]
-            if dist_metric == "KL":
+            use_fast_knn = (dist_metric == "KL" and _knn_kl is _DEFAULT_KNN_KL) or (
+                dist_metric == "JS" and _knn_js is _DEFAULT_KNN_JS
+            )
+            if use_fast_knn and dist_metric == "KL":
                 log_rho = {s: np.log(_kth_cdist_self(groups[s], k, self_match=True)) for s in samples if usable[s]}
-            else:
+            elif use_fast_knn:
                 self_vol = {s: _kth_cdist_self(groups[s], k, self_match=False) ** d for s in samples if usable[s]}
 
         n = len(samples)
@@ -1328,6 +1429,10 @@ def sample_divergence(
                     mix_s = np.logaddexp(s_in_s, s_in_t) - np.log(2)
                     mix_t = np.logaddexp(t_in_t, t_in_s) - np.log(2)
                     value = (s_in_s - mix_s).mean() / 2 + (t_in_t - mix_t).mean() / 2
+                elif not use_fast_knn and dist_metric == "KL":
+                    value = _knn_kl(groups[s], groups[t], k) + _knn_kl(groups[t], groups[s], k)
+                elif not use_fast_knn:
+                    value = _knn_js(groups[s], groups[t], k)
                 elif dist_metric == "KL":
                     n_s, n_t = groups[s].shape[0], groups[t].shape[0]
                     nu_st, nu_ts = _kth_cdist_pair(groups[s], groups[t], k)
