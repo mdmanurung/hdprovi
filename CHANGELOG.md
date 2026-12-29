@@ -14,6 +14,12 @@ Changes that affect how you use the package.
 ### Changed
 
 - Simplified public API signatures across `HDProVI`, `WholeTranscriptomeDecoder`, ambient preprocessing, and cohort/counterfactual methods to expose only dataset-specific and user-tuned arguments while locking empirically settled internal constants (`HDProVI.__init__` `29 -> 12` explicit args + `**model_kwargs`, `train` `20 -> 11` + `**kwargs`, `load_query_data` `11 -> 7`; locked `native_posterior_mode="gamma_poisson"`, `outlier_bg_prob=0.01`, `prior_conflict_alpha=1e-4`, `clip_ratio=(0.1, 10.0)`, `gate_ambient=True`, `density_estimator="knn"`, `decompose_sample_divergence` `method="knn"`, `statistic="auto"`, `max_exact=10000`, scAR/EB/RNA-ambient internal constants). Every dataset/panel/depth/cohort parameter (`rna_dispersion_floor`, `min_group_mean`, `switched_off_proteins`, `n_permutations`, `discordance_lfc_threshold`, `umi_bounds`, `max_adt_umi`, `min_empty_counts`/`max_empty_counts`, `min_cells`, `k`, `min_samples_per_group`, `threshold`, `min_native_counts`, `min_fold_over_background`, etc.) remains exposed, and `HDProVI.load()` remains 100% compatible with saved `v2.x` and `v3.0` checkpoints.
+- `sample_divergence(..., density_estimator="knn")` now precomputes within-sample k-th distances once per sample (`O(S)`) and shares a single memory-bounded exact Euclidean `cdist` + `np.partition` pass per sample pair under `_single_blas_thread()`, giving a ~`15.7×` wall-clock speedup on 30-sample cohorts (`3.5×` vs. single-threaded `sklearn.NearestNeighbors`) while preserving `1.58e-15` exact numerical parity with R GloScope.
+
+### Fixed
+
+- `WholeTranscriptomeDecoder.predict()` now passes subset cell indices and deterministic `qc_rna.loc` when estimating per-cell RNA ambient burden, fixing subset/save-load drift (`273.16 -> 2.44e-4` UMI) on real 10x datasets.
+- Actionable multiplexed-pool guidance: batch-indexed `AmbientProfile` errors when biological donors span multiple batches now instruct registering per-capture `sample_key` + `donor_key`, and `_resolve_sample_protein_mask()` emits a `UserWarning` when tiny (`< 20`-cell) captures are auto-inferred as partial-panel samples (`NaN` in `native_posterior`) so users can pass `override_missing_proteins=True` or filter demultiplexing spillover captures.
 
 ## 3.0.0 (2026-12-28)
 

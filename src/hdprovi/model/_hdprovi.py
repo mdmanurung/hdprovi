@@ -1715,13 +1715,16 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             prot_arr = np.asarray(prot_mat, dtype=np.float64)
 
         mask = np.ones((n_samples, n_proteins), dtype=bool)
+        sample_sizes = np.zeros(n_samples, dtype=int)
         for s_idx in range(n_samples):
             rows = sample_codes == s_idx
+            sample_sizes[s_idx] = int(rows.sum())
             if rows.any():
                 mask[s_idx] = prot_arr[rows].sum(axis=0) > 0
         if not mask.all():
             n_rna_only = int((~mask.any(axis=1)).sum())
-            n_partial = int((mask.any(axis=1) & ~mask.all(axis=1)).sum())
+            partial_flags = mask.any(axis=1) & ~mask.all(axis=1)
+            n_partial = int(partial_flags.sum())
             logger.info(
                 "Auto-inferred sample_protein_mask: %d RNA-only sample(s) and %d partial-panel sample(s) "
                 "across %d registered samples. Pass override_missing_proteins=True to disable auto-inference.",
@@ -1729,6 +1732,22 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
                 n_partial,
                 n_samples,
             )
+            tiny_partial = [
+                f"{sample_order[i]} (n={sample_sizes[i]})"
+                for i in range(n_samples)
+                if partial_flags[i] and 0 < sample_sizes[i] < 20
+            ]
+            if tiny_partial:
+                preview = ", ".join(tiny_partial[:5])
+                suffix = f", ... (+{len(tiny_partial) - 5} more)" if len(tiny_partial) > 5 else ""
+                warnings.warn(
+                    f"{len(tiny_partial)} small sample(s) (<20 cells: {preview}{suffix}) had zero total counts on "
+                    "some proteins and were auto-inferred as partial-panel (masked as NaN in native_posterior). "
+                    "If all samples share the same full antibody panel (e.g., demultiplexing spillover captures), "
+                    "pass override_missing_proteins=True or filter tiny captures before fitting.",
+                    UserWarning,
+                    stacklevel=3,
+                )
         return mask
 
     def _get_obs_df(self, adata=None) -> pd.DataFrame:
@@ -1884,11 +1903,20 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
                         raise AmbientProfileError(
                             f"AmbientProfile.index_key={profile.index_key!r} is absent from obs columns."
                         )
-                    _, info = validate_sample_metadata(
-                        obs_df,
-                        sample_key=sample_key,
-                        covariate_keys=[profile.index_key],
-                    )
+                    try:
+                        _, info = validate_sample_metadata(
+                            obs_df,
+                            sample_key=sample_key,
+                            covariate_keys=[profile.index_key],
+                        )
+                    except ValueError as exc:
+                        raise ValueError(
+                            f"{exc} For multiplexed cohorts where biological donors span multiple "
+                            f"{profile.index_key!r} values, register per-capture IDs (e.g., "
+                            f"obs['sample_batch'] = donor + '__' + {profile.index_key}) as sample_key "
+                            f"and pass donor_key={sample_key!r} to sample_group_test() and "
+                            "differential_abundance_test()."
+                        ) from exc
                     info_by_key = {_coerce_row_key(k): info.loc[k, profile.index_key] for k in info.index}
                     present_citeseq = [
                         s for s in citeseq_samples if _coerce_row_key(s) in info_by_key or not _LOADING_CHECKPOINT.get()

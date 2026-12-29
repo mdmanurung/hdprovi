@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 import warnings
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from typing import Literal
 
 import numpy as np
@@ -1134,6 +1134,48 @@ def _kth_distance(query: np.ndarray, reference: np.ndarray, k: int, self_match: 
     return dist[:, -1]
 
 
+def _kth_cdist_self(x: np.ndarray, k: int, self_match: bool, chunk: int = 1024) -> np.ndarray:
+    """Exact Euclidean distance from each row of ``x`` to its k-th neighbour in ``x``."""
+    from scipy.spatial.distance import cdist
+
+    rank = k if self_match else k - 1
+    n = x.shape[0]
+    if n * n <= 4_000_000:
+        dmat = cdist(x, x, metric="euclidean")
+        return np.partition(dmat, rank, axis=1)[:, rank]
+    out = np.empty(n, dtype=np.float64)
+    for start in range(0, n, chunk):
+        end = min(start + chunk, n)
+        dmat = cdist(x[start:end], x, metric="euclidean")
+        out[start:end] = np.partition(dmat, rank, axis=1)[:, rank]
+    return out
+
+
+def _kth_cdist_pair(x: np.ndarray, y: np.ndarray, k: int, chunk: int = 1024) -> tuple[np.ndarray, np.ndarray]:
+    """Exact k-th Euclidean cross-distances ``x -> y`` and ``y -> x`` with bounded memory."""
+    from scipy.spatial.distance import cdist
+
+    n, m = x.shape[0], y.shape[0]
+    rank = k - 1
+    if n * m <= 4_000_000:
+        dmat = cdist(x, y, metric="euclidean")
+        return (
+            np.partition(dmat, rank, axis=1)[:, rank],
+            np.partition(dmat, rank, axis=0)[rank, :],
+        )
+    xy = np.empty(n, dtype=np.float64)
+    for start in range(0, n, chunk):
+        end = min(start + chunk, n)
+        dmat = cdist(x[start:end], y, metric="euclidean")
+        xy[start:end] = np.partition(dmat, rank, axis=1)[:, rank]
+    yx = np.empty(m, dtype=np.float64)
+    for start in range(0, m, chunk):
+        end = min(start + chunk, m)
+        dmat = cdist(y[start:end], x, metric="euclidean")
+        yx[start:end] = np.partition(dmat, rank, axis=1)[:, rank]
+    return xy, yx
+
+
 def _knn_kl(x: np.ndarray, y: np.ndarray, k: int) -> float:
     """Directed KL(x || y) by the k-NN estimator of FNN::KL.divergence, ``log(m / n)`` term included."""
     n, d = x.shape
@@ -1238,7 +1280,7 @@ def sample_divergence(
             stacklevel=2,
         )
 
-    with _single_blas_thread() if density_estimator == "gmm" else nullcontext():
+    with _single_blas_thread():
         if density_estimator == "gmm":
             # Rank in the sorted labels, not the position in ``samples``, keys every random stream.
             rank = {s: i for i, s in enumerate(sorted(set(ids.tolist())))}
@@ -1248,6 +1290,15 @@ def sample_divergence(
                 if usable[s]
             }
             root = np.random.SeedSequence(seed)
+        else:
+            # Precompute within-sample k-th distances once per sample — O(S) — and share
+            # one Euclidean cdist matrix per (s, t) pair to avoid BLAS thread thrashing and
+            # redundant tree fits while preserving exact _knn_kl / _knn_js parity.
+            d = x.shape[1]
+            if dist_metric == "KL":
+                log_rho = {s: np.log(_kth_cdist_self(groups[s], k, self_match=True)) for s in samples if usable[s]}
+            else:
+                self_vol = {s: _kth_cdist_self(groups[s], k, self_match=False) ** d for s in samples if usable[s]}
 
         n = len(samples)
         out = np.full((n, n), np.nan)
@@ -1278,9 +1329,19 @@ def sample_divergence(
                     mix_t = np.logaddexp(t_in_t, t_in_s) - np.log(2)
                     value = (s_in_s - mix_s).mean() / 2 + (t_in_t - mix_t).mean() / 2
                 elif dist_metric == "KL":
-                    value = _knn_kl(groups[s], groups[t], k) + _knn_kl(groups[t], groups[s], k)
+                    n_s, n_t = groups[s].shape[0], groups[t].shape[0]
+                    nu_st, nu_ts = _kth_cdist_pair(groups[s], groups[t], k)
+                    kl_st = float(d * np.mean(np.log(nu_st) - log_rho[s]) + np.log(n_t / n_s))
+                    kl_ts = float(d * np.mean(np.log(nu_ts) - log_rho[t]) + np.log(n_s / n_t))
+                    value = kl_st + kl_ts
                 else:
-                    value = _knn_js(groups[s], groups[t], k)
+                    n_s, n_t = groups[s].shape[0], groups[t].shape[0]
+                    d_st, d_ts = _kth_cdist_pair(groups[s], groups[t], k)
+                    s_in_t = d_st**d
+                    t_in_s = d_ts**d
+                    term_s = np.log(2 * n_t * s_in_t / (n_t * s_in_t + (n_s - 1) * self_vol[s]))
+                    term_t = np.log(2 * n_s * t_in_s / (n_s * t_in_s + (n_t - 1) * self_vol[t]))
+                    value = float(term_s.mean() / 2 + term_t.mean() / 2)
                 out[i, j] = out[j, i] = value
     if dist_metric == "JS":
         negative = out < 0

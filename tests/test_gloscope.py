@@ -324,3 +324,152 @@ def test_gmm_divergence_does_not_depend_on_the_thread_limit(monkeypatch, seed):
     monkeypatch.setattr(_cohort, "threadpool_limits", lambda **_: nullcontext())
     free, _ = sample_divergence(x, ids, **kwargs)
     np.testing.assert_allclose(limited, free, rtol=1e-4)
+
+
+@pytest.mark.parametrize("dist_metric", ["KL", "JS"])
+def test_knn_sample_divergence_cached_matches_pairwise_helpers_exactly(dist_metric):
+    """Caching NearestNeighbors and self-distances per sample must preserve exact KL/JS parity."""
+    from hdprovi.model._cohort import _knn_js, _knn_kl
+
+    rng = np.random.default_rng(42)
+    sizes = {"s0": 60, "s1": 45, "s2": 75, "s3": 50, "tiny": 4}
+    groups = {name: rng.normal(i * 0.4, 1.0, size=(n, 8)) for i, (name, n) in enumerate(sizes.items())}
+    x = np.vstack(list(groups.values()))
+    ids = np.concatenate([np.repeat(name, n) for name, n in sizes.items()])
+    samples = list(sizes.keys())
+    k = 10
+
+    with pytest.warns(UserWarning):
+        got, got_samples = sample_divergence(
+            x, ids, samples=samples, density_estimator="knn", dist_metric=dist_metric, k=k
+        )
+    assert got_samples == samples
+
+    expected = np.full((len(samples), len(samples)), np.nan)
+    for i, s in enumerate(samples):
+        if sizes[s] <= k:
+            continue
+        expected[i, i] = 0.0
+        for j in range(i):
+            t = samples[j]
+            if sizes[t] <= k:
+                continue
+            val = (
+                _knn_kl(groups[s], groups[t], k) + _knn_kl(groups[t], groups[s], k)
+                if dist_metric == "KL"
+                else max(_knn_js(groups[s], groups[t], k), 0.0)
+            )
+            expected[i, j] = expected[j, i] = val
+
+    np.testing.assert_allclose(got, expected, rtol=1e-13, atol=1e-13, equal_nan=True)
+
+
+def test_kth_cdist_chunked_and_duplicate_rows_parity():
+    """Chunked cdist path matches unchunked path and NearestNeighbors even with exact duplicate rows."""
+    from hdprovi.model._cohort import _kth_cdist_pair, _kth_cdist_self, _kth_distance
+
+    rng = np.random.default_rng(123)
+    x = rng.normal(size=(35, 6))
+    x[1] = x[0]  # exact duplicate
+    y = rng.normal(0.3, size=(28, 6))
+    for self_match in (True, False):
+        ref = _kth_distance(x, x, k=5, self_match=self_match)
+        np.testing.assert_allclose(_kth_cdist_self(x, k=5, self_match=self_match, chunk=100), ref, atol=1e-14)
+        np.testing.assert_allclose(_kth_cdist_self(x, k=5, self_match=self_match, chunk=7), ref, atol=1e-14)
+    xy_ref = _kth_distance(x, y, k=5, self_match=False)
+    yx_ref = _kth_distance(y, x, k=5, self_match=False)
+    xy_got, yx_got = _kth_cdist_pair(x, y, k=5, chunk=7)
+    np.testing.assert_allclose(xy_got, xy_ref, atol=1e-14)
+    np.testing.assert_allclose(yx_got, yx_ref, atol=1e-14)
+
+
+def test_multiplexed_donor_spanning_batches_gives_actionable_error():
+    """Batch-indexed AmbientProfile with a donor spanning two batches prints per-capture + donor_key guidance."""
+    from hdprovi import AmbientProfile
+
+    adata, _, _ = simulate_citeseq(seed=7, cells_per_donor=30, n_empty=50)
+    isotypes = [c for c in adata.obsm["protein"].columns if "iso" in c.lower()]
+    # Force one donor to span two batches
+    first_donor = str(adata.obs["donor"].iloc[0])
+    d_rows = np.flatnonzero(adata.obs["donor"].astype(str).to_numpy() == first_donor)
+    batches = sorted(adata.obs["batch"].astype(str).unique())
+    adata.obs["batch"] = adata.obs["batch"].astype(str)
+    adata.obs.iloc[d_rows[:5], adata.obs.columns.get_loc("batch")] = batches[0]
+    adata.obs.iloc[d_rows[5:], adata.obs.columns.get_loc("batch")] = batches[-1]
+    adata.obs["batch"] = adata.obs["batch"].astype("category")
+
+    pnames = list(adata.obsm["protein"].columns)
+    n_p = len(pnames)
+    prof = np.full((len(batches), n_p), 1.0 / n_p)
+    amb_b = AmbientProfile(
+        feature_names=pnames,
+        profile=prof,
+        log1p_mean=np.zeros((len(batches), n_p)),
+        log1p_sd=np.ones((len(batches), n_p)),
+        dsb_log_mean=np.zeros((len(batches), n_p)),
+        dsb_log_sd=np.ones((len(batches), n_p)),
+        n_cell_free=200,
+        index=tuple(batches),
+        index_key="batch",
+        n_empty_droplets=dict.fromkeys(batches, 100),
+    )
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+    with pytest.raises(ValueError, match="per-capture IDs.*donor_key='donor'"):
+        HDProVI(
+            adata,
+            sample_key="donor",
+            protein_noise_model="ambient_isotype",
+            ambient_profile=amb_b,
+            isotype_names=isotypes,
+        )
+
+
+def test_tiny_spillover_capture_emits_partial_panel_warning_and_override():
+    """A <20-cell capture with zero counts on a protein warns and can be overridden cleanly."""
+    from hdprovi import AmbientProfile
+
+    adata, _, _ = simulate_citeseq(seed=11, cells_per_donor=30, n_empty=50)
+    pnames = list(adata.obsm["protein"].columns)
+    isotypes = [c for c in pnames if "iso" in c.lower()]
+    n_p = len(pnames)
+    amb = AmbientProfile(
+        feature_names=pnames,
+        profile=np.full(n_p, 1.0 / n_p),
+        log1p_mean=np.zeros(n_p),
+        log1p_sd=np.ones(n_p),
+        dsb_log_mean=np.zeros(n_p),
+        dsb_log_sd=np.ones(n_p),
+        n_cell_free=200,
+    )
+    # Create a tiny 3-cell spillover capture where the first non-isotype protein is 0
+    obs = adata.obs.copy()
+    obs["donor"] = obs["donor"].astype(str)
+    obs.iloc[:3, obs.columns.get_loc("donor")] = "spillover_tiny"
+    adata.obs["donor"] = obs["donor"].astype("category")
+    prot = adata.obsm["protein"].copy()
+    target_col = next(c for c in prot.columns if c not in set(isotypes))
+    prot.iloc[:3, prot.columns.get_loc(target_col)] = 0
+    adata.obsm["protein"] = prot
+
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="donor", batch_key="batch")
+    with pytest.warns(UserWarning, match="override_missing_proteins=True"):
+        m_auto = HDProVI(
+            adata,
+            sample_key="donor",
+            n_latent=4,
+            protein_noise_model="ambient_isotype",
+            ambient_profile=amb,
+            isotype_names=isotypes,
+        )
+    assert not bool(m_auto.module.sample_protein_mask.all().item())
+
+    m_override = HDProVI(
+        adata,
+        sample_key="donor",
+        n_latent=4,
+        protein_noise_model="ambient_isotype",
+        ambient_profile=amb,
+        isotype_names=isotypes,
+        override_missing_proteins=True,
+    )
+    assert bool(m_override.module.sample_protein_mask.all().item())

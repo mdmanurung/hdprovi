@@ -71,8 +71,11 @@ The encoder of `u` also sees which sample a cell comes from. So `u` is a cell st
 
 In simulations with 16 donors and no donor effect, the donor was predicted from `u` in 6.1-8.6% of cells (chance is 6.25%; 3 seeds, `experiments/2026-12-22-release-checks/fig_latent.png`).
 
+- **Sample-confounded designs (e.g. FACS-sorted populations):** If each `sample_key` level corresponds to a distinct sorted lineage rather than a biological replicate (as in the 8-sample `PDC101` 277-plex FACS benchmark), `u` intentionally removes sample-aligned lineage variance (`u` lineage purity `0.714` vs. `z` `0.989`). In sample-confounded designs, use `z` (`get_latent_representation(give_z=True)`) rather than `u` for clustering and annotation, or reserve `sample_key` for biological donors.
+
 ## Group tests need comparable samples
 
 - Sample distances change with the number of cells. With 8 samples per group and no real difference, {meth}`~hdprovi.HDProVI.sample_group_test` rejected 4 of 100 nulls at 300 against 450 cells per sample, but 55-58% at 100 against 1,000. It warns above a 1.5-fold difference. Set `max_cells_per_sample` in {meth}`~hdprovi.HDProVI.get_sample_divergence` to even them out.
 - {meth}`~hdprovi.HDProVI.differential_abundance_test` did not have this problem in a simulation of the same design. It rejected 3-7% of nulls per cell type at 100 against 1,000 cells (200 simulations).
 - If a donor has several samples, pass `donor_key`. Otherwise each sample counts as an independent donor.
+- **Multiplexed pools & tiny demultiplexing spillover captures:** When biological donors span multiple batches/lanes (for example, 20 of 51 donors in `GSE194315`), batch-indexed `AmbientProfile` requires each `sample_key` level to belong to one batch. Register per-capture IDs (`donor + "__" + batch`) as `sample_key` and pass `donor_key` to `sample_group_test()` / `differential_abundance_test()`. If demultiplexing leaves tiny spillover captures (`< 20` cells) with zero counts on rare antibodies, `HDProVI` warns and masks those zero entries as `NaN` unless `override_missing_proteins=True` is passed (for known full-panel assays) or spillover captures are filtered beforehand.
