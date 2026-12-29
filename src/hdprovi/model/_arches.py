@@ -1222,9 +1222,7 @@ def load_query_data(
 
         devices_arg: str | int | list[int] = device
         if isinstance(device, int) and not isinstance(device, bool):
-            use_gpu_index = accelerator in {"gpu", "cuda"} or (
-                accelerator == "auto" and torch.cuda.is_available()
-            )
+            use_gpu_index = accelerator in {"gpu", "cuda"} or (accelerator == "auto" and torch.cuda.is_available())
             if use_gpu_index:
                 if device < 0:
                     raise ValueError(f"GPU device index must be >= 0, got {device}.")
