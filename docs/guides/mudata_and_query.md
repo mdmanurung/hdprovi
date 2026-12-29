@@ -73,7 +73,7 @@ decomp_imputed = model.get_protein_noise_decomposition(mdata, n_draws=10, impute
 
 ## 3. Surgical query mapping & OOD diagnostics
 
-Use surgical query-to-reference mapping (`ArchesMixin`) to project new donors — full CITE-seq, partial antibody panel, or RNA-only — onto a trained HDProVI reference without altering reference weights or reference sample embeddings. Because references train with **15% modality dropout** on `qu`, RNA-only and CITE-seq queries land on the same `u` manifold with similar OOD distances (in the run below, `7.2%` vs. `9.7%` `is_ood`; the gap between modalities moved between query refits of one reference):
+Use surgical query-to-reference mapping (`ArchesMixin`) to project new donors — full CITE-seq, partial antibody panel, or RNA-only — onto a trained HDProVI reference without altering reference weights or reference sample embeddings. `load_query_data()` verifies strict 1-to-1 transfer of every reference encoder/decoder weight (including Layer-2 `EncoderXU_TotalVI` residual blocks and optional `rna_ambient_profile.json` sidecars), and a reference {class}`~hdprovi.WholeTranscriptomeDecoder` can be applied directly to mapped queries via `wt_decoder.predict(query_full, model=q_model)`. Because references train with **15% modality dropout** on `qu`, RNA-only and CITE-seq queries land on the same `u` manifold with similar OOD distances (in the run below, `7.2%` vs. `9.7%` `is_ood`; the gap between modalities moved between query refits of one reference):
 
 ```python
 # Use prepare_query_mudata(q_mdata, ref_model, rna_mod="rna", prot_mod="prot") for MuData

@@ -57,7 +57,7 @@ ambient_fraction = rna_post["ambient_fraction"]
 
 ## 2. Post-fit whole-transcriptome RNA decoding (sparse CSR)
 
-To denoise **all expressed genes** (including non-HVGs) without retraining `HDProVI` on 20,000+ genes, fit a lightweight {class}`~hdprovi.WholeTranscriptomeDecoder` on the frozen `z` latent space via {meth}`~hdprovi.HDProVI.fit_whole_transcriptome_decoder`:
+To denoise **all expressed genes** (including non-HVGs) without retraining `HDProVI` on 20,000+ genes, fit a lightweight {class}`~hdprovi.WholeTranscriptomeDecoder` on the frozen `z` latent space via {meth}`~hdprovi.HDProVI.fit_whole_transcriptome_decoder` (trained with an exact zero-skip NB NLL, shuffled contiguous CSR minibatches, and 10% validation early stopping for ~2–4.5× faster convergence without overfitting):
 
 ```python
 wt_decoder = model.fit_whole_transcriptome_decoder(
@@ -85,7 +85,7 @@ Pass `outputs="all"` (or an explicit list such as `outputs=["posterior", "bc_dec
 
 ## 3. Sparsity-preserving batch-corrected RNA & protein counts
 
-{meth}`~hdprovi.HDProVI.get_batch_corrected_counts` corrects both modalities against the geometric-mean batch reference (default `ref_batch=None`) or a named reference batch:
+{meth}`~hdprovi.HDProVI.get_batch_corrected_counts` corrects both modalities against the simplex-renormalized geometric-mean batch reference (default `ref_batch=None`, preserving library-size sums) or a named reference batch; protein `"ratio"` factors use conditional foreground native intensity computed strictly over batches that measure each protein so RNA-only batches never shift stained batches:
 
 ```python
 # Default mode="ratio": variance- and sparsity-preserving (returns CSR RNA + DataFrame protein)

@@ -2,6 +2,34 @@
 
 Changes that affect how you use the package.
 
+## Unreleased
+
+### Added
+
+- **Donor-level Empirical-Bayes moderated t-tests & perturbation counterfactuals:**
+  - `HDProVI.differential_expression()` adds Smyth (2004) Empirical-Bayes moderated t-test statistics (`eb_lfc`, `eb_t_stat`, `eb_pvalue`, `eb_fdr`, `is_de_eb`) on donor-level counterfactual log-expression (cutting small-n 4-vs-4 Mulè RNA null FWER from `32%` to `2%` and 10-vs-10 null FWER from `14%` to `2%`, with `0` false calls on a 51-donor `GSE194315` null split while recovering `7/7` gold sex genes in Mulè PBMCs), chunk-vectorized `delta`-consistent donor permutations, `admissibility` cell-support masking, `donor_key` automatic multi-capture collapse (refusing mixed partially-paired designs and warning when multiple samples share a donor), batch-averaged geometric-mean decoding when `transform_batch=None`, and `wt_decoder` whole-transcriptome DE.
+  - `HDProVI.predict_covariate_counterfactual()` predicts counterfactual shifts for unseen or target donor covariate profiles via scale-invariant standardized ridge regression (supporting both basal synthesis and observed-donor residual transfer) with automatic Mahalanobis/hat-leverage OOD extrapolation warnings.
+  - `HDProVI.ot_counterfactual_pairing()` pairs cells across two donor groups via unbalanced Sinkhorn optimal transport (`reg_m=0.2`, `low_support` NaN masking for unmatched populations) to estimate per-cell individual treatment effects (`ite_rna`, `ite_protein_native`).
+- **Whole-transcriptome & ambient RNA pseudobulk export:** `HDProVI.export_pseudobulk()` adds `n_protein_cells` to `pb.obs`, streams `mean_log_rna_ambient_burden`, `rna_ambient_fraction`, `layers["rna_ambient_clean"]`, and `layers["rna_counts_denoised"]` when `rna_ambient=True`, and supports opt-in paired `adata_full` + `wt_decoder` + `wt_layer` whole-transcriptome export.
+- **Per-protein conformal interval calibration & `[0, y]` count clamping:** `calibrate_protein_intervals(..., per_protein=True, observed_counts=...)` fits per-protein integer offsets (defaulting `max_offset=None` when `per_protein=True`, bringing 5-seed Mulè blinded unstained coverage from `91.5%` with `6/84` uncalibrated proteins to `100.0%` with `0/84` uncalibrated) and caps upper bounds at observed counts `y` when `observed_counts` is supplied.
+
+### Fixed
+
+- **Critical default `load_query_data()` Layer-2 weight drop:** Default v4.0 models omitted `qu_kwargs` when equal to `DEFAULT_QU_KWARGS`, causing `load_query_data()` to construct a 1-layer `EncoderXU_TotalVI` and silently drop Layer-2 `qu.output_nn.resnet_blocks` weights. `load_query_data()` now infers `qu_n_layers` directly from reference weights, enforces a strict zero-dropped-key guard (`load_state_dict(..., strict=True)`), preserves `rna_ambient_profile.json` sidecars across pooled/batch/sample-indexed references, and forwards integer GPU `device` indices cleanly (restoring held-out Mulè default query macro-F1 from `0.17` to `0.777` and severe OOD from `99.4%` to `0.36%`).
+- **Protein background getter & efficiency centering:** `get_protein_background_mean()` and `_get_denoised_samples()` now multiply `per_batch_efficiency` into `ambient` / `native_mean` and respect `sample_protein_mask` (`impute_unmeasured=False`), eliminating ambient scale bias (`3.75 -> 9.5e-7`) and unmeasured leakage (`0% -> 100%` NaN). Hierarchical per-batch efficiency centering in `HDProVAE` now centers strictly over batches that measure each protein (`sum_Mp == 0.0`, bit-identical on full-panel models).
+- **Batch-corrected counts & normalized expression:** `get_batch_corrected_counts()` now simplex-renormalizes the multi-batch geometric-mean RNA reference (eliminating AM–GM library-size shrinkage `8.5% -> 2.4e-7`), computes protein `mode="ratio"` from conditional foreground native intensity (excluding background mixing `fg` and clamps), and restricts `ref_batches` per protein to measuring batches so RNA-only batches cannot shift stained batches. `get_normalized_expression(library_size="latent")` now returns native RNA rate when `rna_ambient=True`.
+- **Whole-transcriptome query prediction & ambient validation:** `WholeTranscriptomeDecoder.predict()` now subsets `adata_full` onto registered HVGs (matching `gene_ids` when available), validates manual `z` with `batch_codes`, maps unseen query samples to a mean-reference ambient fallback, uses the exact LogNormal posterior mean for `rho_full`, and wraps backed AnnData loaders in `_loader_order`. `estimate_rna_ambient()` row-filters zero droplets before float64 conversion with chunked count validation, and `estimate_rna_ambient_level()` warns when `0` lineage-marker genes qualify.
+- **Cohort divergence, null-floor audit & seed combiner:** `decompose_sample_divergence()` now size-matches cell counts per cell type (`random_state=0`) and sums directed KL terms before final non-negative clamping (removing small-sample composition bias `0.279 -> 0.010`), `audit_sample_effects()` skips samples with `< 2*(k+1)` cells instead of shrinking global `k_eff`, `sample_group_test()` uses unconditional `Wd_star` whenever group sizes are unbalanced (eliminating Zimmerman pre-test null inflation while preserving exact `F` on balanced groups), `check_ambient_isotype_calibration()` excludes known unstained cells from ambient-vs-observed alignment, `plot_decontamination_diff(..., max_labels=...)` caps label clutter, and `combine_hdprovi_seed_results()` tracks `whole_transcriptome` estimand consistency and recomputes pooled `support_fraction`.
+
+### Changed
+
+- **Performance & scalability across inference, WT decoding, pseudobulk, diagnostics, and cohort stats:**
+  - `WholeTranscriptomeDecoder` training uses an exact zero-skip Negative Binomial NLL (`lgamma` only on `x > 0`), shuffled contiguous CSR blocks, and 10% validation early stopping (patience 8), giving `1.9–4.5×` faster whole-transcriptome fits and higher non-HVG thinning Spearman (`+0.046` to `+0.059`) with 100% v4.0 checkpoint compatibility.
+  - Eval-mode inference skips dead encoder branches (`1.5–1.7×` faster `get_latent_representation`) and unused RNA decoding inside protein readouts (`10.9×` faster background getter; `gate_proteins` `1.77s` on `122k × 239` `GSE194315`).
+  - `export_pseudobulk()` replaces nested CSR scans with single `O(nnz)` indicator SpMM (`5.4×` faster; `3.03s` across 30 cell types on `122k` cells).
+  - `run_diagnostics()` vectorizes `gate_proteins`, `cKDTree(workers=-1)` label entropy, `check_donor_ppc`, and silhouette checks (`19.5×` faster; `11.96s` on `122k × 239`).
+  - `differential_abundance_test()` chunk-vectorizes donor-label permutations (`16.4×` faster, `0.0` exact p-value diff; `14.88s` for 999 permutations on `122k` cells), and `decompose_sample_divergence()` caches within-sample kNN distances (`21×` faster; `11.0s` on `122k` cells).
+
 ## 4.0.0 (2026-12-29)
 
 ### Added

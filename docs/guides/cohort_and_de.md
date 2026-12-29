@@ -31,7 +31,7 @@ da = model.differential_abundance_test(
 
 ## 2. Sample-cloud MDS, PERMANOVA & null-floor audit
 
-{meth}`~hdprovi.HDProVI.get_sample_divergence` computes pairwise divergence between donors' cell clouds in `z` (default) or `u` (`latent="u"`). Pair it with {meth}`~hdprovi.HDProVI.get_sample_embedding` (classical MDS with Procrustes bootstrap stability), {meth}`~hdprovi.HDProVI.sample_group_test` (PERMANOVA / PERMDISP), {meth}`~hdprovi.HDProVI.decompose_sample_divergence` (composition vs. within-type cell-state shifts), and {meth}`~hdprovi.HDProVI.audit_sample_effects` (half-sample null floor):
+{meth}`~hdprovi.HDProVI.get_sample_divergence` computes pairwise divergence between donors' cell clouds in `z` (default) or `u` (`latent="u"`). Pair it with {meth}`~hdprovi.HDProVI.get_sample_embedding` (classical MDS with Procrustes bootstrap stability), {meth}`~hdprovi.HDProVI.sample_group_test` (PERMANOVA / PERMDISP, automatically using heteroscedastic `Wd_star` whenever group sizes are unbalanced and exact `F` when balanced), {meth}`~hdprovi.HDProVI.decompose_sample_divergence` (size-matched composition vs. within-type cell-state shifts), and {meth}`~hdprovi.HDProVI.audit_sample_effects` (half-sample null floor, skipping samples below `2 * (k + 1)` cells rather than shrinking `k`):
 
 ```python
 div = model.get_sample_divergence(adata, k=15, latent="z", max_cells_per_sample=250)
@@ -53,20 +53,21 @@ Left: donor-aware differential abundance across age groups in the 20 Mulè PBMC 
 
 You can also attribute group-level shifts to RNA vs. native protein per cell type with {meth}`~hdprovi.HDProVI.attribute_sample_shifts`.
 
-## 3. Pseudobulk export & donor-bootstrapped DE
+## 3. Pseudobulk export, counterfactual DE & covariate transfer
 
-For formal replicate-aware hypothesis testing (PyDESeq2, edgeR, dreamlet), export donor-by-cell-type pseudobulk tables with {meth}`~hdprovi.HDProVI.export_pseudobulk`:
+For formal replicate-aware hypothesis testing (PyDESeq2, edgeR, dreamlet), export donor-by-cell-type pseudobulk tables with {meth}`~hdprovi.HDProVI.export_pseudobulk` (passing `adata_full` and `wt_decoder` when you want all expressed genes exported alongside `rna_ambient_clean` / `rna_counts_denoised`):
 
 ```python
 pb = model.export_pseudobulk(adata, cell_type_key="celltypist", min_cells=10)
-# Each AnnData (donors x genes) stores raw RNA counts in .X / .layers["counts"]
+# Each AnnData (donors x genes) stores raw RNA counts in .X / .layers["counts"],
+# n_protein_cells in .obs, optional rna_ambient layers when rna_ambient=True,
 # and protein matrices in .obsm["protein_raw"], .obsm["protein_native"],
 # .obsm["protein_native_mean"], .obsm["protein_background"], and .obsm["protein_gated"].
 ```
 
 Test raw RNA counts in `.X` / `.layers["counts"]` directly with edgeR, PyDESeq2, or dreamlet. For formal **protein** count-GLM p-values, fit the GLM to `.obsm["protein_raw"]` with `batch` and `.obs["mean_log_ambient_burden"]` as donor-level covariates, and use `.obsm["protein_native"]` / `.obsm["protein_background"]` for ambient-clean effect sizes and soup filtering (see the bullet below).
 
-For fast donor-level contrasts directly from ambient-clean counterfactual decoding, pass explicit `group1` and `group2` to {meth}`~hdprovi.HDProVI.differential_expression` (using library size `1e4` and RNA/protein smoothing pseudocount `0.5`). Its calls are a ranking, not error control: on shuffled null splits they still name genes (see the bullet below). Use `export_pseudobulk` with edgeR or PyDESeq2 for claims:
+For donor-level counterfactual contrasts directly from ambient-clean decoding, pass explicit `group1` and `group2` to {meth}`~hdprovi.HDProVI.differential_expression` (supporting `donor_key` multi-capture collapse, `admissibility` support masks, `wt_decoder` whole-transcriptome contrasts, and batch-averaged geometric-mean decoding when `transform_batch=None`). Prefer the Smyth (2004) Empirical-Bayes moderated t-test columns (`eb_lfc`, `eb_fdr`, `is_de_eb`) for calibrated donor-level error control, or export raw pseudobulks for formal count-GLM claims:
 
 ```python
 de_sex = model.differential_expression(
@@ -77,8 +78,20 @@ de_sex = model.differential_expression(
     cell_type_key="celltypist",
     cell_type="Tcm/Naive helper T cells",
     n_bootstrap=200,
-    # n_permutations=... adds permutation p-values; 4,000 genes need tens of thousands to call one gene
+    n_permutations=500,  # vectorized delta-consistent donor permutations
 )
+sig_rna = de_sex["rna"].query("is_de_eb")
+```
+
+To predict counterfactual responses for unseen covariate combinations or estimate per-cell individual treatment effects between two groups, use {meth}`~hdprovi.HDProVI.predict_covariate_counterfactual` (scale-invariant standardized ridge with automatic OOD leverage warnings) and {meth}`~hdprovi.HDProVI.ot_counterfactual_pairing` (unbalanced Sinkhorn OT with `low_support` masking):
+
+```python
+cf_pred = model.predict_covariate_counterfactual(
+    adata,
+    sample_cov_keys=["sex", "age"],
+    target_covariates=pd.DataFrame({"sex": ["F", "M"], "age": [35.0, 35.0]}, index=["F35", "M35"]),
+)
+ot_ite = model.ot_counterfactual_pairing(adata, group1="M", group2="F", group_key="sex")
 ```
 
 ## 4. Multi-seed uncertainty & stability
@@ -106,9 +119,9 @@ Left: donor-bootstrapped counterfactual RNA DE (`pseudocount=0.5`) in CD4 T cell
 
 ## Practical caveats
 
-- **Null behaviour of `differential_expression()` and denoised protein GLMs**: with the default RNA `pseudocount=0.5`, shuffled 10-vs-10 donor splits on Mulè PBMCs call at least one gene in `17` of `100` random splits (`0.32` genes per split) and `9` of `100` sex-balanced splits; at `pseudocount=0.01` the counts are `69` and `56` of `100` (`experiments/figures/output/tables/fig4_de_null_100.tsv`). On simulated cohorts with 4 donors per group the false discovery proportion is `44-52%` at every pseudocount (`ed5_de_power_fdr.tsv`). For formal frequentist error control, run PyDESeq2, edgeR or dreamlet on raw RNA counts (`.X` / `.layers["counts"]`) and, for proteins, on `.obsm["protein_raw"]` with `batch` and `.obs["mean_log_ambient_burden"]` covariates rather than treating rounded `.obsm["protein_native"]` directly as raw NB counts (across 50 random 10-vs-10 Mulè CD4 T-cell null splits, unadjusted edgeR QL rejected in `28%` of splits on `native_posterior` and `20%` on `native` vs. `4%` on `protein_raw`). `n_permutations` also gives donor-level p-values, but over thousands of genes a call needs very many permutations; a warning says how many genes must tie. Ungrouped DE without `group1`/`group2` is disabled.
+- **Null behaviour of `differential_expression()` and denoised protein GLMs**: the legacy donor bootstrap (`is_de`) is a ranking rather than strict error control: at default RNA `pseudocount=0.5`, shuffled 10-vs-10 Mulè splits call at least one gene in `17` of `100` random splits (`0.32` genes/split) and simulated 4-vs-4 cohorts have `44–52%` FDP (`experiments/figures/output/tables/fig4_de_null_100.tsv`, `ed5_de_power_fdr.tsv`). Use the Empirical-Bayes moderated t-test columns (`eb_fdr` / `is_de_eb`), which cut Mulè RNA null FWER to `2%` on both 4-vs-4 and 10-vs-10 splits (`0` false calls on a 51-donor `GSE194315` null split), or run PyDESeq2, edgeR or dreamlet on raw RNA counts (`.X` / `.layers["counts"]`) and raw protein counts (`.obsm["protein_raw"]` with `batch` and `.obs["mean_log_ambient_burden"]` covariates, since unadjusted edgeR QL on rounded `native_posterior` rejected in `28%` vs. `4%` on `protein_raw`). `n_permutations` adds vectorized `delta`-consistent donor-level p-values; ungrouped DE without `group1`/`group2` is disabled, and mixed partially-paired designs raise `ValueError`.
 - **MDS axis shares & sample sizes**: Label MDS axes with `emb.attrs["variance_share"]` and equalize cells per sample with `max_cells_per_sample`. Always pair `get_sample_divergence(latent="z")` with `audit_sample_effects()` or compare against `latent="u"`.
 - **kNN parity with R GloScope**: `get_sample_divergence()` uses the k-nearest-neighbour estimator, which matches R GloScope 1.4.0 and 2.0.1 to `1e-13` (`tests/test_gloscope.py`).
-- **Shift decomposition estimator**: `decompose_sample_divergence()` uses the kNN conditional KL estimator (requiring at least `k + 1` cells per cell type and sample) so results do not depend on a covariance ridge.
-- **Multiplexed pools & tiny spillover captures**: When biological donors are multiplexed across multiple batches or lanes (as in `GSE194315`), register per-capture IDs (`donor + "__" + batch`) as `sample_key` so batch-indexed `AmbientProfile` maps 1-to-1, and pass `donor_key` to `sample_group_test()` and `differential_abundance_test()` so repeated captures of the same donor are blocked rather than treated as independent replicates. On full-panel assays that contain tiny (`< 20`-cell) demultiplexing spillover captures, pass `override_missing_proteins=True` (or drop spillover captures before fitting) so rare zero-count proteins are not auto-masked as partial-panel `NaN`s.
+- **Shift decomposition estimator**: `decompose_sample_divergence()` uses the size-matched (`random_state=0`) kNN conditional KL estimator (requiring at least `k + 1` cells per cell type and sample) so results do not depend on a covariance ridge or unequal cell-type sizes.
+- **Multiplexed pools & tiny spillover captures**: When biological donors are multiplexed across multiple batches or lanes (as in `GSE194315`), register per-capture IDs (`donor + "__" + batch`) as `sample_key` so batch-indexed `AmbientProfile` maps 1-to-1, and pass `donor_key` (or register it once in `setup_anndata`) so `sample_group_test()`, `differential_abundance_test()`, and `differential_expression()` collapse repeated captures to biological donors rather than treating captures as independent replicates. On full-panel assays that contain tiny (`< 20`-cell) demultiplexing spillover captures, pass `override_missing_proteins=True` (or drop spillover captures before fitting) so rare zero-count proteins are not auto-masked as partial-panel `NaN`s.
 - **Matched estimands across seeds**: `combine_hdprovi_seed_results()` verifies that every seed used identical `library_size`, `transform_batch`, `ambient_clean`, `impute_unmeasured`, and `protein_noise_model`.
