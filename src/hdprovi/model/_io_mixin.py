@@ -5,7 +5,7 @@ from __future__ import annotations
 import warnings
 import weakref
 from collections.abc import Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -67,6 +67,25 @@ def _eval_mode(module):
         yield
     finally:
         module.train(was_training)
+
+
+@contextmanager
+def _native_rna_rate(module):
+    """Expose ``px_['native_rate']`` as ``px_['rate']`` during eval for upstream ``library_size='latent'``."""
+    orig_generative = module.generative
+
+    def _wrapped_generative(*args, **kwargs):
+        out = orig_generative(*args, **kwargs)
+        px_ = out.get("px_")
+        if isinstance(px_, dict) and "native_rate" in px_:
+            out = {**out, "px_": {**px_, "rate": px_["native_rate"]}}
+        return out
+
+    module.generative = _wrapped_generative
+    try:
+        yield
+    finally:
+        module.generative = orig_generative
 
 
 class _IOMixin:
@@ -345,19 +364,24 @@ class _IOMixin:
         n_draws: int = 10,
         batch_size: int = 256,
         as_mudata: bool = False,
+        adata_full: AnnData | MuData | None = None,
+        wt_decoder: WholeTranscriptomeDecoder | None = None,
+        wt_layer: str | None = None,
     ) -> dict[str, Any]:
         """Export noise-aware sample-level pseudobulk objects per ``cell_type_key`` level.
 
         .. warning::
             Raw RNA counts in ``.X`` / ``.layers["counts"]`` can be tested directly with
-            ``edgeR``, ``PyDESeq2``, or ``dreamlet``. For **protein** frequentist count-GLM
-            p-values, fit the GLM to ``obsm["protein_raw"]`` with ``batch`` and
-            ``obs["mean_log_ambient_burden"]`` in the design formula, and use
-            ``obsm["protein_native"]`` / ``obsm["protein_background"]`` for ambient-clean
-            effect sizes and soup filtering. Treating rounded ``obsm["protein_native"]``
-            directly as raw Negative Binomial counts inflates null false-positive rates
-            (28% vs. 4% across 50 random 10-vs-10 Mulè CD4 T-cell splits under unadjusted
-            ``edgeR`` QL) because joint neural denoising and per-batch background subtraction
+            ``edgeR``, ``PyDESeq2``, or ``dreamlet`` (or ``.layers["rna_ambient_clean"]``
+            when ``rna_ambient_profile`` is active and ambient RNA is confounded with
+            condition). For **protein** frequentist count-GLM p-values, fit the GLM to
+            ``obsm["protein_raw"]`` with ``batch`` and ``obs["mean_log_ambient_burden"]``
+            in the design formula, and use ``obsm["protein_native"]`` /
+            ``obsm["protein_background"]`` for ambient-clean effect sizes and soup
+            filtering. Treating rounded ``obsm["protein_native"]`` directly as raw
+            Negative Binomial counts inflates null false-positive rates (28% vs. 4%
+            across 50 random 10-vs-10 Mulè CD4 T-cell splits under unadjusted ``edgeR``
+            QL) because joint neural denoising and per-batch background subtraction
             compress within-batch count dispersion.
 
         Parameters
@@ -376,11 +400,19 @@ class _IOMixin:
             Which decomposition output to aggregate into ``protein_native`` and
             ``protein_native_mean``: ``"native_posterior"`` (default) or ``"native"``.
         n_draws
-            Posterior draws for the noise decomposition.
+            Posterior draws for the noise decomposition (and RNA ambient clean counts when
+            ``rna_ambient_profile`` is configured without ``wt_decoder``).
         batch_size
             Cells per minibatch. It changes speed and memory only.
         as_mudata
             Return MuData objects with ``rna`` and ``protein`` modalities. By default the objects are AnnData.
+        adata_full
+            Optional full-transcriptome ``AnnData`` or ``MuData`` paired with ``wt_decoder``
+            to aggregate whole-transcriptome raw and ambient-cleaned RNA counts.
+        wt_decoder
+            Optional :class:`~hdprovi.WholeTranscriptomeDecoder` paired with ``adata_full``.
+        wt_layer
+            Optional count layer inside ``adata_full``; ``None`` uses ``.X``.
         """
         return _export_pseudobulk(
             self,
@@ -393,6 +425,9 @@ class _IOMixin:
             n_draws=n_draws,
             batch_size=batch_size,
             as_mudata=as_mudata,
+            adata_full=adata_full,
+            wt_decoder=wt_decoder,
+            wt_layer=wt_layer,
         )
 
     def get_normalized_expression(
@@ -414,10 +449,11 @@ class _IOMixin:
         ``library_size=1000`` gave row sums near 500500. This runs the upstream method at
         ``library_size=1``, where that loop is exact, and scales the RNA output once.
         Protein output and ``library_size`` of ``1`` or ``"latent"`` are unchanged, except
-        that with ``protein_noise_model="ambient_isotype"`` isotype control columns of the
-        protein output are ``NaN`` (their foreground probability is not identified), and
-        that proteins not measured in a cell's batch or panel are ``NaN`` (as in
-        :meth:`get_protein_noise_decomposition`).
+        that with ``rna_ambient_profile`` enabled ``library_size="latent"`` returns the
+        native RNA rate (ambient soup excluded), with ``protein_noise_model="ambient_isotype"``
+        isotype control columns of the protein output are ``NaN`` (their foreground probability
+        is not identified), and proteins not measured in a cell's batch or panel are ``NaN``
+        (as in :meth:`get_protein_noise_decomposition`).
 
         With ``protein_noise_model`` ``"ambient"`` or ``"ambient_isotype"`` the protein
         output is the ``native`` component of :meth:`get_protein_noise_decomposition` (raw
@@ -494,7 +530,8 @@ class _IOMixin:
             protein_list=protein_list,
             **kwargs,
         )
-        with _eval_mode(self.module):
+        use_native_latent = library_size == "latent" and bool(getattr(self.module, "rna_ambient", False))
+        with _eval_mode(self.module), _native_rna_rate(self.module) if use_native_latent else nullcontext():
             library_arg = library_size if isinstance(library_size, str) else 1
             # Upstream indexes the protein-name tuple with a list when it builds DataFrames, so a
             # protein subset is requested as arrays and labelled here.
@@ -846,6 +883,63 @@ class _IOMixin:
         def _mean_mc(t: torch.Tensor) -> torch.Tensor:
             return t.mean(dim=0) if (int(n_draws) > 1 and t.ndim >= 3) else t
 
+        prot_noise_mode = getattr(self.module, "protein_noise_model", "totalvi")
+
+        def _cond_fg_native(py_d: dict[str, torch.Tensor], eff_d: torch.Tensor) -> torch.Tensor:
+            if prot_noise_mode == "ambient_isotype":
+                base = torch.exp(py_d["back_alpha"].clamp(max=20.0)) * py_d["fore_scale"].clamp_min(1e-8)
+            else:
+                back_m = torch.exp((py_d["back_alpha"] + 0.5 * py_d["back_beta"].square()).clamp(max=20.0))
+                base = back_m * (py_d["fore_scale"] - 1.0).clamp_min(1e-8)
+            return eff_d * base
+
+        # Restrict geometric-mean protein reference batches per protein to batches that measured it.
+        n_prots = len(prot_names)
+        if ref_batch is None:
+            batch_prot_measured = np.ones((n_batch, n_prots), dtype=bool)
+            train_avail = self._protein_available(self.adata, None)
+            if train_avail is not None:
+                train_batches = np.asarray(
+                    self.adata_manager.get_from_registry(REGISTRY_KEYS.BATCH_KEY), dtype=int
+                ).ravel()
+                batch_prot_measured = np.zeros((n_batch, n_prots), dtype=bool)
+                seen_batch = np.zeros(n_batch, dtype=bool)
+                for b_i in range(n_batch):
+                    b_rows = train_batches == b_i
+                    if b_rows.any():
+                        batch_prot_measured[b_i] = train_avail[b_rows].any(axis=0)
+                        seen_batch[b_i] = True
+                sp_mask = getattr(self.module, "sample_protein_mask", None)
+                modal_batches = getattr(self, "sample_modal_batch_", None)
+                pbm = getattr(self.module, "protein_batch_mask", None)
+                pbm_is_batch = pbm is not None and getattr(self.module, "panel_key", None) == REGISTRY_KEYS.BATCH_KEY
+                if sp_mask is not None and modal_batches is not None:
+                    sp_np = sp_mask.detach().cpu().numpy().astype(bool)
+                    for s_i, b_m in enumerate(modal_batches):
+                        if 0 <= int(b_m) < n_batch and s_i < sp_np.shape[0]:
+                            row_m = sp_np[s_i]
+                            if pbm_is_batch and str(int(b_m)) in pbm:
+                                row_m = row_m & np.asarray(pbm[str(int(b_m))], dtype=bool)
+                            batch_prot_measured[int(b_m)] |= row_m
+                            seen_batch[int(b_m)] = True
+                for b_i in range(n_batch):
+                    if not seen_batch[b_i]:
+                        if pbm_is_batch and str(b_i) in pbm:
+                            batch_prot_measured[b_i] = np.asarray(pbm[str(b_i)], dtype=bool)
+                        else:
+                            batch_prot_measured[b_i] = True
+            prot_ref_w = batch_prot_measured[ref_batches].astype(np.float32)
+            prot_ref_denom = prot_ref_w.sum(axis=0, keepdims=True)
+            no_meas = prot_ref_denom[0] <= 0.0
+            if np.any(no_meas):
+                prot_ref_w[:, no_meas] = 1.0
+                prot_ref_denom[0, no_meas] = float(len(ref_batches))
+        else:
+            prot_ref_w = np.ones((len(ref_batches), n_prots), dtype=np.float32)
+            prot_ref_denom = np.full((1, n_prots), float(len(ref_batches)), dtype=np.float32)
+        prot_ref_w_t = torch.as_tensor(prot_ref_w, dtype=torch.float32, device=self.device)
+        prot_ref_denom_t = torch.as_tensor(prot_ref_denom, dtype=torch.float32, device=self.device)
+
         has_rna_ambient = bool(getattr(self.module, "rna_ambient", False))
         loader_indices, inverse = _loader_order(adata, indices)
         rna_chunks: list[Any] = []
@@ -885,15 +979,15 @@ class _IOMixin:
                 else:
                     back_m = torch.exp(py_orig["back_alpha"] + 0.5 * py_orig["back_beta"].square())
                     nat_orig_raw = back_m * (py_orig["fore_scale"] - 1.0)
-                fg_orig = 1.0 - torch.sigmoid(py_orig["mixing"])
                 if "unstained_mask" in tensors:
-                    u_m = tensors["unstained_mask"].reshape(-1).bool()
-                    u_m = u_m.view(1, -1, 1) if fg_orig.ndim == 3 else u_m.view(-1, 1)
-                    fg_orig = torch.where(u_m, torch.zeros_like(fg_orig), fg_orig)
+                    u_m_1d = tensors["unstained_mask"].reshape(-1).bool()
+                    u_m = u_m_1d.view(1, -1, 1) if nat_orig_raw.ndim == 3 else u_m_1d.view(-1, 1)
                     nat_orig_raw = torch.where(u_m, torch.zeros_like(nat_orig_raw), nat_orig_raw)
-                adt_nat_prior_orig = _mean_mc(eff_orig * fg_orig * nat_orig_raw)
+                else:
+                    u_m_1d = None
 
                 if mode == "ratio":
+                    cond_fg_orig = _mean_mc(_cond_fg_native(py_orig, eff_orig))
                     pos_p = self.module._bayes_posterior_positivity(
                         y,
                         eff_orig * py_orig["rate_back"],
@@ -903,10 +997,9 @@ class _IOMixin:
                         mixing_logits=py_orig["mixing"],
                         outlier_bg_prob=float(outlier_bg_prob),
                     )
-                    if "unstained_mask" in tensors:
-                        u_m = tensors["unstained_mask"].reshape(-1).bool()
-                        u_m = u_m.view(1, -1, 1) if pos_p.ndim == 3 else u_m.view(-1, 1)
-                        pos_p = torch.where(u_m, torch.zeros_like(pos_p), pos_p)
+                    if u_m_1d is not None:
+                        u_m_p = u_m_1d.view(1, -1, 1) if pos_p.ndim == 3 else u_m_1d.view(-1, 1)
+                        pos_p = torch.where(u_m_p, torch.zeros_like(pos_p), pos_p)
                     pos_safe = torch.nan_to_num(pos_p, nan=0.0)
                     mu_fg_p = (eff_orig * py_orig["rate_fore"]).clamp_min(1e-8)
                     mu_nat_p = (eff_orig * nat_orig_raw).clamp_min(0.0)
@@ -917,8 +1010,8 @@ class _IOMixin:
 
                 # Counterfactual geometric-mean reference across ref_batches
                 log_scale_ref_acc = torch.zeros_like(scale_orig)
-                log_adt_ref_acc = torch.zeros_like(adt_nat_prior_orig)
-                for b_ref in ref_batches:
+                log_adt_ref_acc = torch.zeros((x.shape[0], n_prots), dtype=scale_orig.dtype, device=scale_orig.device)
+                for r_idx, b_ref in enumerate(ref_batches):
                     b_tensor = torch.full_like(gen_in["batch_index"], b_ref)
                     gen_ref = self.module.generative(**{**gen_in, "batch_index": b_tensor})
                     log_scale_ref_acc = log_scale_ref_acc + torch.log(
@@ -926,25 +1019,33 @@ class _IOMixin:
                     )
                     py_ref = gen_ref["py_"]
                     eff_ref = gen_ref["per_batch_efficiency"]
-                    if "native_mean" in py_ref:
-                        nat_ref_raw = py_ref["native_mean"]
+                    w_b = prot_ref_w_t[r_idx]
+                    if mode == "ratio":
+                        cond_fg_ref_b = _mean_mc(_cond_fg_native(py_ref, eff_ref))
+                        log_adt_ref_acc = log_adt_ref_acc + w_b * torch.log(cond_fg_ref_b.clamp_min(1e-8))
                     else:
-                        back_r = torch.exp(py_ref["back_alpha"] + 0.5 * py_ref["back_beta"].square())
-                        nat_ref_raw = back_r * (py_ref["fore_scale"] - 1.0)
-                    fg_ref = 1.0 - torch.sigmoid(py_ref["mixing"])
-                    if "unstained_mask" in tensors:
-                        u_m = tensors["unstained_mask"].reshape(-1).bool()
-                        u_m = u_m.view(1, -1, 1) if fg_ref.ndim == 3 else u_m.view(-1, 1)
-                        fg_ref = torch.where(u_m, torch.zeros_like(fg_ref), fg_ref)
-                        nat_ref_raw = torch.where(u_m, torch.zeros_like(nat_ref_raw), nat_ref_raw)
-                    adt_ref_mean = _mean_mc(eff_ref * fg_ref * nat_ref_raw)
-                    log_adt_ref_acc = log_adt_ref_acc + torch.log(adt_ref_mean.clamp_min(1e-8))
+                        if "native_mean" in py_ref:
+                            nat_ref_raw = py_ref["native_mean"]
+                        else:
+                            back_r = torch.exp(py_ref["back_alpha"] + 0.5 * py_ref["back_beta"].square())
+                            nat_ref_raw = back_r * (py_ref["fore_scale"] - 1.0)
+                        fg_ref = 1.0 - torch.sigmoid(py_ref["mixing"])
+                        if u_m_1d is not None:
+                            u_m_r = u_m_1d.view(1, -1, 1) if fg_ref.ndim == 3 else u_m_1d.view(-1, 1)
+                            fg_ref = torch.where(u_m_r, torch.zeros_like(fg_ref), fg_ref)
+                            nat_ref_raw = torch.where(u_m_r, torch.zeros_like(nat_ref_raw), nat_ref_raw)
+                        adt_ref_mean = _mean_mc(eff_ref * fg_ref * nat_ref_raw)
+                        log_adt_ref_acc = log_adt_ref_acc + w_b * torch.log(adt_ref_mean.clamp_min(1e-8))
                 scale_ref = torch.exp(log_scale_ref_acc / len(ref_batches))
-                adt_ref = torch.exp(log_adt_ref_acc / len(ref_batches))
+                scale_ref = scale_ref / scale_ref.sum(dim=-1, keepdim=True).clamp_min(1e-12)
+                adt_ref = torch.exp(log_adt_ref_acc / prot_ref_denom_t)
 
                 if mode == "decoder":
                     rna_bc = lib * (1.0 - rho_mean) * scale_ref
-                    adt_bc = adt_ref
+                    if u_m_1d is not None:
+                        adt_bc = torch.where(u_m_1d.view(-1, 1), torch.zeros_like(adt_ref), adt_ref)
+                    else:
+                        adt_bc = adt_ref
                 else:
                     rna_ratio = (scale_ref / scale_orig).clamp(float(lo_c), float(hi_c))
                     # Explicitly enforce exact zero preservation wherever raw x == 0.
@@ -956,7 +1057,7 @@ class _IOMixin:
                     )
                     rna_bc = rna_bc * row_scale
 
-                    adt_ratio = (adt_ref / adt_nat_prior_orig.clamp_min(1e-8)).clamp(float(lo_c), float(hi_c))
+                    adt_ratio = (adt_ref / cond_fg_orig.clamp_min(1e-8)).clamp(float(lo_c), float(hi_c))
                     adt_bc = adt_nat_post * adt_ratio
 
                 if emit_sparse_rna:
@@ -1163,7 +1264,8 @@ class _IOMixin:
                 compute_loss=False,
             )
             px_, py_ = generative_outputs["px_"], generative_outputs["py_"]
-            native = py_["native_mean"]
+            eff = generative_outputs["per_batch_efficiency"]
+            native = eff * py_["native_mean"]
             rate = torch.cat((rna_size_factor * px_["scale"], native), dim=-1)
             dispersion = torch.cat((px_["r"].expand_as(px_["scale"]), py_["r"].expand_as(native)), dim=-1).expand_as(
                 rate

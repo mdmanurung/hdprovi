@@ -504,6 +504,12 @@ def estimate_rna_ambient_level(
     mn = cluster_means.min(axis=0)
     qual_genes = np.flatnonzero((a >= MIN_AMBIENT_SHARE) & (mx >= MIN_MAX_CLUSTER_MEAN) & (mn <= OFF_TARGET_FRAC * mx))
     if qual_genes.size == 0:
+        warnings.warn(
+            "estimate_rna_ambient_level found 0 qualifying lineage-marker genes for the min-cluster "
+            f"lower envelope; falling back to empty_median={empty_med:.2f} as the ambient RNA burden prior.",
+            UserWarning,
+            stacklevel=2,
+        )
         return _fallback()
 
     ratios = mn[qual_genes] / a[qual_genes]
@@ -612,21 +618,6 @@ def estimate_rna_ambient(
     if isinstance(min_empty_droplets, bool) or int(min_empty_droplets) < 2:
         raise AmbientProfileError(f"min_empty_droplets must be >= 2; got {min_empty_droplets!r}.")
 
-    counts = (
-        sp.csr_matrix(raw_counts, dtype=np.float64)
-        if sp.issparse(raw_counts)
-        else sp.csr_matrix(np.asarray(raw_counts, dtype=np.float64))
-    )
-    if counts.shape != (raw_bc.size, len(g_names)):
-        raise AmbientProfileError(f"raw_counts has shape {counts.shape}; expected ({raw_bc.size}, {len(g_names)}).")
-    data = counts.data
-    if (
-        not np.all(np.isfinite(data))
-        or (data.size and data.min() < 0.0)
-        or not np.allclose(data, np.rint(data), rtol=0.0, atol=1e-8)
-    ):
-        raise AmbientProfileError("raw_counts must be finite, non-negative integer counts.")
-
     cell_bc = np.asarray(cell_barcodes).astype(str)
     if cell_bc.size == 0:
         raise AmbientProfileError("cell_barcodes is empty; pass the barcodes called as cells.")
@@ -638,12 +629,62 @@ def estimate_rna_ambient(
             "pass only barcodes present in raw_counts."
         )
 
-    # Row-filter BEFORE any column indexing (critical on raw 10x matrices with millions of zero droplets).
-    tot_all = np.asarray(counts.sum(axis=1)).ravel()
-    is_cell_all = np.isin(raw_bc, cell_bc)
-    keep_rows = is_cell_all | (tot_all >= int(min_empty_counts))
-    kept_counts = counts[keep_rows].tocsr()
-    tot_kept = tot_all[keep_rows]
+    # Row-filter BEFORE float64 conversion & validation to avoid ~1.5 GB spikes on large raw 10x matrices.
+    if sp.issparse(raw_counts):
+        raw_csr = raw_counts.tocsr(copy=False)
+        if raw_csr.shape != (raw_bc.size, len(g_names)):
+            raise AmbientProfileError(
+                f"raw_counts has shape {raw_csr.shape}; expected ({raw_bc.size}, {len(g_names)})."
+            )
+        if np.issubdtype(raw_csr.dtype, np.bool_):
+            raise AmbientProfileError("raw_counts must be finite, non-negative integer counts.")
+        # Validate values in bounded chunks (<= 2 MB peak) before row-summing so invalid low-count rows cannot slip by.
+        raw_data = raw_csr.data
+        if np.issubdtype(raw_data.dtype, np.integer):
+            if raw_data.size and int(raw_data.min()) < 0:
+                raise AmbientProfileError("raw_counts must be finite, non-negative integer counts.")
+        elif raw_data.size:
+            chunk_sz = 262_144
+            for start in range(0, raw_data.size, chunk_sz):
+                chunk = np.asarray(raw_data[start : start + chunk_sz], dtype=np.float64)
+                if (
+                    not np.all(np.isfinite(chunk))
+                    or chunk.min() < 0.0
+                    or not np.allclose(chunk, np.rint(chunk), rtol=0.0, atol=1e-8)
+                ):
+                    raise AmbientProfileError("raw_counts must be finite, non-negative integer counts.")
+        tot_all = np.asarray(raw_csr.sum(axis=1)).ravel()
+        is_cell_all = np.isin(raw_bc, cell_bc)
+        keep_rows = is_cell_all | (tot_all >= int(min_empty_counts))
+        kept_counts = raw_csr[keep_rows].tocsr().astype(np.float64, copy=False)
+    else:
+        raw_arr = np.asarray(raw_counts)
+        if raw_arr.shape != (raw_bc.size, len(g_names)):
+            raise AmbientProfileError(
+                f"raw_counts has shape {raw_arr.shape}; expected ({raw_bc.size}, {len(g_names)})."
+            )
+        if np.issubdtype(raw_arr.dtype, np.bool_):
+            raise AmbientProfileError("raw_counts must be finite, non-negative integer counts.")
+        if np.issubdtype(raw_arr.dtype, np.integer):
+            if raw_arr.size and int(raw_arr.min()) < 0:
+                raise AmbientProfileError("raw_counts must be finite, non-negative integer counts.")
+        elif raw_arr.size:
+            flat = raw_arr.reshape(-1)
+            chunk_sz = 262_144
+            for start in range(0, flat.size, chunk_sz):
+                chunk = np.asarray(flat[start : start + chunk_sz], dtype=np.float64)
+                if (
+                    not np.all(np.isfinite(chunk))
+                    or chunk.min() < 0.0
+                    or not np.allclose(chunk, np.rint(chunk), rtol=0.0, atol=1e-8)
+                ):
+                    raise AmbientProfileError("raw_counts must be finite, non-negative integer counts.")
+        tot_all = np.asarray(raw_arr.sum(axis=1)).ravel()
+        is_cell_all = np.isin(raw_bc, cell_bc)
+        keep_rows = is_cell_all | (tot_all >= int(min_empty_counts))
+        kept_counts = sp.csr_matrix(np.asarray(raw_arr[keep_rows], dtype=np.float64))
+
+    tot_kept = np.asarray(tot_all[keep_rows], dtype=np.float64)
     is_cell_kept = is_cell_all[keep_rows]
 
     cell_totals = tot_kept[is_cell_kept]

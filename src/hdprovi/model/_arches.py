@@ -630,7 +630,7 @@ def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
     """
     from hdprovi._scvi_compat import _load_saved_files
     from hdprovi.model._hdprovi import HDProVI
-    from hdprovi.model._migration import REF_U_FILENAME, read_v2_sidecars
+    from hdprovi.model._migration import REF_U_FILENAME, read_rna_ambient_sidecar, read_v2_sidecars
 
     if isinstance(reference_model, HDProVI):
         with tempfile.TemporaryDirectory() as folder:
@@ -639,6 +639,7 @@ def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
 
     _check_unprefixed_folder(reference_model)
     meta, ambient, mask = read_v2_sidecars(reference_model)
+    rna_ambient = read_rna_ambient_sidecar(reference_model)
     meta = meta or {}
     attrs, _, state, _ = _load_saved_files(str(reference_model), False, map_location="cpu")
     if not attrs.get("is_trained_", True):
@@ -694,6 +695,14 @@ def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
 
     counts = attrs.get("n_train_cells_per_sample_")
     ref_u_path = Path(reference_model) / REF_U_FILENAME
+    qu_block_indices = [
+        int(parts[3])
+        for k in state
+        if k.startswith("qu.output_nn.resnet_blocks.") and len(parts := k.split(".")) > 4 and parts[3].isdigit()
+    ]
+    qu_n_layers = (
+        max(qu_block_indices) + 1 if qu_block_indices else (0 if "qu.output_nn.fc_mean.weight" in state else 2)
+    )
     return {
         "registry": registry,
         "init_params": init_params,
@@ -708,6 +717,8 @@ def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
         "protein_mask": mask.astype(bool),
         "ambient_rates": rates,
         "ambient_log_scale": log_scale,
+        "rna_ambient_profile": rna_ambient,
+        "qu_n_layers": int(qu_n_layers),
         "use_mask_channels": bool(
             (
                 non_kwargs.get("qu_kwargs")
@@ -765,6 +776,7 @@ def load_query_data(
     ref_prot_names, ref_gene_names = ref["protein_names"], ref["gene_names"]
     ref_noise_model, ref_sp_mask = ref["noise_model"], ref["protein_mask"]
     ref_amb_rates, ref_amb_log_scale = ref["ambient_rates"], ref["ambient_log_scale"]
+    ref_rna_ambient = ref["rna_ambient_profile"]
 
     # 2. Validate query RNA & protein feature alignment BEFORE mutating anything
     is_mudata = hasattr(adata, "mod")
@@ -1022,19 +1034,87 @@ def load_query_data(
             n_empty_droplets=n_empty_map,
         )
 
+    # 7b. Preserve reference RNA ambient profile (padding new query rows with mean ref profile when sample-indexed)
+    combined_rna_ambient_profile = None
+    if ref_rna_ambient is not None:
+        ref_rna_by_sample = (not ref_rna_ambient.is_pooled) and (
+            ref_rna_ambient.index_key == ref_sample_key or ref_rna_ambient.index_key not in {"batch", batch_key}
+        )
+        if ref_rna_by_sample and "rna_profile" in ref_state and ref_state["rna_profile"].shape[0] == n_ref_samples:
+            from hdprovi.preprocessing._rna_ambient import RnaAmbientProfile
+
+            ref_rna_prof = ref_state["rna_profile"].numpy().astype(np.float64)
+            ref_rna_log_tot = ref_state["rna_log_total"].numpy().reshape(-1).astype(np.float64)
+            n_q_s = len(new_query_samples)
+            mean_prof = ref_rna_prof.mean(axis=0, keepdims=True)
+            mean_prof = mean_prof / np.maximum(mean_prof.sum(axis=1, keepdims=True), 1e-12)
+            combined_rna_prof = np.vstack([ref_rna_prof, np.repeat(mean_prof, n_q_s, axis=0)])
+            mean_log_tot = float(np.mean(ref_rna_log_tot))
+            combined_rna_log_tot = np.concatenate([ref_rna_log_tot, np.full(n_q_s, mean_log_tot, dtype=np.float64)])
+
+            idx_map = {_coerce_row_key(k): i for i, k in enumerate(ref_rna_ambient.index or ())}
+            mean_emp = float(np.mean(ref_rna_ambient.empty_median))
+            mean_mass = float(np.mean(ref_rna_ambient.mass_in_genes))
+            ref_emp = np.array(
+                [
+                    float(ref_rna_ambient.empty_median[idx_map[_coerce_row_key(sid)]])
+                    if _coerce_row_key(sid) in idx_map
+                    else mean_emp
+                    for sid in ref_sample_order
+                ],
+                dtype=np.float64,
+            )
+            ref_mass = np.array(
+                [
+                    float(ref_rna_ambient.mass_in_genes[idx_map[_coerce_row_key(sid)]])
+                    if _coerce_row_key(sid) in idx_map
+                    else mean_mass
+                    for sid in ref_sample_order
+                ],
+                dtype=np.float64,
+            )
+            combined_emp = np.concatenate([ref_emp, np.full(n_q_s, mean_emp, dtype=np.float64)])
+            combined_mass = np.concatenate([ref_mass, np.full(n_q_s, mean_mass, dtype=np.float64)])
+            combined_n_emp = {
+                _coerce_row_key(sid): int(ref_rna_ambient.n_empty_droplets.get(_coerce_row_key(sid), 1))
+                for sid in combined_samples
+            }
+            rna_gene_ids = (
+                ref_rna_ambient.gene_ids
+                if ref_rna_ambient.gene_ids is not None and len(ref_rna_ambient.gene_ids) == len(ref_gene_names)
+                else None
+            )
+            combined_rna_ambient_profile = RnaAmbientProfile(
+                gene_names=list(ref_gene_names),
+                profile=combined_rna_prof,
+                log_ambient_total=combined_rna_log_tot,
+                empty_median=combined_emp,
+                n_empty_droplets=combined_n_emp,
+                mass_in_genes=combined_mass,
+                gene_ids=rna_gene_ids,
+                index=tuple(combined_samples),
+                index_key=ref_sample_key,
+                settings={**ref_rna_ambient.settings, "source": "query_combined_sample_indexed"},
+            )
+        else:
+            combined_rna_ambient_profile = ref_rna_ambient
+
     # 8. Instantiate query model with reference architecture + expanded sample count, then load ref weights
     non_kwargs = dict(ref_init_params.get("non_kwargs", {}))
     model_kwargs = dict(ref_init_params.get("kwargs", {}).get("model_kwargs", {}))
-    for drop_k in ("ambient_profile", "measured_proteins_by_sample"):
+    for drop_k in ("ambient_profile", "measured_proteins_by_sample", "rna_ambient_profile"):
         non_kwargs.pop(drop_k, None)
         model_kwargs.pop(drop_k, None)
 
     qu_kw = dict(non_kwargs.pop("qu_kwargs", None) or model_kwargs.get("qu_kwargs") or {})
     qu_kw["use_protein_mask_channels"] = ref["use_mask_channels"]
+    qu_kw["n_layers"] = ref["qu_n_layers"]
     model_kwargs["qu_kwargs"] = qu_kw
     non_kwargs["protein_noise_model"] = ref_noise_model
     non_kwargs["isotype_names"] = ref["isotype_names"]
     non_kwargs["ambient_profile"] = combined_ambient_profile
+    if combined_rna_ambient_profile is not None:
+        non_kwargs["rna_ambient_profile"] = combined_rna_ambient_profile
     non_kwargs["measured_proteins_by_sample"] = {
         sid: [ref_prot_names[j] for j in np.flatnonzero(combined_mask[i])] for i, sid in enumerate(combined_samples)
     }
@@ -1056,10 +1136,25 @@ def load_query_data(
         "qu.cond_norm2.beta_embedding.weight",
         "qz.embedding.weight",
         "n_obs_per_sample",
+        "rna_profile",
+        "rna_log_total",
+        "rna_log_lib_med",
     }
-    skip_buffers = {"ambient_profile", "sample_ambient_rates", "sample_ambient_log_scale", "sample_protein_mask"}
+    skip_buffers = {
+        "ambient_profile",
+        "sample_ambient_rates",
+        "sample_ambient_log_scale",
+        "sample_protein_mask",
+        "pyro_param_store",
+    }
+    dropped_keys = [key for key in ref_state if key not in q_state and key not in skip_buffers]
+    if dropped_keys:
+        raise RuntimeError(
+            f"Query model architecture mismatch: {len(dropped_keys)} reference state_dict key(s) "
+            f"missing from query model and would be silently dropped: {dropped_keys[:10]}."
+        )
     for key, ref_tensor in ref_state.items():
-        if key not in q_state or key in skip_buffers:
+        if key in skip_buffers:
             continue
         q_tensor = q_state[key]
         if q_tensor.shape == ref_tensor.shape:
@@ -1072,7 +1167,7 @@ def load_query_data(
             raise FeatureMismatchError(
                 f"Incompatible parameter shape for {key!r}: reference {tuple(ref_tensor.shape)} vs query {tuple(q_tensor.shape)}."
             )
-    query_model.module.load_state_dict(q_state, strict=False)
+    query_model.module.load_state_dict(q_state, strict=True)
 
     # Restore exact combined sample buffers
     query_model.module.register_buffer(
