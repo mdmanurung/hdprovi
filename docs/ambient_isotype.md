@@ -45,7 +45,7 @@ Read the table once, then use it as a lookup for the equations below.
   | $c_c$                               | ambient burden of the cell, a scale on the profile                                                          | inferred                                |
   | $h_c$                               | nuisance factor of the cell, from the isotype controls                                                      | inferred                                |
   | $\eta_{bp}$, $\Lambda_p$            | per-batch offset and per-protein loading of the nonspecific term                                            | learned                                 |
-  | $\alpha_{cp}$, $f_{cp}$, $\pi_{cp}$ | decoder outputs from $z_c$ and batch: log background level, foreground scale ($f \ge 1$), background weight | learned                                 |
+  | $\alpha_{cp}$, $f_{cp}$, $\pi_{cp}$ | decoder outputs from $z_c$ and batch: log background level, foreground scale ($f_{cp} \ge 1.3$ with locked `fore_scale_min_margin=0.3`), background weight | learned                                 |
   | $m_p$                               | 1 for a target protein, 0 for an isotype control                                                            | `isotype_names`                         |
   | $e_{bp}$                            | per-batch efficiency of protein $p$                                                                         | learned                                 |
   | $\theta_p$                          | negative binomial dispersion                                                                                | learned                                 |
@@ -60,13 +60,15 @@ $$
 \log c_c \sim \mathcal{N}(\mu^{\text{emp}}_{b(c)},\, 2^2), \qquad h_c \sim \mathcal{N}(0,\, I)
 $$
 
-**Step 2. Build the three parts of the mean.**
+**Step 2. Build the three parts of the mean.** In the generative likelihood and noise decomposition (with locked `fore_scale_min_margin=0.3`), the target native signal is floored at $0.3\,(A_{cp} + N_{cp})$ to prevent flat foreground collapse, and is clamped to $S_{cp} = 0$ on isotype controls ($m_p = 0$) and on cells marked by `unstained_key`:
 
 $$
 A_{cp} = c_c\, a_{bp}, \qquad
 N_{cp} = \operatorname{softplus}\!\big(\eta_{bp} + \Lambda_p^{\top} h_c\big), \qquad
-S_{cp} = m_p\, e^{\alpha_{cp}}\, f_{cp}
+S_{cp} = m_p\, \mathbb{1}[c \notin \text{unstained}]\, \max\!\big(e^{\alpha_{cp}}\, f_{cp},\; 0.3\,(A_{cp} + N_{cp})\big)
 $$
+
+For ambient-free counterfactual decoding (`_deterministic_decode`, used by `get_counterfactual_expression()`, `differential_expression()`, and `predict_covariate_counterfactual()`), droplet ambient $A_{cp}$ and nonspecific binding $N_{cp}$ are omitted, so pure native signal is $m_p\, e^{\alpha_{cp}}\, f_{cp}$ without the $0.3\,(A_{cp} + N_{cp})$ floor.
 
 **Step 3. Form the two mixture means.** Both share the efficiency $e_{bp}$.
 
@@ -84,18 +86,18 @@ $$
 
 ### What follows from the equations
 
-1. **Isotype controls are background only.** For them $m_p = 0$, so $S_{cp} = 0$ and both components have the same mean. Their mixing weight does not change the likelihood and is not identified.
+1. **Isotype controls and `unstained_key` cells are background only.** For isotype controls ($m_p = 0$) and for known unstained control cells registered via `unstained_key`, $S_{cp} = 0$ so $\mu^{\text{fg}}_{cp} = \mu^{\text{bg}}_{cp}$. For isotype controls, their mixing weight does not change the likelihood and is not identified; for `unstained_key` cells, the background-mixing regularization penalty is skipped and `foreground_probability` and target `positive_probability` are clamped to $0$.
 2. **Native signal is the excess of the foreground over the background.** Only $S$ is native. $A$ and $N$ are removed.
-3. **The native signal of a target protein is positive.** Both $e^{\alpha_{cp}} > 0$ and $f_{cp} \ge 1$, so the fit can make $S_{cp}$ small but not zero.
+3. **The native signal of a stained target protein stays bounded away from zero.** Both $e^{\alpha_{cp}} > 0$ and $f_{cp} \ge 1.3$ (`fore_scale_min_margin=0.3`, locked), and the generative/decomposition likelihood further enforces $S_{cp} \ge 0.3\,(A_{cp} + N_{cp})$ so foreground and background remain separated during training and decomposition (while counterfactual `_deterministic_decode` uses the ambient-free $e^{\alpha_{cp}}\, f_{cp}$).
 
-The prior on $\log c$ is $\mathcal{N}(\mu^{\text{emp}}_{b(c)}, 2^2)$, centered on $\mu^{\text{emp}}_{b(c)}$ whenever `droplet_counts` are present (or $(0, 2^2)$ otherwise). The factor $h$ has one dimension by default (`n_nuisance=1`; setting `n_nuisance > 1` activates orthogonality regularization across nuisance loadings). The batch efficiency $e_{bp}$ uses a zero-sum cross-batch centered hierarchical Gaussian prior ($\text{mean}_b \log e_{bp} = 0$, fixing $e_{0p} = 1$ on single-batch cohorts while leaving batch-to-batch titration ratios free) with $1/N_{b(c)}$ batch-size prior scaling, and foreground separation enforces a minimum margin of $0.3$ above $1.0$. Native protein can absorb ambient, more so on longer fits; see the known limits in the changelog.
+The prior on $\log c$ is $\mathcal{N}(\mu^{\text{emp}}_{b(c)}, 2^2)$, centered on $\mu^{\text{emp}}_{b(c)}$ whenever `droplet_counts` are present (or $(0, 2^2)$ otherwise). The factor $h$ has one dimension by default (`n_nuisance=1`; setting `n_nuisance > 1` activates orthogonality regularization across nuisance loadings). The batch efficiency $e_{bp}$ uses a zero-sum cross-batch centered hierarchical Gaussian prior ($\text{mean}_b \log e_{bp} = 0$, fixing $e_{0p} = 1$ on single-batch cohorts while leaving batch-to-batch titration ratios free) with $1/N_{b(c)}$ batch-size prior scaling, and locked `fore_scale_min_margin=0.3` sets $f_{cp} \ge 1.3$ plus the $0.3\,(A_{cp} + N_{cp})$ separation floor in the generative/decomposition likelihood. Native protein can absorb ambient, more so on longer fits; see the known limits in the changelog.
 
 ## How it is fitted
 
 Two small encoders sit next to the HDProVI encoder (`qu` is trained with 15% modality dropout and masked by $M_{s(c),p}$), as the panel under the diagram shows:
 
-- A **burden encoder** reads the log1p protein counts and the log total of the cell and gives $q(\log c_c \mid y_c)$.
-- An **isotype encoder** reads the isotype control counts and the log total ADT count of the cell and gives $q(h_c \mid \text{isotypes}, \log \textstyle\sum_p y_{cp})$.
+- A **burden encoder** reads $\log(1 + y_{cp})$ across measured proteins and $\log(1 + \textstyle\sum_p y_{cp})$ and gives $q(\log c_c \mid y_c)$.
+- An **isotype encoder** reads $\log(1 + y_{c,\text{iso}})$ for the isotype controls and $\log(1 + \textstyle\sum_p y_{cp})$ and gives $q(h_c \mid \text{isotypes}, \log(1 + \textstyle\sum_p y_{cp}))$.
 
 Training maximises the HDProVI evidence lower bound. In this mode the loss gains two terms, $\mathrm{KL}\big(q(\log c)\,\|\,\mathcal{N}(\mu^{\text{emp}}_{b(c)}, 2^2)\big)$ and $\mathrm{KL}\big(q(h)\,\|\,\mathcal{N}(0, I)\big)$, and the totalVI prior on the background level is not used. A small $10^{-3}$ penalty pulls the mixing logit toward the background, as in totalVI.
 
@@ -111,8 +113,8 @@ $$
 
 - `observed` is their sum, the fitted expected count. It is not the measured count.
 - `foreground_probability` is $1 - \pi_{cp}$, the decoder's prior weight on the foreground.
-- `positive_probability` is the exact Bayes posterior responsibility $P(\text{fg} \mid y_{cp}, z_c, c_c, h_c)$ computed in log-space from the two NB mixture components. Use `model.gate_proteins(threshold=0.5)` (optionally with `min_native_counts` / `min_fold_over_background` effect-size guards) for discrete positivity calls, and `model.get_decontamination_diff()` / `model.run_diagnostics()` to inspect pre- vs. post-denoising count changes.
-- `native_posterior` is the conjugate Gamma-Poisson foreground posterior native expectation conditioned on the observed count $y_{cp}$ and weighted by the robust Bayes posterior positivity $P(\text{fg} \mid y_{cp}, z_c, c_c, h_c)$ (with a 1% heavy-tailed aggregate-contaminant mixture weight). Compared to the prior-weighted `native` mean, `native_posterior` sharpens within-lineage dynamic range (median positive-lineage Spearman rank agreement `0.993` across 6 benchmark cohorts in [Why each default](defaults.md), and `0.997` across 5 Mulè PBMC seeds in `experiments/figures/output/tables/fig2_summary.tsv`).
+- `positive_probability` is the robust Bayes posterior responsibility $P(\text{fg} \mid y_{cp}, z_c, c_c, h_c)$ computed in log-space from the two NB mixture components with a locked symmetric 1% heavy-tailed outlier NB mixture (`outlier_bg_prob=0.01`, mean $\max(\mu^{\text{fg}}_{cp}, 50)$, dispersion $0.5$, mixed equally into both the background and foreground likelihoods so negative cells with antibody aggregates revert to their low prior without tail inversion on bright positive expressers). Use `model.gate_proteins(threshold=0.5)` (optionally with `min_native_counts` / `min_fold_over_background` effect-size guards) for discrete positivity calls, and `model.get_decontamination_diff()` / `model.run_diagnostics()` to inspect pre- vs. post-denoising count changes.
+- `native_posterior` is the conjugate Gamma-Poisson foreground posterior native expectation conditioned on the observed count $y_{cp}$ and weighted by that same robust `positive_probability` (sharing the symmetric 1% heavy-tailed outlier mixture). Compared to the prior-weighted `native` mean, `native_posterior` sharpens within-lineage dynamic range (median positive-lineage Spearman rank agreement `0.993` across 6 benchmark cohorts in [Why each default](defaults.md), and `0.997` across 5 Mulè PBMC seeds in `experiments/figures/output/tables/fig2_summary.tsv`).
 - Isotype columns are omitted from `get_protein_noise_decomposition()` and are `NaN` in `get_protein_foreground_probability()`. Unmeasured proteins on partial-panel or RNA-only donors are `NaN` by default (`impute_unmeasured=False`); pass `impute_unmeasured=True` to read imputed native protein counts.
 
 ## Uncertainty of the native counts

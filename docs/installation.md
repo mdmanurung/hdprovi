@@ -39,7 +39,7 @@ pip install git+https://github.com/mdmanurung/hdprovi.git
 
   | Extra      | Adds                                                                                                                      | Install                                                                           |
   | ---------- | ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-  | `autotune` | hyperparameter search with {func}`hdprovi.run_autotune` (Ray Tune, hyperopt, scib-metrics through `scvi-tools[autotune]`) | `pip install "hdprovi[autotune] @ git+https://github.com/mdmanurung/hdprovi.git"` |
+  | `autotune` | hyperparameter search with {func}`hdprovi.run_autotune` (Ray Tune, hyperopt, scib-metrics through `scvi-tools[autotune]`, plus `muon` for `MuData` tuning) | `pip install "hdprovi[autotune] @ git+https://github.com/mdmanurung/hdprovi.git"` |
   | `plots`    | diagnostic and decontamination figures with {func}`hdprovi.diagnostics.plot_diagnostic_report` and {func}`hdprovi.diagnostics.plot_decontamination_diff` (`matplotlib`) | `pip install "hdprovi[plots] @ git+https://github.com/mdmanurung/hdprovi.git"`    |
 
 With uv, add the extra in brackets: `uv add "hdprovi[autotune] @ git+https://github.com/mdmanurung/hdprovi.git"`.
@@ -52,16 +52,17 @@ For a GPU or CPU-only build, install PyTorch first by following the [PyTorch ins
 
 ## Time and memory
 
-Mean of three runs per size, with the default model and schedule (150 epochs). The GPU was one 24 GB slice of an NVIDIA RTX PRO 6000 Blackwell, with 4 CPU cores.
+Single-seed end-to-end setup and training times (150 epochs, `n_epochs_kl_warmup=100`, `batch_size=256`, default `ambient_isotype` model) and peak allocated CUDA memory (`torch.cuda.max_memory_allocated()`) on one GPU (`experiments/figures/output/tables/fig3_scaling.tsv`):
 
-| Cells | Training | Protein decomposition | Differential expression | Peak GPU memory | Peak host memory |
-| --- | --- | --- | --- | --- | --- |
-| 5,000 | 13 s | 0.2 s | 1 s | 0.5 GiB | 2.8 GiB |
-| 15,000 | 27 s | 0.6 s | 3 s | 0.5 GiB | 2.8 GiB |
-| 50,000 | 95 s | 2 s | 10 s | 0.9 GiB | 3.3 GiB |
-| 100,000 | 186 s | 4 s | 21 s | 1.6 GiB | 4.1 GiB |
+| Cells | HDProVI (`ambient_isotype`) time | Peak GPU VRAM | `totalVI` time | `MrVI` time |
+| --- | --- | --- | --- | --- |
+| 5,000 | 12 s | 191 MiB (0.19 GiB) | 26 s | 24 s |
+| 15,000 | 23 s | 404 MiB (0.39 GiB) | 70 s | 68 s |
+| 30,000 | 52 s | 696 MiB (0.68 GiB) | 135 s | 136 s |
+| 53,201 | 101 s | 1,115 MiB (1.09 GiB) | 239 s | 244 s |
+| 100,000 *(resampled)* | 193 s | 1,903 MiB (1.86 GiB) | 441 s | 454 s |
 
-These are subsets of one public blood data set with 4,000 genes and 87 proteins; the largest was resampled with repeated cells. `get_sample_divergence()` took 14 to 60 s and did not follow the number of cells (see `experiments/figures/output/tables/fig3_scaling.tsv`).
+These are subsets of the stained Mulè et al. (2022) PBMC cohort (`53,201` stained cells, 4,000 genes, and 87 proteins); the 100,000-cell point was resampled with replacement. Peak VRAM reflects `device_cache=True` (default), which caches dense training tensors on GPU when free memory allows (`device_cache=False` keeps them on host memory).
 
 `get_feature_correlation_matrix()` needs far more memory than training. It stops above 4 GiB; pass a random subset of cells or raise `max_gb`.
 

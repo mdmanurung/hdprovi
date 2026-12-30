@@ -42,7 +42,7 @@ dependencies = [
   "session-info2",
   "xarray",
 ]
-optional-dependencies.autotune = [ "scvi-tools[autotune]>=1.5.2,<1.6" ]
+optional-dependencies.autotune = [ "muon", "scvi-tools[autotune]>=1.5.2,<1.6" ]
 optional-dependencies.plots = [ "matplotlib>=3.7" ]
 urls.Changelog = "https://github.com/mdmanurung/hdprovi/blob/main/CHANGELOG.md"
 # https://docs.pypi.org/project_metadata/#project-urls

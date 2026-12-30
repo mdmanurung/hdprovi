@@ -86,10 +86,16 @@ sig_rna = de_sex["rna"].query("is_de_eb")
 To predict counterfactual responses for unseen covariate combinations or estimate per-cell individual treatment effects between two groups, use {meth}`~hdprovi.HDProVI.predict_covariate_counterfactual` (scale-invariant standardized ridge with automatic OOD leverage warnings) and {meth}`~hdprovi.HDProVI.ot_counterfactual_pairing` (unbalanced Sinkhorn OT with `low_support` masking):
 
 ```python
+import pandas as pd
+
 cf_pred = model.predict_covariate_counterfactual(
     adata,
-    sample_cov_keys=["sex", "age"],
-    target_covariates=pd.DataFrame({"sex": ["F", "M"], "age": [35.0, 35.0]}, index=["F35", "M35"]),
+    sample_cov_keys=["sex", "age_group"],
+    target_covariates=pd.DataFrame(
+        {"sex": ["F", "M"], "age_group": ["young", "young"]},
+        index=["F_young", "M_young"],
+    ),
+    sample_subset=donor_ids,
 )
 ot_ite = model.ot_counterfactual_pairing(adata, group1="M", group2="F", group_key="sex")
 ```

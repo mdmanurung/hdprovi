@@ -11,8 +11,8 @@ This page lists the defaults of {class}`~hdprovi.HDProVI` and {meth}`~hdprovi.HD
 
 | Setting | Default | Basis | Evidence |
 | --- | --- | --- | --- |
-| `protein_noise_model` | `"ambient_isotype"` | Tested, then chosen by the maintainer | On held-out benchmarks it removed more background than `"totalvi"` (`0.76` vs. `0.50`) while exposing explicit ambient vs. nonspecific components (`experiments/figures/output/tables/fig2_summary.tsv`) |
-| `ambient_burden_prior` *(locked)* | `(0.0, 2.0)` | Tested | A width of 0.25 has the same trade-off |
+| `protein_noise_model` | `"ambient_isotype"` | Tested, then chosen by the maintainer | Across the 5 benchmark cohorts in `experiments/figures/output/tables/fig2_summary.tsv`, mean background removal is `0.73` (`0.728`) for `HDProVI (ambient_isotype)` vs. `0.76` (`0.762`) for `HDProVI (totalvi)` (and `0.79` for `HDProVI (ambient)`); chosen as default for zero dead proteins (`0` vs. `6.0` on `pdc101` for `HDProVI (totalvi)` and `8.4` for `HDProVI (ambient)`), higher `malt` background removal (`0.24` vs. `0.17`), and explicit ambient vs. nonspecific decomposition |
+| `ambient_burden_prior` *(locked)* | `(0.0, 2.0)` | Tested | Tightening the log-burden prior SD from `2.0` to `0.25` reduced synthetic ambient drift in long fits, but on real cohorts it removed no background on `malt` tumour cells and weakened the Mulè `RPS4Y1`/`XIST` sex effect, so the wider `(0.0, 2.0)` prior stays default (centered on the empirical empty-droplet log mean burden when `droplet_counts` are present) |
 | `nonspecific_nonnegative`, `nonspecific_isotype_reg` *(locked)* | `False`, `0.0` | Tested, 3 seeds | Values from 0 to 1 gave similar removal on one blood cohort (0.33-0.38; single seeds 0.28-0.45) |
 | `n_nuisance` | `1` | Not compared | One factor per cell; `n_nuisance > 1` enables locked `nuisance_ortho_reg=1e-2` and warns if fewer than 4 isotype controls are present |
 | `nuisance_ortho_reg` *(locked)* | `0.0` (`n_nuisance=1`), `1e-2` (`>1`) | Reasoned | Off-diagonal Gram penalty on row-normalized nuisance loadings to prevent factor collapse across FcR subclasses |

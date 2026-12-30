@@ -64,7 +64,7 @@ report = model.run_diagnostics(adata, marker_pairs={"CD3_PROT": "CD3D"})
 | [PBMC cohort showcase][pbmc] | End-to-end walkthrough on the public Mulè et al. (2022) human PBMC CITE-seq cohort (53,974 cells, 20 donors + unstained control, 87 proteins): denoising, Bayes gating, `run_diagnostics()`, and decontamination diffs. |
 | [RNA denoising & batch correction][rna-bc] | Whole-transcriptome ambient RNA profiling, post-fit sparse `WholeTranscriptomeDecoder`, sparsity-preserving `get_batch_corrected_counts()`, and `get_rna_dispersion_diagnostics()`. |
 | [Cohort statistics & DE][cohort] | Donor-aware differential abundance, sample-cloud MDS + PERMANOVA + null-floor audits, exploratory donor-bootstrapped DE, pseudobulk export, and multi-seed stability. |
-| [MuData, partial panels & query mapping][query] | Multi-lane ambient profiling, native `MuData`, partial antibody panels / RNA-only donors, surgical query mapping (`ArchesMixin`), OOD diagnostics, and checkpoint migration. |
+| [MuData, partial panels & query mapping][query] | Multi-lane ambient profiling, native `MuData`, partial antibody panels / RNA-only donors, surgical query mapping (`ArchesMixin`), OOD diagnostics, and checkpoint save/load. |
 | [API reference][api reference] | Complete reference for all public classes, methods, and preprocessing/diagnostic helpers. |
 
 ## Citation
@@ -79,11 +79,11 @@ If you use the `ambient` or default `ambient_isotype` protein noise models, also
 - Sheng C, Lopes R, Li G, et al. Probabilistic machine learning ensures accurate ambient denoising in droplet-based single-cell omics. *bioRxiv* (2022). [doi:10.1101/2022.01.14.476312][scar]
 - Mulè MP, Martins AJ, Tsang JS. Normalizing and denoising protein expression data from droplet-based single cell profiling. *Nature Communications* 13, 2099 (2022). [doi:10.1038/s41467-022-29356-8][dsb]
 
-Report issues on the [issue tracker][].
-
 ## License
 
 BSD 3-Clause. Derived in part from scvi-tools TOTALVI and MrVI; see `LICENSE`.
+
+Report issues on the [issue tracker][].
 
 [totalvi]: https://doi.org/10.1038/s41592-020-01050-x
 [mrvi]: https://doi.org/10.1038/s41592-025-02808-x

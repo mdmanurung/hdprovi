@@ -112,7 +112,7 @@ Figure: `experiments/figures/output/png/fig2.png` (panels b and d) and `experime
 
 ## 5. Run the executable diagnostic report
 
-{meth}`~hdprovi.HDProVI.run_diagnostics` audits protein collapse (with rare-population protection via `rare_marker_fg_p995=0.50`), ambient/isotype calibration, RNA–protein marker concordance, latent disentanglement, and donor posterior predictive checks in one call:
+{meth}`~hdprovi.HDProVI.run_diagnostics` audits protein collapse (with rare-population protection requiring `p995_pos_prob >= rare_marker_fg_p995` [`0.50`], `p995_nat >= 1.0`, and at least `min_rare_cells` positive cells), ambient/isotype calibration, RNA–protein marker concordance, latent disentanglement, and donor posterior predictive checks in one call:
 
 ```python
 from hdprovi import plot_diagnostic_report
@@ -140,7 +140,7 @@ fig = plot_diagnostic_report(report, save_path="diagnostics.png")
 :alt: Diagnostic report on the Mulè PBMC cohort showing rare-marker-aware protein signal health on the left and donor posterior predictive check scatter on the right.
 :width: 100%
 
-Diagnostic summary on the Mulè PBMC cohort. Left: native signal share across flagged and canonical antibodies — `69/83` proteins pass (`OK`), including the rare pDC marker `CD303` (~0.5% of PBMCs), with `12` `WARN` and `2` switched-off (`FAIL`) proteins (`CD223`, `CD138`). Rare-population markers with a low overall native share such as `CD80`, `CD137`, `CD294` and `TCRgd` retain a positive tail (`p995_pos_prob >= 0.50`), so they are `WARN`, not `FAIL`, and `differential_expression` keeps them. Right: donor-level posterior predictive check across all 21 samples × 83 antibodies (Pearson $r = 0.9955$).
+Diagnostic summary on the Mulè PBMC cohort. Left: native signal share across flagged and canonical antibodies — `69/83` proteins pass (`OK`), including the rare pDC marker `CD303` (~0.5% of PBMCs), with `12` `WARN` and `2` switched-off (`FAIL`) proteins (`CD223`, `CD138`). Rare-population markers with a low overall native share such as `CD80`, `CD137`, `CD294` and `TCRgd` retain a coherent positive tail (`p995_pos_prob >= 0.50`, `p995_nat >= 1.0`, and at least `max(3, 0.1% of measured cells)` positive cells with `positive_probability >= 0.5`), so they are `WARN`, not `FAIL`, and `differential_expression` keeps them. Right: donor-level posterior predictive check across all 21 samples × 83 antibodies (the panel title shows linear Pearson $r = 0.9955$ on raw donor means, while `check_donor_ppc()` itself evaluates Spearman rank correlation `ppc_protein_spearman` on `log1p` means).
 ```
 
 ## 6. Inspect pre- vs. post-decontamination diffs
@@ -171,6 +171,6 @@ Pre- vs. post-decontamination summary on the Mulè PBMC cohort. Left: `log1p` de
 
 ## Practical caveats
 
-- **Check switched-off proteins & empty-droplet QC**: Inspect `report.switched_off_proteins` and `diff["feature_diff"]` before concluding a protein is biologically absent. Rare-population markers with `p995_pos_prob >= 0.50` are protected by default (`DiagnosticThresholds.rare_marker_fg_p995`). When estimating ambient profiles from raw droplets, `estimate_adt_ambient(..., max_adt_umi=...)` can filter upper-tail antibody aggregates.
+- **Check switched-off proteins & empty-droplet QC**: Inspect `report.switched_off_proteins` and `diff["feature_diff"]` before concluding a protein is biologically absent. Rare-population markers that pass `p995_pos_prob >= 0.50` (`DiagnosticThresholds.rare_marker_fg_p995`), `p995_nat >= 1.0`, and the minimum positive cell count (`max(3, 0.1% of measured cells)` for cohorts with `>= 100` cells) are protected by default. When estimating ambient profiles from raw droplets, `estimate_adt_ambient(..., max_adt_umi=...)` can filter upper-tail antibody aggregates.
 - **High-background gating**: On cohorts with high Fc/nonspecific background, tighten binary calls with `gate_proteins(..., min_native_counts=1.0, min_fold_over_background=2.0)`.
 - **Plotting dependency**: Plotting helpers import `matplotlib` lazily; install `matplotlib` or the `plots` extra ([installation](../installation.md)).

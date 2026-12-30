@@ -74,8 +74,8 @@ This will list “Standalone” environments and a table of “Matrix” environ
 | Name       | Type    | Envs                     | Features | Dependencies                    | Scripts     |
 +------------+---------+--------------------------+----------+---------------------------------+-------------+
 | hatch-test | virtual | hatch-test.py3.12-stable | dev      | coverage-enable-subprocess==1.0 | cov-combine |
-|            |         | hatch-test.py3.14-stable | test     | coverage[toml]~=7.4             | cov-report  |
-|            |         | hatch-test.py3.14-pre    |          | pytest-mock~=3.12               | run         |
+|            |         | hatch-test.py3.13-stable | test     | coverage[toml]~=7.4             | cov-report  |
+|            |         | hatch-test.py3.13-pre    |          | pytest-mock~=3.12               | run         |
 |            |         |                          |          | pytest-randomly~=3.15           | run-cov     |
 |            |         |                          |          | pytest-rerunfailures~=14.0      |             |
 |            |         |                          |          | pytest-xdist[psutil]~=3.5       |             |
@@ -84,19 +84,19 @@ This will list “Standalone” environments and a table of “Matrix” environ
 ```
 
 From the `Envs` column, select the environment name you want to use for development.
-As the main development environment, we recommend to use `hatch-test` with the latest supported Python version.
-In this example, it would be `hatch-test.py3.14-stable`.
+As the main development environment, we recommend to use `hatch-test` with the latest supported Python version (`3.12` and `3.13` are tested in CI).
+In this example, it would be `hatch-test.py3.13-stable`.
 
 Next, create the environment with
 
 ```bash
-hatch env create hatch-test.py3.14-stable
+hatch env create hatch-test.py3.13-stable
 ```
 
 Then, obtain the path to the environment using
 
 ```bash
-hatch env find hatch-test.py3.14-stable
+hatch env find hatch-test.py3.13-stable
 ```
 
 and manually point it to the python binary.
@@ -112,10 +112,10 @@ This can have undesired side-effects,
 such as requiring to install a lower version of a library your project depends on,
 only because an outdated sphinx plugin pins an older version.
 
-To initialize a virtual environment in the `.venv` directory of your project, simply run
+To initialize a virtual environment in the `.venv` directory of your project with all PEP 735 `[dependency-groups]` (`dev`, `test`, `doc`, `typecheck`) and optional extras (`autotune`, `plots`), run
 
 ```bash
-uv sync --all-extras
+uv sync --all-groups --all-extras
 ```
 
 The `.venv` directory is typically automatically discovered by IDEs such as VS Code.
@@ -128,12 +128,13 @@ The `.venv` directory is typically automatically discovered by IDEs such as VS C
 
 Pip is nowadays mostly superseded by environment manager such as [hatch][].
 However, for the sake of completeness, and since it’s ubiquitously available,
-we describe how you can manage environments manually using `pip`:
+we describe how you can manage environments manually using `pip`.
+Because `dev`, `test`, `doc`, and `typecheck` are defined as PEP 735 `[dependency-groups]` in `pyproject.toml` (rather than `[project.optional-dependencies]` extras), install them with `pip >= 25.1` via `--group`:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev,test,doc]"
+pip install -e . --group dev --group test --group doc
 ```
 
 The `.venv` directory is typically automatically discovered by IDEs such as VS Code.
@@ -265,9 +266,8 @@ The upload needs [trusted publishing][] set up on PyPI for this repository.
 Please write documentation for new or changed features and use-cases.
 This project uses [sphinx][] with the following features:
 
-- The [myst][] extension allows to write documentation in markdown/Markedly Structured Text
+- The [myst][] extension allows to write documentation in markdown/Markedly Structured Text (guides live in `docs/guides/` and runnable scripts in `docs/examples/`)
 - [Numpy-style docstrings][numpydoc] (through the [napoloen][numpydoc-napoleon] extension).
-- Jupyter notebooks as tutorials through [myst-nb][] (See [Tutorials with myst-nb](#tutorials-with-myst-nb-and-jupyter-notebooks))
 - [sphinx-autodoc-typehints][], to automatically reference annotated input and output types
 - Citations (like {cite:p}`Gayoso_2021`) can be included with [sphinxcontrib-bibtex](https://sphinxcontrib-bibtex.readthedocs.io/)
 
@@ -275,28 +275,16 @@ See scanpy’s {doc}`scanpy:dev/documentation` for more information on how to wr
 
 [sphinx]: https://www.sphinx-doc.org/
 [myst]: https://myst-parser.readthedocs.io/page/intro.html
-[myst-nb]: https://myst-nb.readthedocs.io/
 [numpydoc-napoleon]: https://www.sphinx-doc.org/page/usage/extensions/napoleon.html
 [numpydoc]: https://numpydoc.readthedocs.io/page/format.html
 [sphinx-autodoc-typehints]: https://github.com/tox-dev/sphinx-autodoc-typehints
 
-### Tutorials with myst-nb and jupyter notebooks
-
-The documentation is set-up to render jupyter notebooks stored in the `docs/notebooks` directory using [myst-nb][].
-Currently, only notebooks in `.ipynb` format are supported that will be included with both their input and output cells.
-It is your responsibility to update and re-run the notebook whenever necessary.
-
-If you are interested in automatically running notebooks as part of the continuous integration,
-please check out [this feature request][issue-render-notebooks] in the `cookiecutter-scverse` repository.
-
-[issue-render-notebooks]: https://github.com/scverse/cookiecutter-scverse/issues/40
-
-#### Hints
+### Hints
 
 - If you refer to objects from other packages, please add an entry to `intersphinx_mapping` in `docs/conf.py`.
   Only if you do so can sphinx automatically create a link to the external documentation.
 - If building the documentation fails because of a missing link that is outside your control,
-  you can add an entry to the `nitpick_ignore` list in `docs/conf.py`
+  you can add an entry to `nitpick_ignore` or `nitpick_ignore_regex` in `docs/conf.py`.
 
 (docs-building)=
 

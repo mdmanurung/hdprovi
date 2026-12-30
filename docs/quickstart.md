@@ -84,10 +84,10 @@ model.train()  # 150 epochs, KL warm-up over the first 100
 model.populate_adata(adata)  # writes X_hdprovi_u, X_hdprovi_z, native_posterior, positive_probability
 u = adata.obsm["X_hdprovi_u"]  # cell state
 z = adata.obsm["X_hdprovi_z"]  # donor-aware
-native = adata.obsm["native_posterior"]
+native_posterior = adata.obsm["native_posterior"]
 ```
 
-On this dataset, denoised `native` counts stay high in RNA-positive cells (median 505 for CD3 and 404 for CD19) and drop near zero in RNA-negative cells (8 for CD3 and 0 for CD19). The script sets `scvi.settings.seed`, and two runs on the same GPU type gave the same medians. Other seeds gave 497 and 542 for CD3, and 385 and 519 for CD19. Run the full script with `python docs/examples/first_fit.py data/`; it takes about 10 minutes on one CPU thread.
+On this dataset, denoised `native_posterior` counts stay high in RNA-positive cells (median 505 for CD3 and 404 for CD19) and drop near zero in RNA-negative cells (8 for CD3 and 0 for CD19). Those reference medians were measured with a fixed `scvi.settings.seed` on GPU (two runs on the same GPU type gave identical medians; other seeds gave 497 and 542 for CD3, and 385 and 519 for CD19). The standalone script `python docs/examples/first_fit.py data/` passes `accelerator="cpu"` so it runs without a GPU (~10 minutes on one CPU thread; change `accelerator` to `"gpu"` when a GPU is available).
 
 ## Next steps
 

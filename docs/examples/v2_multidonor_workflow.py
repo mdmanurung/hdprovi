@@ -136,8 +136,8 @@ def _build_synthetic_cohort(seed: int = 0) -> tuple[md.MuData, dict[str, LaneAmb
 
 
 def main() -> None:
-    """Run the full HDProVI v2.0 workflow on a multi-donor synthetic CITE-seq MuData."""
-    parser = argparse.ArgumentParser(description="End-to-end HDProVI v2.0 workflow example.")
+    """Run the full HDProVI multi-donor workflow on a synthetic CITE-seq MuData."""
+    parser = argparse.ArgumentParser(description="End-to-end HDProVI multi-donor workflow example.")
     parser.add_argument("--epochs", type=int, default=150, help="Training epochs for the reference fit.")
     parser.add_argument("--accelerator", type=str, default="auto", help="Lightning accelerator ('auto', 'gpu', 'cpu').")
     parser.add_argument(
@@ -233,12 +233,13 @@ def main() -> None:
     div = model.get_sample_divergence(mdata, k=10, latent="z")
     emb = model.get_sample_embedding(divergence=div, n_bootstrap=5)
     perm = model.sample_group_test("condition", divergence=div, adata=mdata, batch_key="batch", min_samples_per_group=4)
-    decomp_div = model.decompose_sample_divergence("cell_type", adata=mdata)
+    decomp_div = model.decompose_sample_divergence("cell_type", adata=mdata, k=10)
     audit = model.audit_sample_effects(adata=mdata, k=10, n_splits=2)
     print(
         f"DA min p={da['pvalue'].min():.3g} | PERMANOVA R2={perm['permanova']['R2']:.3f} "
         f"(p={perm['permanova']['pvalue']:.3g}) | Audit SNR={audit['signal_to_noise_ratio']:.2f} "
-        f"| MDS dims={emb.shape} | Decomp vars={list(decomp_div.data_vars)}"
+        f"| MDS dims={emb.shape} | Decomp vars={list(decomp_div.data_vars)} "
+        f"| Decomp covered_mass={float(decomp_div['covered_mass'].min()):.2f}"
     )
 
     # 5. Ambient-clean shift attribution, sample covariate effects, donor-bootstrapped DE & pseudobulk
@@ -263,9 +264,11 @@ def main() -> None:
         n_bootstrap=200,
     )
     pb = model.export_pseudobulk(mdata, cell_type_key="cell_type", min_cells=10, n_draws=5)
+    top_prot = de["protein"].index[0]
     print(
         f"Shift summary rows={len(shifts['summary'])} | Covariate effects={list(cov_eff.data_vars)} "
-        f"| DE T_cell top protein={de['protein'].index[0]} (lfc={de['protein']['lfc_mean'].iloc[0]:.2f}) "
+        f"| DE T_cell top protein={top_prot} (eb_lfc={de['protein']['eb_lfc'].iloc[0]:.2f}, "
+        f"is_de_eb={bool(de['protein']['is_de_eb'].iloc[0])}, lfc_mean={de['protein']['lfc_mean'].iloc[0]:.2f}) "
         f"| Pseudobulk cell types={sorted(pb.keys())}"
     )
 
