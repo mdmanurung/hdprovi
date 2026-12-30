@@ -239,6 +239,9 @@ def init_u_prior(
         ``"mog"`` (default) for a learned mixture-of-Gaussians, or ``"standard"``
         for an isotropic Gaussian prior.
     """
+    if u_prior_type not in {"mog", "standard"}:
+        raise ValueError(f"u_prior_type must be 'mog' or 'standard'; got {u_prior_type!r}.")
+
     prior_names = (
         "u_prior_logits",
         "u_prior_means",
@@ -272,9 +275,12 @@ def build_u_prior(
     prior_type = getattr(module, "u_prior_type", "mog")
 
     if prior_type == "mog":
-        cats = Categorical(logits=module.u_prior_logits)
+        cats = Categorical(logits=module.u_prior_logits.to(device=u.device, dtype=u.dtype))
         components = Independent(
-            Normal(module.u_prior_means, torch.exp(module.u_prior_scales)),
+            Normal(
+                module.u_prior_means.to(device=u.device, dtype=u.dtype),
+                torch.exp(module.u_prior_scales.to(device=u.device, dtype=u.dtype).clamp(min=-6.0, max=6.0)),
+            ),
             1,
         )
         return MixtureSameFamily(cats, components)
@@ -291,7 +297,7 @@ def kl_u(
 ) -> torch.Tensor:
     """Compute ``KL(q(u|x,s) || p(u))`` under the configured MoG or Gaussian prior."""
     pu = build_u_prior(module, sampled_u)
-    if getattr(module, "u_prior_type", "mog") != "standard":
+    if getattr(module, "u_prior_type", "mog") == "mog":
         kl = qu.log_prob(sampled_u).sum(-1) - pu.log_prob(sampled_u)
     else:
         kl = kl_divergence(qu, pu).sum(-1)
@@ -331,14 +337,13 @@ def _append_covariates(
     if n_batch > 0:
         if batch_index is None:
             raise ValueError("batch_index is required when encode_covariates=True.")
-        else:
-            covariates.append(F.one_hot(batch_index.squeeze(-1).to(torch.int64), n_batch).float())
+        covariates.append(F.one_hot(batch_index.reshape(-1).to(torch.int64), n_batch).float())
 
     if len(n_cats_per_cov) > 0:
         if cat_covs is None:
             raise ValueError("cat_covs is required when categorical covariates are registered.")
-        for cov, n_cat in zip(torch.split(cat_covs, 1, dim=-1), n_cats_per_cov, strict=False):
-            covariates.append(F.one_hot(cov.squeeze(-1).to(torch.int64), n_cat).float())
+        for cov, n_cat in zip(torch.split(cat_covs, 1, dim=-1), n_cats_per_cov, strict=True):
+            covariates.append(F.one_hot(cov.reshape(-1).to(torch.int64), n_cat).float())
 
     if n_continuous_cov > 0:
         if cont_covs is None:
@@ -398,9 +403,15 @@ class ConditionalNormalization(nn.Module):
     ) -> torch.Tensor:
         """Forward pass."""
         if self.normalization_type == "batch" and training is not None:
-            self.train() if training else self.eval()
-        x = self.norm_layer(x)
-        cond_int = condition.squeeze(-1).to(torch.int64)
+            was_training = self.training
+            try:
+                self.train(bool(training))
+                x = self.norm_layer(x)
+            finally:
+                self.train(was_training)
+        else:
+            x = self.norm_layer(x)
+        cond_int = condition.reshape(-1).to(torch.int64) if x.ndim == 2 else condition.squeeze(-1).to(torch.int64)
         gamma = self.gamma_embedding(cond_int)
         beta = self.beta_embedding(cond_int)
         return gamma * x + beta
@@ -567,7 +578,7 @@ class EncoderXU_TotalVI(nn.Module):
         x = self.fc2(x)
         x = self.cond_norm2(x, sample_covariate)
         x = self.activation(x)
-        sample_effect = self.sample_embed(sample_covariate.squeeze(-1).to(torch.int64))
+        sample_effect = self.sample_embed(sample_covariate.reshape(-1).to(torch.int64))
         return self.output_nn(x + sample_effect)
 
 
@@ -602,7 +613,9 @@ class AttentionBlock(nn.Module):
     n_layers_mlp
         Number of layers in the MLP.
     stop_gradients_mlp
-        Whether to stop gradients through the MLP.
+        Whether to detach ``query_embed`` before ``query_proj`` (stopping gradients
+        into ``query_embed`` through the attention query branch while keeping the
+        skip connection into ``mlp_residual`` differentiable).
     activation
         Activation function to use.
     """
@@ -775,7 +788,8 @@ class EncoderUZ(nn.Module):
     stop_gradients
         Whether to stop gradients through ``u`` before attention.
     stop_gradients_mlp
-        Whether to stop gradients through the MLP in the attention block.
+        Whether to detach the query input before ``query_proj`` inside
+        ``AttentionBlock`` (stopping gradients through the attention query branch).
     n_hidden
         Number of hidden units in the MLP.
     n_layers
@@ -882,7 +896,7 @@ class EncoderUZ(nn.Module):
         residual = self.attention_block(query_embed=u_, kv_embed=sample_embed)
 
         if self.fc is not None:
-            z_base = self.fc(u_stop)
+            z_base = self.fc(u)
             return z_base, residual, None
         return u, residual, None
 
@@ -954,12 +968,14 @@ class AmbientNuisanceEncoder(nn.Module):
         qc = Normal(c_out[..., :1], F.softplus(c_out[..., 1:]) + 1e-4)
         qh = None
         if self.n_isotypes > 0:
+            if isotype_index is None:
+                raise ValueError("isotype_index is required when n_isotypes > 0.")
             y_iso = y_safe[..., isotype_index]
             h_out = self.h_net(torch.cat([torch.log1p(y_iso), log_total], dim=-1))
             k = self.n_nuisance
             h_loc = h_out[..., :k]
             h_scale = F.softplus(h_out[..., k:]) + 1e-4
-            if m_bool is not None and isotype_index is not None:
+            if m_bool is not None:
                 has_iso = m_bool[..., isotype_index].any(dim=-1, keepdim=True)
                 h_loc = torch.where(has_iso, h_loc, torch.zeros_like(h_loc))
                 h_scale = torch.where(has_iso, h_scale, torch.ones_like(h_scale))

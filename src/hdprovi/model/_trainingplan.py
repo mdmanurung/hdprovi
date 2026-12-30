@@ -79,6 +79,25 @@ def _detach_tree(obj):
     return obj
 
 
+def _record_loss_output_streams(loss_out, stream: torch.cuda.Stream) -> None:
+    """Record ``stream`` on CUDA tensors inside ``loss_out`` read during metric accumulation."""
+    for field_name in (
+        "loss",
+        "reconstruction_loss_sum",
+        "kl_local_sum",
+        "kl_global_sum",
+        "extra_metrics",
+    ):
+        value = getattr(loss_out, field_name, None)
+        if isinstance(value, torch.Tensor):
+            if value.is_cuda:
+                value.record_stream(stream)
+        elif isinstance(value, dict):
+            for item in value.values():
+                if isinstance(item, torch.Tensor) and item.is_cuda:
+                    item.record_stream(stream)
+
+
 def _detach_loss_output(loss_out):
     """Drop ``grad_fn`` / ``AccumulateGrad`` references while keeping exact CUDA storage pointers for replay."""
     for field_name in (
@@ -206,10 +225,38 @@ class HDProVITrainingPlan(AdversarialTrainingPlan):
         # (cell count, device) -> the count as a tensor, the divisor of an epoch mean.
         self._count_tensors: dict = {}
 
+    def _record_train_metric_streams(self, stream: torch.cuda.Stream) -> None:
+        """Record ``stream`` on every CUDA tensor in train epoch sums and ``self.train_metrics``."""
+        seen: set[int] = set()
+
+        def _mark(obj) -> None:
+            if isinstance(obj, torch.Tensor):
+                if obj.is_cuda and id(obj) not in seen:
+                    seen.add(id(obj))
+                    obj.record_stream(stream)
+            elif isinstance(obj, list | tuple):
+                for item in obj:
+                    _mark(item)
+            elif isinstance(obj, dict):
+                for item in obj.values():
+                    _mark(item)
+
+        for total, _ in self._epoch_sums["train"].values():
+            _mark(total)
+        for metric in self.train_metrics.values():
+            if isinstance(metric, torch.nn.Module):
+                for sub in metric.modules():
+                    for buf in sub.buffers(recurse=False):
+                        _mark(buf)
+                    for state_name in getattr(sub, "_defaults", ()):
+                        _mark(getattr(sub, state_name, None))
+
     def _join_metric_stream(self) -> None:
-        """Make the current stream wait for the metric additions issued on the metric stream."""
+        """Make the current stream wait for metric additions and claim CUDA tensor ownership."""
         if self._metric_stream is not None:
-            torch.cuda.current_stream(self.device).wait_stream(self._metric_stream)
+            current = torch.cuda.current_stream(self.device)
+            current.wait_stream(self._metric_stream)
+            self._record_train_metric_streams(current)
 
     def _graph_allowed(self) -> bool:
         """Whether a training step may be captured: one CUDA device, plain precision, no adversary or query surgery."""
@@ -265,13 +312,11 @@ class HDProVITrainingPlan(AdversarialTrainingPlan):
                     scvi_loss = None
         except RuntimeError:
             scvi_loss = None
+            return False
+        finally:
             _set_sync_debug_mode(debug_mode)
             torch.cuda.current_stream(self.device).wait_stream(side)
             undo()
-            return False
-        _set_sync_debug_mode(debug_mode)
-        torch.cuda.current_stream(self.device).wait_stream(side)
-        undo()
 
         graph = torch.cuda.CUDAGraph()
         # The module forks work that no loss term reads (replayed draws, collapse metrics)
@@ -368,20 +413,22 @@ class HDProVITrainingPlan(AdversarialTrainingPlan):
         waits for the device. Once a training step is captured, the value is written into
         that step's static buffer with ``fill_`` instead, so the host does not wait.
         """
-        klw = _compute_kl_weight(
-            self.current_epoch,
-            self.global_step,
-            self.n_epochs_kl_warmup,
-            self.n_steps_kl_warmup,
-            self.max_kl_weight,
-            self.min_kl_weight,
+        klw = float(
+            _compute_kl_weight(
+                self.current_epoch,
+                self.global_step,
+                self.n_epochs_kl_warmup,
+                self.n_steps_kl_warmup,
+                self.max_kl_weight,
+                self.min_kl_weight,
+            )
         )
-        if isinstance(self._step_graph, tuple) and isinstance(klw, float):
+        if isinstance(self._step_graph, tuple):
             static = self._step_graph[3].get("kl_weight")
             if isinstance(static, torch.Tensor) and static.dtype == torch.get_default_dtype() and static.dim() == 0:
                 # fill_ rounds the double to the buffer's dtype as torch.tensor(klw) does.
                 return static.fill_(klw)
-        return torch.tensor(klw).to(self.device)
+        return torch.tensor(klw, device=self.device)
 
     def _per_epoch_logging(self) -> bool:
         return not self.on_step and bool(self.on_epoch) and not self.use_sync_dist
@@ -481,6 +528,9 @@ class HDProVITrainingPlan(AdversarialTrainingPlan):
             if self._metric_stream is None:
                 self._metric_stream = torch.cuda.Stream(self.device)
             self._metric_stream.wait_stream(torch.cuda.current_stream(self.device))
+            # Claim CUDA tensors allocated on the current stream before _metric_stream reads/drops them.
+            self._record_train_metric_streams(self._metric_stream)
+            _record_loss_output_streams(scvi_loss, self._metric_stream)
             with torch.cuda.stream(self._metric_stream):
                 self._accumulate("train", "train_loss", scvi_loss.loss, extract_batch_size(batch))
                 self._update_epoch_metrics(scvi_loss, self.train_metrics, "train")
@@ -509,7 +559,7 @@ class HDProVITrainingPlan(AdversarialTrainingPlan):
         # fool classifier if doing adversarial training
         if self.adversarial_classifier is not False and kappa > 0:
             fool_loss = self.loss_adversarial_classifier(z, batch_tensor, False)
-            loss += fool_loss * kappa
+            loss = loss + fool_loss * kappa
 
         self._accumulate("train", "train_loss", loss, extract_batch_size(batch))
         self._update_epoch_metrics(scvi_loss, self.train_metrics, "train")
@@ -533,22 +583,16 @@ class HDProVITrainingPlan(AdversarialTrainingPlan):
     def validation_step(self, batch, batch_idx):
         """Validation step, with the epoch metrics summed in place.
 
-        The module's inference skips the TotalVI encoder for this step and replays its
-        random draws, as in a training step; the validation loss reads none of its outputs.
-        On one CUDA device the forward of a full-size minibatch is replayed from a CUDA graph.
+        In ``eval()`` mode, ``HDProVAE._regular_inference`` skips the dead TotalVI encoder
+        and replays its RNG draws directly (``skip_eval``) whenever observed library sizes
+        are used, regardless of BatchNorm settings. On one CUDA device the forward of a
+        full-size minibatch is replayed from a CUDA graph.
         """
         if not self._per_epoch_logging():
             return super().validation_step(batch, batch_idx)
-        has_flag = hasattr(self.module, "_replay_encoder_in_eval")
-        if has_flag:
-            self.module._replay_encoder_in_eval = True
-        try:
-            scvi_loss = self._graphed_validation_forward(batch, batch_idx)
-            if scvi_loss is None:
-                _, _, scvi_loss = self.forward(batch, loss_kwargs=self.loss_kwargs)
-        finally:
-            if has_flag:
-                self.module._replay_encoder_in_eval = False
+        scvi_loss = self._graphed_validation_forward(batch, batch_idx)
+        if scvi_loss is None:
+            _, _, scvi_loss = self.forward(batch, loss_kwargs=self.loss_kwargs)
         self._accumulate("validation", "validation_loss", scvi_loss.loss, extract_batch_size(batch))
         self._update_epoch_metrics(scvi_loss, self.val_metrics, "validation")
 
@@ -559,25 +603,11 @@ class HDProVITrainingPlan(AdversarialTrainingPlan):
         """Whether KL annealing has reached ``max_kl_weight`` so validation ELBO is stationary."""
         if "kl_weight" not in self.loss_kwargs:
             return True
-        klw = _compute_kl_weight(
-            self.current_epoch,
-            self.global_step,
-            self.n_epochs_kl_warmup,
-            self.n_steps_kl_warmup,
-            self.max_kl_weight,
-            self.min_kl_weight,
-        )
-        return float(klw) >= float(self.max_kl_weight)
+        return float(self.loss_kwargs["kl_weight"]) >= float(self.max_kl_weight)
 
     def on_train_epoch_end(self):
         """Log the training epoch means, then step a training-metric plateau scheduler after KL warm-up."""
         self._join_metric_stream()
-        if self._metric_stream is not None:
-            # Sums made on the metric stream are read and dropped here, on the current stream.
-            current = torch.cuda.current_stream(self.device)
-            for total, _ in self._epoch_sums["train"].values():
-                if isinstance(total, torch.Tensor) and total.is_cuda:
-                    total.record_stream(current)
         self._log_epoch_metrics(self.train_metrics, "train", "train_loss", prog_bar=True)
         if not self.reduce_lr_on_plateau or self._kl_warmup_complete():
             super().on_train_epoch_end()

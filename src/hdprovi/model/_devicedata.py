@@ -38,12 +38,40 @@ class _DeviceTorchDataset(torch.utils.data.Dataset):
         return len(self.host_dataset)
 
     def __getitem__(self, indexes):
-        if isinstance(indexes, int):
-            indexes = [indexes]
+        n_obs = len(self)
+        if isinstance(indexes, slice):
+            idx_arr = np.arange(*indexes.indices(n_obs), dtype=np.int64)
+        elif isinstance(indexes, bool | np.bool_):
+            raise TypeError(f"Boolean scalar index {indexes!r} is not supported.")
+        elif isinstance(indexes, int | np.integer):
+            i = int(indexes)
+            idx_arr = np.array([i + n_obs if i < 0 else i], dtype=np.int64)
+        elif isinstance(indexes, torch.Tensor):
+            if indexes.dtype == torch.bool:
+                if indexes.ndim != 1 or indexes.shape[0] != n_obs:
+                    raise IndexError(f"Boolean index mask has shape {tuple(indexes.shape)}; expected ({n_obs},).")
+                idx_arr = torch.nonzero(indexes, as_tuple=False).reshape(-1).cpu().numpy().astype(np.int64)
+            else:
+                idx_arr = indexes.detach().cpu().numpy().astype(np.int64, copy=False).reshape(-1)
+                if idx_arr.size > 0 and idx_arr.min() < 0:
+                    idx_arr = np.where(idx_arr < 0, idx_arr + n_obs, idx_arr)
+        else:
+            raw = np.asarray(indexes)
+            if raw.dtype == np.bool_:
+                if raw.ndim != 1 or raw.shape[0] != n_obs:
+                    raise IndexError(f"Boolean index mask has shape {raw.shape}; expected ({n_obs},).")
+                idx_arr = np.flatnonzero(raw).astype(np.int64)
+            else:
+                idx_arr = np.asarray(raw, dtype=np.int64).reshape(-1)
+                if idx_arr.size > 0 and idx_arr.min() < 0:
+                    idx_arr = np.where(idx_arr < 0, idx_arr + n_obs, idx_arr)
         # A pinned, non-blocking copy lets the host queue the gathers without waiting for
         # the device; a pageable copy makes torch wait for the stream after it.
-        rows = torch.from_numpy(np.asarray(indexes, dtype=np.int64)).pin_memory()
-        rows = rows.to(self.device, non_blocking=True)
+        rows = torch.from_numpy(np.ascontiguousarray(idx_arr, dtype=np.int64))
+        if self.device.type == "cuda":
+            rows = rows.pin_memory().to(self.device, non_blocking=True)
+        else:
+            rows = rows.to(self.device)
         batch = {}
         for key, values in self.tensors.items():
             if self.transposed[key]:
@@ -81,17 +109,23 @@ def _device_tensors(host_dataset, device: torch.device):
         return None
 
     tensors = {}
-    for key, value in probe.items():
-        shape = (value.shape[1], n_obs) if transposed[key] else (n_obs, *value.shape[1:])
-        tensors[key] = torch.empty(shape, dtype=torch.from_numpy(value[:0]).dtype, device=device)
-    for start in range(0, n_obs, _BUILD_CHUNK_ROWS):
-        end = min(start + _BUILD_CHUNK_ROWS, n_obs)
-        chunk = host_dataset[np.arange(start, end)]
-        for key, value in chunk.items():
-            if transposed[key]:
-                tensors[key][:, start:end].copy_(torch.from_numpy(np.ascontiguousarray(value.T)))
-            else:
-                tensors[key][start:end].copy_(torch.from_numpy(np.ascontiguousarray(value)))
+    try:
+        for key, value in probe.items():
+            shape = (value.shape[1], n_obs) if transposed[key] else (n_obs, *value.shape[1:])
+            tensors[key] = torch.empty(shape, dtype=torch.from_numpy(value[:0]).dtype, device=device)
+        for start in range(0, n_obs, _BUILD_CHUNK_ROWS):
+            end = min(start + _BUILD_CHUNK_ROWS, n_obs)
+            chunk = host_dataset[np.arange(start, end)]
+            for key, value in chunk.items():
+                if transposed[key]:
+                    tensors[key][:, start:end].copy_(torch.from_numpy(np.ascontiguousarray(value.T)))
+                else:
+                    tensors[key][start:end].copy_(torch.from_numpy(np.ascontiguousarray(value)))
+    except torch.cuda.OutOfMemoryError:
+        tensors.clear()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        return None
     return tensors, transposed
 
 
@@ -112,12 +146,14 @@ class DataSplitter(_ScviDataSplitter):
         self.device_cache = bool(device_cache)
 
     def _device_copy(self, host_dataset):
+        if not self.device_cache:
+            return None
         if not hasattr(self, "_device_cache"):
-            self._device_cache = None
-            if not self.device_cache:
-                return None
             trainer = getattr(self, "trainer", None)
-            device = trainer.strategy.root_device if trainer is not None else None
+            if trainer is None:
+                return None
+            self._device_cache = None
+            device = trainer.strategy.root_device
             kwargs = self.data_loader_kwargs
             adata_obj = self.adata_manager.adata
             is_backed = bool(getattr(adata_obj, "isbacked", False))
@@ -129,6 +165,7 @@ class DataSplitter(_ScviDataSplitter):
                 and not self.pin_memory
                 and not self.load_sparse_tensor
                 and not kwargs.get("distributed_sampler", False)
+                and not kwargs.get("iter_ndarray", False)
                 and kwargs.get("num_workers", settings.dl_num_workers) == 0
                 and "sampler" not in kwargs
                 and not is_backed
