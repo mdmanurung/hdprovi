@@ -24,9 +24,10 @@ Scope = Literal["global", "protein", "sample", "latent"]
 class DiagnosticThresholds:
     """Configurable thresholds for the HDProVI v2.0 executable diagnostics suite.
 
-    ``donor_leakage_acc_u_warn`` has a chance-adjusted floor: the leakage flag uses
-    ``max(donor_leakage_acc_u_warn, chance + 0.5 * (1 - chance))`` with ``chance = 1 / n_samples``,
-    so a value below that floor has no effect. The flag's ``threshold`` reports the value used.
+    ``donor_leakage_acc_u_warn`` is evaluated on chance-normalized excess balanced
+    accuracy ``(acc_u - chance) / (1 - chance)`` with ``chance = 1 / n_samples``,
+    giving consistent sensitivity across both small (2-donor) and large (20+-donor)
+    cohorts.
     """
 
     # Protein collapse & signal
@@ -53,17 +54,158 @@ class DiagnosticThresholds:
     # Latent disentanglement & residual collapse
     residual_collapse_fail: float = 1e-3
     residual_collapse_warn: float = 1e-2
-    donor_leakage_acc_u_warn: float = 0.50
+    donor_leakage_acc_u_warn: float = 0.35
     donor_leakage_ratio_warn: float = 0.70
+    knn_sample_entropy_warn: float = 0.25
 
     # Donor PPC & specificity
     ppc_min_corr_warn: float = 0.50
+    ppc_max_abs_log2_residual_warn: float = 2.0
+    ppc_max_abs_log2_residual_fail: float = 3.0
     ppc_specificity_min_margin: float = 0.0
     ppc_min_cells_per_stratum: int = 5
 
     # Cross-seed stability
     seed_protein_spearman_warn: float = 0.85
     seed_knn_overlap_warn: float = 0.50
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.ppc_min_cells_per_stratum, (bool, np.bool_))
+            or not isinstance(self.ppc_min_cells_per_stratum, (int, np.integer))
+            or int(self.ppc_min_cells_per_stratum) < 1
+        ):
+            raise ValueError(
+                f"ppc_min_cells_per_stratum must be an integer >= 1; got {self.ppc_min_cells_per_stratum!r}."
+            )
+        float_fields = (
+            "min_raw_mean_for_collapse",
+            "switched_off_fg_p95",
+            "rare_marker_fg_p995",
+            "switched_off_native_fraction",
+            "low_signal_native_fraction",
+            "model_collapse_fail_fraction",
+            "isotype_native_leak_tol",
+            "isotype_drift_log2_warn",
+            "ambient_dominance_warn",
+            "ambient_drift_log2_warn",
+            "ambient_order_min_spearman",
+            "ambient_order_warn_spearman",
+            "ambient_collapse_min_fraction",
+            "concordance_drop_tol",
+            "min_concordance_rho",
+            "residual_collapse_fail",
+            "residual_collapse_warn",
+            "donor_leakage_acc_u_warn",
+            "donor_leakage_ratio_warn",
+            "knn_sample_entropy_warn",
+            "ppc_min_corr_warn",
+            "ppc_max_abs_log2_residual_warn",
+            "ppc_max_abs_log2_residual_fail",
+            "ppc_specificity_min_margin",
+            "seed_protein_spearman_warn",
+            "seed_knn_overlap_warn",
+        )
+        for name in float_fields:
+            val = getattr(self, name)
+            if (
+                isinstance(val, (bool, np.bool_))
+                or not isinstance(val, (int, float, np.integer, np.floating))
+                or not math.isfinite(float(val))
+            ):
+                raise ValueError(f"DiagnosticThresholds.{name} must be finite numeric; got {val!r}.")
+
+        for name in (
+            "min_raw_mean_for_collapse",
+            "isotype_native_leak_tol",
+            "concordance_drop_tol",
+            "donor_leakage_ratio_warn",
+        ):
+            if float(getattr(self, name)) < 0.0:
+                raise ValueError(f"DiagnosticThresholds.{name} must be >= 0; got {getattr(self, name)!r}.")
+
+        for name in (
+            "isotype_drift_log2_warn",
+            "ambient_drift_log2_warn",
+            "ppc_max_abs_log2_residual_warn",
+            "ppc_max_abs_log2_residual_fail",
+        ):
+            if float(getattr(self, name)) <= 0.0:
+                raise ValueError(f"DiagnosticThresholds.{name} must be > 0; got {getattr(self, name)!r}.")
+
+        for name in (
+            "switched_off_fg_p95",
+            "rare_marker_fg_p995",
+            "switched_off_native_fraction",
+            "low_signal_native_fraction",
+            "ambient_collapse_min_fraction",
+            "residual_collapse_fail",
+            "residual_collapse_warn",
+            "donor_leakage_acc_u_warn",
+            "knn_sample_entropy_warn",
+            "seed_knn_overlap_warn",
+        ):
+            val = float(getattr(self, name))
+            if not (0.0 <= val <= 1.0):
+                raise ValueError(f"DiagnosticThresholds.{name} must lie in [0, 1]; got {val!r}.")
+
+        for name in ("model_collapse_fail_fraction", "ambient_dominance_warn"):
+            val = float(getattr(self, name))
+            if not (0.0 < val <= 1.0):
+                raise ValueError(f"DiagnosticThresholds.{name} must lie in (0, 1]; got {val!r}.")
+
+        for name in ("min_concordance_rho", "ppc_min_corr_warn", "seed_protein_spearman_warn"):
+            val = float(getattr(self, name))
+            if not (-1.0 <= val <= 1.0):
+                raise ValueError(f"DiagnosticThresholds.{name} must lie in [-1, 1]; got {val!r}.")
+
+        if self.switched_off_native_fraction > self.low_signal_native_fraction:
+            raise ValueError(
+                "switched_off_native_fraction must be <= low_signal_native_fraction "
+                f"({self.switched_off_native_fraction} > {self.low_signal_native_fraction})."
+            )
+        if self.ambient_order_min_spearman > self.ambient_order_warn_spearman:
+            raise ValueError(
+                "ambient_order_min_spearman must be <= ambient_order_warn_spearman "
+                f"({self.ambient_order_min_spearman} > {self.ambient_order_warn_spearman})."
+            )
+        if self.residual_collapse_fail > self.residual_collapse_warn:
+            raise ValueError(
+                "residual_collapse_fail must be <= residual_collapse_warn "
+                f"({self.residual_collapse_fail} > {self.residual_collapse_warn})."
+            )
+        if self.ppc_max_abs_log2_residual_warn > self.ppc_max_abs_log2_residual_fail:
+            raise ValueError(
+                "ppc_max_abs_log2_residual_warn must be <= ppc_max_abs_log2_residual_fail "
+                f"({self.ppc_max_abs_log2_residual_warn} > {self.ppc_max_abs_log2_residual_fail})."
+            )
+
+
+def _sanitize_json(obj: Any) -> Any:
+    """Recursively convert numpy scalars/arrays and non-finite/NA values into strict JSON primitives."""
+    if obj is None or obj is pd.NA or obj is pd.NaT:
+        return None
+    if isinstance(obj, np.generic):
+        obj = obj.item()
+    if isinstance(obj, float):
+        return None if not math.isfinite(obj) else obj
+    if isinstance(obj, np.ndarray):
+        return [_sanitize_json(v) for v in obj.tolist()]
+    if isinstance(obj, dict):
+        return {str(k): _sanitize_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json(v) for v in obj]
+    try:
+        if pd.isna(obj):
+            return None
+    except (TypeError, ValueError):
+        pass
+    return obj
+
+
+def _md_escape(text: str) -> str:
+    """Escape pipe delimiters and newlines for safe Markdown table rendering."""
+    return text.replace("|", "\\|").replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
 
 
 @dataclass(frozen=True)
@@ -80,7 +222,7 @@ class DiagnosticFlag:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize this flag to a plain JSON-safe dictionary."""
-        return asdict(self)
+        return _sanitize_json(asdict(self))
 
 
 @dataclass
@@ -151,13 +293,18 @@ class DiagnosticReport:
 
     @property
     def flagged_proteins(self) -> list[str]:
-        """Sorted names of proteins with any ``WARN`` or ``FAIL`` protein-scoped flag."""
+        """Sorted names of biological target proteins with any ``WARN`` or ``FAIL`` protein-scoped flag."""
+        isotype_codes = {"ISOTYPE_LEAKAGE", "ISOTYPE_CALIBRATION_DRIFT"}
+        isotype_names: set[str] = set()
+        amb_cal = self.tables.get("ambient_calibration")
+        if amb_cal is not None and len(amb_cal) and "role" in amb_cal.columns:
+            isotype_names = {str(p) for p, role in amb_cal["role"].items() if role == "isotype"}
         flagged: set[str] = set()
         for flag in self.flags:
-            if flag.scope == "protein" and flag.severity in ("WARN", "FAIL"):
+            if flag.scope == "protein" and flag.severity in ("WARN", "FAIL") and flag.code not in isotype_codes:
                 target = self._protein_flag_target(flag)
-                if target is not None:
-                    flagged.add(target)
+                if target is not None and str(target) not in isotype_names:
+                    flagged.add(str(target))
         return sorted(flagged)
 
     @property
@@ -215,18 +362,12 @@ class DiagnosticReport:
     def to_dict(self) -> dict[str, Any]:
         """Serialize the report to a strict JSON-compatible plain dictionary."""
 
-        def _sanitize(obj: Any) -> Any:
-            if isinstance(obj, np.generic):
-                obj = obj.item()
-            if isinstance(obj, float):
-                return None if not math.isfinite(obj) else obj
-            if isinstance(obj, dict):
-                return {str(k): _sanitize(v) for k, v in obj.items()}
-            if isinstance(obj, (list, tuple)):
-                return [_sanitize(v) for v in obj]
-            return obj
+        def _table_to_dict(df: pd.DataFrame) -> Any:
+            if df.index.is_unique:
+                return df.to_dict(orient="index")
+            return df.reset_index().to_dict(orient="records")
 
-        return _sanitize(
+        return _sanitize_json(
             {
                 "model_status": self.model_status,
                 "has_failures": self.has_failures,
@@ -237,7 +378,7 @@ class DiagnosticReport:
                 "metrics": dict(self.metrics),
                 "thresholds": asdict(self.thresholds),
                 "flags": [f.to_dict() for f in self.flags],
-                "tables": {k: v.to_dict(orient="index") for k, v in self.tables.items()},
+                "tables": {k: _table_to_dict(v) for k, v in self.tables.items()},
             }
         )
 
@@ -273,9 +414,10 @@ class DiagnosticReport:
             for flag in self.flags:
                 val_s = "" if flag.value is None else f"{flag.value:.4g}"
                 thr_s = "" if flag.threshold is None else f"{flag.threshold:.4g}"
-                tgt_s = "" if flag.target is None else str(flag.target)
+                tgt_s = "" if flag.target is None else _md_escape(str(flag.target))
+                msg_s = _md_escape(str(flag.message))
                 lines.append(
-                    f"| {flag.severity} | `{flag.code}` | {flag.scope} | {tgt_s} | {val_s} | {thr_s} | {flag.message} |"
+                    f"| {flag.severity} | `{_md_escape(flag.code)}` | {_md_escape(flag.scope)} | {tgt_s} | {val_s} | {thr_s} | {msg_s} |"
                 )
         return "\n".join(lines) + "\n"
 
@@ -367,6 +509,8 @@ def run_diagnostics(
     :class:`~hdprovi.DiagnosticReport`
         Aggregated report with flags, tables, and summary metrics.
     """
+    from scvi import REGISTRY_KEYS
+
     from ._latent import check_donor_ppc, check_latent_disentanglement, check_seed_stability
     from ._protein import (
         check_ambient_isotype_calibration,
@@ -378,7 +522,10 @@ def run_diagnostics(
     )
 
     thr = DiagnosticThresholds() if thresholds is None else thresholds
-    target = model.adata if adata is None else adata
+    target = model._validate_anndata(adata)
+    mgr = model.get_anndata_manager(target, required=True)
+    sample_codes = np.asarray(mgr.get_from_registry(REGISTRY_KEYS.SAMPLE_KEY), dtype=np.int64).reshape(-1)
+    n_adata_samples = int(np.unique(sample_codes).size)
 
     # Compute protein noise decomposition once (with isotypes retained) and reuse across all checks.
     full_decomp = model.get_protein_noise_decomposition(
@@ -399,7 +546,8 @@ def run_diagnostics(
     tables: dict[str, pd.DataFrame] = {}
     metrics: dict[str, Any] = {
         "protein_noise_model": getattr(model.module, "protein_noise_model", "totalvi"),
-        "n_samples": int(len(model.sample_order)),
+        "n_samples": n_adata_samples,
+        "n_registered_samples": int(len(model.sample_order)),
         "n_cells": int(target.n_obs),
     }
 

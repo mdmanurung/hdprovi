@@ -22,6 +22,8 @@ def feature_digest(names: Sequence[Any]) -> str:
     str
         Hexadecimal SHA-256 digest.
     """
+    if isinstance(names, (str, bytes, bytearray)):
+        raise TypeError("feature_digest expects a sequence of feature names, not a bare string or bytes.")
     joined = "\x1f".join(str(n) for n in names)
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()
 

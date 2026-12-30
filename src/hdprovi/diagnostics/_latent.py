@@ -22,7 +22,14 @@ from hdprovi._ensemble import _check_same_cells
 from hdprovi.model._cohort_v2 import audit_sample_effects as audit_sample_effects
 from hdprovi.module._components import _eval_mode, _move_tensors_to_device
 
-from ._protein import _lookup_col, _raw_protein_frame, _safe_spearman, _sample_labels_for_obs
+from ._protein import (
+    _lookup_col,
+    _measured_native,
+    _raw_protein_frame,
+    _safe_spearman,
+    _sample_labels_for_obs,
+    _stained_cell_mask,
+)
 from ._report import DiagnosticFlag, DiagnosticReport, DiagnosticThresholds
 
 if TYPE_CHECKING:
@@ -59,6 +66,15 @@ def _collect_latent_components(
             z_bases.append(z_base.detach().cpu().numpy())
             eps_list.append(eps.detach().cpu().numpy())
             zs.append(z.detach().cpu().numpy())
+    if not us:
+        n_u = int(getattr(model.module, "n_latent_u", model.module.n_latent))
+        n_z = int(model.module.n_latent)
+        return (
+            np.empty((0, n_u), dtype=np.float32),
+            np.empty((0, n_z), dtype=np.float32),
+            np.empty((0, n_z), dtype=np.float32),
+            np.empty((0, n_z), dtype=np.float32),
+        )
     return (
         np.concatenate(us, axis=0),
         np.concatenate(z_bases, axis=0),
@@ -68,38 +84,65 @@ def _collect_latent_components(
 
 
 def _cv_balanced_accuracy(features: np.ndarray, labels: np.ndarray, *, max_splits: int = 5) -> float:
-    """Stratified cross-validated linear-probe balanced accuracy."""
-    _, counts = np.unique(labels, return_counts=True)
+    """Stratified cross-validated linear-probe balanced accuracy (fold-local standardization)."""
+    feats = np.asarray(features, dtype=np.float64)
+    lbls = np.asarray(labels)
+    if feats.ndim != 2 or feats.shape[0] == 0 or not np.all(np.isfinite(feats)):
+        return float("nan")
+    uniq, counts = np.unique(lbls, return_counts=True)
+    small_classes = uniq[counts < 2]
+    if small_classes.size > 0:
+        keep_classes = uniq[counts >= 2]
+        if keep_classes.size < 2:
+            return float("nan")
+        warnings.warn(
+            f"Excluding {small_classes.size} sample(s) with fewer than 2 cells from the "
+            "cross-validated donor linear probe.",
+            UserWarning,
+            stacklevel=2,
+        )
+        keep_mask = np.isin(lbls, keep_classes)
+        feats = feats[keep_mask]
+        lbls = lbls[keep_mask]
+        _, counts = np.unique(lbls, return_counts=True)
     if counts.size < 2:
         return float("nan")
     n_splits = int(min(max_splits, counts.min()))
     if n_splits < 2:
         return float("nan")
-    # Standardize features so regularization scale is consistent across latent dims
-    std = np.std(features, axis=0, keepdims=True)
-    std = np.where(std > 1e-8, std, 1.0)
-    x_norm = (features - np.mean(features, axis=0, keepdims=True)) / std
 
     cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=0)
-    preds = np.empty_like(labels)
-    for train_idx, test_idx in cv.split(x_norm, labels):
-        clf = LogisticRegression(max_iter=300, C=1.0, random_state=0)
-        clf.fit(x_norm[train_idx], labels[train_idx])
-        preds[test_idx] = clf.predict(x_norm[test_idx])
-    return float(balanced_accuracy_score(labels, preds))
+    preds = np.empty_like(lbls)
+    for train_idx, test_idx in cv.split(feats, lbls):
+        x_tr = feats[train_idx]
+        x_te = feats[test_idx]
+        mu = np.mean(x_tr, axis=0, keepdims=True)
+        sd = np.std(x_tr, axis=0, keepdims=True)
+        sd = np.where(sd > 1e-8, sd, 1.0)
+        x_tr_norm = (x_tr - mu) / sd
+        x_te_norm = (x_te - mu) / sd
+        clf = LogisticRegression(max_iter=300, random_state=0)
+        clf.fit(x_tr_norm, lbls[train_idx])
+        preds[test_idx] = clf.predict(x_te_norm)
+    return float(balanced_accuracy_score(lbls, preds))
 
 
-def _knn_label_entropy(features: np.ndarray, labels: np.ndarray, *, k: int = 15) -> float:
+def _knn_label_entropy(features: np.ndarray, labels: np.ndarray, *, k: int = 15, workers: int = 1) -> float:
     """Normalized kNN label mixing entropy in ``[0, 1]`` (1 = maximally mixed across samples)."""
     feats = np.asarray(features, dtype=np.float64)
     n_cells = feats.shape[0]
+    if n_cells < 3 or not np.all(np.isfinite(feats)):
+        return float("nan")
     _, inv_labels = np.unique(labels, return_inverse=True)
     n_classes = int(inv_labels.max()) + 1 if n_cells > 0 else 0
-    if n_cells < 3 or n_classes < 2:
+    if n_classes < 2:
         return float("nan")
     k_eff = min(int(k), n_cells - 1)
+    max_ent = min(float(np.log(k_eff)), float(np.log(n_classes)))
+    if k_eff < 2 or max_ent <= 0.0:
+        return float("nan")
     tree = cKDTree(feats)
-    _, indices = tree.query(feats, k=k_eff + 1, workers=-1)
+    _, indices = tree.query(feats, k=k_eff + 1, workers=int(workers))
     neigh_labels = inv_labels[indices[:, 1:]]
     # Exact multiplicity identity: H_i = -(1/k) * sum_m log(c_{i,m} / k) = -sum_g (n_g/k) log(n_g/k).
     # Sorting each row and extracting run lengths gives the exact class counts across all rows in O(N k log k).
@@ -113,7 +156,7 @@ def _knn_label_entropy(features: np.ndarray, labels: np.ndarray, *, k: int = 15)
     probs = np.arange(1, k_eff + 1, dtype=np.float64) / float(k_eff)
     ent_table = -probs * np.log(probs)
     mean_entropy = float(ent_table[lengths - 1].sum()) / float(n_cells)
-    return float(mean_entropy / np.log(n_classes))
+    return float(mean_entropy / max_ent)
 
 
 def check_latent_disentanglement(
@@ -143,22 +186,51 @@ def check_latent_disentanglement(
     target = model._validate_anndata(adata)
     manager = model.get_anndata_manager(target, required=True)
     sample_codes = np.asarray(manager.get_from_registry(REGISTRY_KEYS.SAMPLE_KEY), dtype=np.int64).reshape(-1)
-    n_samples = int(np.unique(sample_codes).size)
-    n_registered_samples = len(model.sample_order)
+    uniq_samples, sample_counts = np.unique(sample_codes, return_counts=True)
+    n_samples = int(uniq_samples.size)
+    n_probe_samples = int(np.sum(sample_counts >= 2))
 
     u, z_base, eps, z = _collect_latent_components(model, target, batch_size=batch_size)
-    eps_sq = float(np.mean(np.sum(eps**2, axis=1)))
-    z_base_sq = float(np.mean(np.sum(z_base**2, axis=1)))
-    r_eps = eps_sq / max(z_base_sq + eps_sq, 1e-12)
-    median_eps_norm = float(np.median(np.linalg.norm(eps, axis=1)))
+    n_cells = int(u.shape[0])
+    flags: list[DiagnosticFlag] = []
+
+    latents_finite = (
+        np.all(np.isfinite(u)) and np.all(np.isfinite(z_base)) and np.all(np.isfinite(eps)) and np.all(np.isfinite(z))
+    )
+    if not latents_finite:
+        flags.append(
+            DiagnosticFlag(
+                code="NUMERICAL_NONFINITE",
+                severity="FAIL",
+                scope="latent",
+                target="latent",
+                value=float("nan"),
+                threshold=0.0,
+                message="Non-finite (NaN or Inf) values encountered in posterior latent components (u/z_base/eps/z).",
+            )
+        )
+
+    if n_cells > 0 and latents_finite:
+        z_base_c = z_base - np.mean(z_base, axis=0, keepdims=True)
+        eps_c = eps - np.mean(eps, axis=0, keepdims=True)
+        z_base_var = float(np.mean(np.sum(z_base_c**2, axis=1)))
+        eps_var = float(np.mean(np.sum(eps_c**2, axis=1)))
+        r_eps = eps_var / float(np.fmax(z_base_var + eps_var, 1e-12))
+        median_eps_norm = float(np.median(np.linalg.norm(eps, axis=1)))
+    else:
+        z_base_var = float("nan")
+        eps_var = float("nan")
+        r_eps = float("nan")
+        median_eps_norm = float("nan")
 
     acc_u = _cv_balanced_accuracy(u, sample_codes)
     acc_z = _cv_balanced_accuracy(z, sample_codes)
-    chance = 1.0 / max(n_samples, 1)
+    chance = 1.0 / max(n_probe_samples if n_probe_samples >= 2 else n_samples, 1)
+    excess_u = (acc_u - chance) / max(1.0 - chance, 1e-12) if np.isfinite(acc_u) and chance < 1.0 else float("nan")
     knn_entropy_u = _knn_label_entropy(u, sample_codes)
 
     cell_type_sil = float("nan")
-    if cell_type_key is not None:
+    if cell_type_key is not None and latents_finite and n_cells > 0:
         obs_df = model._get_obs_df(target)
         if cell_type_key not in obs_df.columns:
             raise KeyError(f"cell_type_key={cell_type_key!r} is absent from obs columns.")
@@ -176,8 +248,23 @@ def check_latent_disentanglement(
                 )
             )
 
-    flags: list[DiagnosticFlag] = []
-    if n_registered_samples >= 2:
+    if latents_finite and n_cells >= 2 and (z_base_var < 1e-6 or (n_samples >= 2 and r_eps > 0.999)):
+        flags.append(
+            DiagnosticFlag(
+                code="BIOLOGICAL_LATENT_COLLAPSE",
+                severity="FAIL",
+                scope="latent",
+                target="z_base",
+                value=z_base_var,
+                threshold=1e-6,
+                message=(
+                    f"Biological latent z_base collapsed to near-zero variance (z_base_var={z_base_var:.4g}, "
+                    f"r_eps={r_eps:.4g})."
+                ),
+            )
+        )
+
+    if latents_finite and n_samples >= 2 and np.isfinite(r_eps):
         if r_eps < thr.residual_collapse_fail:
             flags.append(
                 DiagnosticFlag(
@@ -208,25 +295,36 @@ def check_latent_disentanglement(
                 )
             )
 
-    # Chance-adjusted leakage threshold stays strictly < 1.0 even for 2-donor cohorts (0.75)
-    leak_threshold = max(thr.donor_leakage_acc_u_warn, chance + 0.5 * (1.0 - chance))
-    if (
-        np.isfinite(acc_u)
-        and np.isfinite(acc_z)
-        and acc_u > leak_threshold
-        and acc_u > thr.donor_leakage_ratio_warn * max(acc_z, 1e-6)
-    ):
+    # Chance-normalized excess accuracy stays sensitive across both 2-donor and large (20+-donor) cohorts.
+    if np.isfinite(excess_u) and excess_u > thr.donor_leakage_acc_u_warn:
         flags.append(
             DiagnosticFlag(
                 code="DONOR_LEAKAGE_IN_U",
                 severity="WARN",
                 scope="latent",
                 target="u",
-                value=acc_u,
-                threshold=leak_threshold,
+                value=excess_u,
+                threshold=thr.donor_leakage_acc_u_warn,
                 message=(
                     f"Donor identity is strongly predictable from u (acc_u={acc_u:.3f}, "
+                    f"excess_acc_u={excess_u:.3f} > {thr.donor_leakage_acc_u_warn:.2f}, "
                     f"acc_z={acc_z:.3f}, chance={chance:.3f})."
+                ),
+            )
+        )
+
+    if n_samples >= 2 and np.isfinite(knn_entropy_u) and knn_entropy_u < thr.knn_sample_entropy_warn:
+        flags.append(
+            DiagnosticFlag(
+                code="LOW_SAMPLE_MIXING_IN_U",
+                severity="WARN",
+                scope="latent",
+                target="u",
+                value=knn_entropy_u,
+                threshold=thr.knn_sample_entropy_warn,
+                message=(
+                    f"Local kNN sample mixing entropy in u is low "
+                    f"(knn_sample_entropy_u={knn_entropy_u:.3f} < {thr.knn_sample_entropy_warn:.2f})."
                 ),
             )
         )
@@ -252,8 +350,10 @@ def check_latent_disentanglement(
 
     metrics = {
         "r_eps": r_eps,
+        "z_base_var": z_base_var,
         "median_eps_norm": median_eps_norm,
         "sample_probe_acc_u": acc_u,
+        "sample_probe_excess_acc_u": excess_u,
         "sample_probe_acc_z": acc_z,
         "sample_probe_chance": chance,
         "knn_sample_entropy_u": knn_entropy_u,
@@ -324,8 +424,19 @@ def check_donor_ppc(
             obs_df = obs_df.loc[pred_df.index]
         if group_key not in obs_df.columns:
             raise KeyError(f"group_key={group_key!r} is absent from obs columns.")
-        if obs_df[group_key].isna().any():
-            raise ValueError(f"group_key={group_key!r} contains missing values.")
+        na_mask = obs_df[group_key].isna().to_numpy()
+        if na_mask.any():
+            warnings.warn(
+                f"group_key={group_key!r} has {int(na_mask.sum())} cell(s) with missing values; "
+                "excluding them from donor PPC.",
+                UserWarning,
+                stacklevel=2,
+            )
+            keep_obs = ~na_mask
+            pred_df = pred_df.loc[keep_obs]
+            raw_df = raw_df.loc[keep_obs]
+            sample_col = sample_col[keep_obs]
+            obs_df = obs_df.loc[keep_obs]
         group_col = obs_df[group_key].astype(str).to_numpy()
         strata_keys = [f"{s}::{g}" for s, g in zip(sample_col, group_col, strict=True)]
     else:
@@ -336,10 +447,42 @@ def check_donor_ppc(
     raw_cols = [_lookup_col(raw_df, p) for p in prots]
     pred_mat = pred_df.to_numpy(dtype=np.float64)
     raw_mat = raw_df[raw_cols].to_numpy(dtype=np.float64)
-    valid_mat = np.isfinite(pred_mat)
+    n_obs = pred_mat.shape[0]
+    flags: list[DiagnosticFlag] = []
+
+    if n_obs > 0 and len(prots) > 0:
+        pred_measured = _measured_native(model, target, pred_df)
+        stained_ppc = _stained_cell_mask(model, target, pred_df.index)
+        rows_idx = target.obs_names.get_indexer_for(pred_df.index)
+        avail_ppc = model._protein_available(target, rows_idx)
+        if avail_ppc is not None:
+            mgr_ppc = model.get_anndata_manager(target, required=True)
+            reg_prots = [str(n) for n in mgr_ppc.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names]
+            col_indices = [reg_prots.index(str(p)) for p in prots]
+            measured_mat = avail_ppc[:, col_indices] & stained_ppc[:, None]
+        else:
+            measured_mat = np.broadcast_to(stained_ppc[:, None], pred_mat.shape).copy()
+        nonfinite_pred = measured_mat & ~np.isfinite(pred_mat)
+        if nonfinite_pred.any():
+            flags.append(
+                DiagnosticFlag(
+                    code="NUMERICAL_NONFINITE",
+                    severity="FAIL",
+                    scope="sample",
+                    target="protein",
+                    value=float(nonfinite_pred.sum()),
+                    threshold=0.0,
+                    message=f"Donor PPC encountered {int(nonfinite_pred.sum())} non-finite predicted entries on measured cells.",
+                )
+            )
+        valid_mat = np.isfinite(pred_measured) & stained_ppc[:, None] & np.isfinite(raw_mat)
+        if "native" in decomp and len(decomp["native"]) > 0:
+            nat_sub = decomp["native"].loc[pred_df.index, prots]
+            valid_mat = valid_mat & np.isfinite(_measured_native(model, target, nat_sub))
+    else:
+        valid_mat = np.zeros_like(pred_mat, dtype=bool)
     pred_safe = np.where(valid_mat, pred_mat, 0.0)
     raw_safe = np.where(valid_mat, raw_mat, 0.0)
-    n_obs = pred_mat.shape[0]
 
     n_skipped_min_cells = 0
     if n_obs > 0 and len(prots) > 0:
@@ -383,9 +526,19 @@ def check_donor_ppc(
             np.log1p(ppc_table["observed_mean"].to_numpy(dtype=np.float64)),
             np.log1p(ppc_table["predicted_mean"].to_numpy(dtype=np.float64)),
         )
+        within_rhos: list[float] = []
+        for _, grp in ppc_table.groupby("protein", sort=False):
+            r_p = _safe_spearman(
+                np.log1p(grp["observed_mean"].to_numpy(dtype=np.float64)),
+                np.log1p(grp["predicted_mean"].to_numpy(dtype=np.float64)),
+            )
+            if np.isfinite(r_p):
+                within_rhos.append(r_p)
+        ppc_within_prot_corr = float(np.median(within_rhos)) if within_rhos else float("nan")
         max_abs_res = float(ppc_table["abs_log2_residual"].max())
     else:
         ppc_corr = float("nan")
+        ppc_within_prot_corr = float("nan")
         max_abs_res = float("nan")
 
     # Own-vs-permuted donor specificity on donor-level mean profiles (measured proteins)
@@ -428,7 +581,6 @@ def check_donor_ppc(
                 other_err = float(np.mean(other_errs))
                 specificity_margin = other_err - own_err
 
-    flags: list[DiagnosticFlag] = []
     if ppc_table.empty:
         flags.append(
             DiagnosticFlag(
@@ -456,6 +608,39 @@ def check_donor_ppc(
                 message=f"Donor PPC protein correlation is low (Spearman rho={ppc_corr:.3f}).",
             )
         )
+    if np.isfinite(max_abs_res) and len(ppc_table):
+        worst = ppc_table.iloc[0]
+        worst_target = f"{worst['stratum']}:{worst['protein']}"
+        if max_abs_res >= thr.ppc_max_abs_log2_residual_fail:
+            flags.append(
+                DiagnosticFlag(
+                    code="DONOR_PPC_LARGE_RESIDUAL",
+                    severity="FAIL",
+                    scope="sample",
+                    target=worst_target,
+                    value=max_abs_res,
+                    threshold=thr.ppc_max_abs_log2_residual_fail,
+                    message=(
+                        f"Severe donor PPC residual on {worst_target} "
+                        f"(|log2 residual|={max_abs_res:.2f} >= {thr.ppc_max_abs_log2_residual_fail:.2f})."
+                    ),
+                )
+            )
+        elif max_abs_res >= thr.ppc_max_abs_log2_residual_warn:
+            flags.append(
+                DiagnosticFlag(
+                    code="DONOR_PPC_LARGE_RESIDUAL",
+                    severity="WARN",
+                    scope="sample",
+                    target=worst_target,
+                    value=max_abs_res,
+                    threshold=thr.ppc_max_abs_log2_residual_warn,
+                    message=(
+                        f"Large donor PPC residual on {worst_target} "
+                        f"(|log2 residual|={max_abs_res:.2f} >= {thr.ppc_max_abs_log2_residual_warn:.2f})."
+                    ),
+                )
+            )
     if np.isfinite(specificity_margin) and specificity_margin < thr.ppc_specificity_min_margin:
         flags.append(
             DiagnosticFlag(
@@ -473,6 +658,7 @@ def check_donor_ppc(
 
     metrics = {
         "ppc_protein_spearman": ppc_corr,
+        "ppc_within_protein_spearman": ppc_within_prot_corr,
         "ppc_max_abs_log2_residual": max_abs_res,
         "ppc_own_donor_mse": own_err,
         "ppc_permuted_donor_mse": other_err,
@@ -631,6 +817,7 @@ def check_seed_stability(
 
     first = next(iter(items.values()))
     embeddings: dict[Any, np.ndarray] = {}
+    embedding_indices: dict[Any, pd.Index] = {}
     native_frames: dict[Any, pd.DataFrame] = {}
     fg_frames: dict[Any, pd.DataFrame] = {}
 
@@ -642,15 +829,17 @@ def check_seed_stability(
         for k, ds in items.items():
             if not isinstance(ds, xr.Dataset):
                 raise TypeError(f"Inconsistent seed_results element type for seed {k!r}: {type(ds)}.")
-            nat_key = (
-                component
-                if component in ds.data_vars
-                else (
-                    "native_posterior"
-                    if "native_posterior" in ds.data_vars
-                    else ("native" if "native" in ds.data_vars else None)
+            if component in ds.data_vars:
+                nat_key: str | None = component
+            elif component == "native_posterior" and "native" in ds.data_vars:
+                nat_key = "native"
+            elif component != "native_posterior":
+                raise KeyError(
+                    f"Requested component {component!r} is absent from seed {k!r} xarray.Dataset "
+                    f"(available data_vars: {list(ds.data_vars)})."
                 )
-            )
+            else:
+                nat_key = None
             if nat_key is not None:
                 nat_da = ds[nat_key]
                 if "draw" in nat_da.dims:
@@ -675,25 +864,63 @@ def check_seed_stability(
                 prot_cols = ds.coords["protein"].values if "protein" in ds.coords else np.arange(fg_arr.shape[1])
                 fg_frames[k] = pd.DataFrame(fg_arr, index=row_idx, columns=prot_cols)
             if "latent" in ds.data_vars:
-                embeddings[k] = np.asarray(ds["latent"].values, dtype=np.float64)
+                lat_da = ds["latent"]
+                lat_arr = np.asarray(lat_da.values, dtype=np.float64)
+                lat_row_dim = lat_da.dims[0]
+                lat_idx = (
+                    pd.Index(ds.coords[lat_row_dim].values)
+                    if lat_row_dim in ds.coords
+                    else pd.RangeIndex(lat_arr.shape[0])
+                )
+                embeddings[k] = lat_arr
+                embedding_indices[k] = lat_idx
+        if embedding_indices and len(embedding_indices) == len(items):
+            emb_keys = list(embedding_indices.keys())
+            ref_emb_idx = embedding_indices[emb_keys[0]]
+            for s in emb_keys[1:]:
+                _check_same_cells(embedding_indices[s], ref_emb_idx, s, emb_keys[0])
+                if not embedding_indices[s].equals(ref_emb_idx):
+                    order = embedding_indices[s].get_indexer_for(ref_emb_idx)
+                    embeddings[s] = embeddings[s][order]
         if not embeddings and not native_frames:
             raise ValueError("xarray.Dataset seed_results must contain 'native' and/or 'latent' data_vars.")
     elif isinstance(first, Mapping):
-        if ("native" in first and isinstance(first["native"], pd.DataFrame)) or (
-            "native_posterior" in first and isinstance(first["native_posterior"], pd.DataFrame)
-        ):
-            use_k = component if all(component in v for v in items.values()) else "native"
-            native_frames = {k: v[use_k] for k, v in items.items()}
-            if all("foreground_probability" in v for v in items.values()):
-                fg_frames = {k: v["foreground_probability"] for k, v in items.items()}
+        if any("latent" in v for v in items.values()):
+            if not all("latent" in v for v in items.values()):
+                raise KeyError("Some seeds contain 'latent' while others do not.")
+            embeddings = {k: np.asarray(v["latent"], dtype=np.float64) for k, v in items.items()}
+
+        has_decomp = any("decomposition" in v for v in items.values())
+        has_direct_frames = any(
+            isinstance(v.get(component), pd.DataFrame)
+            or isinstance(v.get("native"), pd.DataFrame)
+            or isinstance(v.get("native_posterior"), pd.DataFrame)
+            for v in items.values()
+        )
+        if has_decomp:
+            if not all("decomposition" in v for v in items.values()):
+                raise KeyError("Some seeds contain 'decomposition' while others do not.")
+            sub_maps = {k: v["decomposition"] for k, v in items.items()}
+        elif has_direct_frames:
+            sub_maps = items
         else:
-            if all("latent" in v for v in items.values()):
-                embeddings = {k: np.asarray(v["latent"], dtype=np.float64) for k, v in items.items()}
-            if all("decomposition" in v for v in items.values()):
-                use_k = component if all(component in v["decomposition"] for v in items.values()) else "native"
-                native_frames = {k: v["decomposition"][use_k] for k, v in items.items()}
-                if all("foreground_probability" in v["decomposition"] for v in items.values()):
-                    fg_frames = {k: v["decomposition"]["foreground_probability"] for k, v in items.items()}
+            sub_maps = {}
+
+        if sub_maps:
+            if all(component in m for m in sub_maps.values()):
+                use_k = component
+            elif component == "native_posterior" and all("native" in m for m in sub_maps.values()):
+                use_k = "native"
+            else:
+                raise KeyError(
+                    f"Requested component {component!r} is missing from one or more seed decomposition mappings."
+                )
+            native_frames = {k: m[use_k] for k, m in sub_maps.items()}
+            if all("foreground_probability" in m for m in sub_maps.values()):
+                fg_frames = {k: m["foreground_probability"] for k, m in sub_maps.items()}
+        elif component != "native_posterior" and not embeddings:
+            raise KeyError(f"Requested component {component!r} is missing from seed_results mappings.")
+
         if not embeddings and not native_frames:
             raise ValueError(
                 "Mapping seed_results must contain 'native', 'latent', or 'decomposition' entries across all seeds."
@@ -704,7 +931,9 @@ def check_seed_stability(
     if embeddings:
         lat_stab = latent_stability(embeddings)
         metrics["seed_knn_overlap_mean"] = lat_stab["knn_overlap_mean"]
+        metrics["seed_knn_overlap_min"] = lat_stab["knn_overlap_min"]
         metrics["seed_distance_spearman_mean"] = lat_stab["distance_spearman_mean"]
+        metrics["seed_distance_spearman_min"] = lat_stab["distance_spearman_min"]
         tables["seed_latent_stability"] = lat_stab["pairwise"]
         constant_any = any(bool(np.all(np.ptp(m, axis=0) <= 1e-12)) for m in embeddings.values())
         if constant_any:
@@ -719,18 +948,25 @@ def check_seed_stability(
                     message="One or more seed embeddings collapsed to a constant vector.",
                 )
             )
-        elif lat_stab["knn_overlap_mean"] < thr.seed_knn_overlap_warn:
+        elif (np.isfinite(lat_stab["knn_overlap_min"]) and lat_stab["knn_overlap_min"] < thr.seed_knn_overlap_warn) or (
+            np.isfinite(lat_stab["knn_overlap_mean"]) and lat_stab["knn_overlap_mean"] < thr.seed_knn_overlap_warn
+        ):
+            worst_ov = (
+                lat_stab["knn_overlap_min"]
+                if np.isfinite(lat_stab["knn_overlap_min"])
+                else lat_stab["knn_overlap_mean"]
+            )
             flags.append(
                 DiagnosticFlag(
                     code="SEED_LATENT_INSTABILITY",
                     severity="WARN",
                     scope="latent",
                     target="embedding",
-                    value=lat_stab["knn_overlap_mean"],
+                    value=float(worst_ov),
                     threshold=thr.seed_knn_overlap_warn,
                     message=(
-                        f"Cross-seed kNN overlap is low ({lat_stab['knn_overlap_mean']:.3f} "
-                        f"< {thr.seed_knn_overlap_warn:.2f})."
+                        f"Cross-seed kNN overlap is low (min={lat_stab['knn_overlap_min']:.3f}, "
+                        f"mean={lat_stab['knn_overlap_mean']:.3f} < {thr.seed_knn_overlap_warn:.2f})."
                     ),
                 )
             )
@@ -752,30 +988,62 @@ def check_seed_stability(
         prot_rows: list[dict[str, Any]] = []
         for prot in prots:
             vecs = [native_frames[s][prot].to_numpy(dtype=np.float64) for s in seed_keys]
+            is_const_seed = []
+            is_var_seed = []
+            for v in vecs:
+                fin = np.isfinite(v)
+                if fin.sum() >= 3:
+                    if np.std(v[fin]) <= 1e-12:
+                        is_const_seed.append(True)
+                        is_var_seed.append(False)
+                    else:
+                        is_const_seed.append(False)
+                        is_var_seed.append(True)
+                else:
+                    is_const_seed.append(False)
+                    is_var_seed.append(False)
+            mixed_collapse = any(is_const_seed) and any(is_var_seed)
+
             pair_rhos: list[float] = []
             for i in range(len(vecs)):
                 for j in range(i + 1, len(vecs)):
                     pair_rhos.append(_safe_spearman(vecs[i], vecs[j]))
             finite_rhos = [r for r in pair_rhos if np.isfinite(r)]
             med_rho = float(np.median(finite_rhos)) if finite_rhos else float("nan")
+            min_rho = float(np.min(finite_rhos)) if finite_rhos else float("nan")
             fg_sd = float("nan")
             if fg_frames and all(s in fg_frames and prot in fg_frames[s].columns for s in seed_keys):
                 fg_stack = np.stack([fg_frames[s][prot].to_numpy(dtype=np.float64) for s in seed_keys], axis=0)
                 valid_cols = np.isfinite(fg_stack).sum(axis=0) >= 2
                 if valid_cols.any():
                     fg_sd = float(np.nanmean(np.nanstd(fg_stack[:, valid_cols], axis=0, ddof=1)))
-            if np.isfinite(med_rho) and med_rho < thr.seed_protein_spearman_warn:
+            if mixed_collapse:
                 flags.append(
                     DiagnosticFlag(
                         code="SEED_INSTABILITY",
                         severity="WARN",
                         scope="protein",
                         target=str(prot),
-                        value=med_rho,
+                        value=0.0,
+                        threshold=thr.seed_protein_spearman_warn,
+                        message=(
+                            f"Protein {prot!r} collapsed to a constant vector in one or more seeds while "
+                            "varying in others."
+                        ),
+                    )
+                )
+            elif np.isfinite(min_rho) and min_rho < thr.seed_protein_spearman_warn:
+                flags.append(
+                    DiagnosticFlag(
+                        code="SEED_INSTABILITY",
+                        severity="WARN",
+                        scope="protein",
+                        target=str(prot),
+                        value=min_rho,
                         threshold=thr.seed_protein_spearman_warn,
                         message=(
                             f"Protein {prot!r} has unstable native estimates across seeds "
-                            f"(median Spearman={med_rho:.3f} < {thr.seed_protein_spearman_warn:.2f})."
+                            f"(min Spearman={min_rho:.3f}, median={med_rho:.3f} < {thr.seed_protein_spearman_warn:.2f})."
                         ),
                     )
                 )
@@ -783,17 +1051,21 @@ def check_seed_stability(
                 {
                     "protein": prot,
                     "median_spearman": med_rho,
+                    "min_spearman": min_rho,
                     "fg_prob_sd": fg_sd,
                 }
             )
         if prot_rows:
             prot_table = pd.DataFrame(prot_rows).set_index("protein")
             finite_sp = prot_table["median_spearman"].dropna()
+            finite_min_sp = prot_table["min_spearman"].dropna()
             metrics["seed_protein_median_spearman"] = float(finite_sp.median()) if len(finite_sp) else float("nan")
+            metrics["seed_protein_min_spearman"] = float(finite_min_sp.min()) if len(finite_min_sp) else float("nan")
         else:
-            prot_table = pd.DataFrame(columns=["median_spearman", "fg_prob_sd"])
+            prot_table = pd.DataFrame(columns=["median_spearman", "min_spearman", "fg_prob_sd"])
             prot_table.index.name = "protein"
             metrics["seed_protein_median_spearman"] = float("nan")
+            metrics["seed_protein_min_spearman"] = float("nan")
         tables["seed_protein_stability"] = prot_table
 
     return DiagnosticReport(flags=flags, tables=tables, metrics=metrics, thresholds=thr)

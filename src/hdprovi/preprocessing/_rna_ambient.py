@@ -101,21 +101,25 @@ class RnaAmbientProfile:
     settings: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        if isinstance(self.gene_names, (str, bytes)):
+            raise AmbientProfileError("RnaAmbientProfile gene_names must be a sequence of names, not a bare string.")
         names = [str(g) for g in self.gene_names]
         if not names or len(set(names)) != len(names):
             raise AmbientProfileError("RnaAmbientProfile gene_names must be non-empty and unique.")
         object.__setattr__(self, "gene_names", names)
 
         if self.gene_ids is not None:
+            if isinstance(self.gene_ids, (str, bytes)):
+                raise AmbientProfileError("RnaAmbientProfile gene_ids must be a sequence of IDs, not a bare string.")
             ids = [str(g) for g in self.gene_ids]
             if len(ids) != len(names) or len(set(ids)) != len(ids):
                 raise AmbientProfileError("RnaAmbientProfile gene_ids must be unique and match gene_names in length.")
             object.__setattr__(self, "gene_ids", ids)
 
-        prof = np.asarray(self.profile, dtype=np.float64)
-        if prof.ndim not in (1, 2) or prof.shape[-1] != len(names):
+        prof = np.array(self.profile, dtype=np.float64, copy=True)
+        if prof.ndim not in (1, 2) or (prof.ndim == 2 and prof.shape[0] < 1) or prof.shape[-1] != len(names):
             raise AmbientProfileError(
-                f"RnaAmbientProfile.profile has shape {prof.shape}; expected ({len(names)},) or (K, {len(names)})."
+                f"RnaAmbientProfile.profile has shape {prof.shape}; expected ({len(names)},) or (K, {len(names)}) with K >= 1."
             )
         if not np.all(np.isfinite(prof)) or prof.min() < 0.0:
             raise AmbientProfileError("RnaAmbientProfile.profile must be finite and non-negative.")
@@ -126,14 +130,14 @@ class RnaAmbientProfile:
         object.__setattr__(self, "profile", prof)
 
         n_rows = 1 if prof.ndim == 1 else prof.shape[0]
-        log_tot = np.asarray(self.log_ambient_total, dtype=np.float64).reshape(-1)
+        log_tot = np.array(self.log_ambient_total, dtype=np.float64, copy=True).reshape(-1)
         if log_tot.shape != (n_rows,) or not np.all(np.isfinite(log_tot)):
             raise AmbientProfileError(
                 f"RnaAmbientProfile.log_ambient_total must be finite with shape ({n_rows},); got {log_tot.shape}."
             )
         object.__setattr__(self, "log_ambient_total", log_tot)
 
-        emp_med = np.asarray(self.empty_median, dtype=np.float64).reshape(-1)
+        emp_med = np.array(self.empty_median, dtype=np.float64, copy=True).reshape(-1)
         if emp_med.shape != (n_rows,) or not np.all(np.isfinite(emp_med)) or np.any(emp_med < 0.0):
             raise AmbientProfileError(
                 f"RnaAmbientProfile.empty_median must be finite and >= 0 with shape ({n_rows},); got {emp_med.shape}."
@@ -143,7 +147,7 @@ class RnaAmbientProfile:
         if self.mass_in_genes is None:
             mass = np.ones(n_rows, dtype=np.float64)
         else:
-            mass = np.asarray(self.mass_in_genes, dtype=np.float64).reshape(-1)
+            mass = np.array(self.mass_in_genes, dtype=np.float64, copy=True).reshape(-1)
             if (
                 mass.shape != (n_rows,)
                 or not np.all(np.isfinite(mass))
@@ -157,6 +161,8 @@ class RnaAmbientProfile:
         object.__setattr__(self, "mass_in_genes", mass)
 
         if self.index is not None:
+            if isinstance(self.index, (str, bytes)):
+                raise AmbientProfileError("RnaAmbientProfile.index must be a sequence of labels, not a bare string.")
             idx = tuple(_coerce_row_key(k) for k in self.index)
             if len(set(idx)) != len(idx) or len(idx) != n_rows:
                 raise AmbientProfileError(f"RnaAmbientProfile.index must hold {n_rows} unique labels; got {len(idx)}.")
@@ -164,11 +170,14 @@ class RnaAmbientProfile:
         elif prof.ndim == 2:
             object.__setattr__(self, "index", tuple(str(i) for i in range(n_rows)))
 
-        object.__setattr__(
-            self,
-            "n_empty_droplets",
-            {_coerce_row_key(k): int(v) for k, v in self.n_empty_droplets.items()},
-        )
+        coerced_empty: dict[str, int] = {}
+        for k, v in self.n_empty_droplets.items():
+            if isinstance(v, (bool, np.bool_)) or not isinstance(v, (int, np.integer)) or int(v) < 0:
+                raise AmbientProfileError(
+                    f"RnaAmbientProfile.n_empty_droplets[{k!r}] must be a non-negative integer; got {v!r}."
+                )
+            coerced_empty[_coerce_row_key(k)] = int(v)
+        object.__setattr__(self, "n_empty_droplets", coerced_empty)
         object.__setattr__(self, "settings", dict(self.settings))
 
     def __eq__(self, other: object) -> bool:
@@ -180,7 +189,7 @@ class RnaAmbientProfile:
             and self.index == other.index
             and self.index_key == other.index_key
             and self.n_empty_droplets == other.n_empty_droplets
-            and self.settings == other.settings
+            and _to_builtin(self.settings) == _to_builtin(other.settings)
             and self.profile.shape == other.profile.shape
             and np.allclose(self.profile, other.profile, rtol=1e-12, atol=1e-12)
             and np.allclose(self.log_ambient_total, other.log_ambient_total, rtol=1e-12, atol=1e-12)
@@ -201,7 +210,7 @@ class RnaAmbientProfile:
     @property
     def is_pooled(self) -> bool:
         """Whether this profile represents a single pooled RNA ambient composition."""
-        return self.index_key is None and self.profile.ndim == 1
+        return self.index is None and self.index_key is None and self.profile.ndim == 1
 
     @property
     def rates(self) -> pd.DataFrame:
@@ -280,15 +289,19 @@ class RnaAmbientProfile:
         sub_prof = sub_raw / mass_sub[:, None]
         # Exact identity when projecting onto a permutation of all stored genes
         if len(pos) == len(self.gene_names):
-            mass_sub = np.ones_like(mass_sub)
-        c_orig = np.exp(self.log_ambient_total)
-        emp_sub = np.maximum(self.empty_median * mass_sub, 1e-6)
-        c_sub = np.maximum(c_orig * mass_sub, emp_sub)
-        new_mass = np.clip(self.mass_in_genes * mass_sub, 1e-12, 1.0)
+            emp_sub = self.empty_median.copy()
+            log_tot_sub = self.log_ambient_total.copy()
+            new_mass = self.mass_in_genes.copy()
+        else:
+            c_orig = np.exp(self.log_ambient_total)
+            emp_sub = np.where(self.empty_median > 0.0, np.maximum(self.empty_median * mass_sub, 1e-6), 0.0)
+            c_sub = np.maximum(c_orig * mass_sub, emp_sub)
+            log_tot_sub = np.log(np.maximum(c_sub, 1e-6))
+            new_mass = np.clip(self.mass_in_genes * mass_sub, 1e-12, 1.0)
         return RnaAmbientProfile(
             gene_names=target_names,
             profile=sub_prof[0] if self.profile.ndim == 1 else sub_prof,
-            log_ambient_total=np.log(np.maximum(c_sub, 1e-6)),
+            log_ambient_total=log_tot_sub,
             empty_median=emp_sub,
             n_empty_droplets=dict(self.n_empty_droplets),
             mass_in_genes=new_mass,
@@ -362,6 +375,7 @@ class RnaAmbientProfile:
             "gene_names": list(self.gene_names),
             "gene_feature_digest": self.feature_digest,
             "gene_ids": None if self.gene_ids is None else list(self.gene_ids),
+            "gene_ids_digest": None if self.gene_ids is None else feature_digest(self.gene_ids),
             "profile": self.profile.tolist(),
             "log_ambient_total": self.log_ambient_total.tolist(),
             "empty_median": self.empty_median.tolist(),
@@ -391,6 +405,12 @@ class RnaAmbientProfile:
         index_val = data.get("index")
         mass_val = data.get("mass_in_genes")
         gene_ids_val = data.get("gene_ids")
+        stored_ids_digest = data.get("gene_ids_digest")
+        if stored_ids_digest is not None:
+            if gene_ids_val is None or stored_ids_digest != feature_digest([str(g) for g in gene_ids_val]):
+                raise FeatureMismatchError(
+                    "Stored RnaAmbientProfile gene_ids_digest does not match gene_ids; file may be corrupted."
+                )
         return cls(
             gene_names=gene_names,
             profile=np.asarray(data["profile"], dtype=np.float64),
@@ -446,9 +466,35 @@ def estimate_rna_ambient_level(
         ``median_cell_total``, ``empty_median``, and ``n_genes`` (number of qualifying
         marker genes used).
     """
+    if sp.issparse(x):
+        if x.ndim != 2:
+            raise AmbientProfileError(f"x must be a 2D cell-by-gene matrix; got ndim={x.ndim}.")
+        if np.issubdtype(x.dtype, np.bool_) or not (
+            np.issubdtype(x.dtype, np.integer) or np.issubdtype(x.dtype, np.floating)
+        ):
+            raise AmbientProfileError("x must contain finite non-negative numeric counts.")
+        x_csr_in = x.tocsr(copy=False)
+        if x_csr_in.data.size:
+            if not np.all(np.isfinite(x_csr_in.data)) or float(x_csr_in.data.min()) < 0.0:
+                raise AmbientProfileError("x must contain finite non-negative numeric counts.")
+        x_checked: np.ndarray | sp.csr_matrix = x_csr_in
+    else:
+        x_arr = np.asarray(x)
+        if x_arr.ndim != 2:
+            raise AmbientProfileError(f"x must be a 2D cell-by-gene matrix; got shape {x_arr.shape}.")
+        if np.issubdtype(x_arr.dtype, np.bool_) or not (
+            np.issubdtype(x_arr.dtype, np.integer) or np.issubdtype(x_arr.dtype, np.floating)
+        ):
+            raise AmbientProfileError("x must contain finite non-negative numeric counts.")
+        x_arr_f = np.asarray(x_arr, dtype=np.float64)
+        if x_arr_f.size and (not np.all(np.isfinite(x_arr_f)) or float(x_arr_f.min()) < 0.0):
+            raise AmbientProfileError("x must contain finite non-negative numeric counts.")
+        x_checked = x_arr_f
+
+    n_cells, n_genes = x_checked.shape
     a = np.asarray(a_batch, dtype=np.float64)
-    if a.ndim != 1 or a.shape[0] != x.shape[1]:
-        raise AmbientProfileError(f"a_batch shape {a.shape} does not match x columns {x.shape[1]}.")
+    if a.ndim != 1 or a.shape[0] != n_genes:
+        raise AmbientProfileError(f"a_batch shape {a.shape} does not match x columns {n_genes}.")
     if not np.all(np.isfinite(a)) or a.min() < 0.0:
         raise AmbientProfileError("a_batch must be finite and non-negative.")
     a_sum = float(a.sum())
@@ -456,16 +502,26 @@ def estimate_rna_ambient_level(
         raise AmbientProfileError("a_batch must have positive sum.")
     a = a / a_sum
 
-    if isinstance(quantile, bool) or not np.isfinite(quantile) or not (0.0 < float(quantile) < 1.0):
+    if (
+        isinstance(quantile, (bool, np.bool_))
+        or not isinstance(quantile, (int, float, np.integer, np.floating))
+        or not np.isfinite(quantile)
+        or not (0.0 < float(quantile) < 1.0)
+    ):
         raise AmbientProfileError(f"quantile must lie in (0, 1); got {quantile!r}.")
-    if isinstance(n_clusters, bool) or int(n_clusters) < 2:
+    if isinstance(n_clusters, (bool, np.bool_)) or not isinstance(n_clusters, (int, np.integer)) or int(n_clusters) < 2:
         raise AmbientProfileError(f"n_clusters must be an integer >= 2; got {n_clusters!r}.")
+    if isinstance(empty_median, (bool, np.bool_)) or not isinstance(
+        empty_median, (int, float, np.integer, np.floating)
+    ):
+        raise AmbientProfileError(f"empty_median must be a finite number >= 0; got {empty_median!r}.")
     empty_med = float(empty_median)
     if not np.isfinite(empty_med) or empty_med < 0.0:
         raise AmbientProfileError(f"empty_median must be finite and >= 0; got {empty_median!r}.")
+    if isinstance(seed, (bool, np.bool_)) or not isinstance(seed, (int, np.integer)):
+        raise AmbientProfileError(f"seed must be an integer; got {seed!r}.")
 
-    n_cells, n_genes = x.shape
-    cell_totals = np.asarray(x.sum(axis=1)).ravel().astype(np.float64)
+    cell_totals = np.asarray(x_checked.sum(axis=1, dtype=np.float64)).ravel()
     median_cell_total = float(np.median(cell_totals)) if n_cells else 0.0
 
     def _fallback() -> dict[str, float | int]:
@@ -485,11 +541,18 @@ def estimate_rna_ambient_level(
         }
 
     if n_cells < 2 * FALLBACK_CLUSTER_SIZE or n_genes < 2:
+        warnings.warn(
+            f"estimate_rna_ambient_level received too few cells or genes (n_cells={n_cells}, n_genes={n_genes}; "
+            f"requires >= {2 * FALLBACK_CLUSTER_SIZE} cells and >= 2 genes); falling back to "
+            f"empty_median={empty_med:.2f}.",
+            UserWarning,
+            stacklevel=2,
+        )
         return _fallback()
 
     k_use = min(int(n_clusters), max(2, n_cells // MIN_CLUSTER_SIZE))
     n_pcs = min(20, n_cells - 1, n_genes - 1)
-    x_norm = _log1p_cp10k(x)
+    x_norm = _log1p_cp10k(x_checked)
     pcs = TruncatedSVD(n_components=n_pcs, random_state=int(seed)).fit_transform(x_norm)
     labels = MiniBatchKMeans(n_clusters=k_use, random_state=int(seed), n_init=3).fit_predict(pcs)
 
@@ -502,10 +565,17 @@ def estimate_rna_ambient_level(
         sizes = np.array([(labels == k).sum() for k in range(2)])
         valid_k = np.flatnonzero(sizes >= FALLBACK_CLUSTER_SIZE)
     if valid_k.size < 2:
+        warnings.warn(
+            f"estimate_rna_ambient_level found fewer than 2 clusters with >= {FALLBACK_CLUSTER_SIZE} cells; "
+            f"falling back to empty_median={empty_med:.2f}.",
+            UserWarning,
+            stacklevel=2,
+        )
         return _fallback()
 
-    x_csr = x.tocsr() if sp.issparse(x) else np.asarray(x, dtype=np.float64)
-    cluster_means = np.stack([np.asarray(x_csr[labels == k].mean(axis=0)).ravel() for k in valid_k])
+    cluster_means = np.stack(
+        [np.asarray(x_checked[labels == k].mean(axis=0), dtype=np.float64).ravel() for k in valid_k]
+    )
     mx = cluster_means.max(axis=0)
     mn = cluster_means.min(axis=0)
     qual_genes = np.flatnonzero((a >= MIN_AMBIENT_SHARE) & (mx >= MIN_MAX_CLUSTER_MEAN) & (mn <= OFF_TARGET_FRAC * mx))
@@ -518,7 +588,13 @@ def estimate_rna_ambient_level(
         )
         return _fallback()
 
-    ratios = mn[qual_genes] / a[qual_genes]
+    # Pool all confirmed off-target clusters (mean <= 0.10 * peak) weighted by cluster cell count to
+    # eliminate the downward minimum-order-statistic bias across off-target clusters.
+    valid_sizes = sizes[valid_k].astype(np.float64)
+    off_mask = cluster_means[:, qual_genes] <= (2.0 * OFF_TARGET_FRAC) * mx[None, qual_genes]
+    off_weights = off_mask * valid_sizes[:, None]
+    pooled_off_mean = (off_weights * cluster_means[:, qual_genes]).sum(axis=0) / off_weights.sum(axis=0)
+    ratios = pooled_off_mean / a[qual_genes]
     c_q10 = float(np.quantile(ratios, 0.10))
     c_q15 = float(np.quantile(ratios, 0.15))
     c_q20 = float(np.quantile(ratios, 0.20))
@@ -542,7 +618,7 @@ def estimate_rna_ambient_level(
     }
 
 
-def estimate_rna_ambient(
+def _estimate_rna_ambient_impl(
     raw_counts: Any,
     raw_barcodes: Sequence[str] | np.ndarray,
     cell_barcodes: Sequence[str] | np.ndarray,
@@ -554,78 +630,46 @@ def estimate_rna_ambient(
     min_empty_counts: int = DEFAULT_RNA_MIN_EMPTY_COUNTS,
     max_empty_counts: int | None = None,
     min_empty_droplets: int = MIN_CELL_FREE_DROPLETS,
+    exclude_col_indices: np.ndarray | None = None,
 ) -> RnaAmbientProfile:
-    """Estimate a whole-transcriptome ambient RNA profile from unfiltered droplets.
-
-    Filters droplets with fewer than ``min_empty_counts`` UMIs *before* any column
-    indexing (avoiding slow column slicing on raw 10x matrices with millions of empty
-    barcodes), computes the whole-transcriptome ambient composition and q15 burden
-    prior across all genes, and optionally projects both onto ``model_genes``.
-
-    Parameters
-    ----------
-    raw_counts
-        Unfiltered droplets x genes raw RNA count matrix (dense or scipy sparse).
-    raw_barcodes
-        Unique barcode identifiers matching the rows of ``raw_counts``.
-    cell_barcodes
-        Barcodes called as cells; excluded from empty droplets and used for the
-        unsupervised min-cluster burden anchor.
-    gene_names
-        Unique ordered gene names matching the columns of ``raw_counts``.
-    gene_ids
-        Optional unique stable gene identifiers (e.g., Ensembl IDs) aligned 1:1
-        with ``gene_names``.
-    model_genes
-        Optional subset of gene names to project the estimated whole-transcriptome
-        profile onto. ``None`` returns the full whole-transcriptome profile (which
-        can later be passed directly to :class:`~hdprovi.HDProVI` and
-        :meth:`~hdprovi.HDProVI.fit_whole_transcriptome_decoder`).
-    model_gene_ids
-        Optional stable gene identifiers aligned with ``model_genes``; matched
-        against ``gene_ids`` when both are provided.
-    min_empty_counts
-        Minimum total RNA UMI count for a non-cell droplet to be retained as empty
-        (default ``10``).
-    max_empty_counts
-        Upper total RNA UMI bound for empty droplets. ``None`` defaults to
-        ``max(int(median_cell_umi / 10), min_empty_counts)``.
-    min_empty_droplets
-        Minimum number of empty droplets required (default ``50``).
-
-    Returns
-    -------
-    :class:`~hdprovi.RnaAmbientProfile`
-        Pooled whole-transcriptome (or projected) ambient RNA profile and burden prior.
-    """
     quantile = DEFAULT_RNA_BURDEN_QUANTILE
     n_clusters = 12
     seed = 42
     raw_bc = np.asarray(raw_barcodes).astype(str)
     if raw_bc.ndim != 1 or len(set(raw_bc)) != raw_bc.size:
         raise AmbientProfileError("raw_barcodes must be 1D and unique.")
-    g_names = [str(g) for g in gene_names]
-    if not g_names or len(set(g_names)) != len(g_names):
+    g_names_all = [str(g) for g in gene_names]
+    if not g_names_all or len(set(g_names_all)) != len(g_names_all):
         raise AmbientProfileError("gene_names must be non-empty and unique.")
-    g_ids: list[str] | None = None
+    g_ids_all: list[str] | None = None
     if gene_ids is not None:
-        g_ids = [str(g) for g in gene_ids]
-        if len(g_ids) != len(g_names) or len(set(g_ids)) != len(g_ids):
+        g_ids_all = [str(g) for g in gene_ids]
+        if len(g_ids_all) != len(g_names_all) or len(set(g_ids_all)) != len(g_ids_all):
             raise AmbientProfileError("gene_ids must be unique and match gene_names in length.")
 
-    if isinstance(min_empty_counts, bool) or int(min_empty_counts) < 1:
+    if (
+        isinstance(min_empty_counts, (bool, np.bool_))
+        or not isinstance(min_empty_counts, (int, np.integer))
+        or int(min_empty_counts) < 1
+    ):
         raise AmbientProfileError(f"min_empty_counts must be an integer >= 1; got {min_empty_counts!r}.")
     if max_empty_counts is not None and (
-        isinstance(max_empty_counts, bool) or int(max_empty_counts) < int(min_empty_counts)
+        isinstance(max_empty_counts, (bool, np.bool_))
+        or not isinstance(max_empty_counts, (int, np.integer))
+        or int(max_empty_counts) < int(min_empty_counts)
     ):
         raise AmbientProfileError(
             f"max_empty_counts must be >= min_empty_counts ({min_empty_counts}); got {max_empty_counts!r}."
         )
-    if isinstance(min_empty_droplets, bool) or int(min_empty_droplets) < 2:
+    if (
+        isinstance(min_empty_droplets, (bool, np.bool_))
+        or not isinstance(min_empty_droplets, (int, np.integer))
+        or int(min_empty_droplets) < 2
+    ):
         raise AmbientProfileError(f"min_empty_droplets must be >= 2; got {min_empty_droplets!r}.")
 
     cell_bc = np.asarray(cell_barcodes).astype(str)
-    if cell_bc.size == 0:
+    if cell_bc.ndim != 1 or cell_bc.size == 0:
         raise AmbientProfileError("cell_barcodes is empty; pass the barcodes called as cells.")
     cell_set = set(cell_bc)
     n_absent = len(cell_set - set(raw_bc))
@@ -635,47 +679,89 @@ def estimate_rna_ambient(
             "pass only barcodes present in raw_counts."
         )
 
-    # Row-filter BEFORE float64 conversion & validation to avoid ~1.5 GB spikes on large raw 10x matrices.
+    keep_col_mask: np.ndarray | None = None
+    keep_col_idx: np.ndarray | None = None
+    if exclude_col_indices is not None and exclude_col_indices.size > 0:
+        keep_col_mask = np.ones(len(g_names_all), dtype=bool)
+        keep_col_mask[exclude_col_indices] = False
+        keep_col_idx = np.flatnonzero(keep_col_mask)
+        if keep_col_idx.size == 0:
+            raise AmbientProfileError("No RNA features remaining after excluding adt_features.")
+        g_names = [g_names_all[int(i)] for i in keep_col_idx]
+        g_ids = None if g_ids_all is None else [g_ids_all[int(i)] for i in keep_col_idx]
+    else:
+        g_names = g_names_all
+        g_ids = g_ids_all
+
+    # Row-filter BEFORE float64 conversion & column slicing to avoid ~1.5 GB spikes on large raw 10x matrices.
     if sp.issparse(raw_counts):
         raw_csr = raw_counts.tocsr(copy=False)
-        if raw_csr.shape != (raw_bc.size, len(g_names)):
+        if raw_csr.shape != (raw_bc.size, len(g_names_all)):
             raise AmbientProfileError(
-                f"raw_counts has shape {raw_csr.shape}; expected ({raw_bc.size}, {len(g_names)})."
+                f"raw_counts has shape {raw_csr.shape}; expected ({raw_bc.size}, {len(g_names_all)})."
             )
-        if np.issubdtype(raw_csr.dtype, np.bool_):
+        if np.issubdtype(raw_csr.dtype, np.bool_) or not (
+            np.issubdtype(raw_csr.dtype, np.integer) or np.issubdtype(raw_csr.dtype, np.floating)
+        ):
             raise AmbientProfileError("raw_counts must be finite, non-negative integer counts.")
         # Validate values in bounded chunks (<= 2 MB peak) before row-summing so invalid low-count rows cannot slip by.
         raw_data = raw_csr.data
+        raw_indices = raw_csr.indices
         if np.issubdtype(raw_data.dtype, np.integer):
-            if raw_data.size and int(raw_data.min()) < 0:
-                raise AmbientProfileError("raw_counts must be finite, non-negative integer counts.")
+            if raw_data.size:
+                if keep_col_mask is None:
+                    if int(raw_data.min()) < 0:
+                        raise AmbientProfileError("raw_counts must be finite, non-negative integer counts.")
+                else:
+                    chunk_sz = 262_144
+                    for start in range(0, raw_data.size, chunk_sz):
+                        sel = keep_col_mask[raw_indices[start : start + chunk_sz]]
+                        if sel.any() and int(raw_data[start : start + chunk_sz][sel].min()) < 0:
+                            raise AmbientProfileError("raw_counts must be finite, non-negative integer counts.")
         elif raw_data.size:
             chunk_sz = 262_144
             for start in range(0, raw_data.size, chunk_sz):
-                chunk = np.asarray(raw_data[start : start + chunk_sz], dtype=np.float64)
+                sl = raw_data[start : start + chunk_sz]
+                if keep_col_mask is not None:
+                    sl = sl[keep_col_mask[raw_indices[start : start + chunk_sz]]]
+                if sl.size == 0:
+                    continue
+                chunk = np.asarray(sl, dtype=np.float64)
                 if (
                     not np.all(np.isfinite(chunk))
                     or chunk.min() < 0.0
                     or not np.allclose(chunk, np.rint(chunk), rtol=0.0, atol=1e-8)
                 ):
                     raise AmbientProfileError("raw_counts must be finite, non-negative integer counts.")
-        tot_all = np.asarray(raw_csr.sum(axis=1)).ravel()
+        if keep_col_mask is not None:
+            tot_all = np.asarray(raw_csr @ keep_col_mask.astype(np.float64)).ravel()
+        else:
+            tot_all = np.asarray(raw_csr.sum(axis=1, dtype=np.float64)).ravel()
         is_cell_all = np.isin(raw_bc, cell_bc)
         keep_rows = is_cell_all | (tot_all >= int(min_empty_counts))
-        kept_counts = raw_csr[keep_rows].tocsr().astype(np.float64, copy=False)
+        kept_sub = raw_csr[keep_rows]
+        if keep_col_idx is not None:
+            kept_sub = kept_sub.tocsc()[:, keep_col_idx].tocsr()
+        kept_counts = kept_sub.tocsr().astype(np.float64, copy=False)
+        if not kept_counts.has_canonical_format:
+            kept_counts = kept_counts.copy()
+            kept_counts.sum_duplicates()
     else:
         raw_arr = np.asarray(raw_counts)
-        if raw_arr.shape != (raw_bc.size, len(g_names)):
+        if raw_arr.shape != (raw_bc.size, len(g_names_all)):
             raise AmbientProfileError(
-                f"raw_counts has shape {raw_arr.shape}; expected ({raw_bc.size}, {len(g_names)})."
+                f"raw_counts has shape {raw_arr.shape}; expected ({raw_bc.size}, {len(g_names_all)})."
             )
-        if np.issubdtype(raw_arr.dtype, np.bool_):
+        if np.issubdtype(raw_arr.dtype, np.bool_) or not (
+            np.issubdtype(raw_arr.dtype, np.integer) or np.issubdtype(raw_arr.dtype, np.floating)
+        ):
             raise AmbientProfileError("raw_counts must be finite, non-negative integer counts.")
-        if np.issubdtype(raw_arr.dtype, np.integer):
-            if raw_arr.size and int(raw_arr.min()) < 0:
+        src_arr = raw_arr if keep_col_idx is None else raw_arr[:, keep_col_idx]
+        if np.issubdtype(src_arr.dtype, np.integer):
+            if src_arr.size and int(src_arr.min()) < 0:
                 raise AmbientProfileError("raw_counts must be finite, non-negative integer counts.")
-        elif raw_arr.size:
-            flat = raw_arr.reshape(-1)
+        elif src_arr.size:
+            flat = src_arr.reshape(-1)
             chunk_sz = 262_144
             for start in range(0, flat.size, chunk_sz):
                 chunk = np.asarray(flat[start : start + chunk_sz], dtype=np.float64)
@@ -685,17 +771,29 @@ def estimate_rna_ambient(
                     or not np.allclose(chunk, np.rint(chunk), rtol=0.0, atol=1e-8)
                 ):
                     raise AmbientProfileError("raw_counts must be finite, non-negative integer counts.")
-        tot_all = np.asarray(raw_arr.sum(axis=1)).ravel()
+        tot_all = np.asarray(src_arr.sum(axis=1, dtype=np.float64)).ravel()
         is_cell_all = np.isin(raw_bc, cell_bc)
         keep_rows = is_cell_all | (tot_all >= int(min_empty_counts))
-        kept_counts = sp.csr_matrix(np.asarray(raw_arr[keep_rows], dtype=np.float64))
+        kept_counts = sp.csr_matrix(np.asarray(src_arr[keep_rows], dtype=np.float64))
 
     tot_kept = np.asarray(tot_all[keep_rows], dtype=np.float64)
     is_cell_kept = is_cell_all[keep_rows]
 
     cell_totals = tot_kept[is_cell_kept]
     med_cell = float(np.median(cell_totals)) if cell_totals.size else 0.0
-    high = int(max_empty_counts) if max_empty_counts is not None else max(int(med_cell / 10.0), int(min_empty_counts))
+    if max_empty_counts is not None:
+        high = int(max_empty_counts)
+    else:
+        raw_default_high = int(med_cell / 10.0)
+        if raw_default_high < int(min_empty_counts):
+            warnings.warn(
+                f"Default max_empty_counts (median_cell_umi / 10 = {raw_default_high}) is below "
+                f"min_empty_counts={min_empty_counts}; clamping upper empty-droplet bound to {min_empty_counts}. "
+                "Pass max_empty_counts explicitly if cells have low sequencing depth.",
+                UserWarning,
+                stacklevel=3,
+            )
+        high = max(min(raw_default_high, 200), int(min_empty_counts))
     empty_mask = (~is_cell_kept) & (tot_kept >= int(min_empty_counts)) & (tot_kept <= high)
     n_empty = int(empty_mask.sum())
     if n_empty < int(min_empty_droplets):
@@ -706,11 +804,23 @@ def estimate_rna_ambient(
 
     empty_x = kept_counts[empty_mask].tocsr()
     cell_x = kept_counts[is_cell_kept].tocsr()
-    empty_sums = np.asarray(empty_x.sum(axis=0)).ravel().astype(np.float64)
+    empty_sums = np.asarray(empty_x.sum(axis=0, dtype=np.float64)).ravel()
     if empty_sums.sum() <= 0.0:
         raise AmbientProfileError("Selected empty droplets carry zero total RNA counts.")
+    empty_totals = np.asarray(empty_x.sum(axis=1, dtype=np.float64)).ravel()
+    empty_med_full = float(np.median(empty_totals))
+    max_empty_obs = float(empty_totals.max())
+    n_top1 = max(1, int(np.ceil(0.01 * n_empty)))
+    top1_share = float(np.sort(empty_totals)[-n_top1:].sum()) / float(empty_totals.sum())
+    if max_empty_obs > max(100.0, 5.0 * max(empty_med_full, 1.0)) and top1_share > 0.20:
+        warnings.warn(
+            f"Selected empty droplets contain upper-tail RNA outliers (max={max_empty_obs:.0f} vs "
+            f"median={empty_med_full:.1f} UMI; top 1% carry {100.0 * top1_share:.1f}% of empty counts). "
+            "Consider passing a tighter max_empty_counts to exclude damaged cells or cell debris.",
+            UserWarning,
+            stacklevel=3,
+        )
     a_full = (empty_sums + 1e-8) / (empty_sums.sum() + 1e-8 * empty_sums.size)
-    empty_med_full = float(np.median(np.asarray(empty_x.sum(axis=1)).ravel()))
 
     level_est = estimate_rna_ambient_level(
         cell_x,
@@ -772,11 +882,12 @@ def estimate_rna_ambient(
             )
         out_ids = None if g_ids is None else [g_ids[int(p)] for p in pos]
 
-    mass_in_model = float(a_full[pos].sum())
-    if mass_in_model <= 0.0:
+    # Check raw empty counts BEFORE +1e-8 Laplace smoothing so zero-count gene subsets fail closed.
+    if float(empty_sums[pos].sum()) <= 0.0:
         raise AmbientProfileError("model_genes carry zero ambient RNA mass in empty droplets.")
+    mass_in_model = float(a_full[pos].sum())
     a_model = a_full[pos] / mass_in_model
-    empty_med_model = float(np.median(np.asarray(empty_x[:, pos].sum(axis=1)).ravel()))
+    empty_med_model = float(np.median(np.asarray(empty_x[:, pos].sum(axis=1, dtype=np.float64)).ravel()))
     c_model = max(c_wt_full * mass_in_model, max(empty_med_model, 1e-6))
     return RnaAmbientProfile(
         gene_names=target_names,
@@ -789,6 +900,76 @@ def estimate_rna_ambient(
         index=None,
         index_key=None,
         settings={**base_settings, "projected_n_genes": len(target_names)},
+    )
+
+
+def estimate_rna_ambient(
+    raw_counts: Any,
+    raw_barcodes: Sequence[str] | np.ndarray,
+    cell_barcodes: Sequence[str] | np.ndarray,
+    gene_names: Sequence[str],
+    *,
+    gene_ids: Sequence[str] | None = None,
+    model_genes: Sequence[str] | None = None,
+    model_gene_ids: Sequence[str] | None = None,
+    min_empty_counts: int = DEFAULT_RNA_MIN_EMPTY_COUNTS,
+    max_empty_counts: int | None = None,
+    min_empty_droplets: int = MIN_CELL_FREE_DROPLETS,
+) -> RnaAmbientProfile:
+    """Estimate a whole-transcriptome ambient RNA profile from unfiltered droplets.
+
+    Filters droplets with fewer than ``min_empty_counts`` UMIs *before* any column
+    indexing (avoiding slow column slicing on raw 10x matrices with millions of empty
+    barcodes), computes the whole-transcriptome ambient composition and q15 burden
+    prior across all genes, and optionally projects both onto ``model_genes``.
+
+    Parameters
+    ----------
+    raw_counts
+        Unfiltered droplets x genes raw RNA count matrix (dense or scipy sparse).
+    raw_barcodes
+        Unique barcode identifiers matching the rows of ``raw_counts``.
+    cell_barcodes
+        Barcodes called as cells; excluded from empty droplets and used for the
+        unsupervised min-cluster burden anchor.
+    gene_names
+        Unique ordered gene names matching the columns of ``raw_counts``.
+    gene_ids
+        Optional unique stable gene identifiers (e.g., Ensembl IDs) aligned 1:1
+        with ``gene_names``.
+    model_genes
+        Optional subset of gene names to project the estimated whole-transcriptome
+        profile onto. ``None`` returns the full whole-transcriptome profile (which
+        can later be passed directly to :class:`~hdprovi.HDProVI` and
+        :meth:`~hdprovi.HDProVI.fit_whole_transcriptome_decoder`).
+    model_gene_ids
+        Optional stable gene identifiers aligned with ``model_genes``; matched
+        against ``gene_ids`` when both are provided.
+    min_empty_counts
+        Minimum total RNA UMI count for a non-cell droplet to be retained as empty
+        (default ``10``).
+    max_empty_counts
+        Upper total RNA UMI bound for empty droplets. ``None`` defaults to
+        ``max(min(int(median_cell_umi / 10), 200), min_empty_counts)``.
+    min_empty_droplets
+        Minimum number of empty droplets required (default ``50``).
+
+    Returns
+    -------
+    :class:`~hdprovi.RnaAmbientProfile`
+        Pooled whole-transcriptome (or projected) ambient RNA profile and burden prior.
+    """
+    return _estimate_rna_ambient_impl(
+        raw_counts=raw_counts,
+        raw_barcodes=raw_barcodes,
+        cell_barcodes=cell_barcodes,
+        gene_names=gene_names,
+        gene_ids=gene_ids,
+        model_genes=model_genes,
+        model_gene_ids=model_gene_ids,
+        min_empty_counts=min_empty_counts,
+        max_empty_counts=max_empty_counts,
+        min_empty_droplets=min_empty_droplets,
     )
 
 
@@ -891,29 +1072,31 @@ def estimate_rna_ambient_per_sample(
             g_names = [str(f) for f in (spec["gene_names"] if has_explicit_genes else spec["feature_names"])]
             raw_g_ids = spec.get("gene_ids")
             g_ids = None if raw_g_ids is None else [str(g) for g in raw_g_ids]
-            if not has_explicit_genes:
-                adt_to_exclude = spec.get("adt_features")
+            adt_to_exclude = spec.get("adt_features")
         else:
             raise TypeError(
                 f"Each entry in lanes must be a RnaAmbientProfile, LaneAmbientInput, or mapping; "
                 f"got {type(spec).__name__} for {key!r}."
             )
 
+        exclude_idx: np.ndarray | None = None
         if adt_to_exclude is not None:
             adt_set = {str(f) for f in adt_to_exclude}
-            keep_idx = [i for i, name in enumerate(g_names) if name not in adt_set]
-            if not keep_idx:
+            absent_adt = sorted(adt_set - set(g_names))
+            if absent_adt:
+                warnings.warn(
+                    f"Lane {key!r} adt_features contains {len(absent_adt)} name(s) not present in "
+                    f"feature names (first 10: {absent_adt[:10]}).",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            excl = [i for i, name in enumerate(g_names) if name in adt_set]
+            if len(excl) == len(g_names):
                 raise AmbientProfileError(f"Lane {key!r} has no RNA features remaining after excluding adt_features.")
-            if len(keep_idx) < len(g_names):
-                if sp.issparse(raw_counts):
-                    raw_counts = raw_counts.tocsc()[:, keep_idx].tocsr()
-                else:
-                    raw_counts = np.asarray(raw_counts)[:, keep_idx]
-                g_names = [g_names[i] for i in keep_idx]
-                if g_ids is not None:
-                    g_ids = [g_ids[i] for i in keep_idx]
+            if excl:
+                exclude_idx = np.asarray(excl, dtype=np.int64)
 
-        per_lane[key] = estimate_rna_ambient(
+        per_lane[key] = _estimate_rna_ambient_impl(
             raw_counts=raw_counts,
             raw_barcodes=raw_barcodes,
             cell_barcodes=cell_barcodes,
@@ -924,6 +1107,7 @@ def estimate_rna_ambient_per_sample(
             min_empty_counts=min_empty_counts,
             max_empty_counts=max_empty_counts,
             min_empty_droplets=min_empty_droplets,
+            exclude_col_indices=exclude_idx,
         )
 
     if missing_keys:
@@ -944,8 +1128,18 @@ def estimate_rna_ambient_per_sample(
     all_have_ids = all(p.gene_ids is not None for p in per_lane.values())
     if model_genes is not None:
         shared_names = [str(g) for g in model_genes]
-        shared_ids = None if model_gene_ids is None else [str(g) for g in model_gene_ids]
-        aligned_avail = {k: per_lane[k].project_to_genes(shared_names, gene_ids=shared_ids) for k in avail_keys}
+        req_ids = None if model_gene_ids is None else [str(g) for g in model_gene_ids]
+        aligned_avail = {k: per_lane[k].project_to_genes(shared_names, gene_ids=req_ids) for k in avail_keys}
+        if req_ids is not None:
+            shared_ids = req_ids
+        else:
+            first_al = aligned_avail[avail_keys[0]]
+            shared_ids = (
+                first_al.gene_ids
+                if first_al.gene_ids is not None
+                and all(p.gene_ids == first_al.gene_ids for p in aligned_avail.values())
+                else None
+            )
     elif all_have_ids:
         common_ids = set.intersection(*(set(p.gene_ids or ()) for p in per_lane.values()))
         if not common_ids:
@@ -953,10 +1147,11 @@ def estimate_rna_ambient_per_sample(
         keep = [i for i, gid in enumerate(first.gene_ids or ()) if gid in common_ids]
         shared_ids = [first.gene_ids[i] for i in keep]  # type: ignore[index]
         shared_names = [first.gene_names[i] for i in keep]
-        if len(shared_ids) < len(first.gene_ids or ()):
+        max_lane_genes = max(len(p.gene_ids or ()) for p in per_lane.values())
+        if len(shared_ids) < max_lane_genes:
             warnings.warn(
                 f"Intersected {len(shared_ids)} shared gene_ids across {len(avail_keys)} lanes "
-                f"(lane {avail_keys[0]!r} had {len(first.gene_ids or ())}).",
+                f"(largest lane had {max_lane_genes}).",
                 UserWarning,
                 stacklevel=2,
             )
@@ -966,10 +1161,11 @@ def estimate_rna_ambient_per_sample(
         if not common_names:
             raise FeatureMismatchError("Lanes share no common gene_names.")
         shared_names = [g for g in first.gene_names if g in common_names]
-        if len(shared_names) < len(first.gene_names):
+        max_lane_genes = max(len(p.gene_names) for p in per_lane.values())
+        if len(shared_names) < max_lane_genes:
             warnings.warn(
                 f"Intersected {len(shared_names)} shared gene_names across {len(avail_keys)} lanes "
-                f"(lane {avail_keys[0]!r} had {len(first.gene_names)}).",
+                f"(largest lane had {max_lane_genes}).",
                 UserWarning,
                 stacklevel=2,
             )
@@ -979,14 +1175,19 @@ def estimate_rna_ambient_per_sample(
 
     if missing_keys:
         avail_ns = np.array([int(sum(per_lane[k].n_empty_droplets.values())) for k in avail_keys], dtype=np.float64)
-        weights = avail_ns / max(float(avail_ns.sum()), 1.0)
+        if float(avail_ns.sum()) > 0.0:
+            weights = avail_ns / float(avail_ns.sum())
+        else:
+            weights = np.full(len(avail_keys), 1.0 / len(avail_keys), dtype=np.float64)
         avail_profs = np.stack(
             [np.asarray(aligned_avail[k].profile, dtype=np.float64).reshape(-1) for k in avail_keys], axis=0
         )
         pooled_prof = weights @ avail_profs
         pooled_prof = pooled_prof / float(pooled_prof.sum())
-        pooled_log_tot = float(weights @ np.array([float(aligned_avail[k].log_ambient_total[0]) for k in avail_keys]))
         pooled_emp = float(weights @ np.array([float(aligned_avail[k].empty_median[0]) for k in avail_keys]))
+        pooled_log_tot = float(weights @ np.array([float(aligned_avail[k].log_ambient_total[0]) for k in avail_keys]))
+        # Guard AM-GM inequality so pooled log_ambient_total never dips below log(pooled_emp).
+        pooled_log_tot = max(pooled_log_tot, float(np.log(max(pooled_emp, 1e-6))))
         pooled_mass = float(weights @ np.array([float(aligned_avail[k].mass_in_genes[0]) for k in avail_keys]))
         pooled_n_empty = int(round(float(avail_ns.sum())))
         pooled_lane = RnaAmbientProfile(

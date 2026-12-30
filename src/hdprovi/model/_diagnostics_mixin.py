@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
+import scipy.sparse as sp
 import torch
 from scvi import REGISTRY_KEYS
 
@@ -63,6 +64,11 @@ class _DiagnosticsMixin:
 
         self._check_if_trained(warn=False)
         target = self._validate_anndata(adata)
+        if target.n_obs == 0:
+            return pd.DataFrame(
+                columns=["knn_distance_to_ref", "ref_threshold", "distance_ratio", "is_ood", "support_tier"],
+                index=target.obs_names,
+            )
         u_query = self.get_latent_representation(target, give_mean=True, give_z=False, batch_size=batch_size)
         ref_u = self._ref_u_posterior_loc
         if ref_u is None:
@@ -81,10 +87,12 @@ class _DiagnosticsMixin:
         nn = NearestNeighbors(n_neighbors=k_eff + 1, metric="euclidean").fit(ref_u)
         ref_dists = nn.kneighbors(ref_u, return_distance=True)[0][:, 1:].mean(axis=1)
         threshold = float(np.quantile(ref_dists, float(quantile)))
+        eff_threshold = max(threshold, 1e-12)
         q_dists = nn.kneighbors(u_query, n_neighbors=k_eff, return_distance=True)[0].mean(axis=1)
-        dist_ratio = q_dists / max(threshold, 1e-12)
+        dist_ratio = q_dists / eff_threshold
+        is_ood = q_dists > eff_threshold
         tiers = np.where(
-            dist_ratio <= 1.0,
+            ~is_ood,
             "in_support",
             np.where(dist_ratio <= float(severe_ratio), "moderate_shift", "severe_ood"),
         )
@@ -93,7 +101,7 @@ class _DiagnosticsMixin:
                 "knn_distance_to_ref": q_dists,
                 "ref_threshold": threshold,
                 "distance_ratio": dist_ratio,
-                "is_ood": q_dists > threshold,
+                "is_ood": is_ood,
                 "support_tier": tiers,
             },
             index=target.obs_names,
@@ -130,14 +138,24 @@ class _DiagnosticsMixin:
         table = self.module.protein_batch_mask
         if table is not None:
             codes = np.asarray(manager.get_from_registry(self.module.panel_key)).reshape(-1).astype(int)
-            flat = {k: np.asarray(v, dtype=bool).reshape(-1) for k, v in table.items()}
-            available = np.stack([flat[str(code)] for code in codes[idx]])
+            flat = {str(k): np.asarray(v, dtype=bool).reshape(-1) for k, v in table.items()}
+            n_prot = int(getattr(self.module, "n_input_proteins", 0))
+            if n_prot == 0 and flat:
+                n_prot = int(next(iter(flat.values())).size)
+            default_row = np.ones(n_prot, dtype=bool)
+            available = np.stack([flat.get(str(code), default_row) for code in codes[idx]])
 
         sp_mask = getattr(self.module, "sample_protein_mask", None)
         if sp_mask is not None and not bool(sp_mask.all().item()):
             sample_codes = np.asarray(manager.get_from_registry(REGISTRY_KEYS.SAMPLE_KEY)).reshape(-1).astype(int)
             sp_np = sp_mask.detach().cpu().numpy().astype(bool)
-            sample_avail = sp_np[sample_codes[idx]]
+            n_sp = sp_np.shape[0]
+            default_sp = np.ones(sp_np.shape[1], dtype=bool)
+            sel_codes = sample_codes[idx]
+            if np.all((sel_codes >= 0) & (sel_codes < n_sp)):
+                sample_avail = sp_np[sel_codes]
+            else:
+                sample_avail = np.stack([sp_np[c] if 0 <= c < n_sp else default_sp for c in sel_codes])
             available = sample_avail if available is None else (available & sample_avail)
         return available
 
@@ -167,7 +185,7 @@ class _DiagnosticsMixin:
         impute_unmeasured: bool = False,
         drop_isotypes: bool = True,
         quantiles: Sequence[float] | None = None,
-        random_state: int = 0,
+        random_state: int | None = None,
     ) -> dict[str, pd.DataFrame]:
         """Expected protein components on the raw count scale plus Bayes posterior positivity.
 
@@ -186,8 +204,7 @@ class _DiagnosticsMixin:
         fit only (see :func:`hdprovi.protein_native_intervals`, which pools training seeds).
         One fit's interval is much narrower than the error of the native/ambient split, so use
         several seeds and :func:`hdprovi.calibrate_protein_intervals` before reading it as an
-        uncertainty. Use ``n_draws >= 100`` for 95% intervals. ``random_state`` seeds the draws
-        of the intervals only.
+        uncertainty. Use ``n_draws >= 100`` for 95% intervals.
 
         Parameters
         ----------
@@ -208,13 +225,18 @@ class _DiagnosticsMixin:
         quantiles
             Levels in (0, 1) for per-cell intervals of native counts.
         random_state
-            Seed of the interval draws.
+            Optional seed for posterior draws (and interval splits when ``quantiles`` is set).
+            ``None`` uses the active PyTorch RNG state.
         """
         self._check_if_trained(warn=False)
         if isinstance(n_draws, bool) or not isinstance(n_draws, (int, np.integer)) or n_draws < 1:
             raise ValueError(f"n_draws must be an integer >= 1; got {n_draws!r}.")
         if size_factor not in (None, "total_adt"):
             raise ValueError(f"size_factor must be None or 'total_adt'; got {size_factor!r}.")
+        if random_state is not None and (
+            isinstance(random_state, (bool, np.bool_)) or not isinstance(random_state, (int, np.integer))
+        ):
+            raise ValueError(f"random_state must be an integer or None; got {random_state!r}.")
         if quantiles is not None:
             from ._protein_intervals import MIN_INTERVAL_DRAWS
 
@@ -297,17 +319,22 @@ class _DiagnosticsMixin:
         pos_prob = decomp["positive_probability"]
         arr = pos_prob.to_numpy(dtype=np.float64)
         valid = np.isfinite(arr)
-        passed = arr >= float(threshold)
+        passed = valid & (arr >= float(threshold))
         nat_df = decomp.get("native_posterior", decomp["native"])
         nat_arr = nat_df[pos_prob.columns].to_numpy(dtype=np.float64)
         if float(min_native_counts) > 0.0:
-            passed = passed & (nat_arr >= float(min_native_counts))
+            nat_ok = np.isfinite(nat_arr)
+            valid = valid & nat_ok
+            passed = passed & nat_ok & (nat_arr >= float(min_native_counts))
         if min_fold_over_background is not None:
             bg_arr = decomp["ambient"][pos_prob.columns].to_numpy(dtype=np.float64) + decomp["nonspecific"][
                 pos_prob.columns
             ].to_numpy(dtype=np.float64)
-            fold = (nat_arr + bg_arr) / np.maximum(bg_arr, 1e-6)
-            passed = passed & (fold >= float(min_fold_over_background))
+            bg_ok = np.isfinite(nat_arr) & np.isfinite(bg_arr)
+            valid = valid & bg_ok
+            with np.errstate(divide="ignore", invalid="ignore"):
+                fold = np.where(bg_ok, (nat_arr + bg_arr) / np.fmax(bg_arr, 1e-6), np.nan)
+            passed = passed & bg_ok & (fold >= float(min_fold_over_background))
         passed_t = np.ascontiguousarray(passed.T, dtype=np.bool_)
         missing_t = np.ascontiguousarray((~valid).T, dtype=np.bool_)
         cols = {col: pd.arrays.BooleanArray(passed_t[j], missing_t[j]) for j, col in enumerate(pos_prob.columns)}
@@ -506,9 +533,15 @@ class _DiagnosticsMixin:
         native_posterior_mode: str = "gamma_poisson",
         outlier_bg_prob: float = 0.01,
         quantiles: Sequence[float] | None = None,
-        random_state: int = 0,
+        random_state: int | None = None,
     ) -> dict[str, pd.DataFrame]:
         """Body of :meth:`get_protein_noise_decomposition`, without the trained-model check."""
+        from contextlib import nullcontext
+
+        if random_state is not None and (
+            isinstance(random_state, (bool, np.bool_)) or not isinstance(random_state, (int, np.integer))
+        ):
+            raise ValueError(f"random_state must be an integer or None; got {random_state!r}.")
         qs: tuple[float, ...] | None = None
         if quantiles is not None:
             from ._protein_intervals import _check_quantiles, _native_count_draws_from_generative
@@ -526,7 +559,11 @@ class _DiagnosticsMixin:
             keep = ~np.isin(names.astype(str), self.isotype_names)
         loader = self._make_data_loader(adata=adata, indices=loader_indices, batch_size=batch_size)
         chunks: dict[str, list] = {}
-        with _eval_mode(self.module):
+        cuda_ids = [self.module.device.index or 0] if self.module.device.type == "cuda" else []
+        rng_ctx = torch.random.fork_rng(devices=cuda_ids) if random_state is not None else nullcontext()
+        with _eval_mode(self.module), rng_ctx:
+            if random_state is not None:
+                torch.manual_seed(int(random_state))
             if qs is None:
                 for tensors in loader:
                     out = self.module.protein_components(
@@ -538,41 +575,40 @@ class _DiagnosticsMixin:
                     for key, value in out.items():
                         chunks.setdefault(key, []).append(value.cpu().numpy())
             else:
-                generator = torch.Generator().manual_seed(int(random_state))
-                cuda_ids = [self.module.device.index or 0] if self.module.device.type == "cuda" else []
-                with torch.random.fork_rng(devices=cuda_ids):
-                    torch.manual_seed(int(random_state))
-                    for tensors in loader:
-                        tensors_dev = {
-                            k: v.to(self.module.device) if isinstance(v, torch.Tensor) else v
-                            for k, v in tensors.items()
-                        }
-                        inf_out = self.module.inference(
-                            **self.module._get_inference_input(tensors_dev), n_samples=int(n_draws)
-                        )
-                        with self.module._skip_rna_decoder():
-                            gen_out = self.module.generative(**self.module._get_generative_input(tensors_dev, inf_out))
-                        out = self.module._protein_components_from_generative(
-                            tensors_dev,
-                            gen_out,
-                            n_samples=int(n_draws),
-                            native_posterior_mode=native_posterior_mode,
-                            outlier_bg_prob=outlier_bg_prob,
-                        )
-                        for key, value in out.items():
-                            chunks.setdefault(key, []).append(value.cpu().numpy())
-                        draws = _native_count_draws_from_generative(
-                            self.module,
-                            tensors_dev,
-                            gen_out,
-                            int(n_draws),
-                            generator,
-                            native_posterior_mode=native_posterior_mode,
-                            outlier_bg_prob=outlier_bg_prob,
-                            estimand="count",
-                        ).numpy()
-                        for q, q_arr in zip(qs, np.quantile(draws, qs, axis=0), strict=True):
-                            chunks.setdefault(f"native_count_q{q:g}", []).append(np.asarray(q_arr, dtype=np.float32))
+                gen_seed = (
+                    int(random_state) if random_state is not None else int(torch.randint(0, 2**31 - 1, (1,)).item())
+                )
+                generator = torch.Generator().manual_seed(gen_seed)
+                for tensors in loader:
+                    tensors_dev = {
+                        k: v.to(self.module.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()
+                    }
+                    inf_out = self.module.inference(
+                        **self.module._get_inference_input(tensors_dev), n_samples=int(n_draws)
+                    )
+                    with self.module._skip_rna_decoder():
+                        gen_out = self.module.generative(**self.module._get_generative_input(tensors_dev, inf_out))
+                    out = self.module._protein_components_from_generative(
+                        tensors_dev,
+                        gen_out,
+                        n_samples=int(n_draws),
+                        native_posterior_mode=native_posterior_mode,
+                        outlier_bg_prob=outlier_bg_prob,
+                    )
+                    for key, value in out.items():
+                        chunks.setdefault(key, []).append(value.cpu().numpy())
+                    draws = _native_count_draws_from_generative(
+                        self.module,
+                        tensors_dev,
+                        gen_out,
+                        int(n_draws),
+                        generator,
+                        native_posterior_mode=native_posterior_mode,
+                        outlier_bg_prob=outlier_bg_prob,
+                        estimand="count",
+                    ).numpy()
+                    for q, q_arr in zip(qs, np.quantile(draws, qs, axis=0), strict=True):
+                        chunks.setdefault(f"native_count_q{q:g}", []).append(np.asarray(q_arr, dtype=np.float32))
         index = adata.obs_names[indices]
         available = self._protein_available(adata, indices)
         result = {}
@@ -600,21 +636,31 @@ class _DiagnosticsMixin:
                 if key in ("native", "native_posterior", "ambient", "nonspecific", "observed") or key.startswith(
                     "native_count_"
                 ):
-                    result[key] = result[key].div(factor, axis=0)
+                    scaled = result[key].div(factor, axis=0)
+                    if key.startswith("native_count_"):
+                        scaled.attrs["estimand"] = "normalized_count"
+                    result[key] = scaled
         return result
 
     def _protein_size_factor(self, adata) -> np.ndarray:
-        """Per-cell raw protein total over its median across all cells, in ``adata`` order."""
+        """Per-cell raw protein total over its median across cells with measured proteins, in ``adata`` order."""
         # The registered protein field, as the model trains on it; rows follow adata.obs_names.
-        counts = self.get_anndata_manager(adata).get_from_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY)
+        manager = self.get_anndata_manager(adata)
+        counts = manager.get_from_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY)
         counts = _as_dense_block(counts, dtype=float)
         available = self._protein_available(adata, np.arange(adata.n_obs))
         if available is not None:
-            counts = np.where(available, counts, 0.0)
-        total = counts.sum(axis=1)
-        # Zero totals stay in the median; only requested cells with a zero total raise.
-        median = np.median(total)
-        if median <= 0:
+            counts_measured = np.where(available, counts, 0.0)
+            has_measured = available.any(axis=1)
+        else:
+            counts_measured = counts
+            has_measured = np.ones(adata.n_obs, dtype=bool)
+        total = counts_measured.sum(axis=1)
+        if not has_measured.any():
+            raise ValueError('size_factor="total_adt" requires at least one cell with measured proteins.')
+        # Compute median over cells with measured proteins (excluding RNA-only cells, keeping zero-count stained cells).
+        median = float(np.median(total[has_measured]))
+        if median <= 0.0:
             raise ValueError('size_factor="total_adt" needs a positive median total ADT count; the median is 0.')
         return total / median
 
@@ -636,27 +682,28 @@ class _DiagnosticsMixin:
         indices
             Positions of the cells to use. Defaults to all cells.
         """
-        resolved = self.adata if adata is None else adata
+        self._check_if_trained(warn=True)
+        val_target = self._validate_anndata(adata)
+        resolved_idx = _as_indices(val_target, indices)
         protein_list = kwargs.get("protein_list")
         wants_frame = not kwargs.get("return_numpy")
         # Upstream indexes a tuple with a list when it builds a DataFrame for a protein subset,
         # so ask for arrays and label them here.
         with _eval_mode(self.module):  # upstream leaves dropout and BatchNorm as the caller set them
             out = self._in_request_order(
-                super().get_protein_foreground_probability, adata, indices, **{**kwargs, "return_numpy": True}
+                super().get_protein_foreground_probability, val_target, resolved_idx, **{**kwargs, "return_numpy": True}
             )
         if wants_frame and out.ndim == 2:
             names = np.asarray(self.protein_state_registry.column_names)
             if protein_list is not None:
                 names = names[np.isin(names, list(protein_list))]
-            rows = resolved.obs_names[_as_indices(resolved, indices)]
+            rows = val_target.obs_names[resolved_idx]
             out = pd.DataFrame(out, index=rows, columns=names)
         # Zero known unstained control rows before masking isotypes / unmeasured proteins.
-        val_target = self._validate_anndata(resolved)
         mgr = self.get_anndata_manager(val_target, required=True)
         if "unstained_mask" in mgr.data_registry:
             unst_all = np.asarray(mgr.get_from_registry("unstained_mask"), dtype=np.float32).reshape(-1) > 0.5
-            unst_rows = unst_all[_as_indices(resolved, indices)]
+            unst_rows = unst_all[resolved_idx]
             if unst_rows.any():
                 if isinstance(out, pd.DataFrame):
                     out = out.copy()
@@ -665,7 +712,7 @@ class _DiagnosticsMixin:
                     out = np.asarray(out).copy()
                     out[unst_rows, ...] = 0.0
         out = self._isotype_nan(out, protein_list)
-        return self._unavailable_nan(out, resolved, indices, protein_list)
+        return self._unavailable_nan(out, val_target, resolved_idx, protein_list)
 
     @torch.inference_mode()
     def get_protein_background_mean(self, adata=None, indices=None, batch_size=None, n_draws: int = 25):
@@ -691,10 +738,12 @@ class _DiagnosticsMixin:
             Background rate of each cell and protein, shape ``(n_cells, n_proteins)``, in
             request order (also on backed AnnData).
         """
+        self._check_if_trained(warn=False)
         if isinstance(n_draws, bool) or not isinstance(n_draws, (int, np.integer)) or n_draws < 1:
             raise ValueError(f"n_draws must be a positive integer; got {n_draws!r}.")
         adata = self._validate_anndata(adata)
-        loader_indices, inverse = _loader_order(adata, indices)
+        resolved_idx = _as_indices(adata, indices)
+        loader_indices, inverse = _loader_order(adata, resolved_idx)
         loader = self._make_data_loader(adata=adata, indices=loader_indices, batch_size=batch_size)
         means = []
         n_samples = int(n_draws)
@@ -712,7 +761,7 @@ class _DiagnosticsMixin:
         means = np.concatenate(means)
         if inverse is not None:
             means = means[inverse]
-        return self._unavailable_nan(means, adata, indices)
+        return self._unavailable_nan(means, adata, resolved_idx)
 
     def get_rna_dispersion_diagnostics(
         self,
@@ -771,7 +820,13 @@ class _DiagnosticsMixin:
         manager = self.get_anndata_manager(target)
         genes = [str(g) for g in _get_var_names_from_manager(manager)]
 
-        px_r_np = self.module.px_r.detach().cpu().numpy().astype(np.float64)
+        px_r_param = getattr(self.module, "px_r", None)
+        if not isinstance(px_r_param, torch.Tensor):
+            raise ValueError(
+                "get_rna_dispersion_diagnostics requires a static gene-level dispersion parameter "
+                "(gene_dispersion='gene' or 'gene-batch'); this model has no module.px_r tensor."
+            )
+        px_r_np = px_r_param.detach().cpu().numpy().astype(np.float64)
         theta_raw = np.exp(px_r_np)
         rna_floor = getattr(self.module, "rna_dispersion_floor", None)
         if rna_floor is not None:
@@ -792,21 +847,33 @@ class _DiagnosticsMixin:
                 else target
             )
             x_mat = rna_ad.layers[layer]
-        if hasattr(x_mat, "mean"):
+        n_obs_x = int(x_mat.shape[0])
+        if n_obs_x == 0:
+            mean_count = np.zeros(len(genes), dtype=np.float64)
+        elif isinstance(x_mat, np.ndarray) or sp.issparse(x_mat):
             mean_count = np.asarray(x_mat.mean(axis=0), dtype=np.float64).ravel()
         else:
-            mean_count = np.asarray(x_mat, dtype=np.float64).mean(axis=0).ravel()
+            col_sum = np.zeros(len(genes), dtype=np.float64)
+            chunk_sz = 4096
+            for start in range(0, n_obs_x, chunk_sz):
+                blk = x_mat[start : min(start + chunk_sz, n_obs_x)]
+                if sp.issparse(blk):
+                    col_sum += np.asarray(blk.sum(axis=0), dtype=np.float64).ravel()
+                else:
+                    col_sum += np.asarray(blk, dtype=np.float64).sum(axis=0).ravel()
+            mean_count = col_sum / float(n_obs_x)
 
         overdisp = 1.0 / theta_cell
         shrinkage_weight = mean_count / np.maximum(mean_count + theta_cell, 1e-12)
         expressed = mean_count >= float(min_mean)
         bimodality_score = np.full(len(genes), np.nan, dtype=np.float64)
         high_het = np.zeros(len(genes), dtype=bool)
+        min_overdispersion_floor = 0.1
         if expressed.any():
             ranks = pd.Series(overdisp[expressed]).rank(method="average", pct=True).to_numpy(dtype=np.float64)
             bimodality_score[expressed] = ranks
             cutoff = float(np.quantile(theta_cell[expressed], float(heterogeneity_quantile)))
-            high_het[expressed] = theta_cell[expressed] <= cutoff
+            high_het[expressed] = (theta_cell[expressed] <= cutoff) & (overdisp[expressed] >= min_overdispersion_floor)
 
         return pd.DataFrame(
             {

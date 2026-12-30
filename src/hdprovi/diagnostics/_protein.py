@@ -152,13 +152,11 @@ def check_protein_collapse(
 
     # Exclude known unstained controls and isotype columns from target-protein collapse checks.
     isotype_set = {str(x) for x in (getattr(model, "isotype_names", None) or ())}
-    stained_mask = np.ones(len(native_df), dtype=bool)
-    val_target = model._validate_anndata(target)
-    mgr = model.get_anndata_manager(val_target, required=True)
-    if "unstained_mask" in mgr.data_registry:
-        u_all = np.asarray(mgr.get_from_registry("unstained_mask"), dtype=np.float32).reshape(-1) > 0.5
-        if len(u_all) == len(native_df):
-            stained_mask = ~u_all
+    stained_mask = _stained_cell_mask(model, target, native_df.index)
+    rows_idx = target.obs_names.get_indexer_for(native_df.index)
+    avail = model._protein_available(target, rows_idx)
+    mgr = model.get_anndata_manager(target, required=True)
+    reg_prots = [str(n) for n in mgr.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names]
 
     rows: list[dict[str, Any]] = []
     flags: list[DiagnosticFlag] = []
@@ -167,7 +165,39 @@ def check_protein_collapse(
         if str(prot) in isotype_set:
             continue
         nat = native_df[prot].to_numpy(dtype=np.float64)
-        valid = np.isfinite(nat) & stained_mask
+        amb = ambient_df[prot].to_numpy(dtype=np.float64)
+        nsp = nsp_df[prot].to_numpy(dtype=np.float64)
+        obs = obs_df[prot].to_numpy(dtype=np.float64)
+        fg = fg_df[prot].to_numpy(dtype=np.float64)
+        pos = pos_df[prot].to_numpy(dtype=np.float64)
+
+        if avail is not None:
+            prot_avail = avail[:, reg_prots.index(str(prot))]
+            measured_mask = stained_mask & prot_avail
+        else:
+            measured_mask = stained_mask
+
+        nonfinite_mask = measured_mask & (
+            ~np.isfinite(nat) | ~np.isfinite(obs) | ~np.isfinite(amb) | ~np.isfinite(nsp) | ~np.isfinite(fg)
+        )
+        n_nonfinite = int(nonfinite_mask.sum())
+        if n_nonfinite > 0:
+            flags.append(
+                DiagnosticFlag(
+                    code="NUMERICAL_NONFINITE",
+                    severity="FAIL",
+                    scope="protein",
+                    target=str(prot),
+                    value=float(n_nonfinite),
+                    threshold=0.0,
+                    message=(
+                        f"Protein {prot!r} has {n_nonfinite} measured cell(s) with non-finite "
+                        "decomposition outputs (native/ambient/nonspecific/observed/foreground_probability)."
+                    ),
+                )
+            )
+
+        valid = measured_mask & ~nonfinite_mask
         n_measured = int(valid.sum())
         if n_measured == 0:
             rows.append(
@@ -187,7 +217,7 @@ def check_protein_collapse(
                     "p95_pos_prob": float("nan"),
                     "p995_pos_prob": float("nan"),
                     "spearman_raw_native": float("nan"),
-                    "status": "UNMEASURED",
+                    "status": "FAIL" if n_nonfinite > 0 else "UNMEASURED",
                 }
             )
             continue
@@ -195,18 +225,18 @@ def check_protein_collapse(
         raw_col = _lookup_col(raw_df, prot)
         raw_v = raw_df[raw_col].to_numpy(dtype=np.float64)[valid]
         nat_v = nat[valid]
-        amb_v = ambient_df[prot].to_numpy(dtype=np.float64)[valid]
-        nsp_v = nsp_df[prot].to_numpy(dtype=np.float64)[valid]
-        obs_v = obs_df[prot].to_numpy(dtype=np.float64)[valid]
-        fg_v = fg_df[prot].to_numpy(dtype=np.float64)[valid]
-        pos_v = pos_df[prot].to_numpy(dtype=np.float64)[valid]
+        amb_v = amb[valid]
+        nsp_v = nsp[valid]
+        obs_v = obs[valid]
+        fg_v = fg[valid]
+        pos_v = pos[valid]
 
         mean_raw = float(np.mean(raw_v))
         mean_nat = float(np.mean(nat_v))
         mean_amb = float(np.mean(amb_v))
         mean_nsp = float(np.mean(nsp_v))
         mean_obs = float(np.mean(obs_v))
-        denom = max(mean_obs, 1e-12)
+        denom = float(np.fmax(mean_obs, 1e-12))
         native_fraction = mean_nat / denom
         ambient_fraction = mean_amb / denom
         finite_fg = fg_v[np.isfinite(fg_v)]
@@ -223,14 +253,16 @@ def check_protein_collapse(
         n_pos_cells = int(np.sum(finite_pos >= 0.5))
         rho = _safe_spearman(raw_v, nat_v)
 
-        status = "OK"
+        status = "FAIL" if n_nonfinite > 0 else "OK"
         low_native = native_fraction < thr.switched_off_native_fraction
         # Exempt true rare-population markers (e.g. pDC CD303 at ~0.5% of cells) whose
-        # 99.5th-percentile posterior positivity AND denoised native counts clearly separate foreground cells.
+        # 99.5th-percentile posterior positivity AND denoised native counts clearly separate
+        # a coherent cluster of foreground cells (not a 1-cell artifact).
+        min_rare_cells = max(3, int(0.001 * n_measured)) if n_measured >= 100 else max(2, int(0.01 * n_measured))
         is_rare_marker = (
             np.isfinite(p995_pos)
             and p995_pos >= thr.rare_marker_fg_p995
-            and n_pos_cells >= 1
+            and n_pos_cells >= min_rare_cells
             and np.isfinite(p995_nat)
             and p995_nat >= 1.0
         )
@@ -265,7 +297,8 @@ def check_protein_collapse(
                 )
             )
         elif mean_raw >= thr.min_raw_mean_for_collapse and native_fraction < thr.low_signal_native_fraction:
-            status = "WARN"
+            if status == "OK":
+                status = "WARN"
             flags.append(
                 DiagnosticFlag(
                     code="PROTEIN_LOW_SIGNAL",
@@ -311,6 +344,21 @@ def check_protein_collapse(
     table = pd.DataFrame(rows).set_index("protein") if rows else pd.DataFrame()
     n_switched_off = sum(f.code == "PROTEIN_SWITCHED_OFF" for f in flags)
     n_measured_proteins = sum(r["status"] != "UNMEASURED" for r in rows)
+    if n_measured_proteins == 0:
+        flags.append(
+            DiagnosticFlag(
+                code="NO_MEASURED_PROTEINS",
+                severity="WARN",
+                scope="global",
+                target="protein",
+                value=0.0,
+                threshold=1.0,
+                message=(
+                    "No non-isotype proteins are measured in any stained cell of adata; "
+                    "protein collapse diagnostics could not be evaluated."
+                ),
+            )
+        )
     switched_off_fraction = float(n_switched_off / n_measured_proteins) if n_measured_proteins > 0 else float("nan")
     return DiagnosticReport(
         flags=flags,
@@ -421,6 +469,12 @@ def check_ambient_isotype_calibration(
 
     raw_df = _raw_protein_frame(model, target, row_index=decomp["ambient"].index)
     stained_mask = _stained_cell_mask(model, target, decomp["ambient"].index)
+    decomp_rows_idx = target.obs_names.get_indexer_for(decomp["ambient"].index)
+    if np.any(decomp_rows_idx < 0):
+        raise ValueError("decomp cell index contains obs_names not present in adata.")
+    avail_decomp = model._protein_available(target, decomp_rows_idx)
+    mgr_cal = model.get_anndata_manager(target, required=True)
+    reg_prots_cal = [str(n) for n in mgr_cal.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names]
     rows: list[dict[str, Any]] = []
 
     # 1. Isotype leakage check (only when isotypes are configured)
@@ -430,12 +484,14 @@ def check_ambient_isotype_calibration(
             full_decomp = decomp
             full_raw_df = raw_df
             full_stained_mask = stained_mask
+            full_avail = avail_decomp
         else:
             full_decomp = model._protein_decomposition(
-                target, None, n_draws, batch_size, drop_isotypes=False, impute_unmeasured=False
+                target, decomp_rows_idx, n_draws, batch_size, drop_isotypes=False, impute_unmeasured=False
             )
             full_raw_df = _raw_protein_frame(model, target, row_index=full_decomp["native"].index)
             full_stained_mask = _stained_cell_mask(model, target, full_decomp["native"].index)
+            full_avail = model._protein_available(target, decomp_rows_idx)
         max_iso_native = float("nan")
         for iso in isotypes:
             try:
@@ -443,11 +499,34 @@ def check_ambient_isotype_calibration(
             except KeyError:
                 continue
             nat_iso = full_decomp["native"][iso_col].to_numpy(dtype=np.float64)
-            valid = np.isfinite(nat_iso) & full_stained_mask
+            obs_iso = full_decomp["observed"][iso_col].to_numpy(dtype=np.float64)
+            amb_iso = full_decomp["ambient"][iso_col].to_numpy(dtype=np.float64)
+            nsp_iso = full_decomp["nonspecific"][iso_col].to_numpy(dtype=np.float64)
+            iso_measured = (
+                full_stained_mask & full_avail[:, reg_prots_cal.index(str(iso_col))]
+                if full_avail is not None
+                else full_stained_mask
+            )
+            iso_nonfinite = iso_measured & (
+                ~np.isfinite(nat_iso) | ~np.isfinite(obs_iso) | ~np.isfinite(amb_iso) | ~np.isfinite(nsp_iso)
+            )
+            if iso_nonfinite.any():
+                flags.append(
+                    DiagnosticFlag(
+                        code="NUMERICAL_NONFINITE",
+                        severity="FAIL",
+                        scope="protein",
+                        target=str(iso),
+                        value=float(iso_nonfinite.sum()),
+                        threshold=0.0,
+                        message=f"Isotype control {iso!r} has {int(iso_nonfinite.sum())} measured cell(s) with non-finite outputs.",
+                    )
+                )
+            valid = iso_measured & ~iso_nonfinite
             if not valid.any():
                 continue
             iso_nat_mean = float(np.mean(np.abs(nat_iso[valid])))
-            iso_obs_mean = float(np.mean(full_decomp["observed"][iso_col].to_numpy(dtype=np.float64)[valid]))
+            iso_obs_mean = float(np.mean(obs_iso[valid]))
             iso_raw_mean = float(
                 np.mean(full_raw_df[_lookup_col(full_raw_df, iso_col)].to_numpy(dtype=np.float64)[valid])
             )
@@ -485,10 +564,8 @@ def check_ambient_isotype_calibration(
                     "feature": str(iso),
                     "role": "isotype",
                     "mean_raw": iso_raw_mean,
-                    "mean_ambient": float(np.mean(full_decomp["ambient"][iso_col].to_numpy(dtype=np.float64)[valid])),
-                    "mean_nonspecific": float(
-                        np.mean(full_decomp["nonspecific"][iso_col].to_numpy(dtype=np.float64)[valid])
-                    ),
+                    "mean_ambient": float(np.mean(amb_iso[valid])),
+                    "mean_nonspecific": float(np.mean(nsp_iso[valid])),
                     "mean_observed": iso_obs_mean,
                     "log2_obs_over_raw": iso_log2_ratio,
                 }
@@ -503,13 +580,30 @@ def check_ambient_isotype_calibration(
             continue
         amb = decomp["ambient"][prot].to_numpy(dtype=np.float64)
         obs = decomp["observed"][prot].to_numpy(dtype=np.float64)
-        valid = np.isfinite(amb) & np.isfinite(obs) & stained_mask
+        nsp = decomp["nonspecific"][prot].to_numpy(dtype=np.float64)
+        measured_prot = (
+            stained_mask & avail_decomp[:, reg_prots_cal.index(str(prot))] if avail_decomp is not None else stained_mask
+        )
+        nonfinite_prot = measured_prot & (~np.isfinite(amb) | ~np.isfinite(obs) | ~np.isfinite(nsp))
+        if nonfinite_prot.any():
+            flags.append(
+                DiagnosticFlag(
+                    code="NUMERICAL_NONFINITE",
+                    severity="FAIL",
+                    scope="protein",
+                    target=str(prot),
+                    value=float(nonfinite_prot.sum()),
+                    threshold=0.0,
+                    message=f"Protein {prot!r} has {int(nonfinite_prot.sum())} measured cell(s) with non-finite calibration outputs.",
+                )
+            )
+        valid = measured_prot & ~nonfinite_prot
         if not valid.any():
             continue
         mean_raw = float(np.mean(raw_df[_lookup_col(raw_df, prot)].to_numpy(dtype=np.float64)[valid]))
         mean_amb = float(np.mean(amb[valid]))
         mean_obs = float(np.mean(obs[valid]))
-        amb_share = mean_amb / max(mean_obs, 1e-12)
+        amb_share = mean_amb / float(np.fmax(mean_obs, 1e-12))
         amb_fracs.append(amb_share)
         log2_ratio = float(np.log2((mean_obs + 1e-6) / (mean_raw + 1e-6)))
 
@@ -528,11 +622,7 @@ def check_ambient_isotype_calibration(
                     ),
                 )
             )
-        if (
-            mode != "totalvi"
-            and mean_raw >= thr.min_raw_mean_for_collapse
-            and abs(log2_ratio) > thr.ambient_drift_log2_warn
-        ):
+        if mean_raw >= thr.min_raw_mean_for_collapse and abs(log2_ratio) > thr.ambient_drift_log2_warn:
             flags.append(
                 DiagnosticFlag(
                     code="AMBIENT_CALIBRATION_DRIFT",
@@ -552,18 +642,20 @@ def check_ambient_isotype_calibration(
                 "role": "target",
                 "mean_raw": mean_raw,
                 "mean_ambient": mean_amb,
-                "mean_nonspecific": float(np.mean(decomp["nonspecific"][prot].to_numpy(dtype=np.float64)[valid])),
+                "mean_nonspecific": float(np.mean(nsp[valid])),
                 "mean_observed": mean_obs,
                 "log2_obs_over_raw": log2_ratio,
             }
         )
 
-    # 3. Ambient profile ordering sanity check (rank correlation with mean observed cell counts)
+    # 3. Ambient profile ordering sanity check & independent ambient-collapse check
     med_amb_frac = float(np.median(amb_fracs)) if amb_fracs else float("nan")
     metrics["median_ambient_fraction"] = med_amb_frac
     if mode != "totalvi" and getattr(model.module, "ambient_profile", None) is not None:
         amb_order_rho = _ambient_profile_observed_spearman(model, target)
         metrics["ambient_profile_spearman"] = amb_order_rho
+        amb_collapsed = np.isfinite(med_amb_frac) and med_amb_frac < thr.ambient_collapse_min_fraction
+        collapse_escalated = False
         if np.isfinite(amb_order_rho):
             if amb_order_rho < thr.ambient_order_min_spearman:
                 flags.append(
@@ -583,8 +675,8 @@ def check_ambient_isotype_calibration(
                     )
                 )
             elif amb_order_rho < thr.ambient_order_warn_spearman:
-                amb_collapsed = np.isfinite(med_amb_frac) and med_amb_frac < thr.ambient_collapse_min_fraction
                 if amb_collapsed:
+                    collapse_escalated = True
                     flags.append(
                         DiagnosticFlag(
                             code="AMBIENT_PROFILE_MISALIGNED",
@@ -619,6 +711,23 @@ def check_ambient_isotype_calibration(
                             ),
                         )
                     )
+        # Check ambient fraction collapse independently of ambient_profile rank ordering.
+        if amb_collapsed and not collapse_escalated:
+            severe_collapse = med_amb_frac < 0.2 * thr.ambient_collapse_min_fraction
+            flags.append(
+                DiagnosticFlag(
+                    code="AMBIENT_COLLAPSE",
+                    severity="FAIL" if severe_collapse else "WARN",
+                    scope="global",
+                    target="ambient_profile",
+                    value=med_amb_frac,
+                    threshold=thr.ambient_collapse_min_fraction,
+                    message=(
+                        f"Median ambient protein fraction collapsed ({med_amb_frac:.4f} < "
+                        f"{thr.ambient_collapse_min_fraction:.3f}); check ambient burden scale and empty-droplet profile."
+                    ),
+                )
+            )
 
     table = pd.DataFrame(rows).set_index("feature") if rows else pd.DataFrame()
     return DiagnosticReport(
@@ -677,8 +786,14 @@ def check_rna_protein_concordance(
     )
     post_df = decomp.get("native_posterior")
     raw_df = _raw_protein_frame(model, target, row_index=native_df.index)
+    stained_mask = _stained_cell_mask(model, target, native_df.index)
+    nat_measured_mat = _measured_native(model, target, native_df)
+    rows_idx = target.obs_names.get_indexer_for(native_df.index)
+    avail = model._protein_available(target, rows_idx)
     manager = model.get_anndata_manager(target, required=True)
     reg_genes = {str(g) for g in manager.get_state_registry(REGISTRY_KEYS.X_KEY).column_names}
+    reg_prots = [str(n) for n in manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names]
+    col_pos_map = {c: idx for idx, c in enumerate(native_df.columns)}
     rows: list[dict[str, Any]] = []
     flags: list[DiagnosticFlag] = []
     skipped_genes: list[tuple[str, str]] = []
@@ -692,8 +807,22 @@ def check_rna_protein_concordance(
         except KeyError as exc:
             raise KeyError(f"Marker protein {prot!r} is absent from protein decomposition columns.") from exc
         rna_log1p = np.log1p(_raw_rna_column(model, target, gene, row_index=native_df.index))
-        nat = native_df[prot_col].to_numpy(dtype=np.float64)
-        valid = np.isfinite(nat)
+        nat = nat_measured_mat[:, col_pos_map[prot_col]]
+        measured_prot = stained_mask & avail[:, reg_prots.index(str(prot_col))] if avail is not None else stained_mask
+        nonfinite_nat = measured_prot & ~np.isfinite(nat)
+        if nonfinite_nat.any():
+            flags.append(
+                DiagnosticFlag(
+                    code="NUMERICAL_NONFINITE",
+                    severity="FAIL",
+                    scope="protein",
+                    target=str(prot),
+                    value=float(nonfinite_nat.sum()),
+                    threshold=0.0,
+                    message=f"Marker protein {prot!r} has {int(nonfinite_nat.sum())} measured cell(s) with non-finite native estimates.",
+                )
+            )
+        valid = measured_prot & np.isfinite(nat)
         raw_log1p = np.log1p(raw_df[_lookup_col(raw_df, prot_col)].to_numpy(dtype=np.float64))
         rho_raw = _safe_spearman(raw_log1p[valid], rna_log1p[valid])
         rho_native = _safe_spearman(np.log1p(np.clip(nat[valid], 0.0, None)), rna_log1p[valid])
@@ -703,9 +832,30 @@ def check_rna_protein_concordance(
             nat_p = post_df[prot_col].to_numpy(dtype=np.float64)
             rho_post = _safe_spearman(np.log1p(np.clip(nat_p[valid], 0.0, None)), rna_log1p[valid])
 
-        dropped = bool(np.isfinite(rho_raw) and rho_native < rho_raw - thr.concordance_drop_tol)
-        low = bool(rho_native < thr.min_concordance_rho)
-        if np.isfinite(rho_native) and (dropped or low):
+        improved_or_equal = bool(np.isfinite(rho_raw) and np.isfinite(rho_native) and rho_native >= rho_raw)
+        dropped = bool(
+            np.isfinite(rho_raw) and np.isfinite(rho_native) and rho_native < rho_raw - thr.concordance_drop_tol
+        )
+        low = bool(np.isfinite(rho_native) and rho_native < thr.min_concordance_rho and not improved_or_equal)
+        collapsed_const = bool(
+            not np.isfinite(rho_native) and np.isfinite(rho_raw) and rho_raw >= thr.min_concordance_rho
+        )
+        if collapsed_const:
+            flags.append(
+                DiagnosticFlag(
+                    code="MARKER_CONCORDANCE_DROP",
+                    severity="WARN",
+                    scope="protein",
+                    target=f"{prot}:{gene}",
+                    value=0.0,
+                    threshold=float(thr.min_concordance_rho),
+                    message=(
+                        f"RNA-protein concordance for {prot}/{gene} is undefined due to constant/collapsed "
+                        f"native predictions (rho_raw={rho_raw:.3f} >= {thr.min_concordance_rho:.3g})."
+                    ),
+                )
+            )
+        elif dropped or low:
             # Report the stricter rule that fired, so value < threshold always holds.
             fired = []
             if dropped:
@@ -783,31 +933,51 @@ def _sample_labels_for_obs(model: HDProVI, target: Any, *, row_index: pd.Index |
 
 
 def _positive_probability_matrix(decomp: Mapping[str, pd.DataFrame]) -> np.ndarray:
-    """Return posterior positivity probability array, falling back to foreground prob only when native > 0."""
+    """Return posterior positivity probability array, preserving NaN on flat or unmeasured proteins.
+
+    Matches :meth:`~hdprovi.HDProVI.gate_proteins`: when ``positive_probability`` is present in
+    ``decomp``, its ``NaN`` entries (unmeasured or flat proteins) stay ``NaN`` rather than
+    falling back to ``foreground_probability``. Falls back to ``foreground_probability`` only
+    when ``positive_probability`` is absent from ``decomp``.
+    """
     prots = list(decomp["native"].columns)
-    pos = decomp["positive_probability"][prots].to_numpy(dtype=np.float64)
-    fg = decomp["foreground_probability"][prots].to_numpy(dtype=np.float64)
     nat = decomp["native"].to_numpy(dtype=np.float64)
     measured = np.isfinite(nat)
+    if "positive_probability" in decomp:
+        pos = decomp["positive_probability"][prots].to_numpy(dtype=np.float64)
+        return np.where(measured, pos, np.nan)
+    fg = decomp["foreground_probability"][prots].to_numpy(dtype=np.float64)
     fallback = np.where(nat > 1e-8, fg, 0.0)
-    return np.where(measured, np.where(np.isfinite(pos), pos, fallback), np.nan)
+    return np.where(measured, fallback, np.nan)
 
 
 def _validate_gate_args(
     threshold: float,
     min_native_counts: float,
     min_fold_over_background: float | None,
+    raw_min_count: float = 1.0,
 ) -> None:
-    if isinstance(threshold, bool) or not np.isfinite(threshold) or not (0.0 <= float(threshold) <= 1.0):
+    if isinstance(threshold, (bool, np.bool_)) or not np.isfinite(threshold) or not (0.0 <= float(threshold) <= 1.0):
         raise ValueError(f"threshold must lie in [0, 1]; got {threshold!r}.")
-    if isinstance(min_native_counts, bool) or not np.isfinite(min_native_counts) or float(min_native_counts) < 0.0:
+    if (
+        isinstance(min_native_counts, (bool, np.bool_))
+        or not np.isfinite(min_native_counts)
+        or float(min_native_counts) < 0.0
+    ):
         raise ValueError(f"min_native_counts must be finite and >= 0; got {min_native_counts!r}.")
     if min_fold_over_background is not None and (
-        isinstance(min_fold_over_background, bool)
+        isinstance(min_fold_over_background, (bool, np.bool_))
         or not np.isfinite(min_fold_over_background)
         or float(min_fold_over_background) <= 0.0
     ):
         raise ValueError(f"min_fold_over_background must be finite and > 0 when set; got {min_fold_over_background!r}.")
+    if (
+        isinstance(raw_min_count, (bool, np.bool_))
+        or not isinstance(raw_min_count, (int, float, np.integer, np.floating))
+        or not np.isfinite(raw_min_count)
+        or float(raw_min_count) < 0.0
+    ):
+        raise ValueError(f"raw_min_count must be finite and >= 0; got {raw_min_count!r}.")
 
 
 def _compound_positive_mask(
@@ -820,17 +990,19 @@ def _compound_positive_mask(
     min_fold_over_background: float | None = None,
 ) -> np.ndarray:
     pos = _positive_probability_matrix(decomp)
-    passed = measured & (pos >= float(threshold))
+    passed = measured & np.isfinite(pos) & (pos >= float(threshold))
     nat_post_df = decomp.get("native_posterior", decomp["native"])
     nat_post = nat_post_df[prots].to_numpy(dtype=np.float64)
     if float(min_native_counts) > 0.0:
-        passed = passed & (nat_post >= float(min_native_counts))
+        passed = passed & np.isfinite(nat_post) & (nat_post >= float(min_native_counts))
     if min_fold_over_background is not None:
         bg = decomp["ambient"][prots].to_numpy(dtype=np.float64) + decomp["nonspecific"][prots].to_numpy(
             dtype=np.float64
         )
-        fold = (nat_post + bg) / np.maximum(bg, 1e-6)
-        passed = passed & (fold >= float(min_fold_over_background))
+        bg_ok = np.isfinite(nat_post) & np.isfinite(bg)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            fold = np.where(bg_ok, (nat_post + bg) / np.fmax(bg, 1e-6), np.nan)
+        passed = passed & bg_ok & (fold >= float(min_fold_over_background))
     return passed
 
 
@@ -890,7 +1062,7 @@ def protein_cell_diff(
         proteins) receive ``NaN`` for count and percentage metrics.
     """
     target = model._validate_anndata(adata)
-    _validate_gate_args(threshold, min_native_counts, min_fold_over_background)
+    _validate_gate_args(threshold, min_native_counts, min_fold_over_background, raw_min_count=raw_min_count)
     if decomp is None:
         decomp = model.get_protein_noise_decomposition(
             target, n_draws=n_draws, batch_size=batch_size, impute_unmeasured=False
@@ -926,17 +1098,17 @@ def protein_cell_diff(
         pct_removed = np.where(
             ~has_meas,
             np.nan,
-            np.where(raw_tot > 0.0, 100.0 * adt_removed / raw_tot, 0.0),
+            np.where(raw_tot > 0.0, 100.0 * adt_removed / raw_tot, np.where(adt_removed == 0.0, 0.0, np.nan)),
         )
         amb_pct = np.where(
             ~has_meas,
             np.nan,
-            np.where(obs_tot > 0.0, 100.0 * amb_tot / obs_tot, 0.0),
+            np.where(obs_tot > 0.0, 100.0 * amb_tot / obs_tot, np.where(amb_tot == 0.0, 0.0, np.nan)),
         )
         nsp_pct = np.where(
             ~has_meas,
             np.nan,
-            np.where(obs_tot > 0.0, 100.0 * nsp_tot / obs_tot, 0.0),
+            np.where(obs_tot > 0.0, 100.0 * nsp_tot / obs_tot, np.where(nsp_tot == 0.0, 0.0, np.nan)),
         )
 
     n_prot_raw = np.where(has_meas, (measured & (raw >= float(raw_min_count))).sum(axis=1).astype(float), np.nan)
@@ -954,7 +1126,7 @@ def protein_cell_diff(
         pct_prot_diff = np.where(
             ~has_meas,
             np.nan,
-            np.where(n_prot_raw > 0.0, 100.0 * n_prot_diff / n_prot_raw, 0.0),
+            np.where(n_prot_raw > 0.0, 100.0 * n_prot_diff / n_prot_raw, np.where(n_prot_diff == 0.0, 0.0, np.nan)),
         )
 
     out = pd.DataFrame(
@@ -1091,7 +1263,7 @@ def protein_feature_diff(
         ``group`` and ``protein`` columns when ``group_key`` is provided).
     """
     target = model._validate_anndata(adata)
-    _validate_gate_args(threshold, min_native_counts, min_fold_over_background)
+    _validate_gate_args(threshold, min_native_counts, min_fold_over_background, raw_min_count=raw_min_count)
     if decomp is None:
         decomp = model.get_protein_noise_decomposition(
             target, n_draws=n_draws, batch_size=batch_size, impute_unmeasured=False
@@ -1101,6 +1273,7 @@ def protein_feature_diff(
     prots = list(native_df.columns)
     raw_full = _raw_protein_frame(model, target, row_index=native_df.index)
     raw_df = raw_full[[_lookup_col(raw_full, p) for p in prots]]
+    stained_mask = _stained_cell_mask(model, target, native_df.index)
     nat_arr = _measured_native(model, target, native_df)
     pos_passed_mat = _compound_positive_mask(
         decomp,
@@ -1117,9 +1290,10 @@ def protein_feature_diff(
     obs_arr = decomp["observed"][prots].to_numpy(dtype=np.float64)
 
     def _summarize_slice(mask_rows: np.ndarray, group_label: str | None) -> list[dict[str, Any]]:
+        eff_rows = mask_rows & stained_mask
         out_rows: list[dict[str, Any]] = []
         for j, prot in enumerate(prots):
-            nat_col = nat_arr[mask_rows, j]
+            nat_col = nat_arr[eff_rows, j]
             valid = np.isfinite(nat_col)
             n_meas = int(valid.sum())
             if n_meas == 0:
@@ -1140,12 +1314,12 @@ def protein_feature_diff(
                     "pct_cells_diff": float("nan"),
                 }
             else:
-                raw_v = raw_arr[mask_rows, j][valid]
+                raw_v = raw_arr[eff_rows, j][valid]
                 nat_v = nat_col[valid]
-                amb_v = amb_arr[mask_rows, j][valid]
-                nsp_v = nsp_arr[mask_rows, j][valid]
-                obs_v = obs_arr[mask_rows, j][valid]
-                pos_ok_v = pos_passed_mat[mask_rows, j][valid]
+                amb_v = amb_arr[eff_rows, j][valid]
+                nsp_v = nsp_arr[eff_rows, j][valid]
+                obs_v = obs_arr[eff_rows, j][valid]
+                pos_ok_v = pos_passed_mat[eff_rows, j][valid]
 
                 raw_sum = float(np.sum(raw_v))
                 nat_sum = float(np.sum(nat_v))
@@ -1153,12 +1327,18 @@ def protein_feature_diff(
                 nsp_sum = float(np.sum(nsp_v))
                 obs_sum = float(np.sum(obs_v))
                 count_diff = raw_sum - nat_sum
-                pct_diff = 100.0 * count_diff / raw_sum if raw_sum > 0.0 else 0.0
-                amb_pct = 100.0 * amb_sum / obs_sum if obs_sum > 0.0 else 0.0
-                nsp_pct = 100.0 * nsp_sum / obs_sum if obs_sum > 0.0 else 0.0
+                pct_diff = (
+                    100.0 * count_diff / raw_sum if raw_sum > 0.0 else (0.0 if count_diff == 0.0 else float("nan"))
+                )
+                amb_pct = 100.0 * amb_sum / obs_sum if obs_sum > 0.0 else (0.0 if amb_sum == 0.0 else float("nan"))
+                nsp_pct = 100.0 * nsp_sum / obs_sum if obs_sum > 0.0 else (0.0 if nsp_sum == 0.0 else float("nan"))
                 n_raw_pos = int(np.sum(raw_v >= float(raw_min_count)))
                 n_den_pos = int(np.sum(pos_ok_v))
-                pct_cells_diff = 100.0 * (n_raw_pos - n_den_pos) / n_raw_pos if n_raw_pos > 0 else 0.0
+                pct_cells_diff = (
+                    100.0 * (n_raw_pos - n_den_pos) / n_raw_pos
+                    if n_raw_pos > 0
+                    else (0.0 if n_den_pos == 0 else float("nan"))
+                )
                 rec = {
                     "protein": prot,
                     "n_measured_cells": n_meas,

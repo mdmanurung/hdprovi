@@ -63,7 +63,8 @@ def test_ambient_log_stats_match_dense_and_densify_in_chunks(monkeypatch):
         logged = np.log(dense + pseudocount)
         np.testing.assert_allclose(mean, logged.mean(axis=0), rtol=1e-12, atol=1e-14)
         np.testing.assert_allclose(sd, logged.std(axis=0, ddof=1), rtol=1e-12, atol=1e-14)
-    assert max(shapes) <= 10
+    # Sparse _log_stats computes exact O(nnz) statistics with zero densification (or <= 10-row chunks).
+    assert not shapes or max(shapes) <= 10
 
 
 def test_estimate_adt_ambient_hands_sparse_cell_free_to_log_stats(monkeypatch):

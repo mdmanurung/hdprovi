@@ -90,17 +90,17 @@ def test_feature_correlation_and_normalized_expression_keep_batchnorm_state(sim)
 
 def test_zero_ambient_composition_is_refused(sim):
     _, profile = sim
-    zero = dataclasses.replace(profile, profile=np.zeros_like(profile.profile))
     with pytest.raises(ValueError, match="positive"):
+        zero = dataclasses.replace(profile, profile=np.zeros_like(profile.profile))
         _model(sim, zero, protein_noise_model="ambient")
 
 
 def test_zero_row_in_per_batch_composition_is_refused(sim):
     adata, profile = sim
-    zero = dataclasses.replace(profile, profile=np.zeros_like(profile.profile))
     batches = [str(b) for b in adata.obs["batch"].unique()]
-    per_batch = {b: (zero if i == 0 else profile) for i, b in enumerate(batches)}
     with pytest.raises(ValueError, match="positive"):
+        zero = dataclasses.replace(profile, profile=np.zeros_like(profile.profile))
+        per_batch = {b: (zero if i == 0 else profile) for i, b in enumerate(batches)}
         _model(sim, per_batch, protein_noise_model="ambient")
 
 

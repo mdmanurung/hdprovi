@@ -46,7 +46,8 @@ def plot_diagnostic_report(
 
     collapse = report.tables.get("protein_collapse")
     n_rows = 0 if collapse is None else len(collapse)
-    fig, axes = plt.subplots(1, 2, figsize=(10, max(4.0, 1.0 + 0.2 * n_rows)))
+    fig_height = min(40.0, max(4.0, 1.0 + 0.2 * n_rows))
+    fig, axes = plt.subplots(1, 2, figsize=(10, fig_height))
 
     ax_prot, ax_ppc = axes
     if collapse is not None and len(collapse) and "native_fraction" in collapse.columns:
@@ -67,14 +68,19 @@ def plot_diagnostic_report(
 
     ppc = report.tables.get("donor_ppc")
     if ppc is not None and len(ppc) and {"observed_mean", "predicted_mean"}.issubset(ppc.columns):
-        ax_ppc.scatter(ppc["observed_mean"], ppc["predicted_mean"], s=14, alpha=0.7)
         obs_vals = ppc["observed_mean"].to_numpy(dtype=np.float64)
         pred_vals = ppc["predicted_mean"].to_numpy(dtype=np.float64)
-        finite_vals = np.concatenate([obs_vals[np.isfinite(obs_vals)], pred_vals[np.isfinite(pred_vals)]])
+        fin = np.isfinite(obs_vals) & np.isfinite(pred_vals)
+        obs_fin = np.clip(obs_vals[fin], 0.0, None)
+        pred_fin = np.clip(pred_vals[fin], 0.0, None)
+        ax_ppc.scatter(obs_fin, pred_fin, s=14, alpha=0.7)
+        finite_vals = np.concatenate([obs_fin, pred_fin])
         lim = float(max(np.max(finite_vals), 1.0)) if finite_vals.size else 1.0
         ax_ppc.plot([0, lim], [0, lim], color="black", linestyle="--", lw=1)
-        ax_ppc.set_xlabel("Observed mean")
-        ax_ppc.set_ylabel("Predicted mean")
+        ax_ppc.set_xscale("symlog", linthresh=1.0)
+        ax_ppc.set_yscale("symlog", linthresh=1.0)
+        ax_ppc.set_xlabel("Observed mean (symlog)")
+        ax_ppc.set_ylabel("Predicted mean (symlog)")
         ax_ppc.set_title("Donor PPC")
     else:
         ax_ppc.text(0.5, 0.5, "No donor_ppc table", ha="center", va="center")
@@ -144,16 +150,26 @@ def plot_decontamination_diff(
         fig, ax_feat = plt.subplots(1, 1, figsize=(6.5, 5.5))
         ax_cell = None
 
-    df = feature_diff.dropna(subset=["raw_sum", "native_sum"]).copy()
+    raw_col = feature_diff["raw_sum"].to_numpy(dtype=np.float64)
+    nat_col = feature_diff["native_sum"].to_numpy(dtype=np.float64)
+    finite_xy = np.isfinite(raw_col) & np.isfinite(nat_col)
+    df = feature_diff.loc[finite_xy].copy()
     names = df["protein"].astype(str).tolist() if "protein" in df.columns else [str(i) for i in df.index]
     x_vals = np.log1p(np.clip(df["raw_sum"].to_numpy(dtype=np.float64), 0.0, None))
     y_vals = np.log1p(np.clip(df["native_sum"].to_numpy(dtype=np.float64), 0.0, None))
     pct_vals = df["pct_diff"].to_numpy(dtype=np.float64)
 
     if num_features is not None:
-        order = np.argsort(np.where(np.isfinite(pct_vals), pct_vals, -np.inf))[::-1]
+        if (
+            isinstance(num_features, (bool, np.bool_))
+            or not isinstance(num_features, (int, np.integer))
+            or int(num_features) < 0
+        ):
+            raise ValueError(f"num_features must be a non-negative integer; got {num_features!r}.")
+        finite_pct_idx = np.flatnonzero(np.isfinite(pct_vals))
+        order = finite_pct_idx[np.argsort(pct_vals[finite_pct_idx])[::-1]]
         highlight = np.zeros(len(df), dtype=bool)
-        highlight[order[: max(int(num_features), 0)]] = True
+        highlight[order[: int(num_features)]] = True
     else:
         highlight = np.isfinite(pct_vals) & (pct_vals >= float(pct_diff_threshold))
 
@@ -217,13 +233,14 @@ def plot_decontamination_diff(
             ax_cell.set_xlabel("Sample")
             ax_cell.set_ylabel("% ADT counts removed per cell")
             ax_cell.set_title("Per-Sample Decontamination Distribution")
+            ax_cell.axhline(0.0, color="black", linestyle="--", lw=0.8, alpha=0.6)
         else:
             if valid.any():
                 ax_cell.hist(pct_cell[valid], bins=30, color="#4c78a8", alpha=0.8)
             ax_cell.set_xlabel("% ADT counts removed per cell")
             ax_cell.set_ylabel("Cells")
             ax_cell.set_title("Cell-Level Decontamination Distribution")
-        ax_cell.axhline(0.0, color="black", linestyle="--", lw=0.8, alpha=0.6)
+            ax_cell.axvline(0.0, color="black", linestyle="--", lw=0.8, alpha=0.6)
 
     fig.tight_layout()
     if save_path is not None:
