@@ -524,7 +524,41 @@ class WholeTranscriptomeDecoder:
         accelerator: str = "auto",
         device: str | int = "auto",
     ) -> WholeTranscriptomeDecoder:
-        """Fit a :class:`WholeTranscriptomeDecoder` on frozen ``z`` from a trained :class:`~hdprovi.HDProVI`."""
+        """Fit a :class:`WholeTranscriptomeDecoder` on frozen ``z`` from a trained :class:`~hdprovi.HDProVI`.
+
+        Parameters
+        ----------
+        model
+            Trained parent :class:`~hdprovi.HDProVI` model supplying frozen ``z`` latents and
+            batch/sample metadata.
+        adata_full
+            Full-transcriptome ``AnnData`` or ``MuData`` containing raw RNA counts for all
+            training cells in ``model.adata``. Never mutated.
+        layer
+            Optional RNA count layer inside ``adata_full``; ``None`` uses ``.X``.
+        rna_modality
+            Modality name containing RNA counts when ``adata_full`` is a ``MuData``.
+        rna_ambient_profile
+            Optional whole-transcriptome :class:`~hdprovi.RnaAmbientProfile` projected onto
+            retained expressed genes to enable ambient-aware decoding.
+        min_cells
+            Minimum number of cells with nonzero counts required for a gene to be retained.
+        epochs
+            Maximum number of training epochs for the frozen-``z`` decoder.
+        batch_size
+            Minibatch size used during decoder fitting.
+        seed
+            Random seed controlling minibatch shuffling and PyTorch weight initialization.
+        accelerator
+            Compute accelerator (``"auto"``, ``"cpu"``, or ``"gpu"``).
+        device
+            Device index, or ``"auto"``.
+
+        Returns
+        -------
+        :class:`WholeTranscriptomeDecoder`
+            Fitted whole-transcriptome decoder ready for streaming :meth:`predict`.
+        """
         model._check_if_trained(warn=False)
         if isinstance(min_cells, bool) or int(min_cells) < 0:
             raise ValueError(f"min_cells must be an integer >= 0; got {min_cells!r}.")
@@ -1006,11 +1040,12 @@ class WholeTranscriptomeDecoder:
                 b_arr = np.zeros(n_cells, dtype=np.int64)
             else:
                 b_arr = np.asarray(batch_codes, dtype=np.int64).ravel()
-            s_arr = (
-                np.zeros(n_cells, dtype=np.int64)
-                if sample_codes is None
-                else np.asarray(sample_codes, dtype=np.int64).ravel()
-            )
+            s_arr = None if sample_codes is None else np.asarray(sample_codes, dtype=np.int64).ravel()
+            if s_arr is not None:
+                if s_arr.shape != (n_cells,):
+                    raise ValueError(f"sample_codes has shape {s_arr.shape}; expected ({n_cells},).")
+                if s_arr.size and int(s_arr.min()) < 0:
+                    raise ValueError("sample_codes must be non-negative.")
             adata_for_rho = None
 
         if b_arr.shape != (n_cells,):
@@ -1049,6 +1084,19 @@ class WholeTranscriptomeDecoder:
                 batch_key=reg_bkey,
             )
             if amb_by_sample:
+                if z is not None and s_arr is None:
+                    if len(wt_sample_cats) > 1:
+                        raise ValueError(
+                            "sample_codes is required when passing explicit `z` to a "
+                            "WholeTranscriptomeDecoder with a multi-sample sample-indexed "
+                            f"rna_ambient_profile ({len(wt_sample_cats)} samples)."
+                        )
+                    s_arr = np.zeros(n_cells, dtype=np.int64)
+                assert s_arr is not None
+                if s_arr.shape != (n_cells,):
+                    raise ValueError(f"sample_codes has shape {s_arr.shape}; expected ({n_cells},).")
+                if s_arr.size and int(s_arr.min()) < 0:
+                    raise ValueError("sample_codes must be non-negative.")
                 # Append one mean-reference fallback row so mapped query / unseen samples never trigger IndexError.
                 n_known = int(amb_rates.shape[0])
                 mean_rate = amb_rates.mean(axis=0, keepdims=True)
@@ -1056,7 +1104,7 @@ class WholeTranscriptomeDecoder:
                 amb_rates = np.vstack([amb_rates, mean_rate.astype(np.float32)])
                 amb_log_tot = np.concatenate([amb_log_tot, np.array([float(np.mean(amb_log_tot))], dtype=np.float32)])
                 wt_mass = np.concatenate([wt_mass, np.array([float(np.mean(wt_mass))], dtype=np.float64)])
-                if resolved_model is not None:
+                if resolved_model is not None and z is None:
                     model_s_cats = [
                         _coerce_row_key(s)
                         for s in resolved_model.adata_manager.get_state_registry(
@@ -1071,10 +1119,6 @@ class WholeTranscriptomeDecoder:
                         n_known,
                     )
                 else:
-                    if s_arr.shape != (n_cells,):
-                        raise ValueError(f"sample_codes has shape {s_arr.shape}; expected ({n_cells},).")
-                    if s_arr.size and int(s_arr.min()) < 0:
-                        raise ValueError("sample_codes must be non-negative.")
                     g_arr = np.where(s_arr < n_known, s_arr, n_known)
             else:
                 g_arr = b_arr

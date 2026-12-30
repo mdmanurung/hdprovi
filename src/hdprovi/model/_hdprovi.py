@@ -743,6 +743,7 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         reference_model: str | Path | HDProVI,
         *,
         ambient_profile: AmbientProfile | None = None,
+        rna_ambient_profile: RnaAmbientProfile | None = None,
         measured_proteins_by_sample: Mapping[Any, Sequence[str]] | None = None,
         unfrozen: bool = False,
         accelerator: str = "auto",
@@ -764,6 +765,10 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             The trained reference: a model or the folder it was saved in.
         ambient_profile
             Ambient profile of the query samples. It may cover only the measured proteins.
+        rna_ambient_profile
+            Optional :class:`~hdprovi.RnaAmbientProfile` for the query samples when the reference
+            has RNA ambient modeling enabled; projected to reference genes and combined with the
+            reference RNA ambient profile.
         measured_proteins_by_sample
             Measured proteins of each query sample. ``None`` infers them from nonzero counts.
         unfrozen
@@ -778,6 +783,7 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             adata,
             reference_model,
             ambient_profile=ambient_profile,
+            rna_ambient_profile=rna_ambient_profile,
             measured_proteins_by_sample=measured_proteins_by_sample,
             unfrozen=unfrozen,
             accelerator=accelerator,

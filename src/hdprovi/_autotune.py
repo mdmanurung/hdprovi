@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import warnings
 from typing import TYPE_CHECKING
 
@@ -105,6 +106,17 @@ def run_autotune(
     """
     import scvi.autotune
 
+    if (
+        hasattr(adata, "mod")
+        and importlib.util.find_spec("muon") is None
+        and getattr(scvi.autotune.run_autotune, "__module__", "").startswith("scvi.autotune")
+    ):
+        raise ImportError(
+            "MuData hyperparameter tuning via scvi.autotune requires 'muon' "
+            "(scvi.autotune.AutotuneExperiment imports muon for MuData inputs). "
+            "Install it with `pip install muon` or pass an AnnData object."
+        )
+
     manager = HDProVI._get_most_recent_anndata_manager(adata, required=True)
     sample_key = manager.registry["setup_args"]["sample_key"]
     model_params = dict(search_space.get("model_params", {}))
@@ -137,17 +149,47 @@ def run_autotune(
     if scheduler == "asha":
         sched_kw = kwargs.get("scheduler_kwargs") or {}
         grace_period = sched_kw.get("grace_period", 1)
-        kl_warmup = _resolve_kl_warmup_epochs(search_space.get("train_params") or {})
-        if (
-            kl_warmup is not None
-            and isinstance(grace_period, (int, float, np.integer, np.floating))
-            and not isinstance(grace_period, bool)
-            and float(grace_period) < float(kl_warmup)
-        ):
+        max_t = sched_kw.get("max_t", 100)
+        train_params = search_space.get("train_params") or {}
+        kl_warmup = _resolve_kl_warmup_epochs(train_params)
+        gp_num = (
+            float(grace_period)
+            if isinstance(grace_period, (int, float, np.integer, np.floating)) and not isinstance(grace_period, bool)
+            else None
+        )
+        max_t_num = (
+            float(max_t)
+            if isinstance(max_t, (int, float, np.integer, np.floating)) and not isinstance(max_t, bool)
+            else None
+        )
+        if gp_num is not None and max_t_num is not None and gp_num >= max_t_num:
+            warnings.warn(
+                f"ASHA scheduler grace_period={grace_period} is >= max_t={max_t} (scvi-tools defaults "
+                "max_t=100): ASHA requires grace_period < max_t (or performs no early pruning). "
+                "Increase max_t in scheduler_kwargs (e.g. matching max_epochs) or pass scheduler='fifo'.",
+                UserWarning,
+                stacklevel=2,
+            )
+        if kl_warmup is not None and gp_num is not None and gp_num < float(kl_warmup):
+            if max_t_num is not None and float(kl_warmup) >= max_t_num:
+                max_ep = train_params.get("max_epochs")
+                suggested_max_t = (
+                    int(max_ep)
+                    if isinstance(max_ep, (int, np.integer))
+                    and not isinstance(max_ep, bool)
+                    and int(max_ep) > kl_warmup
+                    else max(int(kl_warmup) + 50, int(max_t_num) + 1)
+                )
+                hint = (
+                    f"Pass scheduler_kwargs={{'grace_period': {kl_warmup}, 'max_t': {suggested_max_t}}} "
+                    "or scheduler='fifo'."
+                )
+            else:
+                hint = f"Pass scheduler_kwargs={{'grace_period': {kl_warmup}}} or scheduler='fifo'."
             warnings.warn(
                 f"ASHA scheduler grace_period={grace_period} is smaller than KL warm-up ({kl_warmup} epochs): "
                 "trials may be pruned while kl_weight < 1.0 before the u/eps priors finish warming up. "
-                f"Pass scheduler_kwargs={{'grace_period': {kl_warmup}}} or scheduler='fifo'.",
+                f"{hint}",
                 UserWarning,
                 stacklevel=2,
             )

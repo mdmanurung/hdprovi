@@ -341,7 +341,10 @@ def calibrate_protein_intervals(
     target
         Coverage the control entries must reach.
     tolerance
-        Pooled control coverage must lie within ``target +/- tolerance`` after the offset.
+        Coverage tolerance for ``pooled_within_tolerance``: two-sided ``target +/- tolerance``
+        when ``per_protein=False``, and one-sided ``>= target - tolerance`` when
+        ``per_protein=True`` (since discrete per-protein offsets naturally achieve coverage
+        at or above ``target``).
     min_protein_coverage
         Proteins whose control coverage stays below this are labelled ``"uncalibrated"``.
     max_offset
@@ -424,6 +427,15 @@ def calibrate_protein_intervals(
         raise ValueError("controls select no measured entry.")
 
     if per_protein:
+        if observed_counts is None:
+            warnings.warn(
+                "calibrate_protein_intervals(..., per_protein=True) called without observed_counts: "
+                "adjusted upper bounds (hi + offset_p) are uncapped and may exceed observed counts y, "
+                "and split-conformal coverage is evaluated on N=0 (native=0) controls only. "
+                "Pass observed_counts to clamp adjusted bounds to [0, y].",
+                UserWarning,
+                stacklevel=2,
+            )
         n_prots = lo.shape[1]
         offsets_list: list[Any] = []
         used_vec = np.zeros(n_prots, dtype=np.float64)
@@ -461,7 +473,7 @@ def calibrate_protein_intervals(
             {"offset": offset_out, "coverage": per_protein_cov, "status": status_list},
             index=lo.columns,
         )
-        within_tol = (not any_capped) and abs(pooled - target) <= tolerance
+        within_tol = (not any_capped) and (pooled >= target - tolerance)
         used_shift = pd.Series(used_vec, index=lo.columns)
         adj_lo = lo.sub(used_shift, axis=1).clip(lower=0.0)
         adj_hi = hi.add(used_shift, axis=1)

@@ -128,7 +128,8 @@ class _DiagnosticsMixin:
         table = self.module.protein_batch_mask
         if table is not None:
             codes = np.asarray(manager.get_from_registry(self.module.panel_key)).reshape(-1).astype(int)
-            available = np.stack([table[str(code)] for code in codes[idx]]).astype(bool)
+            flat = {k: np.asarray(v, dtype=bool).reshape(-1) for k, v in table.items()}
+            available = np.stack([flat[str(code)] for code in codes[idx]])
 
         sp_mask = getattr(self.module, "sample_protein_mask", None)
         if sp_mask is not None and not bool(sp_mask.all().item()):

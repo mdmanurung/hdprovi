@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -149,6 +150,7 @@ def check_protein_collapse(
         )
 
     native_df = decomp["native"]
+    nat_post_df = decomp.get("native_posterior", native_df)
     raw_df = _raw_protein_frame(model, target, row_index=native_df.index)
     ambient_df = decomp["ambient"]
     nsp_df = decomp["nonspecific"]
@@ -223,13 +225,23 @@ def check_protein_collapse(
         mean_pos = float(np.mean(finite_pos)) if finite_pos.size else float("nan")
         p95_pos = float(np.percentile(finite_pos, 95)) if finite_pos.size else float("nan")
         p995_pos = float(np.percentile(finite_pos, 99.5)) if finite_pos.size else float("nan")
+        nat_post_v = nat_post_df[prot].to_numpy(dtype=np.float64)[valid] if prot in nat_post_df.columns else nat_v
+        finite_nat_post = nat_post_v[np.isfinite(nat_post_v)]
+        p995_nat = float(np.percentile(finite_nat_post, 99.5)) if finite_nat_post.size else float("nan")
+        n_pos_cells = int(np.sum(finite_pos >= 0.5))
         rho = _safe_spearman(raw_v, nat_v)
 
         status = "OK"
         low_native = native_fraction < thr.switched_off_native_fraction
         # Exempt true rare-population markers (e.g. pDC CD303 at ~0.5% of cells) whose
-        # 99.5th-percentile posterior positivity clearly separates foreground cells.
-        is_rare_marker = np.isfinite(p995_pos) and p995_pos >= thr.rare_marker_fg_p995
+        # 99.5th-percentile posterior positivity AND denoised native counts clearly separate foreground cells.
+        is_rare_marker = (
+            np.isfinite(p995_pos)
+            and p995_pos >= thr.rare_marker_fg_p995
+            and n_pos_cells >= 1
+            and np.isfinite(p995_nat)
+            and p995_nat >= 1.0
+        )
         low_p95 = (p95_fg < thr.switched_off_fg_p95) and not is_rare_marker
         # The exemption covers both rules: a population under 5% of cells has a low mean native
         # share by construction, so a rare marker with low native share is a WARN, not a FAIL.
@@ -447,6 +459,7 @@ def check_ambient_isotype_calibration(
             iso_raw_mean = float(
                 np.mean(full_raw_df[_lookup_col(full_raw_df, iso_col)].to_numpy(dtype=np.float64)[valid])
             )
+            iso_log2_ratio = float(np.log2((iso_obs_mean + 1e-6) / (iso_raw_mean + 1e-6)))
             max_iso_native = float(np.fmax(max_iso_native, iso_nat_mean))
             if iso_nat_mean > thr.isotype_native_leak_tol:
                 flags.append(
@@ -460,6 +473,21 @@ def check_ambient_isotype_calibration(
                         message=f"Isotype control {iso!r} has non-zero native signal ({iso_nat_mean:.4g}).",
                     )
                 )
+            if iso_raw_mean >= thr.min_raw_mean_for_collapse and abs(iso_log2_ratio) > thr.isotype_drift_log2_warn:
+                flags.append(
+                    DiagnosticFlag(
+                        code="ISOTYPE_CALIBRATION_DRIFT",
+                        severity="WARN",
+                        scope="protein",
+                        target=str(iso),
+                        value=iso_log2_ratio,
+                        threshold=thr.isotype_drift_log2_warn,
+                        message=(
+                            f"Isotype control {iso!r} fitted total mean drifts from raw mean "
+                            f"(log2(fitted/raw)={iso_log2_ratio:+.2f}, threshold +/-{thr.isotype_drift_log2_warn:.2f})."
+                        ),
+                    )
+                )
             rows.append(
                 {
                     "feature": str(iso),
@@ -470,7 +498,7 @@ def check_ambient_isotype_calibration(
                         np.mean(full_decomp["nonspecific"][iso_col].to_numpy(dtype=np.float64)[valid])
                     ),
                     "mean_observed": iso_obs_mean,
-                    "log2_obs_over_raw": float(np.log2((iso_obs_mean + 1e-6) / (iso_raw_mean + 1e-6))),
+                    "log2_obs_over_raw": iso_log2_ratio,
                 }
             )
         metrics["max_isotype_native_mean"] = max_iso_native
@@ -657,10 +685,16 @@ def check_rna_protein_concordance(
     )
     post_df = decomp.get("native_posterior")
     raw_df = _raw_protein_frame(model, target, row_index=native_df.index)
+    manager = model.get_anndata_manager(target, required=True)
+    reg_genes = {str(g) for g in manager.get_state_registry(REGISTRY_KEYS.X_KEY).column_names}
     rows: list[dict[str, Any]] = []
     flags: list[DiagnosticFlag] = []
+    skipped_genes: list[tuple[str, str]] = []
 
     for prot, gene in marker_pairs.items():
+        if str(gene) not in reg_genes:
+            skipped_genes.append((str(prot), str(gene)))
+            continue
         try:
             prot_col = _lookup_col(native_df, prot)
         except KeyError as exc:
@@ -715,6 +749,17 @@ def check_rna_protein_concordance(
             row_rec["rho_native_posterior"] = rho_post
             row_rec["delta_rho_posterior"] = rho_post - rho_raw
         rows.append(row_rec)
+
+    if skipped_genes:
+        skipped_desc = [f"{p}:{g}" for p, g in skipped_genes]
+        if marker_pairs and not rows:
+            raise KeyError(f"None of the marker_pairs genes are in the registered RNA axis: {skipped_desc}.")
+        warnings.warn(
+            f"Skipping {len(skipped_genes)} marker_pair(s) whose cognate gene is absent from the "
+            f"registered RNA axis (e.g., filtered out of HVGs): {skipped_desc}.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     table = pd.DataFrame(rows).set_index("protein") if rows else pd.DataFrame()
     finite_rhos = table["rho_native"].dropna() if len(table) else pd.Series(dtype=float)

@@ -37,6 +37,7 @@ class DiagnosticThresholds:
 
     # Ambient & isotype calibration
     isotype_native_leak_tol: float = 1e-3
+    isotype_drift_log2_warn: float = 2.0
     ambient_dominance_warn: float = 0.85
     ambient_drift_log2_warn: float = 1.5
     ambient_order_min_spearman: float = 0.10
@@ -82,7 +83,19 @@ class DiagnosticFlag:
 
 @dataclass
 class DiagnosticReport:
-    """Unified diagnostic report aggregating flags, per-feature/latent tables, and summary metrics."""
+    """Unified diagnostic report aggregating flags, per-feature/latent tables, and summary metrics.
+
+    Parameters
+    ----------
+    flags
+        Structured :class:`~hdprovi.DiagnosticFlag` findings emitted by diagnostic checks.
+    tables
+        Per-feature, per-sample, or latent summary tables keyed by check name.
+    metrics
+        Scalar summary metrics aggregated across checks.
+    thresholds
+        :class:`~hdprovi.DiagnosticThresholds` instance used to evaluate the flags.
+    """
 
     flags: list[DiagnosticFlag] = field(default_factory=list)
     tables: dict[str, pd.DataFrame] = field(default_factory=dict)
@@ -268,7 +281,13 @@ class DiagnosticReport:
         return "\n".join(lines) + "\n"
 
     def plot(self, *, save_path: str | None = None) -> Any:
-        """Render a diagnostic summary figure (requires optional ``matplotlib``)."""
+        """Render a diagnostic summary figure (requires optional ``matplotlib``).
+
+        Parameters
+        ----------
+        save_path
+            Optional filesystem path where the rendered figure is saved.
+        """
         from ._plots import plot_diagnostic_report
 
         return plot_diagnostic_report(self, save_path=save_path)
@@ -281,7 +300,19 @@ class DiagnosticReport:
         label: bool = True,
         save_path: str | None = None,
     ) -> Any:
-        """Render the pre/post decontamination scatter plot from ``tables['protein_feature_diff']``."""
+        """Render the pre/post decontamination scatter plot from ``tables['protein_feature_diff']``.
+
+        Parameters
+        ----------
+        pct_diff_threshold
+            Minimum percent-removed threshold for highlighting and labeling proteins.
+        num_features
+            Optional cap on the number of top-shifted proteins labeled on the plot.
+        label
+            Whether to annotate highlighted proteins with their names.
+        save_path
+            Optional filesystem path where the rendered figure is saved.
+        """
         from ._plots import plot_decontamination_diff
 
         feat = self.tables.get("protein_feature_diff")
