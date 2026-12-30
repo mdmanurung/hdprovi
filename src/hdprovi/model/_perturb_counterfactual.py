@@ -31,6 +31,7 @@ from hdprovi.model._v2_counterfactual import (
     _resolve_batch_indices,
     _resolve_cell_indices,
     _resolve_donor_groups,
+    _resolve_protein_batch_indices,
     _resolve_target_indices,
     _ridge_gram_inv,
     _ridge_projection,
@@ -168,6 +169,7 @@ def predict_covariate_counterfactual(
     _check_library_size(library_size)
     _validate_wt_decoder(model, wt_decoder)
     batch_indices, batch_attr = _resolve_batch_indices(model, transform_batch)
+    prot_batch_indices = _resolve_protein_batch_indices(model, batch_indices, transform_batch)
     cov_list = [sample_cov_keys] if isinstance(sample_cov_keys, str) else list(sample_cov_keys)
     if not cov_list:
         raise ValueError("sample_cov_keys must contain at least one column name.")
@@ -240,12 +242,13 @@ def predict_covariate_counterfactual(
     else:
         is_unseen_combo = np.zeros(n_profiles, dtype=bool)
 
-    is_extrapolation = out_of_range | (target_leverage > 1.25 * max_train_lev + 1e-9)
+    is_extrapolation = out_of_range | is_unseen_combo | (target_leverage > 1.25 * max_train_lev + 1e-9)
     if is_extrapolation.any():
         bad_profiles = [profile_names[m] for m in np.flatnonzero(is_extrapolation)]
         warnings.warn(
             f"Target covariate profile(s) {bad_profiles} extrapolate beyond the training covariate hull "
-            f"(ridge leverage > 1.25 * max_train_leverage={max_train_lev:.3g} or outside training numeric range). "
+            f"(ridge leverage > 1.25 * max_train_leverage={max_train_lev:.3g}, outside training numeric range, "
+            "or unseen categorical combination). "
             "Linear covariate extrapolation is not guaranteed to hold out of distribution.",
             UserWarning,
             stacklevel=3,
@@ -281,8 +284,9 @@ def predict_covariate_counterfactual(
     sp_mask = _sample_protein_mask_np(model)
     prot_unmeas_mask: np.ndarray | None = None
     if sp_mask is not None and not impute_unmeasured:
-        # Mask proteins never measured in any training donor entering the covariate fit.
-        prot_unmeas_mask = ~sp_mask[train_idx].any(axis=0)
+        # Mask proteins not measured across all training donors entering the covariate fit so
+        # partially measured proteins are not silently imputed across donors lacking them.
+        prot_unmeas_mask = ~sp_mask[train_idx].all(axis=0)
 
     loader_idx, inverse, _ = _loader_rows(target, cell_idx)
     n_loaded = int(loader_idx.size)
@@ -369,6 +373,7 @@ def predict_covariate_counterfactual(
                 u_loc,
                 library_size=library_size,
                 batch_indices=batch_indices,
+                protein_batch_indices=prot_batch_indices,
                 cont_covs=tensors.get(REGISTRY_KEYS.CONT_COVS_KEY),
                 cat_covs=tensors.get(REGISTRY_KEYS.CAT_COVS_KEY),
                 target_chunk_size=target_chunk_size,
@@ -569,9 +574,9 @@ def ot_counterfactual_pairing(
     HDProVI's confounder-free shared cell-state space ``u`` (using pure NumPy/SciPy
     log-stabilized Sinkhorn). Finite ``reg_m`` (default ``0.2``) relaxes marginal constraints
     so differential abundance or unmatched cell states do not force cross-type mis-pairing;
-    cells with ``marginal_mass_ratio < 0.1`` are flagged ``low_support=True`` in
-    ``group1_cells`` and masked to ``NaN`` in ``ite_rna`` and ``ite_protein_native``.
-    Non-convergence emits a ``UserWarning``.
+    cells with ``marginal_mass_ratio < 0.1`` or absolute row-mass ratio ``row_mass * n1 < 0.05``
+    are flagged ``low_support=True`` in ``group1_cells`` and masked to ``NaN`` in ``ite_rna``
+    and ``ite_protein_native``. Non-convergence emits a ``UserWarning``.
 
     Returns model-free barycentric Individual Treatment Effects (ITEs) on library-normalized
     ``log1p`` RNA and ambient-clean, batch-efficiency-harmonized ``log1p`` native protein
@@ -591,6 +596,7 @@ def ot_counterfactual_pairing(
     _validate_random_state(random_state)
     _check_library_size(library_size)
     batch_indices, batch_attr = _resolve_batch_indices(model, transform_batch)
+    prot_batch_indices = _resolve_protein_batch_indices(model, batch_indices, transform_batch)
 
     target = model._validate_anndata(adata)
     obs_df = model._get_obs_df(target)
@@ -611,10 +617,10 @@ def ot_counterfactual_pairing(
         idx2 = np.sort(rng.choice(idx2, size=int(max_cells_per_group), replace=False))
 
     u1, rna1, prot1 = _extract_observed_log_features(
-        model, target, idx1, library_size=library_size, batch_indices=batch_indices, batch_size=batch_size
+        model, target, idx1, library_size=library_size, batch_indices=prot_batch_indices, batch_size=batch_size
     )
     u2, rna2, prot2 = _extract_observed_log_features(
-        model, target, idx2, library_size=library_size, batch_indices=batch_indices, batch_size=batch_size
+        model, target, idx2, library_size=library_size, batch_indices=prot_batch_indices, batch_size=batch_size
     )
 
     # Squared Euclidean cost in u, median-normalized so reg is scale-invariant.
@@ -641,7 +647,7 @@ def ot_counterfactual_pairing(
     col_med = float(np.median(col_ratio))
     row_mass_rel = row_ratio / max(row_med, 1e-12)
     col_mass_rel = col_ratio / max(col_med, 1e-12)
-    low_support = (~np.isfinite(row_mass_rel)) | (row_mass_rel < 0.1)
+    low_support = (~np.isfinite(row_mass_rel)) | (row_mass_rel < 0.1) | (~np.isfinite(row_ratio)) | (row_ratio < 0.05)
 
     # Row-normalized barycentric transport weights W_{ij} = P_{ij} / sum_j P_{ij}.
     w_bary = coupling / np.maximum(row_mass[:, None], 1e-30)
@@ -657,7 +663,7 @@ def ot_counterfactual_pairing(
         fin2 = np.isfinite(prot2).astype(np.float64)
         w_denom = w_bary @ fin2
         ctrl_prot = np.where(
-            w_denom > 1e-12, (w_bary @ np.nan_to_num(prot2, nan=0.0)) / np.maximum(w_denom, 1e-12), np.nan
+            w_denom >= 0.5, (w_bary @ np.nan_to_num(prot2, nan=0.0)) / np.maximum(w_denom, 0.5), np.nan
         )
         ite_prot_arr = prot1.astype(np.float64) - ctrl_prot
 

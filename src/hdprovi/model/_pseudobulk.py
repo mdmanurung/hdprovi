@@ -211,10 +211,17 @@ def export_pseudobulk(
     """Export sample-level pseudobulk objects per ``cell_type_key`` level with noise-aware RNA/protein summaries.
 
     .. warning::
-        Raw RNA counts in ``.X`` / ``.layers["counts"]`` can be tested directly with
-        ``edgeR``, ``PyDESeq2``, or ``dreamlet`` (or ``.layers["rna_ambient_clean"]``
-        when ``rna_ambient_profile`` is active and ambient RNA is confounded with
-        condition). For **protein** frequentist count-GLM p-values, fit the GLM to
+        For **RNA** formal count-GLM inference (``edgeR``, ``PyDESeq2``, or
+        ``dreamlet``), always fit the GLM to the raw integer counts in ``.X`` /
+        ``.layers["counts"]`` (adding ``batch`` and, when ``rna_ambient_profile`` is
+        active, ``obs["mean_log_rna_ambient_burden"]`` or
+        ``obs["rna_ambient_fraction"]`` as design covariates if ambient RNA may be
+        confounded with condition). Do **not** pass float
+        ``.layers["rna_ambient_clean"]`` (or rounded denoised counts) directly as raw
+        Negative Binomial counts for formal p-values because posterior-mean shrinkage
+        compresses dispersion; use ``.layers["rna_ambient_clean"]`` and
+        ``.layers["rna_counts_denoised"]`` for ambient-clean effect sizes and soup
+        diagnostics. For **protein** frequentist count-GLM p-values, fit the GLM to
         ``obsm["protein_raw"]`` with ``batch`` and ``obs["mean_log_ambient_burden"]``
         in the design formula, and use ``obsm["protein_native"]`` /
         ``obsm["protein_background"]`` for ambient-clean effect sizes and soup
@@ -278,6 +285,17 @@ def export_pseudobulk(
 
     target = model._validate_anndata(adata)
     s_key = model.sample_key if sample_key is None else sample_key
+    reg_donor_key = model._resolve_donor_key(None) if hasattr(model, "_resolve_donor_key") else None
+    if reg_donor_key is not None and str(reg_donor_key) != str(s_key):
+        warnings.warn(
+            f"export_pseudobulk aggregates by sample_key={s_key!r}, while the model has a "
+            f"distinct registered donor_key={reg_donor_key!r}. Multiple samples may be nested "
+            f"within the same biological donor; either pass sample_key={reg_donor_key!r} to "
+            "collapse to donor-level pseudobulks or include donor blocking/random effects "
+            "(e.g., dreamlet or limma::duplicateCorrelation) in downstream DE.",
+            UserWarning,
+            stacklevel=2,
+        )
     obs_df = model._get_obs_df(target)
     if cell_type_key not in obs_df.columns:
         raise KeyError(f"cell_type_key={cell_type_key!r} is absent from obs.")

@@ -502,6 +502,21 @@ def differential_abundance(
     n_splits = max(int(np.ceil(adata.n_obs / batch_size)), 1)
     if density_estimator == "knn":
         sample_codes = pd.Index(sample_values).get_indexer(obs[sample_key].to_numpy())
+        sample_sizes = np.bincount(sample_codes[sample_codes >= 0], minlength=len(sample_values))
+        small_samples = [
+            (sample_values[i], int(sample_sizes[i])) for i in range(len(sample_values)) if int(sample_sizes[i]) < int(k)
+        ]
+        if small_samples:
+            shown = ", ".join(f"{str(s)!r} (n={n})" for s, n in small_samples[:5])
+            more = f" and {len(small_samples) - 5} more" if len(small_samples) > 5 else ""
+            warnings.warn(
+                f"density_estimator='knn' with k={int(k)}: {len(small_samples)} sample(s) have fewer "
+                f"than k cells ({shown}{more}). Their per-sample kNN density scores are capped at "
+                "at most n_cells neighbours and may be distorted by the +0.5 pseudocount; lower k "
+                "or exclude tiny samples with sample_subset.",
+                UserWarning,
+                stacklevel=2,
+            )
         knn_counts, knn_n_ref = _knn_sample_counts(
             us_list[0], sample_codes, len(sample_values), int(k), omit_original_sample
         )
@@ -844,6 +859,8 @@ def differential_abundance_test(
                     n_b_ref = float(knn_r[q, idx_b].sum())
                     if n_a_ref <= 0.0 or n_b_ref <= 0.0:
                         donor_deltas[d_i, g_i] = np.nan
+                    elif k_a == 0.0 and k_b == 0.0:
+                        donor_deltas[d_i, g_i] = 0.0
                     else:
                         donor_deltas[d_i, g_i] = np.log((k_a + 0.5) / n_a_ref) - np.log((k_b + 0.5) / n_b_ref)
             else:

@@ -187,6 +187,82 @@ def _resolve_batch_indices(model: HDProVI, transform_batch: int | str | None) ->
     return [b], int(b)
 
 
+def _resolve_protein_batch_indices(
+    model: HDProVI,
+    batch_indices: Sequence[int],
+    transform_batch: int | str | None,
+) -> list[int]:
+    """Resolve batches used for protein decoding, excluding unstained / RNA-only batches when ``transform_batch=None``.
+
+    When ``transform_batch`` is specified explicitly, that batch is kept for both RNA and
+    protein decoding. When ``transform_batch=None`` across multiple batches, any batch with
+    no measured biological proteins (RNA-only) or no stained cells (all ``unstained_mask=True``)
+    is omitted from protein batch averaging while all batches remain in RNA decoding. Falls back
+    to ``batch_indices`` if every batch would otherwise be excluded.
+    """
+    batches = [int(b) for b in batch_indices]
+    if transform_batch is not None or len(batches) <= 1:
+        return batches
+
+    valid = np.ones(len(batches), dtype=bool)
+    bio_prot_idx, _ = _bio_protein_indices(model)
+
+    b_mask = getattr(model.module, "_batch_protein_mask", None)
+    if b_mask is not None:
+        b_mask_np = b_mask.detach().cpu().numpy().astype(bool)
+        for idx, b in enumerate(batches):
+            if b < b_mask_np.shape[1]:
+                col = b_mask_np[bio_prot_idx, b] if bio_prot_idx.size > 0 else b_mask_np[:, b]
+                if not col.any():
+                    valid[idx] = False
+    else:
+        pbm = getattr(model.module, "protein_batch_mask", None)
+        if pbm is not None and getattr(model.module, "panel_key", None) == REGISTRY_KEYS.BATCH_KEY:
+            for idx, b in enumerate(batches):
+                entry = pbm.get(str(b), pbm.get(b))
+                if entry is not None:
+                    arr = np.asarray(entry, dtype=bool).reshape(-1)
+                    col = arr[bio_prot_idx] if bio_prot_idx.size > 0 else arr
+                    if not col.any():
+                        valid[idx] = False
+
+    mgr = getattr(model, "adata_manager", None)
+    data_reg = getattr(mgr, "data_registry", None) if mgr is not None else None
+    if mgr is not None and data_reg is not None and REGISTRY_KEYS.BATCH_KEY in data_reg:
+        batch_codes = np.asarray(mgr.get_from_registry(REGISTRY_KEYS.BATCH_KEY)).reshape(-1).astype(int)
+        unst = (
+            np.asarray(mgr.get_from_registry("unstained_mask"), dtype=np.float32).reshape(-1) > 0.5
+            if "unstained_mask" in data_reg
+            else None
+        )
+        sp_mask = _sample_protein_mask_np(model)
+        sample_codes = (
+            np.asarray(mgr.get_from_registry(REGISTRY_KEYS.SAMPLE_KEY)).reshape(-1).astype(int)
+            if (sp_mask is not None and REGISTRY_KEYS.SAMPLE_KEY in data_reg)
+            else None
+        )
+        for idx, b in enumerate(batches):
+            if not valid[idx]:
+                continue
+            in_b = batch_codes == b
+            if not in_b.any():
+                continue
+            stained_in_b = (~unst[in_b]) if unst is not None else np.ones(int(in_b.sum()), dtype=bool)
+            if sp_mask is not None and sample_codes is not None:
+                s_in_b = sample_codes[in_b]
+                meas_in_b = (
+                    sp_mask[s_in_b][:, bio_prot_idx].any(axis=1)
+                    if bio_prot_idx.size > 0
+                    else sp_mask[s_in_b].any(axis=1)
+                )
+                stained_in_b = stained_in_b & meas_in_b
+            if not stained_in_b.any():
+                valid[idx] = False
+
+    kept = [b for b, ok in zip(batches, valid, strict=True) if ok]
+    return kept if kept else batches
+
+
 def _validate_wt_decoder(model: HDProVI, wt_decoder: WholeTranscriptomeDecoder | None) -> None:
     """Check that an optional :class:`~hdprovi.WholeTranscriptomeDecoder` matches ``model``."""
     if wt_decoder is None:
@@ -477,6 +553,7 @@ def _decode_z_cf_chunked(
     *,
     library_size: float,
     batch_indices: Sequence[int],
+    protein_batch_indices: Sequence[int] | None = None,
     cont_covs: torch.Tensor | None,
     cat_covs: torch.Tensor | None,
     target_chunk_size: int = 32,
@@ -495,7 +572,20 @@ def _decode_z_cf_chunked(
 
     use_z_base = getattr(model.module, "protein_background_source", "z") == "z_base"
     z_base_u = _project_z_base(model, u) if use_z_base else None
-    n_b = len(batch_indices)
+    rna_batches = [int(b) for b in batch_indices]
+    prot_batches = list(rna_batches) if protein_batch_indices is None else [int(b) for b in protein_batch_indices]
+    if not rna_batches:
+        raise ValueError("batch_indices must be non-empty.")
+    if not prot_batches:
+        prot_batches = list(rna_batches)
+    n_rna_b = len(rna_batches)
+    n_prot_b = len(prot_batches)
+    rna_set = set(rna_batches)
+    prot_set = set(prot_batches)
+    same_single_batch = n_rna_b == 1 and n_prot_b == 1 and rna_batches[0] == prot_batches[0]
+    decode_batches = (
+        list(prot_batches) if wt_decoder is not None else list(dict.fromkeys([*rna_batches, *prot_batches]))
+    )
 
     step = max(1, int(target_chunk_size))
     rna_parts: list[torch.Tensor] = []
@@ -534,8 +624,8 @@ def _decode_z_cf_chunked(
 
         z_flat = z_chunk.reshape(flat_n, z_dim)
         lib_flat = torch.full((flat_n, 1), float(library_size), dtype=z_flat.dtype, device=device)
-        if n_b == 1:
-            batch_flat = torch.full((flat_n, 1), int(batch_indices[0]), dtype=torch.long, device=device)
+        if same_single_batch:
+            batch_flat = torch.full((flat_n, 1), rna_batches[0], dtype=torch.long, device=device)
             dec = model.module.decode_counterfactual(
                 z_flat,
                 lib_flat,
@@ -546,18 +636,21 @@ def _decode_z_cf_chunked(
                 mask_isotypes=mask_isotypes,
             )
             rna_val = (
-                _decode_wt_flat(wt_decoder, z_flat, library_size=library_size, batch_indices=batch_indices)
+                _decode_wt_flat(wt_decoder, z_flat, library_size=library_size, batch_indices=rna_batches)
                 if wt_decoder is not None
                 else dec["rna_rate"]
             )
             prot_val = dec["protein_native"]
             fg_val = dec["protein_foreground_probability"]
         else:
+            rna_single: torch.Tensor | None = None
             rna_log_acc: torch.Tensor | None = None
+            prot_single: torch.Tensor | None = None
+            fg_single: torch.Tensor | None = None
             prot_log_acc: torch.Tensor | None = None
             prot_all_zero: torch.Tensor | None = None
             fg_acc: torch.Tensor | None = None
-            for b in batch_indices:
+            for b in decode_batches:
                 batch_flat = torch.full((flat_n, 1), int(b), dtype=torch.long, device=device)
                 dec_b = model.module.decode_counterfactual(
                     z_flat,
@@ -568,30 +661,46 @@ def _decode_z_cf_chunked(
                     z_base=zb_flat,
                     mask_isotypes=mask_isotypes,
                 )
-                if wt_decoder is None:
-                    scale_b = dec_b["rna_rate"] / float(library_size)
-                    lr = torch.log(scale_b.clamp_min(1e-12))
-                    rna_log_acc = lr if rna_log_acc is None else (rna_log_acc + lr)
-                pn = dec_b["protein_native"]
-                is_zero = pn == 0.0
-                prot_all_zero = is_zero if prot_all_zero is None else (prot_all_zero & is_zero)
-                # Preserve NaN on isotypes while preventing log(0) on exact-zero entries.
-                pn_safe = torch.where(torch.isnan(pn), pn, pn.clamp_min(1e-12))
-                lp = torch.log(pn_safe)
-                prot_log_acc = lp if prot_log_acc is None else (prot_log_acc + lp)
-                fg_b = dec_b["protein_foreground_probability"]
-                fg_acc = fg_b if fg_acc is None else (fg_acc + fg_b)
+                if wt_decoder is None and b in rna_set:
+                    if n_rna_b == 1:
+                        rna_single = dec_b["rna_rate"]
+                    else:
+                        scale_b = dec_b["rna_rate"] / float(library_size)
+                        lr = torch.log(scale_b.clamp_min(1e-12))
+                        rna_log_acc = lr if rna_log_acc is None else (rna_log_acc + lr)
+                if b in prot_set:
+                    pn = dec_b["protein_native"]
+                    fg_b = dec_b["protein_foreground_probability"]
+                    if n_prot_b == 1:
+                        prot_single = pn
+                        fg_single = fg_b
+                    else:
+                        is_zero = pn == 0.0
+                        prot_all_zero = is_zero if prot_all_zero is None else (prot_all_zero & is_zero)
+                        # Preserve NaN on isotypes while preventing log(0) on exact-zero entries.
+                        pn_safe = torch.where(torch.isnan(pn), pn, pn.clamp_min(1e-12))
+                        lp = torch.log(pn_safe)
+                        prot_log_acc = lp if prot_log_acc is None else (prot_log_acc + lp)
+                        fg_acc = fg_b if fg_acc is None else (fg_acc + fg_b)
             if wt_decoder is not None:
-                rna_val = _decode_wt_flat(wt_decoder, z_flat, library_size=library_size, batch_indices=batch_indices)
+                rna_val = _decode_wt_flat(wt_decoder, z_flat, library_size=library_size, batch_indices=rna_batches)
+            elif n_rna_b == 1:
+                assert rna_single is not None
+                rna_val = rna_single
             else:
                 assert rna_log_acc is not None
-                scale_ref = torch.exp(rna_log_acc / float(n_b))
+                scale_ref = torch.exp(rna_log_acc / float(n_rna_b))
                 scale_ref = scale_ref / scale_ref.sum(dim=-1, keepdim=True).clamp_min(1e-12)
                 rna_val = float(library_size) * scale_ref
-            assert prot_log_acc is not None and prot_all_zero is not None and fg_acc is not None
-            prot_geom = torch.exp(prot_log_acc / float(n_b))
-            prot_val = torch.where(prot_all_zero, torch.zeros_like(prot_geom), prot_geom)
-            fg_val = fg_acc / float(n_b)
+            if n_prot_b == 1:
+                assert prot_single is not None and fg_single is not None
+                prot_val = prot_single
+                fg_val = fg_single
+            else:
+                assert prot_log_acc is not None and prot_all_zero is not None and fg_acc is not None
+                prot_geom = torch.exp(prot_log_acc / float(n_prot_b))
+                prot_val = torch.where(prot_all_zero, torch.zeros_like(prot_geom), prot_geom)
+                fg_val = fg_acc / float(n_prot_b)
 
         shape_prefix = (n_draws, bsz, k) if is_3d else (bsz, k)
         rna_parts.append(rna_val.reshape(*shape_prefix, -1))
@@ -644,6 +753,7 @@ def sample_counterfactual_expression(
     _check_library_size(library_size)
     _validate_wt_decoder(model, wt_decoder)
     batch_indices, batch_attr = _resolve_batch_indices(model, transform_batch)
+    prot_batch_indices = _resolve_protein_batch_indices(model, batch_indices, transform_batch)
 
     target = model._validate_anndata(adata)
     cell_idx = _resolve_cell_indices(target, indices)
@@ -717,6 +827,7 @@ def sample_counterfactual_expression(
                 u_draws,
                 library_size=library_size,
                 batch_indices=batch_indices,
+                protein_batch_indices=prot_batch_indices,
                 cont_covs=tensors.get(REGISTRY_KEYS.CONT_COVS_KEY),
                 cat_covs=tensors.get(REGISTRY_KEYS.CAT_COVS_KEY),
                 target_chunk_size=target_chunk_size,
@@ -828,6 +939,7 @@ def local_sample_distances_in_feature_space(
         raise ValueError(f"Unsupported norm {norm!r}; choose 'l2' or 'l1'.")
     _validate_wt_decoder(model, wt_decoder)
     batch_indices, _ = _resolve_batch_indices(model, transform_batch)
+    prot_batch_indices = _resolve_protein_batch_indices(model, batch_indices, transform_batch)
 
     target = model._validate_anndata(adata)
     cell_idx = _resolve_cell_indices(target, indices)
@@ -905,6 +1017,7 @@ def local_sample_distances_in_feature_space(
                 u,
                 library_size=library_size,
                 batch_indices=batch_indices,
+                protein_batch_indices=prot_batch_indices,
                 cont_covs=tensors.get(REGISTRY_KEYS.CONT_COVS_KEY),
                 cat_covs=tensors.get(REGISTRY_KEYS.CAT_COVS_KEY),
                 target_chunk_size=target_chunk_size,
@@ -992,6 +1105,7 @@ def _stream_counterfactual_sample_means(
     batch_size: int = 256,
     library_size: float = 1e4,
     batch_indices: Sequence[int] = (0,),
+    protein_batch_indices: Sequence[int] | None = None,
     target_chunk_size: int = 32,
     group_labels: np.ndarray | None = None,
     admissible_targets: np.ndarray | None = None,
@@ -1048,6 +1162,7 @@ def _stream_counterfactual_sample_means(
                 u_loc,
                 library_size=library_size,
                 batch_indices=batch_indices,
+                protein_batch_indices=protein_batch_indices,
                 cont_covs=tensors.get(REGISTRY_KEYS.CONT_COVS_KEY),
                 cat_covs=tensors.get(REGISTRY_KEYS.CAT_COVS_KEY),
                 target_chunk_size=target_chunk_size,
@@ -1151,6 +1266,7 @@ def attribute_sample_shifts(
     if pseudocount <= 0 or protein_pseudocount <= 0:
         raise ValueError("pseudocount and protein_pseudocount must be positive.")
     batch_indices, _ = _resolve_batch_indices(model, transform_batch)
+    prot_batch_indices = _resolve_protein_batch_indices(model, batch_indices, transform_batch)
     resolved_donor_key = model._resolve_donor_key(donor_key)
 
     target = model._validate_anndata(adata)
@@ -1189,6 +1305,7 @@ def attribute_sample_shifts(
         batch_size=batch_size,
         library_size=library_size,
         batch_indices=batch_indices,
+        protein_batch_indices=prot_batch_indices,
         group_labels=group_labels,
         admissible_targets=admissible_targets,
         wt_decoder=wt_decoder,
@@ -1488,6 +1605,7 @@ def get_sample_covariate_effects(
     if pseudocount <= 0 or protein_pseudocount <= 0:
         raise ValueError("pseudocount and protein_pseudocount must be positive.")
     batch_indices, _ = _resolve_batch_indices(model, transform_batch)
+    prot_batch_indices = _resolve_protein_batch_indices(model, batch_indices, transform_batch)
     cov_list = [sample_cov_keys] if isinstance(sample_cov_keys, str) else list(sample_cov_keys)
     if not cov_list:
         raise ValueError("sample_cov_keys must contain at least one column name.")
@@ -1635,6 +1753,7 @@ def get_sample_covariate_effects(
             batch_size=batch_size,
             library_size=library_size,
             batch_indices=batch_indices,
+            protein_batch_indices=prot_batch_indices,
             target_chunk_size=target_chunk_size,
             group_labels=group_labels,
             admissible_targets=admissible_targets,
@@ -1720,11 +1839,17 @@ def _compute_eb_moderated_t_arrays(
     *,
     excluded_mask: np.ndarray | None = None,
     paired: bool = False,
+    delta: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, float]:
-    """Compute Smyth (2004) Empirical-Bayes moderated t-statistics and p-values on log2 matrices.
+    """Compute Empirical-Bayes moderated t-statistics and ``limma::treat`` p-values on log2 matrices.
 
-    Returns ``(lfc, t_stat, pvalue, d0, s0_sq)``.
+    When ``delta == 0.0``, implements the exact Smyth (2004) moderated t-test. When
+    ``delta > 0.0``, implements the exact McCarthy & Smyth (2009) ``limma::treat``
+    composite-null test (``H0: |LFC| <= delta``). Returns ``(lfc, t_stat, pvalue, d0, s0_sq)``.
     """
+    if not np.isfinite(delta) or delta < 0.0:
+        raise ValueError(f"delta must be finite and >= 0; got {delta!r}.")
+    delta_f = float(delta)
     n_feat = y1.shape[1]
     excl = np.zeros(n_feat, dtype=bool) if excluded_mask is None else np.asarray(excluded_mask, dtype=bool)
     lfc = np.full(n_feat, np.nan, dtype=np.float64)
@@ -1785,7 +1910,13 @@ def _compute_eb_moderated_t_arrays(
             s2_post = np.full_like(s2_o, s0_sq)
             se = np.sqrt(np.maximum(s2_post, 1e-12) * v_o)
             t_o = np.where((lfc_o == 0.0) & (s2_o == 0.0), 0.0, lfc_o / se)
-            p_o = 2.0 * scipy_norm.sf(np.abs(t_o))
+            if delta_f > 0.0:
+                abs_lfc = np.abs(lfc_o)
+                t_right = (abs_lfc - delta_f) / se
+                t_left = (abs_lfc + delta_f) / se
+                p_o = np.minimum(1.0, scipy_norm.sf(t_right) + scipy_norm.sf(t_left))
+            else:
+                p_o = 2.0 * scipy_norm.sf(np.abs(t_o))
         else:
             if d0 > 0.0 and np.isfinite(s0_sq):
                 s2_post = (d0 * s0_sq + df_o * s2_o) / (d0 + df_o)
@@ -1795,7 +1926,13 @@ def _compute_eb_moderated_t_arrays(
                 df_post = df_o
             se = np.sqrt(np.maximum(s2_post, 1e-12) * v_o)
             t_o = np.where((lfc_o == 0.0) & (s2_post <= 1e-12), 0.0, lfc_o / se)
-            p_o = 2.0 * scipy_t.sf(np.abs(t_o), df=df_post)
+            if delta_f > 0.0:
+                abs_lfc = np.abs(lfc_o)
+                t_right = (abs_lfc - delta_f) / se
+                t_left = (abs_lfc + delta_f) / se
+                p_o = np.minimum(1.0, scipy_t.sf(t_right, df=df_post) + scipy_t.sf(t_left, df=df_post))
+            else:
+                p_o = 2.0 * scipy_t.sf(np.abs(t_o), df=df_post)
         t_stat[ok_idx] = t_o
         pvalue[ok_idx] = np.clip(p_o, 0.0, 1.0)
     return lfc, t_stat, pvalue, d0, s0_sq
@@ -1899,7 +2036,7 @@ def _dirichlet_bootstrap_de_table(
             prob_de[j] = p_de
             bayes_factor[j] = float(np.log(max(p_de, 1e-12) / max(1.0 - p_de, 1e-12)))
 
-    # Empirical-Bayes moderated t-test (Smyth 2004 / limma) across donor log2 means.
+    # Empirical-Bayes moderated t-test (Smyth 2004 / McCarthy & Smyth 2009 limma::treat) across donor log2 means.
     with np.errstate(invalid="ignore"):
         y1 = np.where(np.isfinite(g1_mat), np.log2(g1_mat + pseudocount), np.nan)
         y2 = np.where(np.isfinite(g2_mat), np.log2(g2_mat + pseudocount), np.nan)
@@ -1908,6 +2045,7 @@ def _dirichlet_bootstrap_de_table(
         y2,
         excluded_mask=excl,
         paired=paired,
+        delta=delta,
     )
     eb_fdr = _benjamini_hochberg(eb_p)
     is_de_eb = (eb_fdr <= fdr_target) & (np.abs(eb_lfc) >= delta) if delta > 0.0 else (eb_fdr <= fdr_target)
@@ -1987,13 +2125,23 @@ def _dirichlet_bootstrap_de_table(
 
 
 def _sort_de_table(df: pd.DataFrame) -> pd.DataFrame:
-    """Order a DE table: kept features first, then by ``prob_de`` and ``|lfc_mean|``, descending."""
+    """Order a DE table: kept features first, then by ``eb_pvalue`` ascending and ``|eb_lfc|`` descending."""
     df = df.copy()
+    if "eb_pvalue" in df.columns:
+        lfc_col = "eb_lfc" if "eb_lfc" in df.columns else "lfc_mean"
+        df["_abs_lfc"] = df[lfc_col].abs()
+        return df.sort_values(
+            by=["excluded_switched_off", "eb_pvalue", "_abs_lfc"],
+            ascending=[True, True, False],
+            na_position="last",
+            kind="mergesort",
+        ).drop(columns=["_abs_lfc"])
     df["_abs_lfc"] = df["lfc_mean"].abs()
     return df.sort_values(
         by=["excluded_switched_off", "prob_de", "_abs_lfc"],
         ascending=[True, False, False],
         na_position="last",
+        kind="mergesort",
     ).drop(columns=["_abs_lfc"])
 
 
@@ -2192,16 +2340,31 @@ def donor_bootstrapped_differential_expression(
     impute_unmeasured: bool = False,
     n_permutations: int = 0,
 ) -> dict[str, pd.DataFrame]:
-    """Donor-level counterfactual DE for RNA and ambient-clean native protein.
+    """Donor-level counterfactual DE for RNA and ambient-clean native protein (exploratory screening).
 
-    Combines Smyth (2004) Empirical-Bayes moderated t-testing across donor log2
-    counterfactual means (``eb_t_stat``, ``eb_pvalue``, ``eb_fdr``, ``is_de_eb``) with
-    Dirichlet donor-bootstrap effect summaries (``lfc_mean``, ``prob_de``, ``expected_fdr``,
-    ``is_de_fdr``) and optional fast vectorized donor-label permutations (``n_permutations > 0``).
+    Combines exact McCarthy & Smyth (2009) ``limma::treat`` composite-null Empirical-Bayes
+    moderated t-testing (``H0: |LFC| <= delta`` when ``delta > 0``; exact Smyth 2004
+    moderated t-test when ``delta == 0``) across donor log2 counterfactual means
+    (``eb_lfc``, ``eb_t_stat``, ``eb_pvalue``, ``eb_fdr``, ``is_de_eb``) with Dirichlet
+    donor-bootstrap effect summaries (``lfc_mean``, ``prob_de``, ``expected_fdr``,
+    ``is_de_fdr``) and optional fast vectorized donor-label permutations
+    (``n_permutations > 0``). Output tables are ordered by ``eb_pvalue`` ascending (kept
+    features first, ``|eb_lfc|`` descending as tie-breaker).
+
+    **Scope (exploratory screening vs. formal inference):** Counterfactual DE is intended for
+    exploratory screening and prioritization of ambient-clean cell-state shifts. Because all
+    genes and proteins are decoded through a shared latent representation and neural decoder,
+    strong true biological shifts on a subset of features can induce partial-null pleiotropic
+    spillover onto correlated null features. For formal frequentist DE claims and calibrated
+    hypothesis tests, export raw integer pseudobulk counts with
+    :meth:`~hdprovi.HDProVI.export_pseudobulk` and test with ``edgeR``, ``DESeq2``/``PyDESeq2``,
+    or ``dreamlet``.
 
     Supports biological donor collapsing via ``donor_key`` (auto-detecting paired longitudinal
-    designs when the same donors appear in both groups), support masking via ``admissibility``,
-    geometric-mean cross-batch decoding (``transform_batch=None``), and whole-transcriptome
+    designs when the same donors appear in both groups), common-support intersection across
+    active contrasted donors when ``admissibility`` is provided, geometric-mean cross-batch
+    decoding (``transform_batch=None``, automatically excluding unstained and RNA-only batches
+    from protein batch averaging while keeping all batches for RNA), and whole-transcriptome
     RNA decoding via ``wt_decoder``.
     """
     model._check_if_trained(warn=False)
@@ -2219,6 +2382,7 @@ def donor_bootstrapped_differential_expression(
     if pseudocount <= 0 or protein_pseudocount <= 0:
         raise ValueError("pseudocount and protein_pseudocount must be positive.")
     batch_indices, batch_attr = _resolve_batch_indices(model, transform_batch)
+    prot_batch_indices = _resolve_protein_batch_indices(model, batch_indices, transform_batch)
     resolved_donor_key = model._resolve_donor_key(donor_key)
 
     target = model._validate_anndata(adata)
@@ -2258,6 +2422,20 @@ def donor_bootstrapped_differential_expression(
     admissible_targets = (
         model._admissibility_rows(admissibility, cell_names)[:, all_targets] if admissibility is not None else None
     )
+    if admissible_targets is not None:
+        # Intersect support across all active contrasted donors so both groups are averaged
+        # on the exact same common-support cells rather than mixing cell composition into LFCs.
+        active_targets = admissible_targets.any(axis=0)
+        if active_targets.any():
+            common_cells = admissible_targets[:, active_targets].all(axis=1)
+            if not common_cells.any():
+                warnings.warn(
+                    "Common-support intersection across active contrasted donors has 0 admissible "
+                    "cells; counterfactual means and DE statistics will be NaN.",
+                    UserWarning,
+                    stacklevel=3,
+                )
+            admissible_targets = np.where(active_targets[None, :], common_cells[:, None], False)
 
     rna_means, prot_means, counts, target_counts = _stream_counterfactual_sample_means(
         model,
@@ -2267,6 +2445,7 @@ def donor_bootstrapped_differential_expression(
         batch_size=batch_size,
         library_size=library_size,
         batch_indices=batch_indices,
+        protein_batch_indices=prot_batch_indices,
         group_labels=None,
         admissible_targets=admissible_targets,
         wt_decoder=wt_decoder,

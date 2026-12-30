@@ -772,8 +772,10 @@ def decompose_sample_divergence(
     - ``cell_state``: proportion-weighted sum of within-cell-type conditional kNN KL divergences
       ``sum_c pi_s(c) KL(p_s(z|c) || p_t(z|c)) + sum_c pi_t(c) KL(p_t(z|c) || p_s(z|c))`` across
       cell types with at least ``k + 1`` cells in both samples, size-matched to
-      ``min(n_s(c), n_t(c))`` to eliminate unequal-count finite-sample bias and clamped only
-      after combining both directions.
+      ``m = min(n_s(c), n_t(c))`` with the exact Wang et al. (2009) leave-one-out correction
+      ``+ log(m / (m - 1))``, summed without extrapolating onto dropped rare types (covered
+      probability mass is reported in ``covered_mass``), and clamped only after combining both
+      directions.
     - ``total``: ``composition + cell_state``.
     - ``state_fraction``: ``cell_state / total`` (NaN on zero diagonal).
 
@@ -883,10 +885,13 @@ def decompose_sample_divergence(
                         log_rho_i = log_rho_full[(i, c_i)]
                         log_rho_j = np.log(np.maximum(_kth_cdist_self(x_j_use, k, self_match=True), 1e-300))
 
+                    m = int(x_i_use.shape[0])
+                    loo_bias = float(np.log(m / (m - 1))) if m > 1 else 0.0
                     nu_ij, nu_ji = _kth_cdist_pair(x_i_use, x_j_use, k)
-                    # Unclamped directed KL on size-matched clouds (log(m / m) == 0); clamp only after summing.
-                    kl_ij = float(d * np.mean(np.log(np.maximum(nu_ij, 1e-300)) - log_rho_i))
-                    kl_ji = float(d * np.mean(np.log(np.maximum(nu_ji, 1e-300)) - log_rho_j))
+                    # Unclamped Wang et al. (2009) leave-one-out directed kNN KL on size-matched
+                    # clouds (m - 1 within-sample vs m cross-sample neighbours); clamp only after summing.
+                    kl_ij = float(d * np.mean(np.log(np.maximum(nu_ij, 1e-300)) - log_rho_i) + loo_bias)
+                    kl_ji = float(d * np.mean(np.log(np.maximum(nu_ji, 1e-300)) - log_rho_j) + loo_bias)
                     state_ij += props[i, c_i] * kl_ij
                     state_ji += props[j, c_i] * kl_ji
                     mass_i += props[i, c_i]
@@ -897,9 +902,9 @@ def decompose_sample_divergence(
                 if n_eval == 0:
                     d_state[i, j] = d_state[j, i] = np.nan
                 else:
-                    norm_ij = state_ij / mass_i if mass_i > 0.0 else 0.0
-                    norm_ji = state_ji / mass_j if mass_j > 0.0 else 0.0
-                    d_state[i, j] = d_state[j, i] = max(norm_ij + norm_ji, 0.0)
+                    # Do not divide by mass_i / mass_j: state_ij is already weighted by props[i, c_i];
+                    # dividing would extrapolate abundant cell types onto dropped rare types.
+                    d_state[i, j] = d_state[j, i] = max(state_ij + state_ji, 0.0)
 
     if any_skipped:
         warnings.warn(

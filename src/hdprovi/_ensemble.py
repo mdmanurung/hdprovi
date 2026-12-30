@@ -76,9 +76,20 @@ def combine_hdprovi_seed_results(
     (``ddof=1``). ``<name>_between_seed_sd`` includes posterior-draw noise: with ``D`` draws
     per seed, each within-seed mean carries a variance of about ``var_within / D`` that
     is not training variation. ``<name>_between_seed_sd_draw_corrected`` removes it:
-    ``sqrt(max(var_between - mean_over_seeds(var_within) / D, 0))``. The correction assumes independent draws
-    across seeds; when two results share a ``random_state`` their draw noise is shared and it is NaN. Results with no
+    ``sqrt(max(var_between - mean_over_seeds(var_within) / D, 0))``. The correction assumes
+    independent draws across seeds: pass a distinct ``random_state`` per seed (for example
+    the training seed itself) when calling
+    :meth:`~hdprovi.HDProVI.sample_counterfactual_expression`; leaving the default
+    ``random_state=0`` across seeds shares Philox draw noise and sets
+    ``<name>_between_seed_sd_draw_corrected`` to ``NaN`` (with a warning). Results with no
     ``random_state`` attribute are taken as independent.
+
+    Accepts :class:`xarray.Dataset` outputs that retain a ``draw`` dimension (such as
+    :meth:`~hdprovi.HDProVI.sample_counterfactual_expression`). Note that
+    :meth:`~hdprovi.HDProVI.differential_expression` returns ``dict[str, pandas.DataFrame]``
+    summary tables rather than draw-level ``xarray.Dataset`` objects and cannot be passed
+    directly here; compare per-seed DE tables directly or use
+    :func:`summarize_protein_seed_stability` for per-protein noise decomposition stability.
 
     Raw latent densities (``log_density``, ``group_log_density``) have no between-seed
     summary: every seed has its own latent scale. Ratios and feature-space variables do.
@@ -88,7 +99,7 @@ def combine_hdprovi_seed_results(
     Parameters
     ----------
     results
-        Datasets by training seed, each with a ``draw`` dimension.
+        Datasets by training seed, each an :class:`xarray.Dataset` with a ``draw`` dimension.
 
     Returns
     -------
