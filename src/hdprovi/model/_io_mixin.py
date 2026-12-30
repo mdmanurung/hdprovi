@@ -62,6 +62,7 @@ if TYPE_CHECKING:
 @contextmanager
 def _native_rna_rate(module):
     """Expose ``px_['native_rate']`` as ``px_['rate']`` during eval for upstream ``library_size='latent'``."""
+    had_instance_attr = "generative" in module.__dict__
     orig_generative = module.generative
 
     def _wrapped_generative(*args, **kwargs):
@@ -75,7 +76,10 @@ def _native_rna_rate(module):
     try:
         yield
     finally:
-        module.generative = orig_generative
+        if had_instance_attr:
+            module.generative = orig_generative
+        else:
+            module.__dict__.pop("generative", None)
 
 
 class _IOMixin:
@@ -157,24 +161,34 @@ class _IOMixin:
         save_anndata
             Also save the data.
         """
+        if hasattr(self.module, "restore_frozen_reference_rows"):
+            self.module.restore_frozen_reference_rows()
         protein_names = [
             str(n) for n in self.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names
         ]
         gene_names = [str(n) for n in _get_var_names_from_manager(self.adata_manager)]
+        if self.adata is not None:
+            if hasattr(self.adata, "mod"):
+                self._check_modality_rows(self.adata)
+            self._check_registered_protein_axis(self.adata)
         # scvi writes the gene names of the AnnData as it is now, so it must still hold the registered genes.
         rna = self.adata
         if hasattr(rna, "mod"):
             rna = rna.mod[self.adata_manager.registry["setup_args"]["modalities"]["rna_layer"]]
+        saved_gene_names = gene_names
         if rna is not None:
-            # New names for the same genes are fine; fewer genes or another order would not fit the weights.
+            # New unique names for the same genes are fine; fewer, duplicated, or reordered genes are not.
             names, registered = [str(n) for n in rna.var_names], set(gene_names)
-            if len(names) != len(gene_names) or any(
-                n != g and n in registered for n, g in zip(names, gene_names, strict=True)
+            if (
+                len(names) != len(gene_names)
+                or len(set(names)) != len(names)
+                or any(n != g and n in registered for n, g in zip(names, gene_names, strict=True))
             ):
                 raise ValueError(
-                    "Genes of the training data were removed or reordered in place since setup, so the folder "
-                    "could not be loaded again; nothing was saved."
+                    "Genes of the training data were removed, duplicated, or reordered in place since setup, "
+                    "so the folder could not be loaded again; nothing was saved."
                 )
+            saved_gene_names = names
         query_surgery_meta: dict[str, Any] | None = None
         if getattr(self, "_is_query_model", False):
             cfg = dict(getattr(self, "_query_surgery_config", {}) or {})
@@ -191,7 +205,7 @@ class _IOMixin:
             }
         sidecars = {
             "protein_names": protein_names,
-            "gene_names": gene_names,
+            "gene_names": saved_gene_names,
             "sample_names": [str(s) for s in self.sample_order],
             "protein_noise_model": getattr(self.module, "protein_noise_model", "totalvi"),
             "isotype_names": getattr(self, "isotype_names", None),
@@ -211,12 +225,16 @@ class _IOMixin:
             # A data file left by another model in a reused folder would be loaded with these weights.
             for name in ("adata.h5ad", "mdata.h5mu"):
                 (Path(dir_path) / f"{prefix or ''}{name}").unlink(missing_ok=True)
+        else:
+            opposite = "adata.h5ad" if hasattr(self.adata, "mod") else "mdata.h5mu"
+            (Path(dir_path) / f"{prefix or ''}{opposite}").unlink(missing_ok=True)
         # Reference cells' u, for get_query_ood_diagnostics after a reload or a saved-folder mapping.
         ref_u_path = Path(dir_path) / f"{prefix or ''}{REF_U_FILENAME}"
-        if self._ref_u_posterior_loc is None:
+        ref_u = getattr(self, "_ref_u_posterior_loc", None)
+        if ref_u is None:
             ref_u_path.unlink(missing_ok=True)
         else:
-            np.save(ref_u_path, self._ref_u_posterior_loc, allow_pickle=False)
+            np.save(ref_u_path, ref_u, allow_pickle=False)
         write_v2_sidecars(dir_path, prefix=prefix, **sidecars)
 
     @torch.inference_mode()
@@ -361,18 +379,20 @@ class _IOMixin:
         """Export noise-aware sample-level pseudobulk objects per ``cell_type_key`` level.
 
         .. warning::
-            Raw RNA counts in ``.X`` / ``.layers["counts"]`` can be tested directly with
-            ``edgeR``, ``PyDESeq2``, or ``dreamlet`` (or ``.layers["rna_ambient_clean"]``
-            when ``rna_ambient_profile`` is active and ambient RNA is confounded with
-            condition). For **protein** frequentist count-GLM p-values, fit the GLM to
-            ``obsm["protein_raw"]`` with ``batch`` and ``obs["mean_log_ambient_burden"]``
-            in the design formula, and use ``obsm["protein_native"]`` /
-            ``obsm["protein_background"]`` for ambient-clean effect sizes and soup
-            filtering. Treating rounded ``obsm["protein_native"]`` directly as raw
-            Negative Binomial counts inflates null false-positive rates (28% vs. 4%
-            across 50 random 10-vs-10 Mulè CD4 T-cell splits under unadjusted ``edgeR``
-            QL) because joint neural denoising and per-batch background subtraction
-            compress within-batch count dispersion.
+            For **frequentist count-GLM p-values** (``edgeR`` QL, ``PyDESeq2``, ``dreamlet``),
+            fit the model to **raw integer RNA counts** in ``.X`` / ``.layers["counts"]``
+            with ``~ batch + condition`` (adding ``obs["mean_log_rna_ambient_burden"]`` when
+            ``rna_ambient_profile`` is active and ambient RNA is confounded with condition),
+            and to **raw integer protein counts** in ``obsm["protein_raw"]`` with ``batch``
+            and ``obs["mean_log_ambient_burden"]`` in the design formula. Use floating-point
+            ``.layers["rna_ambient_clean"]`` / ``.layers["rna_counts_denoised"]`` and
+            ``obsm["protein_native"]`` / ``obsm["protein_background"]`` for ambient-clean
+            effect sizes, soup filtering, and sensitivity checks rather than as drop-in raw
+            integer counts for count GLMs (treating rounded denoised counts directly as raw
+            Negative Binomial counts inflates null false-positive rates—28% vs. 4% across
+            50 random 10-vs-10 Mulè CD4 T-cell splits under unadjusted ``edgeR`` QL—because
+            joint neural denoising and per-batch background subtraction compress within-batch
+            count dispersion).
 
         Parameters
         ----------
@@ -480,7 +500,8 @@ class _IOMixin:
             library_size = 1  # upstream multiplies by None and raises TypeError
         if n_samples_overall is not None:
             # Same draw as upstream (with replacement); done here so backed data loads the drawn rows.
-            indices = np.random.choice(_as_indices(resolved, indices), n_samples_overall)
+            rng = np.random.default_rng(int(np.random.randint(0, 2**31 - 1)))
+            indices = rng.choice(_as_indices(resolved, indices), int(n_samples_overall))
         native = self.module.protein_noise_model != "totalvi"
         component = "observed" if kwargs.get("include_protein_background", False) else "native"
         native_protein = None
@@ -792,12 +813,13 @@ class _IOMixin:
         .. warning::
             Use batch-corrected counts for cross-batch visualization, UMAPs, heatmaps,
             clustering, and RNA–ADT correlation. For **frequentist donor-level pseudobulk DE**
-            (``edgeR`` QL, ``PyDESeq2``), test **raw counts** with ``~ batch + condition`` (or
-            ambient-cleaned RNA counts from :meth:`get_rna_posterior` with ``~ batch + condition``
-            when RNA ambient is confounded with condition; raw ADT with
-            ``~ batch + mean_log_ambient_burden + condition``). Passing batch-corrected or
-            plug-in denoised ADT counts directly into count-GLM DE compresses within-batch
-            variance and inflates null false-positive rates.
+            (``edgeR`` QL, ``PyDESeq2``), test **raw integer counts** with ``~ batch + condition``
+            (adding ``mean_log_rna_ambient_burden`` when RNA ambient is confounded with condition;
+            raw ADT with ``~ batch + mean_log_ambient_burden + condition``). Use floating-point
+            ambient-cleaned RNA from :meth:`get_rna_posterior` or batch-corrected counts for
+            ambient-clean effect sizes, soup filtering, and visualization rather than as drop-in
+            integer counts for count-GLM p-values, because denoising and batch correction compress
+            within-batch variance and inflate null false-positive rates.
 
         Parameters
         ----------
@@ -967,8 +989,8 @@ class _IOMixin:
                 if "native_mean" in py_orig:
                     nat_orig_raw = py_orig["native_mean"]
                 else:
-                    back_m = torch.exp(py_orig["back_alpha"] + 0.5 * py_orig["back_beta"].square())
-                    nat_orig_raw = back_m * (py_orig["fore_scale"] - 1.0)
+                    back_m = torch.exp((py_orig["back_alpha"] + 0.5 * py_orig["back_beta"].square()).clamp(max=20.0))
+                    nat_orig_raw = back_m * (py_orig["fore_scale"] - 1.0).clamp_min(1e-8)
                 if "unstained_mask" in tensors:
                     u_m_1d = tensors["unstained_mask"].reshape(-1).bool()
                     u_m = u_m_1d.view(1, -1, 1) if nat_orig_raw.ndim == 3 else u_m_1d.view(-1, 1)
@@ -1017,8 +1039,10 @@ class _IOMixin:
                         if "native_mean" in py_ref:
                             nat_ref_raw = py_ref["native_mean"]
                         else:
-                            back_r = torch.exp(py_ref["back_alpha"] + 0.5 * py_ref["back_beta"].square())
-                            nat_ref_raw = back_r * (py_ref["fore_scale"] - 1.0)
+                            back_r = torch.exp(
+                                (py_ref["back_alpha"] + 0.5 * py_ref["back_beta"].square()).clamp(max=20.0)
+                            )
+                            nat_ref_raw = back_r * (py_ref["fore_scale"] - 1.0).clamp_min(1e-8)
                         fg_ref = 1.0 - torch.sigmoid(py_ref["mixing"])
                         if u_m_1d is not None:
                             u_m_r = u_m_1d.view(1, -1, 1) if fg_ref.ndim == 3 else u_m_1d.view(-1, 1)
@@ -1217,7 +1241,8 @@ class _IOMixin:
         """
         if self.module.use_observed_lib_size:
             kwargs["give_mean"] = False
-        return self._in_request_order(super().get_latent_library_size, adata, indices, **kwargs)
+        with _eval_mode(self.module):
+            return self._in_request_order(super().get_latent_library_size, adata, indices, **kwargs)
 
     @torch.inference_mode()
     def _get_denoised_samples(
@@ -1279,7 +1304,8 @@ class _IOMixin:
         indices
             Positions of the cells to use. Defaults to all cells.
         """
-        return self._in_request_order(super().posterior_predictive_sample, adata, indices, **kwargs)
+        with _eval_mode(self.module):
+            return self._in_request_order(super().posterior_predictive_sample, adata, indices, **kwargs)
 
     @torch.inference_mode()
     def get_feature_correlation_matrix(
@@ -1489,15 +1515,19 @@ class _IOMixin:
             # Same in-place view handling as the base class (raises if a view and
             # copy_if_view=False), so the caller's object is registered once.
             _check_if_view(adata, copy_if_view=copy_if_view)
-            adata.obs["_indices"] = np.arange(adata.n_obs).astype(int)
             self._check_feature_names(adata)
             self._check_transfer_counts(adata)
             if self.get_anndata_manager(adata, required=False) is None:
                 self._code_registered_ids(adata)
+            adata.obs["_indices"] = np.arange(adata.n_obs).astype(int)
         else:
             if hasattr(self.adata, "mod"):
                 self._check_modality_rows(self.adata)  # reordered in place after setup
             self._check_registered_protein_axis(self.adata)
+            expected_idx = np.arange(self.adata.n_obs, dtype=int)
+            cur_idx = self.adata.obs["_indices"].to_numpy() if "_indices" in self.adata.obs.columns else None
+            if cur_idx is None or cur_idx.shape != expected_idx.shape or not np.array_equal(cur_idx, expected_idx):
+                self.adata.obs["_indices"] = expected_idx
         return super()._validate_anndata(adata, copy_if_view=copy_if_view)
 
     def _check_transfer_counts(self, adata) -> None:
@@ -1543,16 +1573,21 @@ class _IOMixin:
             validate_count_matrix(adata.obsm[key], name=f"adata.obsm[{key!r}] protein")
 
     def _code_registered_ids(self, adata) -> None:
-        """Write sample and batch ids that match the registry only as strings (``5`` for ``"5"``) in registry form.
+        """Write sample, batch, and panel ids that match the registry only as strings (``5`` for ``"5"``) in registry form.
 
-        A query model registers sample and batch ids as strings, so new data with numeric ids would fail.
+        A query model registers sample, batch, and panel ids as strings, so new data with numeric ids would fail.
         The column of ``adata`` is converted in place, with a warning; unknown ids are left for scvi-tools to refuse.
         """
         setup_args = self.adata_manager.registry["setup_args"]
         modalities = setup_args.get("modalities") or {}
-        for arg_name, field in (("sample_key", REGISTRY_KEYS.SAMPLE_KEY), ("batch_key", REGISTRY_KEYS.BATCH_KEY)):
+        field_registries = self.adata_manager.registry.get("field_registries", {})
+        for arg_name, field in (
+            ("sample_key", REGISTRY_KEYS.SAMPLE_KEY),
+            ("batch_key", REGISTRY_KEYS.BATCH_KEY),
+            ("panel_key", "panel"),
+        ):
             col = setup_args.get(arg_name)
-            if col is None:
+            if col is None or field not in field_registries:
                 continue
             obs = adata.obs
             if hasattr(adata, "mod") and modalities.get(arg_name) in adata.mod:

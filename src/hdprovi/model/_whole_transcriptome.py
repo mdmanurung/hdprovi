@@ -22,7 +22,7 @@ import torch
 from scvi import REGISTRY_KEYS
 from torch import nn
 
-from hdprovi._contracts import validate_count_matrix
+from hdprovi._contracts import validate_count_matrix, validate_sample_metadata
 from hdprovi._exceptions import FeatureMismatchError
 from hdprovi.module._components import _eval_mode, _move_tensors_to_device
 from hdprovi.preprocessing._ambient import _coerce_row_key
@@ -48,15 +48,15 @@ def _zero_skip_nb_nll(x: torch.Tensor, mu: torch.Tensor, theta: torch.Tensor) ->
     """Exact Negative Binomial NLL summed over genes, evaluating ``lgamma`` only on ``x > 0``."""
     mu_s = mu.clamp_min(1e-8)
     th_s = theta.unsqueeze(0)
-    log_th_mu = torch.log(th_s + mu_s)
-    row_nll = (th_s * (log_th_mu - torch.log(th_s))).sum(dim=-1)
+    log1p_mu_th = torch.log1p(mu_s / th_s)
+    row_nll = (th_s * log1p_mu_th).sum(dim=-1)
     nz = x > 0
     if nz.any():
         row_i, col_j = nz.nonzero(as_tuple=True)
         xv = x[row_i, col_j]
         mv = mu_s[row_i, col_j]
         tv = theta[col_j]
-        ltm = log_th_mu[row_i, col_j]
+        ltm = torch.log(tv) + log1p_mu_th[row_i, col_j]
         corr = xv * (ltm - torch.log(mv)) + torch.lgamma(xv + 1.0) + torch.lgamma(tv) - torch.lgamma(xv + tv)
         row_nll = row_nll.index_add(0, row_i, corr)
     return row_nll
@@ -103,7 +103,13 @@ def _extract_rna_adata(adata_full: AnnData | MuData, rna_modality: str) -> AnnDa
     if hasattr(adata_full, "mod"):
         if rna_modality not in adata_full.mod:
             raise KeyError(f"Modality {rna_modality!r} is absent from mdata.mod ({list(adata_full.mod)}).")
-        return adata_full.mod[rna_modality]
+        rna_ad = adata_full.mod[rna_modality]
+        if not rna_ad.obs_names.equals(adata_full.obs_names):
+            raise ValueError(
+                f"MuData modality {rna_modality!r} obs_names do not match mdata.obs_names in exact order; "
+                "align modalities before calling WholeTranscriptomeDecoder."
+            )
+        return rna_ad
     return adata_full
 
 
@@ -179,15 +185,37 @@ def _subset_adata_for_model(
     rna_sub.var_names = pd.Index(reg_genes)
 
     reg_rna_layer = setup_args.get("rna_layer") if model_is_mudata else setup_args.get("layer")
-    if reg_rna_layer is not None and reg_rna_layer not in rna_sub.layers:
-        src = rna_sub.X if layer is None else rna_sub.layers[layer]
-        rna_sub.layers[reg_rna_layer] = src.copy()
+    src = rna_sub.X if layer is None else rna_sub.layers[layer]
+    if reg_rna_layer is None:
+        if layer is not None:
+            rna_sub.X = src.copy()
+    else:
+        if layer is not None or reg_rna_layer not in rna_sub.layers:
+            rna_sub.layers[reg_rna_layer] = src.copy()
 
-    if model_is_mudata and hasattr(adata_full, "mod"):
+    reg_prots = [str(p) for p in model.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names]
+
+    if model_is_mudata:
         import mudata as md
+        from anndata import AnnData as _AnnData
 
-        mods = {k: v.copy() for k, v in adata_full.mod.items() if k != rna_modality}
+        prot_mod = (setup_args.get("modalities") or {}).get("protein_layer") or "prot"
+        prot_layer = setup_args.get("protein_layer")
+        if hasattr(adata_full, "mod"):
+            mods = {k: v.copy() for k, v in adata_full.mod.items() if k != rna_modality}
+        else:
+            mods = {}
         mods[model_rna_mod or rna_modality] = rna_sub
+        if prot_mod not in mods:
+            zero_p = np.zeros((rna_sub.n_obs, len(reg_prots)), dtype=np.float32)
+            prot_ad = _AnnData(
+                X=zero_p.copy(),
+                obs=pd.DataFrame(index=rna_sub.obs_names.copy()),
+                var=pd.DataFrame(index=pd.Index(reg_prots)),
+            )
+            if prot_layer is not None:
+                prot_ad.layers[prot_layer] = zero_p.copy()
+            mods[prot_mod] = prot_ad
         out_md = md.MuData(mods)
         for col in adata_full.obs.columns:
             if col not in out_md.obs.columns:
@@ -196,6 +224,17 @@ def _subset_adata_for_model(
             if not str(k).startswith("_scvi"):
                 out_md.uns[k] = v
         return out_md
+
+    prot_key = setup_args.get("protein_expression_obsm_key")
+    if prot_key is not None and prot_key not in rna_sub.obsm:
+        rna_sub.obsm[prot_key] = pd.DataFrame(
+            np.zeros((rna_sub.n_obs, len(reg_prots)), dtype=np.float32),
+            index=rna_sub.obs_names,
+            columns=reg_prots,
+        )
+        names_key = setup_args.get("protein_names_uns_key")
+        if names_key is not None and names_key not in rna_sub.uns:
+            rna_sub.uns[names_key] = list(reg_prots)
 
     return rna_sub
 
@@ -225,6 +264,10 @@ class WholeTranscriptomeDecoder:
     sample_categories
         Ordered sample category labels inherited from the parent model (used when
         ``ambient_by_sample=True``).
+    sample_to_group
+        Optional mapping from canonicalized sample ID to ambient profile group key when
+        ``ambient_by_sample=True`` and ``rna_ambient_profile`` is indexed by a lane/group
+        column rather than directly by sample ID.
     model_gene_names
         Ordered HVG gene names of the parent :class:`~hdprovi.HDProVI` model (used to scale
         ambient burden from the HVG model to the full transcriptome).
@@ -245,6 +288,7 @@ class WholeTranscriptomeDecoder:
         rna_ambient_profile: RnaAmbientProfile | None = None,
         ambient_by_sample: bool = False,
         sample_categories: list[str] | None = None,
+        sample_to_group: dict[str, str] | None = None,
         model_gene_names: list[str] | None = None,
         training_summary: dict[str, float | int] | None = None,
         parent_model: HDProVI | None = None,
@@ -256,6 +300,11 @@ class WholeTranscriptomeDecoder:
         self.rna_ambient_profile = rna_ambient_profile
         self.ambient_by_sample = bool(ambient_by_sample)
         self.sample_categories = None if sample_categories is None else [str(s) for s in sample_categories]
+        self.sample_to_group = (
+            None
+            if sample_to_group is None
+            else {_coerce_row_key(k): _coerce_row_key(v) for k, v in sample_to_group.items()}
+        )
         self.model_gene_names = None if model_gene_names is None else [str(g) for g in model_gene_names]
         self.training_summary_: dict[str, float | int] = dict(training_summary or {})
         self._parent_ref: weakref.ReferenceType[HDProVI] | None = (
@@ -289,6 +338,36 @@ class WholeTranscriptomeDecoder:
         return pd.Series(vals, index=pd.Index(self.gene_names, name="gene"), name="theta_cell")
 
     @staticmethod
+    def _is_sample_indexed_profile(
+        index_key: str | None,
+        sample_key: str | None,
+        obs_df: pd.DataFrame | None,
+    ) -> bool:
+        """Mirror ``HDProVI._profile_is_sample_indexed`` when ``sample_key != 'sample'``."""
+        if index_key is None:
+            return False
+        if sample_key is not None and index_key == sample_key:
+            return True
+        if index_key != "sample":
+            return False
+        return obs_df is None or "sample" not in obs_df.columns
+
+    @staticmethod
+    def _build_sample_to_group_map(
+        obs_df: pd.DataFrame,
+        *,
+        sample_key: str,
+        group_key: str,
+    ) -> dict[str, str]:
+        """Validate 1-to-1 sample->group mapping via ``validate_sample_metadata`` (fail closed on multi-lane samples)."""
+        _, info = validate_sample_metadata(
+            obs_df,
+            sample_key=sample_key,
+            covariate_keys=[group_key],
+        )
+        return {_coerce_row_key(k): _coerce_row_key(info.loc[k, group_key]) for k in info.index}
+
+    @staticmethod
     def _resolve_ambient_arrays(
         profile: RnaAmbientProfile,
         *,
@@ -298,17 +377,17 @@ class WholeTranscriptomeDecoder:
         sample_key: str | None = None,
         batch_key: str | None = None,
         allow_missing_samples: bool = False,
-    ) -> tuple[np.ndarray, np.ndarray, bool]:
-        """Resolve ``(ambient_rows, log_total_rows, by_sample)`` for the decoder."""
+        expected_by_sample: bool | None = None,
+        sample_to_group: dict[str, str] | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, bool, dict[str, str] | None]:
+        """Resolve ``(ambient_rows, log_total_rows, by_sample, sample_to_group)`` for the decoder."""
         if profile.is_pooled:
             return (
                 np.repeat(profile.profile[None, :], len(batch_categories), axis=0).astype(np.float32),
                 np.repeat(profile.log_ambient_total, len(batch_categories)).astype(np.float32),
                 False,
+                None,
             )
-        if profile.index_key in {"batch", batch_key}:
-            rates, log_tot = profile.align_to_groups(batch_categories)
-            return rates.astype(np.float32), log_tot.astype(np.float32), False
 
         def _align_with_fallback(
             targets: list[str], group_map: dict[str, str] | None = None
@@ -333,25 +412,51 @@ class WholeTranscriptomeDecoder:
                     out_lt[i] = mean_lt
             return out_r, out_lt
 
-        if profile.index_key in {"sample", sample_key}:
-            if allow_missing_samples:
-                rates, log_tot = _align_with_fallback(sample_categories)
-                return rates, log_tot, True
-            rates, log_tot = profile.align_to_groups(sample_categories)
-            return rates.astype(np.float32), log_tot.astype(np.float32), True
-        if obs_df is not None and sample_key is not None and profile.index_key in obs_df.columns:
-            tmp = obs_df[[sample_key, profile.index_key]].drop_duplicates(subset=[sample_key])
-            gmap = {_coerce_row_key(r[sample_key]): _coerce_row_key(r[profile.index_key]) for _, r in tmp.iterrows()}
+        # Honor persisted ambient_by_sample + sample_to_group from saved checkpoints even without parent_model.
+        if expected_by_sample is False:
+            rates, log_tot = profile.align_to_groups(batch_categories)
+            return rates.astype(np.float32), log_tot.astype(np.float32), False, None
+        if expected_by_sample is True:
+            gmap = sample_to_group
+            if (
+                gmap is None
+                and not WholeTranscriptomeDecoder._is_sample_indexed_profile(profile.index_key, sample_key, obs_df)
+                and obs_df is not None
+                and sample_key is not None
+                and profile.index_key in obs_df.columns
+            ):
+                gmap = WholeTranscriptomeDecoder._build_sample_to_group_map(
+                    obs_df, sample_key=sample_key, group_key=profile.index_key
+                )
             if allow_missing_samples:
                 rates, log_tot = _align_with_fallback(sample_categories, group_map=gmap)
-                return rates, log_tot, True
+                return rates, log_tot, True, gmap
             rates, log_tot = profile.align_to_groups(sample_categories, group_map=gmap)
-            return rates.astype(np.float32), log_tot.astype(np.float32), True
+            return rates.astype(np.float32), log_tot.astype(np.float32), True, gmap
+
+        if WholeTranscriptomeDecoder._is_sample_indexed_profile(profile.index_key, sample_key, obs_df):
+            if allow_missing_samples:
+                rates, log_tot = _align_with_fallback(sample_categories)
+                return rates, log_tot, True, None
+            rates, log_tot = profile.align_to_groups(sample_categories)
+            return rates.astype(np.float32), log_tot.astype(np.float32), True, None
+        if profile.index_key in {"batch", batch_key}:
+            rates, log_tot = profile.align_to_groups(batch_categories)
+            return rates.astype(np.float32), log_tot.astype(np.float32), False, None
+        if obs_df is not None and sample_key is not None and profile.index_key in obs_df.columns:
+            gmap = WholeTranscriptomeDecoder._build_sample_to_group_map(
+                obs_df, sample_key=sample_key, group_key=profile.index_key
+            )
+            if allow_missing_samples:
+                rates, log_tot = _align_with_fallback(sample_categories, group_map=gmap)
+                return rates, log_tot, True, gmap
+            rates, log_tot = profile.align_to_groups(sample_categories, group_map=gmap)
+            return rates.astype(np.float32), log_tot.astype(np.float32), True, gmap
         if allow_missing_samples:
             rates, log_tot = _align_with_fallback(sample_categories)
-            return rates, log_tot, True
+            return rates, log_tot, True, None
         rates, log_tot = profile.align_to_groups(batch_categories)
-        return rates.astype(np.float32), log_tot.astype(np.float32), False
+        return rates.astype(np.float32), log_tot.astype(np.float32), False, None
 
     @staticmethod
     def _resolve_mass_in_genes(
@@ -362,6 +467,7 @@ class WholeTranscriptomeDecoder:
         by_sample: bool,
         obs_df: pd.DataFrame | None = None,
         sample_key: str | None = None,
+        sample_to_group: dict[str, str] | None = None,
     ) -> np.ndarray:
         """Return ``mass_in_genes`` aligned 1:1 with the rows produced by ``_resolve_ambient_arrays``."""
         targets = sample_categories if by_sample else batch_categories
@@ -369,16 +475,18 @@ class WholeTranscriptomeDecoder:
             return np.full(len(targets), float(profile.mass_in_genes[0]), dtype=np.float64)
         idx_map = {_coerce_row_key(k): i for i, k in enumerate(profile.index or ())}
         mean_m = float(np.mean(profile.mass_in_genes))
-        gmap: dict[str, str] | None = None
+        gmap: dict[str, str] | None = sample_to_group
         if (
-            by_sample
-            and profile.index_key not in {"sample", sample_key}
+            gmap is None
+            and by_sample
+            and not WholeTranscriptomeDecoder._is_sample_indexed_profile(profile.index_key, sample_key, obs_df)
             and obs_df is not None
             and sample_key is not None
             and profile.index_key in obs_df.columns
         ):
-            tmp = obs_df[[sample_key, profile.index_key]].drop_duplicates(subset=[sample_key])
-            gmap = {_coerce_row_key(r[sample_key]): _coerce_row_key(r[profile.index_key]) for _, r in tmp.iterrows()}
+            gmap = WholeTranscriptomeDecoder._build_sample_to_group_map(
+                obs_df, sample_key=sample_key, group_key=profile.index_key
+            )
         out = np.empty(len(targets), dtype=np.float64)
         for i, tgt in enumerate(targets):
             key = _coerce_row_key(tgt)
@@ -488,9 +596,18 @@ class WholeTranscriptomeDecoder:
                     )
                     if m_mass_rows.size != n_m_rows:
                         m_mass_rows = np.full(n_m_rows, float(np.mean(model_prof.mass_in_genes)), dtype=np.float64)
+                    if not bool(valid.all()):
+                        n_dropped = int((~valid).sum())
+                        warnings.warn(
+                            f"{n_dropped} registered HVG(s) from the parent model were dropped from "
+                            "WholeTranscriptomeDecoder (e.g. by min_cells filtering); scaling whole-transcriptome "
+                            "ambient burden by mass_HVG / mass_WT.",
+                            UserWarning,
+                            stacklevel=3,
+                        )
                     m_hvg_cell = m_mass_rows[np.clip(model_amb_idx, 0, max(n_m_rows - 1, 0))]
                     m_full_cell = wt_mass_in_genes[np.clip(safe_g, 0, max(len(wt_mass_in_genes) - 1, 0))]
-                    mass_ratio = np.clip(m_hvg_cell / np.maximum(m_full_cell, 1e-6), 1e-6, 1.0)
+                    mass_ratio = np.maximum(m_hvg_cell / np.maximum(m_full_cell, 1e-6), 1e-6)
                     c_full = c_hvg / mass_ratio
                 else:
                     mass_hvg_in_full = np.maximum(amb_rates[:, full_idx[valid]].sum(axis=1), 1e-6)
@@ -558,6 +675,19 @@ class WholeTranscriptomeDecoder:
             raise ValueError(f"epochs must be an integer >= 1; got {epochs!r}.")
         if isinstance(batch_size, bool) or int(batch_size) < 1:
             raise ValueError(f"batch_size must be an integer >= 1; got {batch_size!r}.")
+        setup_args_parent = model.adata_manager.registry.get("setup_args", {})
+        unmodeled = [
+            f"{k}={setup_args_parent[k]!r}"
+            for k in ("categorical_covariate_keys", "continuous_covariate_keys", "size_factor_key")
+            if setup_args_parent.get(k)
+        ]
+        if unmodeled:
+            warnings.warn(
+                f"WholeTranscriptomeDecoder conditions only on (z, batch) and observed library size; "
+                f"parent HDProVI registered {', '.join(unmodeled)} which are not modeled explicitly by this decoder.",
+                UserWarning,
+                stacklevel=2,
+            )
         lr = 3e-3
         n_hidden = 256
         eb_theta_prior_sd = 1.0
@@ -608,7 +738,13 @@ class WholeTranscriptomeDecoder:
             kept_genes = all_genes
             kept_ids = all_ids
 
-        z = model.get_latent_representation(model.adata, give_mean=True, give_z=True)
+        dev = _resolve_device(accelerator, device)
+        parent_fork_devices = (
+            [model.device] if getattr(model, "device", None) is not None and model.device.type == "cuda" else []
+        )
+        with torch.random.fork_rng(devices=parent_fork_devices):
+            torch.manual_seed(int(seed))
+            z = model.get_latent_representation(model.adata, give_mean=True, give_z=True)
         batch_codes = np.asarray(model.adata_manager.get_from_registry(REGISTRY_KEYS.BATCH_KEY), dtype=np.int64).ravel()
         sample_codes = np.asarray(
             model.adata_manager.get_from_registry(REGISTRY_KEYS.SAMPLE_KEY), dtype=np.int64
@@ -629,6 +765,7 @@ class WholeTranscriptomeDecoder:
         aligned_amb: RnaAmbientProfile | None = None
         amb_rates: np.ndarray | None = None
         amb_by_sample = False
+        amb_sample_to_group: dict[str, str] | None = None
         rho_full: np.ndarray | None = None
         if rna_ambient_profile is not None:
             if not isinstance(rna_ambient_profile, RnaAmbientProfile):
@@ -636,7 +773,7 @@ class WholeTranscriptomeDecoder:
                     f"rna_ambient_profile must be an RnaAmbientProfile or None; got {type(rna_ambient_profile)}."
                 )
             aligned_amb = rna_ambient_profile.project_to_genes(kept_genes, gene_ids=kept_ids)
-            amb_rates, amb_log_tot, amb_by_sample = cls._resolve_ambient_arrays(
+            amb_rates, amb_log_tot, amb_by_sample, amb_sample_to_group = cls._resolve_ambient_arrays(
                 aligned_amb,
                 batch_categories=batch_cats,
                 sample_categories=sample_cats,
@@ -651,46 +788,25 @@ class WholeTranscriptomeDecoder:
                 by_sample=amb_by_sample,
                 obs_df=model._get_obs_df(model.adata),
                 sample_key=model.sample_key,
+                sample_to_group=amb_sample_to_group,
             )
             group_codes = sample_codes if amb_by_sample else batch_codes
-            rho_full = cls._estimate_rho_full(
-                model,
-                model.adata,
-                lib_full,
-                group_codes,
-                amb_rates,
-                amb_log_tot,
-                kept_genes,
-                gene_ids_full=kept_ids,
-                wt_mass_in_genes=wt_mass,
-            )
+            with torch.random.fork_rng(devices=parent_fork_devices):
+                torch.manual_seed(int(seed))
+                rho_full = cls._estimate_rho_full(
+                    model,
+                    model.adata,
+                    lib_full,
+                    group_codes,
+                    amb_rates,
+                    amb_log_tot,
+                    kept_genes,
+                    gene_ids_full=kept_ids,
+                    wt_mass_in_genes=wt_mass,
+                )
 
-        dev = _resolve_device(accelerator, device)
-        dec = _FrozenZDecoderModule(
-            n_latent=z.shape[1],
-            n_batch=n_batch,
-            n_genes=n_genes,
-            n_hidden=int(n_hidden),
-            eb_theta_prior_sd=eb_theta_prior_sd,
-        ).to(dev)
-
-        z_t = torch.as_tensor(z, dtype=torch.float32, device=dev)
-        b_t = torch.as_tensor(batch_codes, dtype=torch.long, device=dev)
-        lib_t = torch.as_tensor(lib_full, dtype=torch.float32, device=dev).unsqueeze(-1)
-        amb_t = torch.as_tensor(amb_rates, dtype=torch.float32, device=dev) if amb_rates is not None else None
-        g_t = (
-            torch.as_tensor(sample_codes if amb_by_sample else batch_codes, dtype=torch.long, device=dev)
-            if amb_rates is not None
-            else None
-        )
-        rho_t = (
-            torch.as_tensor(rho_full, dtype=torch.float32, device=dev).reshape(-1, 1) if rho_full is not None else None
-        )
-
-        opt = torch.optim.AdamW(dec.parameters(), lr=float(lr), weight_decay=1e-4)
-
-        rng = np.random.default_rng(int(seed))
         fork_devices = [dev] if dev.type == "cuda" else []
+        rng = np.random.default_rng(int(seed))
         if dev.type == "cuda":
             torch.cuda.reset_peak_memory_stats(dev)
 
@@ -708,6 +824,19 @@ class WholeTranscriptomeDecoder:
 
         n_tr = int(tr_idx.size)
         x_tr_csr = x_csr[tr_idx].tocsr()
+        z_t = torch.as_tensor(z, dtype=torch.float32, device=dev)
+        b_t = torch.as_tensor(batch_codes, dtype=torch.long, device=dev)
+        lib_t = torch.as_tensor(lib_full, dtype=torch.float32, device=dev).unsqueeze(-1)
+        amb_t = torch.as_tensor(amb_rates, dtype=torch.float32, device=dev) if amb_rates is not None else None
+        g_t = (
+            torch.as_tensor(sample_codes if amb_by_sample else batch_codes, dtype=torch.long, device=dev)
+            if amb_rates is not None
+            else None
+        )
+        rho_t = (
+            torch.as_tensor(rho_full, dtype=torch.float32, device=dev).reshape(-1, 1) if rho_full is not None else None
+        )
+
         z_tr = z_t[tr_idx]
         b_tr = b_t[tr_idx]
         lib_tr = lib_t[tr_idx]
@@ -734,6 +863,14 @@ class WholeTranscriptomeDecoder:
         final_loss = float("nan")
         with torch.random.fork_rng(devices=fork_devices):
             torch.manual_seed(int(seed))
+            dec = _FrozenZDecoderModule(
+                n_latent=z.shape[1],
+                n_batch=n_batch,
+                n_genes=n_genes,
+                n_hidden=int(n_hidden),
+                eb_theta_prior_sd=eb_theta_prior_sd,
+            ).to(dev)
+            opt = torch.optim.AdamW(dec.parameters(), lr=float(lr), weight_decay=1e-4)
             for ep in range(1, int(epochs) + 1):
                 ep_done = ep
                 dec.train()
@@ -817,6 +954,7 @@ class WholeTranscriptomeDecoder:
             rna_ambient_profile=aligned_amb,
             ambient_by_sample=amb_by_sample,
             sample_categories=sample_cats,
+            sample_to_group=amb_sample_to_group,
             model_gene_names=model_genes,
             training_summary=summary,
             parent_model=model,
@@ -937,16 +1075,23 @@ class WholeTranscriptomeDecoder:
 
         rna_ad = _extract_rna_adata(adata_full, rna_modality)
         obs_names = pd.Index(rna_ad.obs_names.astype(str))
+        if not obs_names.is_unique:
+            raise ValueError("adata_full.obs_names must be unique.")
         raw_mat = rna_ad.X if layer is None else rna_ad.layers[layer]
+        validate_count_matrix(raw_mat, name="adata_full RNA")
         x_full_raw = _to_csr_f32(raw_mat)
 
         # Align columns of adata_full to decoder gene_names (matching by gene_ids if both have them)
         use_ids = self.gene_ids is not None and "gene_ids" in rna_ad.var.columns
         if use_ids:
             ad_ids = pd.Index(rna_ad.var["gene_ids"].astype(str))
+            if not ad_ids.is_unique:
+                raise ValueError("adata_full.var['gene_ids'] must be unique.")
             col_pos = ad_ids.get_indexer(self.gene_ids)
         else:
             ad_names = pd.Index(rna_ad.var_names.astype(str))
+            if not ad_names.is_unique:
+                raise ValueError("adata_full.var_names must be unique; call var_names_make_unique() first.")
             col_pos = ad_names.get_indexer(self.gene_names)
         if (col_pos < 0).any():
             n_miss = int((col_pos < 0).sum())
@@ -968,6 +1113,36 @@ class WholeTranscriptomeDecoder:
             if missing:
                 raise FeatureMismatchError(f"Requested genes not in WholeTranscriptomeDecoder: {missing[:10]}.")
             out_genes = req
+
+        if need_any_bc and ref_batch is not None:
+            key_rb = _coerce_row_key(ref_batch)
+            if key_rb not in self.batch_categories:
+                raise ValueError(f"ref_batch={ref_batch!r} is not in batch_categories={self.batch_categories}.")
+
+        if n_cells == 0:
+            if z is not None:
+                z_empty = np.asarray(z, dtype=np.float32)
+                if z_empty.shape != (0, self.n_latent):
+                    raise ValueError(f"z has shape {z_empty.shape}; expected (0, {self.n_latent}).")
+            result_empty: dict[str, Any] = {}
+            for k in sparse_keys:
+                empty_csr = sp.csr_matrix((0, len(out_genes)), dtype=np.float32)
+                result_empty[k] = (
+                    empty_csr
+                    if return_sparse
+                    else pd.DataFrame(
+                        np.empty((0, len(out_genes)), dtype=np.float32), index=obs_names, columns=out_genes
+                    )
+                )
+            for k in dense_keys:
+                result_empty[k] = pd.DataFrame(
+                    np.empty((0, len(out_genes)), dtype=np.float32), index=obs_names, columns=out_genes
+                )
+            theta_vals = torch.exp(self.module.px_r.detach().clamp(-6.0, 6.0))[gene_idx].cpu().numpy()
+            result_empty["theta"] = pd.Series(theta_vals, index=pd.Index(out_genes, name="gene"), name="theta_cell")
+            result_empty["obs_names"] = obs_names
+            result_empty["var_names"] = pd.Index(out_genes, name="gene")
+            return result_empty
 
         will_materialize_dense = bool(dense_keys) or (not return_sparse and bool(sparse_keys))
         if will_materialize_dense and n_cells * len(out_genes) > _LARGE_DENSE_ELEMS:
@@ -995,7 +1170,7 @@ class WholeTranscriptomeDecoder:
                 ).ravel()
                 adata_for_rho = resolved_model.adata
             else:
-                pos_in_model = model_obs.get_indexer(obs_names)
+                pos_in_model = model_obs.get_indexer(obs_names) if model_obs.is_unique else np.full(n_cells, -1)
                 if (pos_in_model >= 0).all():
                     z_arr = resolved_model.get_latent_representation(
                         resolved_model.adata, indices=pos_in_model, give_mean=True, give_z=True
@@ -1018,6 +1193,22 @@ class WholeTranscriptomeDecoder:
                     b_arr = np.asarray(mgr.get_from_registry(REGISTRY_KEYS.BATCH_KEY), dtype=np.int64).ravel()
                     s_arr = np.asarray(mgr.get_from_registry(REGISTRY_KEYS.SAMPLE_KEY), dtype=np.int64).ravel()
                     adata_for_rho = val_ad
+            # Map model batch codes by category name into self.batch_categories order.
+            model_b_cats = [
+                _coerce_row_key(b)
+                for b in resolved_model.adata_manager.get_state_registry(REGISTRY_KEYS.BATCH_KEY).categorical_mapping
+            ]
+            wt_b_cats = [_coerce_row_key(b) for b in self.batch_categories]
+            if model_b_cats != wt_b_cats:
+                wt_b_map = {b: i for i, b in enumerate(wt_b_cats)}
+                unknown_b = [model_b_cats[int(c)] for c in np.unique(b_arr) if model_b_cats[int(c)] not in wt_b_map]
+                if unknown_b:
+                    raise ValueError(
+                        f"Batch category(ies) {unknown_b} from model are absent from WholeTranscriptomeDecoder "
+                        f"batch_categories={self.batch_categories}."
+                    )
+                b_lookup = np.array([wt_b_map.get(b, -1) for b in model_b_cats], dtype=np.int64)
+                b_arr = b_lookup[b_arr]
         else:
             z_arr = np.asarray(z, dtype=np.float32)
             if z_arr.shape != (n_cells, self.n_latent):
@@ -1044,6 +1235,29 @@ class WholeTranscriptomeDecoder:
         if b_arr.size and (int(b_arr.min()) < 0 or int(b_arr.max()) >= self.n_batch):
             raise ValueError(f"batch_codes out of bounds for n_batch={self.n_batch}.")
 
+        # Without rna_ambient_profile, counts_denoised and ambient_clean are raw counts unchanged: warn & skip forward.
+        if self.rna_ambient_profile is None and req_set <= {"counts_denoised", "ambient_clean"}:
+            warnings.warn(
+                "WholeTranscriptomeDecoder was fitted without rna_ambient_profile; requesting only "
+                f"{sorted(req_set)} returns raw counts unchanged. Pass outputs='all' or "
+                "compute_batch_corrected=True (or fit with rna_ambient_profile) for denoised readouts.",
+                UserWarning,
+                stacklevel=2,
+            )
+            raw_sub = x_csr[:, gene_idx].tocsr() if is_subset else x_csr.copy()
+            raw_sub.eliminate_zeros()
+            result_noop: dict[str, Any] = {}
+            for k in sparse_keys:
+                if return_sparse:
+                    result_noop[k] = raw_sub.copy()
+                else:
+                    result_noop[k] = pd.DataFrame(raw_sub.toarray(), index=obs_names, columns=out_genes)
+            theta_vals = torch.exp(self.module.px_r.detach().clamp(-6.0, 6.0))[gene_idx].cpu().numpy()
+            result_noop["theta"] = pd.Series(theta_vals, index=pd.Index(out_genes, name="gene"), name="theta_cell")
+            result_noop["obs_names"] = obs_names
+            result_noop["var_names"] = pd.Index(out_genes, name="gene")
+            return result_noop
+
         amb_t: torch.Tensor | None = None
         rho_t: torch.Tensor | None = None
         g_arr: np.ndarray | None = None
@@ -1056,7 +1270,7 @@ class WholeTranscriptomeDecoder:
                 else None
             )
             wt_sample_cats = self.sample_categories or self.batch_categories
-            amb_rates, amb_log_tot, amb_by_sample = self._resolve_ambient_arrays(
+            amb_rates, amb_log_tot, amb_by_sample, resolved_s2g = self._resolve_ambient_arrays(
                 self.rna_ambient_profile,
                 batch_categories=self.batch_categories,
                 sample_categories=wt_sample_cats,
@@ -1064,6 +1278,8 @@ class WholeTranscriptomeDecoder:
                 sample_key=resolved_model.sample_key if resolved_model is not None else None,
                 batch_key=reg_bkey,
                 allow_missing_samples=True,
+                expected_by_sample=self.ambient_by_sample,
+                sample_to_group=self.sample_to_group,
             )
             wt_mass = self._resolve_mass_in_genes(
                 self.rna_ambient_profile,
@@ -1072,6 +1288,7 @@ class WholeTranscriptomeDecoder:
                 by_sample=amb_by_sample,
                 obs_df=obs_df,
                 sample_key=resolved_model.sample_key if resolved_model is not None else None,
+                sample_to_group=resolved_s2g,
             )
             if amb_by_sample:
                 if z is not None and s_arr is None:
@@ -1082,7 +1299,8 @@ class WholeTranscriptomeDecoder:
                             f"rna_ambient_profile ({len(wt_sample_cats)} samples)."
                         )
                     s_arr = np.zeros(n_cells, dtype=np.int64)
-                assert s_arr is not None
+                if s_arr is None:
+                    raise RuntimeError("Internal error: sample_codes could not be resolved for sample-indexed ambient.")
                 if s_arr.shape != (n_cells,):
                     raise ValueError(f"sample_codes has shape {s_arr.shape}; expected ({n_cells},).")
                 if s_arr.size and int(s_arr.min()) < 0:
@@ -1172,12 +1390,15 @@ class WholeTranscriptomeDecoder:
             # Precompute counterfactual reference batch log-scales only when needed.
             scale_ref_all: torch.Tensor | None = None
             if need_any_bc:
-                log_ref_all = torch.zeros_like(scale_all)
-                for b_ref in ref_batches:
-                    s_ref_b, _ = self.module(z_b, torch.full_like(bt_b, b_ref))
-                    log_ref_all = log_ref_all + torch.log(s_ref_b.clamp_min(1e-10))
-                scale_ref_all = torch.exp(log_ref_all / len(ref_batches))
-                scale_ref_all = scale_ref_all / scale_ref_all.sum(dim=-1, keepdim=True).clamp_min(1e-12)
+                if len(ref_batches) == 1 and bool((bt_b == ref_batches[0]).all().item()):
+                    scale_ref_all = scale_all
+                else:
+                    log_ref_all = torch.zeros_like(scale_all)
+                    for b_ref in ref_batches:
+                        s_ref_b, _ = self.module(z_b, torch.full_like(bt_b, b_ref))
+                        log_ref_all = log_ref_all + torch.log(s_ref_b.clamp_min(1e-10))
+                    scale_ref_all = torch.exp(log_ref_all / len(ref_batches))
+                    scale_ref_all = scale_ref_all / scale_ref_all.sum(dim=-1, keepdim=True).clamp_min(1e-12)
 
             # 1) Pure O(nnz) sparse path for zero-preserving outputs (counts_denoised, ambient_clean, bc_ratio).
             if sparse_keys:
@@ -1307,6 +1528,7 @@ class WholeTranscriptomeDecoder:
             "batch_categories": self.batch_categories,
             "ambient_by_sample": self.ambient_by_sample,
             "sample_categories": self.sample_categories,
+            "sample_to_group": self.sample_to_group,
             "model_gene_names": self.model_gene_names,
             "training_summary": self.training_summary_,
             "has_rna_ambient_profile": self.rna_ambient_profile is not None,
@@ -1357,6 +1579,15 @@ class WholeTranscriptomeDecoder:
         mod.load_state_dict(state)
         mod.to(dev).eval()
         amb_path = in_dir / "wt_rna_ambient_profile.json"
+        expected_has_amb = bool(meta.get("has_rna_ambient_profile", False))
+        if expected_has_amb and not amb_path.exists():
+            raise FileNotFoundError(
+                f"wt_decoder_meta.json declares has_rna_ambient_profile=True, but {amb_path} is missing."
+            )
+        if not expected_has_amb and amb_path.exists():
+            raise ValueError(
+                f"wt_decoder_meta.json declares has_rna_ambient_profile=False, but stale {amb_path} exists."
+            )
         rna_amb = (
             RnaAmbientProfile.from_dict(json.loads(amb_path.read_text(encoding="utf-8"))) if amb_path.exists() else None
         )
@@ -1368,6 +1599,7 @@ class WholeTranscriptomeDecoder:
             rna_ambient_profile=rna_amb,
             ambient_by_sample=bool(meta.get("ambient_by_sample", False)),
             sample_categories=meta.get("sample_categories"),
+            sample_to_group=meta.get("sample_to_group"),
             model_gene_names=meta.get("model_gene_names"),
             training_summary=meta.get("training_summary"),
             parent_model=parent_model,

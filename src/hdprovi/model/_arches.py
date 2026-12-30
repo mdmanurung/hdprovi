@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import tempfile
 import warnings
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -20,7 +21,7 @@ from hdprovi._exceptions import AmbientProfileError, FeatureMismatchError, MaskC
 from hdprovi.preprocessing._ambient import AmbientProfile, _coerce_row_key
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
 
     from hdprovi.model._hdprovi import HDProVI
     from hdprovi.preprocessing._rna_ambient import RnaAmbientProfile
@@ -41,15 +42,31 @@ def _check_unprefixed_folder(folder: str | Path) -> None:
 def _extract_reference_spec(reference_model: str | Path | HDProVI) -> dict[str, Any]:
     """Read reference gene names, protein names, and setup args from a model or checkpoint dir."""
     from hdprovi.model._hdprovi import HDProVI
-    from hdprovi.model._migration import read_v2_sidecars
+    from hdprovi.model._migration import read_rna_ambient_sidecar, read_v2_sidecars
 
     if isinstance(reference_model, HDProVI):
         mgr = reference_model.adata_manager
         setup_args = dict(mgr.registry.get("setup_args", {}))
         genes = [str(g) for g in mgr.get_state_registry(REGISTRY_KEYS.X_KEY).column_names]
         proteins = [str(p) for p in mgr.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names]
+        is_mudata = hasattr(reference_model.adata, "mod")
+        gene_ids: list[str] | None = None
+        ref_rna_ad = (
+            reference_model.adata.mod[(setup_args.get("modalities") or {}).get("rna_layer", "rna")]
+            if is_mudata and (setup_args.get("modalities") or {}).get("rna_layer", "rna") in reference_model.adata.mod
+            else (None if is_mudata else reference_model.adata)
+        )
+        if ref_rna_ad is not None and "gene_ids" in ref_rna_ad.var.columns and len(ref_rna_ad.var) == len(genes):
+            cand = [str(g) for g in ref_rna_ad.var["gene_ids"]]
+            if len(set(cand)) == len(cand):
+                gene_ids = cand
+        if gene_ids is None:
+            rna_prof = getattr(reference_model, "_rna_ambient_profile", None)
+            if rna_prof is not None and rna_prof.gene_ids is not None and len(rna_prof.gene_ids) == len(genes):
+                gene_ids = [str(g) for g in rna_prof.gene_ids]
         return {
             "genes": genes,
+            "gene_ids": gene_ids,
             "proteins": proteins,
             "setup_args": setup_args,
             "sample_key": reference_model.sample_key,
@@ -58,7 +75,7 @@ def _extract_reference_spec(reference_model: str | Path | HDProVI) -> dict[str, 
             "layer": setup_args.get("layer") or setup_args.get("rna_layer"),
             "protein_layer": setup_args.get("protein_layer"),
             "modalities": setup_args.get("modalities"),
-            "is_mudata": hasattr(reference_model.adata, "mod"),
+            "is_mudata": is_mudata,
             "registry": mgr.registry,
         }
 
@@ -69,8 +86,16 @@ def _extract_reference_spec(reference_model: str | Path | HDProVI) -> dict[str, 
 
         attr_dict, _, _, _ = _load_saved_files(str(reference_model), False, map_location="cpu")
         setup_args = dict(attr_dict["registry_"]["setup_args"])
+        genes = [str(g) for g in meta["gene_names"]]
+        rna_prof = read_rna_ambient_sidecar(reference_model)
+        gene_ids = (
+            [str(g) for g in rna_prof.gene_ids]
+            if rna_prof is not None and rna_prof.gene_ids is not None and len(rna_prof.gene_ids) == len(genes)
+            else None
+        )
         return {
-            "genes": [str(g) for g in meta["gene_names"]],
+            "genes": genes,
+            "gene_ids": gene_ids,
             "proteins": [str(p) for p in meta["protein_names"]],
             "setup_args": setup_args,
             "sample_key": setup_args.get("sample_key", "sample"),
@@ -133,8 +158,19 @@ def _reference_coded_columns(
 
     sample_key = setup_args.get("sample_key")
     if sample_key is not None and sample_key in obs.columns and not obs[sample_key].isna().any():
-        sample_vals = obs[sample_key].astype(str)
-        coded[("sample_key", sample_key)] = pd.Categorical(sample_vals, categories=list(pd.unique(sample_vals)))
+        raw_vals = obs[sample_key]
+        raw_unique = list(pd.unique(raw_vals))
+        canon_by_raw: dict[str, list[Any]] = {}
+        for rv in raw_unique:
+            canon_by_raw.setdefault(_coerce_row_key(rv), []).append(rv)
+        intra_collisions = {k: vs for k, vs in canon_by_raw.items() if len(vs) > 1}
+        if intra_collisions:
+            raise ValueError(
+                f"Query obs[{sample_key!r}] contains distinct sample IDs that collide after "
+                f"canonicalization: {intra_collisions}."
+            )
+        sample_vals = [_coerce_row_key(v) for v in raw_vals.to_numpy()]
+        coded[("sample_key", sample_key)] = pd.Categorical(sample_vals, categories=list(dict.fromkeys(sample_vals)))
 
     fallbacks = [("batch_key", REGISTRY_KEYS.BATCH_KEY, "batch"), ("panel_key", "panel", "panel")]
     for arg_name, field_name, what in fallbacks:
@@ -206,12 +242,40 @@ def _align_matrix_columns(
     matrix: Any,
     source_names: Sequence[str],
     target_names: Sequence[str],
-) -> tuple[np.ndarray, list[str]]:
+    *,
+    preserve_sparse: bool = False,
+) -> tuple[np.ndarray | sparse.csr_matrix, list[str]]:
     """Align a 2D count matrix from ``source_names`` onto exact ``target_names`` order (zero-pad missing)."""
     src = [str(n) for n in source_names]
     tgt = [str(n) for n in target_names]
+    if len(set(src)) != len(src):
+        seen: set[str] = set()
+        dups = sorted({n for n in src if n in seen or seen.add(n)})
+        raise FeatureMismatchError(f"Source feature names contain duplicates: {dups[:10]}.")
+    if len(set(tgt)) != len(tgt):
+        seen_t: set[str] = set()
+        dups_t = sorted({n for n in tgt if n in seen_t or seen_t.add(n)})
+        raise FeatureMismatchError(f"Target feature names contain duplicates: {dups_t[:10]}.")
     src_map = {name: i for i, name in enumerate(src)}
     n_obs = int(matrix.shape[0])
+    src_idx: list[int] = []
+    tgt_idx: list[int] = []
+    present: list[str] = []
+    for j, name in enumerate(tgt):
+        if name in src_map:
+            src_idx.append(src_map[name])
+            tgt_idx.append(j)
+            present.append(name)
+    if preserve_sparse and sparse.issparse(matrix):
+        if not src_idx:
+            return sparse.csr_matrix((n_obs, len(tgt)), dtype=np.float32), present
+        proj = sparse.csr_matrix(
+            (np.ones(len(src_idx), dtype=np.float32), (np.asarray(src_idx), np.asarray(tgt_idx))),
+            shape=(len(src), len(tgt)),
+            dtype=np.float32,
+        )
+        out_csr = (matrix.tocsr().astype(np.float32, copy=False) @ proj).tocsr()
+        return out_csr, present
     dense = (
         np.asarray(matrix.toarray(), dtype=np.float32)
         if sparse.issparse(matrix)
@@ -222,11 +286,8 @@ def _align_matrix_columns(
         )
     )
     out = np.zeros((n_obs, len(tgt)), dtype=np.float32)
-    present: list[str] = []
-    for j, name in enumerate(tgt):
-        if name in src_map:
-            out[:, j] = dense[:, src_map[name]]
-            present.append(name)
+    if src_idx:
+        out[:, np.asarray(tgt_idx)] = dense[:, np.asarray(src_idx)]
     return out, present
 
 
@@ -262,14 +323,43 @@ def _check_overlap(
         )
 
 
-def _write_coded_column(obs: pd.DataFrame, col: str, values: pd.Categorical) -> None:
+def _write_coded_column(
+    obs: pd.DataFrame,
+    col: str,
+    values: pd.Categorical,
+    *,
+    original: pd.Series | None = None,
+) -> None:
     """Write a coded column; a batch, panel or label value it replaced is kept in ``obs[col + "_query"]``."""
-    if col in obs.columns:
-        before = [None if pd.isna(v) else _coerce_row_key(v) for v in obs[col].to_numpy()]
+    src = original if original is not None else (obs[col] if col in obs.columns else None)
+    if src is not None:
+        before = [None if pd.isna(v) else _coerce_row_key(v) for v in src.to_numpy()]
         after = [_coerce_row_key(v) for v in np.asarray(values, dtype=object)]
         if before != after and f"{col}_query" not in obs.columns:
-            obs[f"{col}_query"] = obs[col].to_numpy()
+            obs[f"{col}_query"] = src.to_numpy()
     obs[col] = values
+
+
+def _aligned_var_with_gene_ids(
+    src_var: pd.DataFrame,
+    ref_genes: Sequence[str],
+    ref_gene_ids: Sequence[str] | None,
+) -> pd.DataFrame:
+    """Construct aligned ``var`` DataFrame on ``ref_genes``, preserving ``gene_ids`` when present."""
+    new_var = pd.DataFrame(index=pd.Index(ref_genes, name=src_var.index.name))
+    has_src_ids = "gene_ids" in src_var.columns
+    if has_src_ids or ref_gene_ids is not None:
+        src_id_map = (
+            dict(zip([str(g) for g in src_var.index], [str(v) for v in src_var["gene_ids"]], strict=True))
+            if has_src_ids
+            else {}
+        )
+        aligned_ids = [
+            src_id_map[g] if g in src_id_map else (str(ref_gene_ids[j]) if ref_gene_ids is not None else str(g))
+            for j, g in enumerate(ref_genes)
+        ]
+        new_var["gene_ids"] = aligned_ids
+    return new_var
 
 
 def _keep_previous_measured(measured: list[str], uns: Mapping[str, Any]) -> list[str]:
@@ -305,7 +395,13 @@ def prepare_query_anndata(
       columns are coded with the reference categories. A missing or unknown batch or panel is
       set to the first reference one, with a warning; an unknown covariate level raises.
     """
+    if hasattr(adata, "mod"):
+        raise TypeError("prepare_query_anndata requires an AnnData; use prepare_query_mudata() for MuData.")
     spec = _extract_reference_spec(reference_model)
+    if spec["is_mudata"]:
+        raise TypeError(
+            "Reference model was registered with MuData; use prepare_query_mudata() instead of prepare_query_anndata()."
+        )
     ref_genes: list[str] = spec["genes"]
     ref_prots: list[str] = spec["proteins"]
     rna_layer = spec["layer"]
@@ -314,10 +410,10 @@ def prepare_query_anndata(
 
     src_rna = adata.layers[rna_layer] if (rna_layer is not None and rna_layer in adata.layers) else adata.X
     validate_count_matrix(src_rna, name="query RNA")
-    aligned_rna, present_genes = _align_matrix_columns(src_rna, list(adata.var_names), ref_genes)
+    aligned_rna, present_genes = _align_matrix_columns(src_rna, list(adata.var_names), ref_genes, preserve_sparse=True)
 
     obs_copy = adata.obs.copy()
-    new_var = pd.DataFrame(index=pd.Index(ref_genes, name=adata.var.index.name))
+    new_var = _aligned_var_with_gene_ids(adata.var, ref_genes, spec.get("gene_ids"))
     prepared = AnnData(X=aligned_rna.copy(), obs=obs_copy, var=new_var)
     if rna_layer is not None:
         prepared.layers[rna_layer] = aligned_rna.copy()
@@ -393,7 +489,13 @@ def prepare_query_mudata(
     """
     import mudata as md
 
+    if not hasattr(mdata, "mod"):
+        raise TypeError("prepare_query_mudata requires a MuData; use prepare_query_anndata() for AnnData.")
     spec = _extract_reference_spec(reference_model)
+    if not spec["is_mudata"]:
+        raise TypeError(
+            "Reference model was registered with AnnData; use prepare_query_anndata() instead of prepare_query_mudata()."
+        )
     ref_genes: list[str] = spec["genes"]
     ref_prots: list[str] = spec["proteins"]
     modalities = spec.get("modalities") or {}
@@ -411,28 +513,50 @@ def prepare_query_mudata(
         src_rna_ad.layers[rna_layer] if (rna_layer is not None and rna_layer in src_rna_ad.layers) else src_rna_ad.X
     )
     validate_count_matrix(src_rna, name="query MuData RNA")
-    aligned_rna, present_genes = _align_matrix_columns(src_rna, list(src_rna_ad.var_names), ref_genes)
+    aligned_rna, present_genes = _align_matrix_columns(
+        src_rna, list(src_rna_ad.var_names), ref_genes, preserve_sparse=True
+    )
     new_rna = AnnData(
         X=aligned_rna.copy(),
         obs=src_rna_ad.obs.copy(),
-        var=pd.DataFrame(index=pd.Index(ref_genes)),
+        var=_aligned_var_with_gene_ids(src_rna_ad.var, ref_genes, spec.get("gene_ids")),
     )
     if rna_layer is not None:
         new_rna.layers[rna_layer] = aligned_rna.copy()
 
     if p_mod in mdata.mod:
         src_prot_ad = mdata.mod[p_mod]
-        if not src_prot_ad.obs_names.equals(src_rna_ad.obs_names):
-            src_prot_ad = src_prot_ad[src_rna_ad.obs_names].copy()
-        src_prot = (
-            src_prot_ad.layers[prot_layer]
-            if (prot_layer is not None and prot_layer in src_prot_ad.layers)
-            else src_prot_ad.X
-        )
-        validate_count_matrix(src_prot, name="query MuData protein")
-        aligned_prot, measured_prots = _align_matrix_columns(src_prot, list(src_prot_ad.var_names), ref_prots)
-        n_query_prots = int(src_prot_ad.n_vars)
-        prot_obs = src_prot_ad.obs.copy()
+        if src_prot_ad.obs_names.equals(src_rna_ad.obs_names):
+            src_prot = (
+                src_prot_ad.layers[prot_layer]
+                if (prot_layer is not None and prot_layer in src_prot_ad.layers)
+                else src_prot_ad.X
+            )
+            validate_count_matrix(src_prot, name="query MuData protein")
+            aligned_prot, measured_prots = _align_matrix_columns(src_prot, list(src_prot_ad.var_names), ref_prots)
+            n_query_prots = int(src_prot_ad.n_vars)
+            prot_obs = src_prot_ad.obs.copy()
+        else:
+            if not src_rna_ad.obs_names.is_unique or not src_prot_ad.obs_names.is_unique:
+                raise ValueError("Query MuData RNA and protein modalities must have unique obs_names.")
+            extra_cells = src_prot_ad.obs_names.difference(src_rna_ad.obs_names)
+            if len(extra_cells) > 0:
+                raise ValueError(
+                    f"Query MuData protein modality {p_mod!r} contains {len(extra_cells)} cell(s) absent from "
+                    f"RNA modality {r_mod!r}; subset to cells present in {r_mod!r} first."
+                )
+            row_pos = src_rna_ad.obs_names.get_indexer(src_prot_ad.obs_names)
+            src_prot = (
+                src_prot_ad.layers[prot_layer]
+                if (prot_layer is not None and prot_layer in src_prot_ad.layers)
+                else src_prot_ad.X
+            )
+            validate_count_matrix(src_prot, name="query MuData protein")
+            sub_aligned, measured_prots = _align_matrix_columns(src_prot, list(src_prot_ad.var_names), ref_prots)
+            aligned_prot = np.zeros((new_rna.n_obs, len(ref_prots)), dtype=np.float32)
+            aligned_prot[row_pos] = sub_aligned
+            n_query_prots = int(src_prot_ad.n_vars)
+            prot_obs = src_prot_ad.obs.reindex(src_rna_ad.obs_names)
     else:
         aligned_prot = np.zeros((new_rna.n_obs, len(ref_prots)), dtype=np.float32)
         measured_prots = []
@@ -470,14 +594,31 @@ def prepare_query_mudata(
     for (arg_name, col), values in coded.items():
         target_mod = modalities.get(arg_name)
         keep = arg_name in ("batch_key", "panel_key", "labels_key")
+        orig_series = query_obs[col] if col in query_obs.columns else None
         targets = [prepared.mod[target_mod].obs] if target_mod in prepared.mod else []
         if target_mod not in prepared.mod or col in prepared.obs.columns:
             targets.append(prepared.obs)
         for obs in targets:
             if keep:
-                _write_coded_column(obs, col, values)
+                _write_coded_column(obs, col, values, original=orig_series)
             else:
                 obs[col] = values
+    # Copy auxiliary uncoded reference metadata columns into the modality/obs where the reference reads them.
+    passthrough_cols: list[tuple[str, str]] = []
+    for arg_name in ("unstained_key", "donor_key", "size_factor_key"):
+        col = spec["setup_args"].get(arg_name)
+        if col is not None and col in query_obs.columns:
+            passthrough_cols.append((arg_name, col))
+    for col in spec["setup_args"].get("continuous_covariate_keys") or ():
+        if col in query_obs.columns:
+            passthrough_cols.append(("continuous_covariate_keys", col))
+    for arg_name, col in passthrough_cols:
+        target_mod = modalities.get(arg_name)
+        if target_mod in prepared.mod:
+            if col not in prepared.mod[target_mod].obs.columns:
+                prepared.mod[target_mod].obs[col] = query_obs[col].reindex(prepared.obs_names)
+        elif col not in prepared.obs.columns:
+            prepared.obs[col] = query_obs[col].reindex(prepared.obs_names)
     prepared.uns["_hdprovi_query_measured_proteins"] = measured_prots
     return prepared
 
@@ -528,6 +669,7 @@ def _recompute_sample_log_scales(
     if profile.droplet_counts is None or profile.n_empty_droplets is None or not profile.index:
         return None
     idx_map = {_coerce_row_key(k): i for i, k in enumerate(profile.index)}
+    n_emp_map = {_coerce_row_key(k): int(v) for k, v in profile.n_empty_droplets.items()}
     row_totals = np.atleast_2d(np.asarray(profile.droplet_counts, dtype=np.float64)).sum(axis=-1)
     log_scales = np.zeros(len(sample_order), dtype=np.float32)
     for s_i, (sid, ok) in enumerate(zip(sample_order, has_prot_mask, strict=True)):
@@ -536,12 +678,22 @@ def _recompute_sample_log_scales(
         key = _coerce_row_key(sid)
         if sample_to_group is not None:
             if key not in sample_to_group:
-                continue
-            key = sample_to_group[key]
-        if key in idx_map:
-            n_emp = max(int(profile.n_empty_droplets.get(key, 1)), 1)
-            mean_emp = float(row_totals[idx_map[key]]) / n_emp
-            log_scales[s_i] = float(np.log(max(mean_emp, 1e-3)))
+                raise AmbientProfileError(
+                    f"Sample {sid!r} is missing from sample_to_group when computing sample_ambient_log_scale."
+                )
+            key = _coerce_row_key(sample_to_group[key])
+        if key not in idx_map:
+            raise AmbientProfileError(
+                f"AmbientProfile.index is missing key {key!r} (for sample {sid!r}) when computing "
+                "sample_ambient_log_scale."
+            )
+        if key not in n_emp_map or n_emp_map[key] <= 0:
+            raise AmbientProfileError(
+                f"AmbientProfile.n_empty_droplets is missing a positive entry for key {key!r} "
+                f"(for sample {sid!r}); refusing to default n_empty_droplets to 1."
+            )
+        mean_emp = float(row_totals[idx_map[key]]) / n_emp_map[key]
+        log_scales[s_i] = float(np.log(max(mean_emp, 1e-3)))
     return log_scales
 
 
@@ -581,22 +733,26 @@ def _rates_by_batch(
 def _pad_profile_to_reference(
     profile: AmbientProfile, ref_prot_names: Sequence[str], measured: np.ndarray
 ) -> AmbientProfile:
-    """Put a query profile on the reference protein axis; proteins it lacks get a zero ambient rate.
+    """Project and zero-pad a query profile onto the reference protein axis.
 
-    Every protein a query sample measures must be in the profile. The padded proteins are unmeasured
-    in every query sample, so their rate never enters the likelihood.
+    Every protein a query sample measures must be present in ``profile``. Extra proteins
+    outside ``ref_prot_names`` (a superset query panel) are dropped and each row is
+    renormalized over the shared reference proteins before zero-padding unmeasured
+    reference proteins.
     """
     own = set(profile.feature_names)
     lacking = [p for p in ref_prot_names if p not in own]
-    if not lacking:
-        return profile.align_to_features(ref_prot_names)
     extra = sorted(own - set(ref_prot_names))
+    if not lacking and not extra:
+        return profile.align_to_features(ref_prot_names)
     needed = [p for p, m in zip(ref_prot_names, measured, strict=True) if m and p not in own]
-    if extra or needed:
+    if needed:
         raise FeatureMismatchError(
-            "The query ambient_profile must cover every protein the query measures and no protein outside the "
-            f"reference: missing measured {needed}, not in the reference {extra}."
+            f"The query ambient_profile must cover every protein the query measures: missing measured {needed}."
         )
+    shared = [p for p in ref_prot_names if p in own]
+    if not shared:
+        raise FeatureMismatchError("The query ambient_profile shares no proteins with the reference protein axis.")
 
     def pad(values: np.ndarray | None, fill: float) -> np.ndarray | None:
         if values is None:
@@ -608,15 +764,28 @@ def _pad_profile_to_reference(
                 out[..., j] = values[..., profile.feature_names.index(name)]
         return out
 
+    padded_prof = pad(profile.profile, 0.0)
+    assert padded_prof is not None
+    row_sums = padded_prof.sum(axis=-1, keepdims=True)
+    if not np.all(row_sums > 0.0):
+        raise AmbientProfileError(
+            "Query ambient_profile has zero total probability mass over the shared reference proteins."
+        )
+    padded_prof = padded_prof / row_sums
+
     return AmbientProfile(
         feature_names=list(ref_prot_names),
-        profile=pad(profile.profile, 0.0),
+        profile=padded_prof,
         log1p_mean=pad(profile.log1p_mean, 0.0),
         log1p_sd=pad(profile.log1p_sd, 1.0),
         dsb_log_mean=pad(profile.dsb_log_mean, 0.0),
         dsb_log_sd=pad(profile.dsb_log_sd, 1.0),
         n_cell_free=profile.n_cell_free,
-        settings={**profile.settings, "padded_to_reference": lacking},
+        settings={
+            **profile.settings,
+            **({"padded_to_reference": lacking} if lacking else {}),
+            **({"dropped_extra_query_proteins": extra} if extra else {}),
+        },
         droplet_counts=pad(profile.droplet_counts, 0.0),
         index=profile.index,
         index_key=profile.index_key,
@@ -660,7 +829,12 @@ def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
     """
     from hdprovi._scvi_compat import _load_saved_files
     from hdprovi.model._hdprovi import HDProVI
-    from hdprovi.model._migration import REF_U_FILENAME, read_rna_ambient_sidecar, read_v2_sidecars
+    from hdprovi.model._migration import (
+        REF_U_FILENAME,
+        _parse_checkpoint_version,
+        read_rna_ambient_sidecar,
+        read_v2_sidecars,
+    )
 
     if isinstance(reference_model, HDProVI):
         with tempfile.TemporaryDirectory() as folder:
@@ -679,16 +853,18 @@ def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
     non_kwargs = init_params["non_kwargs"]
     fields = registry["field_registries"]
     sample_key = non_kwargs.get("sample_key") or registry["setup_args"].get("sample_key", "sample")
-    samples = [str(s) for s in fields[REGISTRY_KEYS.SAMPLE_KEY]["state_registry"]["categorical_mapping"]]
+    raw_sample_mapping = list(fields[REGISTRY_KEYS.SAMPLE_KEY]["state_registry"]["categorical_mapping"])
+    samples = [str(s) for s in raw_sample_mapping]
+    sample_canon = {_coerce_row_key(s) for s in raw_sample_mapping}
     proteins = [str(p) for p in fields[REGISTRY_KEYS.PROTEIN_EXP_KEY]["state_registry"]["column_names"]]
     noise_model = meta.get("protein_noise_model", non_kwargs.get("protein_noise_model", "totalvi"))
     # A query model records its reference's setting; for a reference, TOTALVI derives it from the registry.
+    ref_override = (init_params.get("kwargs") or {}).get("model_kwargs", {}).get("override_missing_proteins")
+    ref_override = non_kwargs.get("override_missing_proteins", ref_override)
     use_adversarial = attrs.get("use_adversarial_classifier_")
     if use_adversarial is None:
-        override = (init_params.get("kwargs") or {}).get("model_kwargs", {}).get("override_missing_proteins")
-        override = non_kwargs.get("override_missing_proteins", override)
         use_adversarial = "protein_batch_mask" in fields[REGISTRY_KEYS.PROTEIN_EXP_KEY]["state_registry"]
-        use_adversarial = use_adversarial and not override
+        use_adversarial = use_adversarial and not ref_override
     mask = np.ones((len(samples), len(proteins)), dtype=bool) if mask is None else mask
 
     # One ambient row and log burden scale per reference sample, as the reference model uses them.
@@ -698,9 +874,37 @@ def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
         saved = np.atleast_2d(state["ambient_profile"].numpy().astype(np.float32))
         given = non_kwargs.get("ambient_profile")
         given = ambient if given is None else given
-        if isinstance(given, dict) or given.index_key is None:  # one pooled row or one per batch, without a scale
+        if given is None:
+            raise AmbientProfileError(
+                f"Reference model uses protein_noise_model={noise_model!r} but carries no ambient_profile "
+                "in init_params_ or ambient_profile.json sidecar."
+            )
+        batch_key_ref = registry.get("setup_args", {}).get("batch_key")
+        is_batch_shaped = (
+            isinstance(given, Mapping)
+            or given.index_key is None
+            or (
+                given.index_key in ("batch", batch_key_ref)
+                and given.index_key != sample_key
+                and (
+                    given.settings.get("per_batch") is not None
+                    or attrs.get("ambient_log_scale_by_sample_") is None
+                    or saved.shape[0] != len(samples)
+                )
+            )
+            or saved.shape[0] != len(samples)
+        )
+        if is_batch_shaped:
+            # Preserve any non-zero batch_ambient_log_scale onto reference sample rows so query mapping
+            # retains the exact KL prior center & RNA-only fallback scale of the reference.
+            raw_b_scale = attrs.get("ambient_log_scale_by_batch_")
+            if raw_b_scale is None and "batch_ambient_log_scale" in state:
+                raw_b_scale = state["batch_ambient_log_scale"].detach().cpu().numpy()
+            b_scale_arr = np.asarray(raw_b_scale, dtype=np.float32).reshape(-1) if raw_b_scale is not None else None
             if saved.shape[0] == 1:
                 rates = np.tile(saved, (len(samples), 1))
+                if b_scale_arr is not None and b_scale_arr.size == 1 and np.isfinite(b_scale_arr[0]):
+                    log_scale = np.full(len(samples), float(b_scale_arr[0]), dtype=np.float32)
             else:
                 rates = _rates_by_batch(
                     saved,
@@ -709,12 +913,25 @@ def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
                     mask.any(axis=1),
                     attrs.get("sample_modal_batch_share_"),
                 )
+                modal_b_raw = attrs.get("sample_modal_batch_")
+                if (
+                    b_scale_arr is not None
+                    and b_scale_arr.size == saved.shape[0]
+                    and np.all(np.isfinite(b_scale_arr))
+                    and modal_b_raw is not None
+                    and len(modal_b_raw) == len(samples)
+                ):
+                    modal_b_ref = np.asarray(modal_b_raw, dtype=int)
+                    log_scale = b_scale_arr[np.maximum(modal_b_ref, 0)].astype(np.float32, copy=True)
+                    log_scale[~mask.any(axis=1)] = 0.0
         else:
             rates = saved
             scale = attrs.get("ambient_log_scale_by_sample_")
             if scale is None and given.index_key in ("sample", sample_key):
                 scale = _recompute_sample_log_scales(given.align_to_features(proteins), samples, mask.any(axis=1))
                 scale = log_scale if scale is None else scale
+            if scale is None and given.droplet_counts is None:
+                scale = log_scale
             if scale is None or not np.all(np.isfinite(scale)):
                 raise AmbientProfileError(
                     f"The ambient scale of some samples of this {given.index_key!r}-indexed reference is unknown. "
@@ -749,12 +966,23 @@ def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
                 agg[int(b_code)] += float(n_train_cells[s_i])
         if agg.sum() > 0:
             n_obs_batch = agg
+    n_obs_batch_protein: np.ndarray | None = None
+    saved_nbp = attrs.get("n_obs_per_batch_protein_")
+    if saved_nbp is not None:
+        arr_bp = np.asarray(saved_nbp, dtype=np.float32)
+        if arr_bp.shape == (n_batches, len(proteins)):
+            n_obs_batch_protein = arr_bp.copy()
+    if n_obs_batch_protein is None and "n_obs_per_batch_protein" in state:
+        arr_bp = state["n_obs_per_batch_protein"].detach().cpu().numpy().astype(np.float32)
+        if arr_bp.shape == (n_batches, len(proteins)):
+            n_obs_batch_protein = arr_bp.copy()
     batch_protein_mask = (
         state["_batch_protein_mask"].detach().cpu().numpy().astype(bool).copy()
         if "_batch_protein_mask" in state
         else None
     )
-    is_pre_v3_ckpt = not str(meta.get("checkpoint_version", "")).startswith("3.")
+    ckpt_ver = meta.get("checkpoint_version")
+    is_pre_v3_ckpt = ckpt_ver is None or _parse_checkpoint_version(ckpt_ver)[0] < 3
     saved_init_keys = (
         set(init_params.get("non_kwargs", {}))
         | set(init_params.get("kwargs", {}))
@@ -789,6 +1017,7 @@ def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
         "state": state,
         "sample_key": sample_key,
         "sample_order": samples,
+        "sample_canon": sample_canon,
         "batch_order": batch_order,
         "sample_modal_batch": modal_batch,
         "sample_modal_batch_share": attrs.get("sample_modal_batch_share_"),
@@ -810,8 +1039,10 @@ def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
         ),
         "u_posterior": np.load(ref_u_path, allow_pickle=False) if ref_u_path.exists() else None,
         "use_adversarial": bool(use_adversarial),
+        "override_missing_proteins": ref_override,
         "n_train_cells": n_train_cells,
         "n_obs_per_batch": n_obs_batch,
+        "n_obs_per_batch_protein": n_obs_batch_protein,
         "batch_protein_mask": batch_protein_mask,
         "missing_v3_defaults": missing_v3_defaults,
     }
@@ -873,6 +1104,8 @@ def load_query_data(
     """
     from hdprovi.model._hdprovi import _LOADING_CHECKPOINT, _LOADING_MISSING_V3_DEFAULTS
 
+    if ambient_profile is not None and not isinstance(ambient_profile, AmbientProfile):
+        raise TypeError(f"ambient_profile must be an AmbientProfile or None; got {type(ambient_profile)}.")
     if rna_ambient_profile is not None:
         from hdprovi.preprocessing._rna_ambient import RnaAmbientProfile
 
@@ -894,6 +1127,15 @@ def load_query_data(
     is_mudata = hasattr(adata, "mod")
     setup_args = dict(ref_registry["setup_args"])
     modalities = dict(setup_args.get("modalities") or {})
+    ref_is_mudata = ref_registry.get("setup_method_name") == "setup_mudata" or bool(setup_args.get("modalities"))
+    if is_mudata != ref_is_mudata:
+        if ref_is_mudata:
+            raise TypeError(
+                "Reference model was registered with MuData; pass a prepared MuData from prepare_query_mudata()."
+            )
+        raise TypeError(
+            "Reference model was registered with AnnData; pass a prepared AnnData from prepare_query_anndata()."
+        )
     if is_mudata:
         r_mod = modalities.get("rna_layer") or "rna"
         p_mod = modalities.get("protein_layer") or "prot"
@@ -901,6 +1143,12 @@ def load_query_data(
             raise FeatureMismatchError(
                 f"Query MuData lacks required modalities ({r_mod!r}, {p_mod!r}); call prepare_query_mudata()."
             )
+        for mod_name in dict.fromkeys([r_mod, p_mod, *(m for m in modalities.values() if m is not None)]):
+            if mod_name in adata.mod and not adata.mod[mod_name].obs_names.equals(adata.obs_names):
+                raise ValueError(
+                    f"Query MuData modality {mod_name!r} obs_names do not match adata.obs_names in exact order; "
+                    "align modalities or call prepare_query_mudata()."
+                )
         if [str(g) for g in adata.mod[r_mod].var_names] != ref_gene_names:
             raise FeatureMismatchError(
                 "Query MuData RNA var_names do not match reference; call prepare_query_mudata()."
@@ -919,6 +1167,11 @@ def load_query_data(
                 f"Query AnnData lacks adata.obsm[{prot_key!r}]; call prepare_query_anndata() first."
             )
         p_mat = adata.obsm[prot_key]
+        if int(p_mat.shape[1]) != len(ref_prot_names):
+            raise FeatureMismatchError(
+                f"Query adata.obsm[{prot_key!r}] has {p_mat.shape[1]} protein columns; expected "
+                f"{len(ref_prot_names)} matching reference. Call prepare_query_anndata() first."
+            )
         if isinstance(p_mat, pd.DataFrame) and [str(c) for c in p_mat.columns] != ref_prot_names:
             raise FeatureMismatchError(
                 "Query protein columns do not match reference; call prepare_query_anndata() first."
@@ -937,10 +1190,26 @@ def load_query_data(
     if query_obs[ref_sample_key].isna().any():
         raise ValueError(f"Query metadata sample_key={ref_sample_key!r} contains missing values.")
 
-    # 3. Validate query sample IDs (reject collisions with reference samples!)
-    query_sample_vals = query_obs[ref_sample_key].astype(str)
-    unique_query_samples = list(pd.unique(query_sample_vals))
-    colliding = sorted(set(unique_query_samples) & set(ref_sample_order))
+    # 3. Validate query sample IDs (canonicalize with _coerce_row_key; reject intra-query & ref collisions!)
+    raw_query_samples = query_obs[ref_sample_key]
+    raw_unique = list(pd.unique(raw_query_samples))
+    canon_by_raw: dict[str, list[Any]] = {}
+    for rv in raw_unique:
+        canon_by_raw.setdefault(_coerce_row_key(rv), []).append(rv)
+    intra_collisions = {k: vs for k, vs in canon_by_raw.items() if len(vs) > 1}
+    if intra_collisions:
+        raise ValueError(
+            f"Query metadata sample_key={ref_sample_key!r} contains distinct sample IDs that collide after "
+            f"canonicalization: {intra_collisions}."
+        )
+    query_sample_vals = pd.Series(
+        [_coerce_row_key(v) for v in raw_query_samples.to_numpy()],
+        index=query_obs.index,
+        dtype=object,
+    )
+    unique_query_samples = list(dict.fromkeys(query_sample_vals.tolist()))
+    ref_canon_set = set(ref["sample_canon"]) | set(ref_sample_order)
+    colliding = sorted(s for s in unique_query_samples if s in ref_canon_set or _coerce_row_key(s) in ref_canon_set)
     if colliding:
         raise ValueError(
             f"Query sample ID(s) {colliding} collide with reference sample IDs; "
@@ -1012,6 +1281,17 @@ def load_query_data(
     citeseq_new_samples = [
         sid for idx_q, sid in enumerate(new_query_samples, start=n_ref_samples) if combined_mask[idx_q].any()
     ]
+    if ambient_profile is not None and (ref_noise_model == "totalvi" or not citeseq_new_samples):
+        reason = (
+            "the reference model uses protein_noise_model='totalvi'"
+            if ref_noise_model == "totalvi"
+            else "all query samples are RNA-only (no measured proteins)"
+        )
+        warnings.warn(
+            f"Ignoring ambient_profile because {reason}.",
+            UserWarning,
+            stacklevel=3,
+        )
     if ref_noise_model != "totalvi" and citeseq_new_samples:
         if ambient_profile is None:
             raise AmbientProfileError(
@@ -1108,6 +1388,19 @@ def load_query_data(
                 work_adata.obs[col] = values
             else:
                 work_adata.mod[t_mod].obs[col] = values
+        # Copy uncoded auxiliary reference columns (unstained/donor/size_factor/continuous covs) into target obs.
+        aux_cols: list[tuple[str, str]] = []
+        for arg_name in ("unstained_key", "donor_key", "size_factor_key"):
+            col = setup_args.get(arg_name)
+            if col is not None and col in query_obs.columns:
+                aux_cols.append((arg_name, col))
+        for col in setup_args.get("continuous_covariate_keys") or ():
+            if col in query_obs.columns:
+                aux_cols.append(("continuous_covariate_keys", col))
+        for arg_name, col in aux_cols:
+            t_obs, _ = _resolve_mudata_obs_target(work_adata, modalities, arg_name, col, r_mod)
+            if col not in t_obs.columns:
+                t_obs[col] = query_obs[col].reindex(work_adata.obs_names)
 
         q_modalities = dict(setup_args.get("modalities") or {})
         if not has_query_unstained:
@@ -1197,6 +1490,7 @@ def load_query_data(
             saved_rna_log_tot = ref_state["rna_log_total"].numpy().reshape(-1).astype(np.float64)
             saved_rna_log_lib = ref_state["rna_log_lib_med"].numpy().reshape(-1).astype(np.float64)
             ref_idx_map = {_coerce_row_key(k): i for i, k in enumerate(ref_rna_ambient.index or ())}
+            ref_n_emp_raw = {_coerce_row_key(k): int(v) for k, v in ref_rna_ambient.n_empty_droplets.items()}
             mean_emp = float(np.mean(ref_rna_ambient.empty_median))
             mean_mass = float(np.mean(ref_rna_ambient.mass_in_genes))
 
@@ -1204,35 +1498,44 @@ def load_query_data(
                 ref_rna_prof_rows = saved_rna_prof
                 ref_rna_log_tot_rows = saved_rna_log_tot
                 ref_rna_log_lib_rows = saved_rna_log_lib
-                ref_emp = np.array(
-                    [
-                        float(ref_rna_ambient.empty_median[ref_idx_map[_coerce_row_key(sid)]])
-                        if _coerce_row_key(sid) in ref_idx_map
-                        else mean_emp
-                        for sid in ref_sample_order
-                    ],
-                    dtype=np.float64,
+                strict_sample_keys = ref_rna_ambient.index_key in {"sample", ref_sample_key}
+                mean_ref_n_emp = (
+                    max(int(round(float(np.mean(list(ref_n_emp_raw.values()))))), 0) if ref_n_emp_raw else 0
                 )
-                ref_mass = np.array(
-                    [
-                        float(ref_rna_ambient.mass_in_genes[ref_idx_map[_coerce_row_key(sid)]])
-                        if _coerce_row_key(sid) in ref_idx_map
-                        else mean_mass
-                        for sid in ref_sample_order
-                    ],
-                    dtype=np.float64,
-                )
-                ref_n_emp_map = {
-                    _coerce_row_key(sid): int(ref_rna_ambient.n_empty_droplets.get(_coerce_row_key(sid), 1))
-                    for sid in ref_sample_order
-                }
+                ref_emp_list: list[float] = []
+                ref_mass_list: list[float] = []
+                ref_n_emp_map: dict[str, int] = {}
+                for sid in ref_sample_order:
+                    sk = _coerce_row_key(sid)
+                    if strict_sample_keys:
+                        if sk not in ref_idx_map:
+                            raise AmbientProfileError(f"Reference RnaAmbientProfile.index is missing sample {sid!r}.")
+                        if sk not in ref_n_emp_raw or ref_n_emp_raw[sk] < 0:
+                            raise AmbientProfileError(
+                                f"Reference RnaAmbientProfile.n_empty_droplets is missing entry for sample {sid!r}."
+                            )
+                        ref_emp_list.append(float(ref_rna_ambient.empty_median[ref_idx_map[sk]]))
+                        ref_mass_list.append(float(ref_rna_ambient.mass_in_genes[ref_idx_map[sk]]))
+                        ref_n_emp_map[sk] = ref_n_emp_raw[sk]
+                    else:
+                        ref_emp_list.append(
+                            float(ref_rna_ambient.empty_median[ref_idx_map[sk]]) if sk in ref_idx_map else mean_emp
+                        )
+                        ref_mass_list.append(
+                            float(ref_rna_ambient.mass_in_genes[ref_idx_map[sk]]) if sk in ref_idx_map else mean_mass
+                        )
+                        ref_n_emp_map[sk] = ref_n_emp_raw[sk] if sk in ref_n_emp_raw else mean_ref_n_emp
+                ref_emp = np.array(ref_emp_list, dtype=np.float64)
+                ref_mass = np.array(ref_mass_list, dtype=np.float64)
             elif saved_rna_prof.shape[0] == 1:
                 ref_rna_prof_rows = np.repeat(saved_rna_prof, n_ref_samples, axis=0)
                 ref_rna_log_tot_rows = np.repeat(saved_rna_log_tot, n_ref_samples)
                 ref_rna_log_lib_rows = np.repeat(saved_rna_log_lib, n_ref_samples)
                 ref_emp = np.full(n_ref_samples, float(ref_rna_ambient.empty_median[0]), dtype=np.float64)
                 ref_mass = np.full(n_ref_samples, float(ref_rna_ambient.mass_in_genes[0]), dtype=np.float64)
-                pooled_n_emp = next(iter(ref_rna_ambient.n_empty_droplets.values()), 1)
+                if not ref_n_emp_raw:
+                    raise AmbientProfileError("Pooled reference RnaAmbientProfile.n_empty_droplets is empty.")
+                pooled_n_emp = next(iter(ref_n_emp_raw.values()))
                 ref_n_emp_map = {_coerce_row_key(sid): int(pooled_n_emp) for sid in ref_sample_order}
             else:
                 ref_rna_prof_rows = _rates_by_batch(
@@ -1246,32 +1549,28 @@ def load_query_data(
                 ref_rna_log_tot_rows = saved_rna_log_tot[modal_b]
                 ref_rna_log_lib_rows = saved_rna_log_lib[modal_b]
                 batch_order = ref["batch_order"]
-                ref_emp = np.array(
-                    [
-                        float(ref_rna_ambient.empty_median[ref_idx_map[_coerce_row_key(batch_order[b])]])
-                        if b < len(batch_order) and _coerce_row_key(batch_order[b]) in ref_idx_map
-                        else mean_emp
-                        for b in modal_b
-                    ],
-                    dtype=np.float64,
-                )
-                ref_mass = np.array(
-                    [
-                        float(ref_rna_ambient.mass_in_genes[ref_idx_map[_coerce_row_key(batch_order[b])]])
-                        if b < len(batch_order) and _coerce_row_key(batch_order[b]) in ref_idx_map
-                        else mean_mass
-                        for b in modal_b
-                    ],
-                    dtype=np.float64,
-                )
-                ref_n_emp_map = {
-                    _coerce_row_key(sid): int(
-                        ref_rna_ambient.n_empty_droplets.get(
-                            _coerce_row_key(batch_order[b]) if b < len(batch_order) else "", 1
+                ref_emp_list = []
+                ref_mass_list = []
+                ref_n_emp_map = {}
+                for sid, b in zip(ref_sample_order, modal_b, strict=True):
+                    if b >= len(batch_order):
+                        raise AmbientProfileError(
+                            f"Reference sample {sid!r} modal batch index {b} exceeds batch_order length {len(batch_order)}."
                         )
-                    )
-                    for sid, b in zip(ref_sample_order, modal_b, strict=True)
-                }
+                    bk = _coerce_row_key(batch_order[b])
+                    if bk not in ref_idx_map:
+                        raise AmbientProfileError(
+                            f"Reference RnaAmbientProfile.index is missing batch {bk!r} (for sample {sid!r})."
+                        )
+                    if bk not in ref_n_emp_raw or ref_n_emp_raw[bk] < 0:
+                        raise AmbientProfileError(
+                            f"Reference RnaAmbientProfile.n_empty_droplets is missing batch {bk!r} (for sample {sid!r})."
+                        )
+                    ref_emp_list.append(float(ref_rna_ambient.empty_median[ref_idx_map[bk]]))
+                    ref_mass_list.append(float(ref_rna_ambient.mass_in_genes[ref_idx_map[bk]]))
+                    ref_n_emp_map[_coerce_row_key(sid)] = ref_n_emp_raw[bk]
+                ref_emp = np.array(ref_emp_list, dtype=np.float64)
+                ref_mass = np.array(ref_mass_list, dtype=np.float64)
 
             n_q_s = len(new_query_samples)
             if rna_ambient_profile is not None:
@@ -1286,12 +1585,15 @@ def load_query_data(
                         q_gene_ids = list(ref_rna_ambient.gene_ids)
                 aligned_q_rna = rna_ambient_profile.project_to_genes(ref_gene_names, gene_ids=q_gene_ids)
                 q_idx_map = {_coerce_row_key(k): i for i, k in enumerate(aligned_q_rna.index or ())}
+                q_n_emp_raw = {_coerce_row_key(k): int(v) for k, v in aligned_q_rna.n_empty_droplets.items()}
                 if aligned_q_rna.is_pooled:
                     q_rna_prof = np.repeat(aligned_q_rna.profile[None, :], n_q_s, axis=0)
                     q_rna_log_tot = np.repeat(aligned_q_rna.log_ambient_total, n_q_s)
                     q_emp = np.full(n_q_s, float(aligned_q_rna.empty_median[0]), dtype=np.float64)
                     q_mass = np.full(n_q_s, float(aligned_q_rna.mass_in_genes[0]), dtype=np.float64)
-                    q_n_emp = next(iter(aligned_q_rna.n_empty_droplets.values()), 1)
+                    if not q_n_emp_raw:
+                        raise AmbientProfileError("Pooled query RnaAmbientProfile.n_empty_droplets is empty.")
+                    q_n_emp = next(iter(q_n_emp_raw.values()))
                     q_n_emp_map = {_coerce_row_key(sid): int(q_n_emp) for sid in new_query_samples}
                 else:
                     q_sample_indexed = aligned_q_rna.index_key == ref_sample_key or (
@@ -1329,6 +1631,15 @@ def load_query_data(
                             new_query_samples, group_map=q_group_map
                         )
                         q_group_keys = [q_group_map[_coerce_row_key(sid)] for sid in new_query_samples]
+                    for sid, gk in zip(new_query_samples, q_group_keys, strict=True):
+                        if gk not in q_idx_map:
+                            raise AmbientProfileError(
+                                f"Query RnaAmbientProfile.index is missing group key {gk!r} (for sample {sid!r})."
+                            )
+                        if gk not in q_n_emp_raw or q_n_emp_raw[gk] < 0:
+                            raise AmbientProfileError(
+                                f"Query RnaAmbientProfile.n_empty_droplets is missing entry for {gk!r} (sample {sid!r})."
+                            )
                     q_emp = np.array(
                         [float(aligned_q_rna.empty_median[q_idx_map[gk]]) for gk in q_group_keys],
                         dtype=np.float64,
@@ -1338,10 +1649,17 @@ def load_query_data(
                         dtype=np.float64,
                     )
                     q_n_emp_map = {
-                        _coerce_row_key(sid): int(aligned_q_rna.n_empty_droplets.get(gk, 1))
+                        _coerce_row_key(sid): q_n_emp_raw[gk]
                         for sid, gk in zip(new_query_samples, q_group_keys, strict=True)
                     }
             else:
+                warnings.warn(
+                    f"No query rna_ambient_profile was supplied for sample-indexed RNA ambient reference; "
+                    f"falling back to the mean reference RNA ambient profile for query sample(s) {new_query_samples}. "
+                    "Pass rna_ambient_profile=... estimated from query empty droplets for calibrated decontamination.",
+                    UserWarning,
+                    stacklevel=3,
+                )
                 mean_prof = ref_rna_prof_rows.mean(axis=0, keepdims=True)
                 mean_prof = mean_prof / np.maximum(mean_prof.sum(axis=1, keepdims=True), 1e-12)
                 q_rna_prof = np.repeat(mean_prof, n_q_s, axis=0)
@@ -1349,7 +1667,7 @@ def load_query_data(
                 q_rna_log_tot = np.full(n_q_s, mean_log_tot, dtype=np.float64)
                 q_emp = np.full(n_q_s, mean_emp, dtype=np.float64)
                 q_mass = np.full(n_q_s, mean_mass, dtype=np.float64)
-                q_n_emp_map = {_coerce_row_key(sid): 1 for sid in new_query_samples}
+                q_n_emp_map = {_coerce_row_key(sid): 0 for sid in new_query_samples}
 
             combined_rna_prof = np.vstack([ref_rna_prof_rows, q_rna_prof])
             combined_rna_log_tot = np.concatenate([ref_rna_log_tot_rows, q_rna_log_tot])
@@ -1431,6 +1749,7 @@ def load_query_data(
         "pyro_param_store",
         "_batch_protein_mask",
         "n_obs_per_batch",
+        "n_obs_per_batch_protein",
     }
     if rna_ambient_promoted:
         skip_buffers.update({"rna_profile", "rna_log_total", "rna_log_lib_med"})
@@ -1456,11 +1775,15 @@ def load_query_data(
             )
     query_model.module.load_state_dict(q_state, strict=True)
 
-    # Restore exact reference n_obs_per_batch and _batch_protein_mask buffers
+    # Restore exact reference n_obs_per_batch, n_obs_per_batch_protein, and _batch_protein_mask buffers
     if ref["n_obs_per_batch"] is not None:
         ref_nb = torch.as_tensor(ref["n_obs_per_batch"], dtype=torch.float32, device=query_model.device)
-        query_model.module.register_buffer("n_obs_per_batch", ref_nb, persistent=False)
+        query_model.module.register_buffer("n_obs_per_batch", ref_nb, persistent=True)
         query_model.n_obs_per_batch_ = ref_nb.detach().cpu().tolist()
+    if ref["n_obs_per_batch_protein"] is not None:
+        ref_nbp = torch.as_tensor(ref["n_obs_per_batch_protein"], dtype=torch.float32, device=query_model.device)
+        query_model.module.register_buffer("n_obs_per_batch_protein", ref_nbp, persistent=True)
+        query_model.n_obs_per_batch_protein_ = ref_nbp.detach().cpu().tolist()
     if ref["batch_protein_mask"] is not None:
         query_model.module.register_buffer(
             "_batch_protein_mask",
@@ -1473,7 +1796,14 @@ def load_query_data(
         not in ref_registry["field_registries"][REGISTRY_KEYS.PROTEIN_EXP_KEY]["state_registry"]
     ):
         query_model.module.register_buffer("_batch_protein_mask", None, persistent=True)
-        query_model.module.register_buffer("n_obs_per_batch_protein", None, persistent=False)
+        query_model.module.register_buffer("n_obs_per_batch_protein", None, persistent=True)
+        query_model.n_obs_per_batch_protein_ = None
+    # Restore reference override_missing_proteins in init_params_ (temporarily forced True above).
+    q_init_mk = query_model.init_params_.setdefault("kwargs", {}).setdefault("model_kwargs", {})
+    if ref["override_missing_proteins"] is None:
+        q_init_mk.pop("override_missing_proteins", None)
+    else:
+        q_init_mk["override_missing_proteins"] = ref["override_missing_proteins"]
     if (
         rna_ambient_promoted
         and ref_rna_prof_rows is not None
@@ -1533,6 +1863,14 @@ def load_query_data(
     query_model._ref_sample_names = ref_sample_order
     query_model._query_sample_names = new_query_samples
     query_model._ref_u_posterior_loc = ref["u_posterior"]
+    # Preserve reference sample modal batch, modal batch share, and training cell counts on [:n_ref_samples].
+    if ref["sample_modal_batch"] is not None and len(ref["sample_modal_batch"]) == n_ref_samples:
+        query_model.sample_modal_batch_[:n_ref_samples] = [int(b) for b in ref["sample_modal_batch"]]
+    if ref["sample_modal_batch_share"] is not None and len(ref["sample_modal_batch_share"]) == n_ref_samples:
+        query_model.sample_modal_batch_share_[:n_ref_samples] = [float(s) for s in ref["sample_modal_batch_share"]]
+    n_train_init = np.zeros(n_total_samples, dtype=np.int64)
+    n_train_init[:n_ref_samples] = np.asarray(ref["n_train_cells"], dtype=np.int64)
+    query_model.n_train_cells_per_sample_ = n_train_init
     if query_model.ambient_log_scale_by_sample_ is not None:
         query_model.ambient_log_scale_by_sample_ = query_model.module.sample_ambient_log_scale.tolist()
     query_model._use_adversarial_classifier = ref["use_adversarial"]

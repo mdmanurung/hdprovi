@@ -92,6 +92,28 @@ def extract_locked_init_params(
     return resolved
 
 
+def _matches_default(val: Any, allowed: tuple[Any, ...]) -> bool:
+    """Compare a saved kwarg against allowed defaults without Python's bool/int equality trap."""
+    for candidate in allowed:
+        if isinstance(val, bool) != isinstance(candidate, bool):
+            continue
+        if val == candidate:
+            return True
+    return False
+
+
+def _parse_checkpoint_version(version: Any, *, path: Path | None = None) -> tuple[int, ...]:
+    """Parse dotted numeric checkpoint versions such as ``'2.0'``, ``'3.0'``, or ``'4.1'``."""
+    if not isinstance(version, str) or not version.strip():
+        loc = f" in {path}" if path is not None else ""
+        raise ValueError(f"Unsupported HDProVI checkpoint_version={version!r}{loc}.")
+    parts = version.strip().split(".")
+    if len(parts) < 2 or not all(p.isdigit() for p in parts):
+        loc = f" in {path}" if path is not None else ""
+        raise ValueError(f"Unsupported HDProVI checkpoint_version={version!r}{loc}.")
+    return tuple(int(p) for p in parts)
+
+
 def strip_removed_v2_init_params(
     kwargs: dict[str, Any],
     *,
@@ -117,10 +139,10 @@ def strip_removed_v2_init_params(
     for k in present:
         val = kwargs.pop(k)
         if k == "u_prior_mixture" and val is not None:
-            if bool(val) != (u_prior != "standard"):
+            if not isinstance(val, bool) or val != (u_prior != "standard"):
                 incompatible.append(f"{k}={val!r} (with u_prior={u_prior!r})")
             continue
-        if val not in REMOVED_V2_INIT_DEFAULTS[k]:
+        if not _matches_default(val, REMOVED_V2_INIT_DEFAULTS[k]):
             incompatible.append(f"{k}={val!r}")
     if incompatible:
         raise ValueError(
@@ -210,9 +232,11 @@ def read_v2_sidecars(
         return None, None, None
 
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    version = str(meta.get("checkpoint_version", ""))
-    if not version.startswith(("2.", "3.")):
-        raise ValueError(f"Unsupported HDProVI checkpoint_version={version!r} in {meta_path}.")
+    if not isinstance(meta, dict):
+        raise ValueError(f"Corrupted {meta_path}: expected a JSON object, got {type(meta).__name__}.")
+    ver_tuple = _parse_checkpoint_version(meta.get("checkpoint_version"), path=meta_path)
+    if ver_tuple[0] not in (2, 3, 4):
+        raise ValueError(f"Unsupported HDProVI checkpoint_version={meta.get('checkpoint_version')!r} in {meta_path}.")
 
     protein_names = [str(n) for n in meta.get("protein_names", [])]
     expected_digest = meta.get("protein_feature_digest")
@@ -225,14 +249,43 @@ def read_v2_sidecars(
 
     ambient_profile: AmbientProfile | None = None
     ambient_path = _prefixed_path(dir_path, AMBIENT_FILENAME, prefix)
+    has_amb_flag = meta.get("has_ambient_profile")
+    if has_amb_flag is True and not ambient_path.exists():
+        raise FileNotFoundError(
+            f"{meta_path.name} declares has_ambient_profile=True, but {ambient_path.name} is missing."
+        )
+    if has_amb_flag is False and ambient_path.exists():
+        raise ValueError(f"{meta_path.name} declares has_ambient_profile=False, but stale {ambient_path.name} exists.")
     if ambient_path.exists():
-        ambient_profile = AmbientProfile.from_dict(json.loads(ambient_path.read_text(encoding="utf-8")))
+        raw_amb = json.loads(ambient_path.read_text(encoding="utf-8"))
+        if not isinstance(raw_amb, dict):
+            raise ValueError(f"Corrupted {ambient_path}: expected a JSON object, got {type(raw_amb).__name__}.")
+        ambient_profile = AmbientProfile.from_dict(raw_amb)
 
     mask: np.ndarray | None = None
     mask_path = _prefixed_path(dir_path, MASK_FILENAME, prefix)
     if mask_path.exists():
+        meta_samples = [str(s) for s in meta.get("sample_names", [])]
+        expected_shape = (len(meta_samples), len(protein_names))
         with np.load(mask_path, allow_pickle=False) as npz:
             mask = np.asarray(npz["mask"], dtype=bool)
+            if mask.ndim != 2 or mask.shape != expected_shape:
+                raise FeatureMismatchError(
+                    f"Corrupted {mask_path.name}: mask shape {mask.shape} disagrees with "
+                    f"{meta_path.name} expected shape {expected_shape}."
+                )
+            if "sample_names" in npz.files:
+                npz_samples = [str(s) for s in npz["sample_names"].tolist()]
+                if npz_samples != meta_samples:
+                    raise FeatureMismatchError(
+                        f"Corrupted {mask_path.name}: sample_names disagree with {meta_path.name}."
+                    )
+            if "protein_names" in npz.files:
+                npz_prots = [str(p) for p in npz["protein_names"].tolist()]
+                if npz_prots != protein_names:
+                    raise FeatureMismatchError(
+                        f"Corrupted {mask_path.name}: protein_names disagree with {meta_path.name}."
+                    )
 
     return meta, ambient_profile, mask
 
@@ -243,10 +296,27 @@ def read_rna_ambient_sidecar(
     prefix: str | None = None,
 ) -> RnaAmbientProfile | None:
     """Read optional RNA ambient profile sidecar if present; returns ``None`` otherwise."""
+    meta_path = _prefixed_path(dir_path, META_FILENAME, prefix)
     rna_ambient_path = _prefixed_path(dir_path, RNA_AMBIENT_FILENAME, prefix)
+    if meta_path.exists():
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        if not isinstance(meta, dict):
+            raise ValueError(f"Corrupted {meta_path}: expected a JSON object, got {type(meta).__name__}.")
+        has_rna_flag = meta.get("has_rna_ambient_profile")
+        if has_rna_flag is True and not rna_ambient_path.exists():
+            raise FileNotFoundError(
+                f"{meta_path.name} declares has_rna_ambient_profile=True, but {rna_ambient_path.name} is missing."
+            )
+        if has_rna_flag is False and rna_ambient_path.exists():
+            raise ValueError(
+                f"{meta_path.name} declares has_rna_ambient_profile=False, but stale {rna_ambient_path.name} exists."
+            )
     if not rna_ambient_path.exists():
         return None
-    return RnaAmbientProfile.from_dict(json.loads(rna_ambient_path.read_text(encoding="utf-8")))
+    raw_rna = json.loads(rna_ambient_path.read_text(encoding="utf-8"))
+    if not isinstance(raw_rna, dict):
+        raise ValueError(f"Corrupted {rna_ambient_path}: expected a JSON object, got {type(raw_rna).__name__}.")
+    return RnaAmbientProfile.from_dict(raw_rna)
 
 
 __all__ = [

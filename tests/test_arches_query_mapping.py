@@ -822,7 +822,7 @@ def test_new_sample_rows_do_not_depend_on_how_the_reference_was_obtained(synthet
 
 @pytest.mark.parametrize("indexing", ["pooled", "per_batch"])
 def test_query_copy_of_a_reference_sample_decodes_like_it(synthetic_multidonor_citeseq, indexing):
-    """A batch-indexed reference uses no per-sample ambient scale, so the query gets none either."""
+    """A batch-indexed reference preserves its ambient log-scale onto query models across chained mapping."""
     ref, _ = _split(synthetic_multidonor_citeseq)
     proteins = list(ref.obsm["protein"].columns)
     profile = _profile(proteins, 0) if indexing == "pooled" else _per_batch(ref)
@@ -860,7 +860,15 @@ def test_query_copy_of_a_reference_sample_decodes_like_it(synthetic_multidonor_c
     # and a second round of mapping, with the query model as the reference
     prepared, droplets = copy_of_s0("R_0")
     second = HDProVI.load_query_data(prepared, q_model, ambient_profile=droplets)
-    torch.testing.assert_close(second.module.sample_ambient_log_scale, torch.zeros(8))
+    ref_b_scales = model.module.batch_ambient_log_scale
+    expected_ref = torch.stack(
+        [ref_b_scales[0 if ref_b_scales.shape[0] == 1 else int(model.sample_modal_batch_[i])] for i in range(6)]
+    )
+    expected_q = torch.tensor(
+        float(np.log(max(float(of_s0.droplet_counts.sum()) / 100.0, 1e-6))), dtype=expected_ref.dtype
+    )
+    expected = torch.cat([expected_ref, expected_q.repeat(2)])
+    torch.testing.assert_close(second.module.sample_ambient_log_scale, expected)
 
 
 # ---------------------------------------------------------------------------

@@ -128,16 +128,20 @@ def take_matrix_rows(matrix: Any, indices: Sequence[int] | np.ndarray) -> np.nda
     if isinstance(matrix, pd.DataFrame):
         return matrix.iloc[rows].to_numpy()
     if sparse.issparse(matrix):
+        if not sparse.isspmatrix_csr(matrix) and not sparse.isspmatrix_csc(matrix):
+            matrix = matrix.tocsr()
         return matrix[rows].toarray()
+    if rows.size == 0:
+        shape = getattr(matrix, "shape", None)
+        n_cols = int(shape[1]) if shape is not None and len(shape) == 2 else 0
+        return np.empty((0, n_cols), dtype=getattr(matrix, "dtype", np.float64))
     try:
         value = matrix[rows]
     except (TypeError, ValueError, IndexError):
-        order = np.argsort(rows, kind="stable")
-        sorted_rows = rows[order]
-        sorted_value = _as_dense_block(matrix[sorted_rows])
-        inverse = np.empty_like(order)
-        inverse[order] = np.arange(order.size)
-        return np.asarray(sorted_value)[inverse]
+        # Backed h5py datasets require strictly increasing unique indices (no duplicates or unsorted rows).
+        unique_rows, inverse = np.unique(rows, return_inverse=True)
+        unique_value = _as_dense_block(matrix[unique_rows])
+        return np.asarray(unique_value)[inverse]
     return _as_dense_block(value)
 
 
@@ -165,15 +169,29 @@ def authoritative_protein_names(
             raise ValueError("The authoritative protein axis must not be empty.")
         if names.size != width:
             raise ValueError(f"{source} has {names.size} entries but the matrix has {width} columns.")
-        normalized: list[str] = []
+        normalized: list[Any] = []
         for value in names.tolist():
             # Check the scalar type before any missingness predicate: pd.isna on
             # a list-like value returns an array whose truth value is ambiguous.
-            if require_strings and (not isinstance(value, str) or not value.strip()):
-                raise ValueError("Protein names must be non-empty strings.")
+            if require_strings:
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError("Protein names must be non-empty strings.")
+            else:
+                if value is None or (isinstance(value, (float, np.floating)) and np.isnan(value)):
+                    raise ValueError("Protein names must not contain missing (None/NaN) values.")
+                if isinstance(value, str) and not value.strip():
+                    raise ValueError("Protein names must not contain empty or whitespace-only strings.")
+                if not isinstance(value, (list, tuple, dict, set, np.ndarray, pd.Series, pd.Index)):
+                    if bool(pd.isna(value)):
+                        raise ValueError("Protein names must not contain missing values.")
             normalized.append(value)
         if len(set(normalized)) != len(normalized):
             raise ValueError("Protein names must be unique.")
+        str_names = [str(v) for v in normalized]
+        if len(set(str_names)) != len(str_names):
+            raise ValueError(
+                "Protein names must remain unique after string conversion (for example 1 and '1' collide)."
+            )
         return np.asarray(normalized, dtype=object)
 
     dataframe_names = None
@@ -373,15 +391,21 @@ def check_design(
     cov_list = [covariate_keys] if isinstance(covariate_keys, str) else list(covariate_keys)
     if not cov_list:
         raise ValueError("covariate_keys must contain at least one column name.")
-    # set_index(sample_key) removes the sample column, so a donor or batch key that names it
-    # reads a copy instead.
-    if sample_key in (donor_key, batch_key):
+    # set_index(sample_key) removes the sample column, so a donor, batch, or covariate key
+    # that names it reads a copy instead.
+    cov_aliases: dict[str, str] = {}
+    if sample_key in (donor_key, batch_key) or sample_key in cov_list:
         alias = f"{sample_key}__as_key"
+        while alias in obs.columns:
+            alias = f"{alias}_"
         obs = obs.assign(**{alias: obs[sample_key]})
         donor_key = alias if donor_key == sample_key else donor_key
         batch_key = alias if batch_key == sample_key else batch_key
+        if sample_key in cov_list:
+            cov_aliases[sample_key] = alias
 
-    validate_keys = list(dict.fromkeys([*cov_list, *([batch_key] if batch_key is not None else [])]))
+    resolved_covs = [cov_aliases.get(cov, cov) for cov in cov_list]
+    validate_keys = list(dict.fromkeys([*resolved_covs, *([batch_key] if batch_key is not None else [])]))
     _, info = validate_sample_metadata(
         obs,
         sample_key=sample_key,
@@ -396,7 +420,8 @@ def check_design(
 
     rows: list[dict[str, Any]] = []
     for cov in cov_list:
-        level_sample_counts = info.groupby(cov, observed=True).size()
+        cov_col = cov_aliases.get(cov, cov)
+        level_sample_counts = info.groupby(cov_col, observed=True).size()
         n_levels = int(len(level_sample_counts))
         min_samples_per_level = int(level_sample_counts.min()) if n_levels > 0 else 0
 
@@ -405,9 +430,9 @@ def check_design(
             min_donors_per_level = min_samples_per_level
             n_permutations = _multinomial_permutations(level_sample_counts.tolist()) if n_levels >= 2 else 0
         else:
-            per_donor_cov = info.groupby(donor_key, observed=True)[cov].nunique(dropna=False)
+            per_donor_cov = info.groupby(donor_key, observed=True)[cov_col].nunique(dropna=False)
             per_donor_size = info.groupby(donor_key, observed=True).size()
-            level_donor_counts = info.groupby(cov, observed=True)[donor_key].nunique(dropna=False)
+            level_donor_counts = info.groupby(cov_col, observed=True)[donor_key].nunique(dropna=False)
             min_donors_per_level = int(level_donor_counts.min()) if n_levels > 0 else 0
 
             if bool((per_donor_cov == 1).all()):
@@ -422,12 +447,19 @@ def check_design(
 
         if batch_key is None or n_levels < 2 or n_batches < 2:
             batch_aliased = False
-        elif batch_key == cov:
+        elif batch_key == cov_col:
             batch_aliased = True
         else:
-            per_batch_levels = info.groupby(batch_key, observed=True)[cov].nunique(dropna=False)
-            per_cov_batches = info.groupby(cov, observed=True)[batch_key].nunique(dropna=False)
-            batch_aliased = bool((per_batch_levels == 1).all() or (per_cov_batches == 1).all())
+            # Exact connected-component rank check on the level x batch bipartite incidence graph:
+            # an additive two-way model is rank-deficient (rank < n_levels + n_batches - 1) iff
+            # the bipartite incidence graph has > 1 connected component (catches block/partial aliasing).
+            ct = pd.crosstab(info[cov_col], info[batch_key]).to_numpy() > 0
+            n_l, n_b = ct.shape
+            adj = np.zeros((n_l + n_b, n_l + n_b), dtype=np.int8)
+            adj[:n_l, n_l:] = ct
+            adj[n_l:, :n_l] = ct.T
+            n_comp, _ = sparse.csgraph.connected_components(adj, directed=False)
+            batch_aliased = bool(n_comp > 1)
 
         rows.append(
             {
