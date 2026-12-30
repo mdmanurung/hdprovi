@@ -316,12 +316,12 @@ def test_audit_regressions_cohort_stats_pcoa_permdisp_perms_and_audit():
     assert stab["n_boot_succeeded"] == 5
     assert np.isfinite(stab["procrustes_correlation_mean"])
 
-    # 4. audit_sample_effects matched half-sample null yields positive finite SNR near ~1
+    # 4. audit_sample_effects matched half-sample null yields positive floor and low SNR (clamped KL >= 0)
     lat_null = rng.normal(0.0, 1.0, size=(400, 4))
     s_null = np.repeat(["S0", "S1", "S2", "S3"], 100)
     aud = audit_sample_effects(lat_null, s_null, k=10, n_splits=3, dist_metric="KL", random_state=0)
     assert aud["within_sample_floor_median"] > 0.0
-    assert 0.0 < aud["signal_to_noise_ratio"] < 3.0
+    assert 0.0 <= aud["signal_to_noise_ratio"] < 3.0
 
     # 5. decompose_sample_divergence reports covered_mass and warns when types are skipped
     cts_sparse = np.array(["T"] * 20 + ["RARE"] * 2)

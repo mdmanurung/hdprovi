@@ -23,6 +23,7 @@ from ._perturb_counterfactual import (
 )
 from ._v2_counterfactual import (
     _refuse_untrained_targets,
+    _resolve_cell_indices,
     _resolve_target_indices,
 )
 from ._v2_counterfactual import (
@@ -66,7 +67,7 @@ class _CounterfactualMixin:
         admissibility: xr.DataArray | None = None,
         wt_decoder: WholeTranscriptomeDecoder | None = None,
         batch_size: int = 256,
-        max_gb: float = 2.0,
+        max_gb: float | None = 2.0,
         random_state: int = 0,
         impute_unmeasured: bool = False,
     ) -> xr.Dataset:
@@ -89,8 +90,9 @@ class _CounterfactualMixin:
         library_size
             RNA total that decoded expression is scaled to.
         transform_batch
-            Batch to decode in: ``None`` (default) averages across all registered batches
-            (geometric mean); an integer is a batch code, a string a batch name.
+            Batch to decode in: ``None`` (default) averages across all registered batches for RNA
+            and per-protein measured/stained batches for protein (geometric mean); an integer is a
+            batch code, a string a batch name.
         admissibility
             Optional boolean ``(cell_name, sample)`` support mask from
             :meth:`get_outlier_cell_sample_pairs`. Out-of-support ``(cell, target_sample)``
@@ -101,7 +103,7 @@ class _CounterfactualMixin:
         batch_size
             Cells per minibatch. It changes speed and memory only.
         max_gb
-            Raise before computing when the output would exceed this many GiB.
+            Raise before computing when the output would exceed this many GiB. ``None`` disables the check.
         random_state
             Seed of the random draws.
         impute_unmeasured
@@ -143,6 +145,10 @@ class _CounterfactualMixin:
     ) -> dict[str, Any]:
         """Decompose group1-vs-group2 counterfactual shifts into RNA vs native protein.
 
+        Automatically averages per-donor paired ``log2`` fold changes when ``donor_key`` pairs
+        donors across ``group1`` and ``group2``, and flags both protein-dominant and opposite-sign
+        shifts as post-transcriptional in ``pair_table``.
+
         Parameters
         ----------
         adata
@@ -158,8 +164,8 @@ class _CounterfactualMixin:
             Column of ``adata.obs`` to report each cell type separately. ``None`` pools all cells.
         donor_key
             Optional donor column in ``adata.obs`` used to average multi-capture technical
-            replicates to biological-donor level. Defaults to any ``donor_key`` registered in
-            ``setup_anndata``.
+            replicates to biological-donor level and detect paired designs. Defaults to any
+            ``donor_key`` registered in ``setup_anndata``.
         marker_pairs
             Pairs of protein and gene name to compare.
         indices
@@ -171,14 +177,15 @@ class _CounterfactualMixin:
         batch_size
             Cells per minibatch. It changes speed and memory only.
         transform_batch
-            Batch to decode in: ``None`` (default) averages across all registered batches
-            (geometric mean); an integer is a batch code, a string a batch name.
+            Batch to decode in: ``None`` (default) averages across all registered batches for RNA
+            and per-protein measured/stained batches for protein (geometric mean); an integer is a
+            batch code, a string a batch name.
         wt_decoder
             Optional fitted :class:`~hdprovi.WholeTranscriptomeDecoder` to attribute RNA shifts
             across all expressed genes instead of only the model's HVGs.
         discordance_lfc_threshold
             Smallest protein change, and smallest gap to the RNA change, for a post-transcriptional call
-            (``log2``).
+            (``log2``; accepts both attenuated and opposite-sign RNA changes).
         impute_unmeasured
             Return the model's prediction for proteins a sample did not measure. By default they are ``NaN``.
         """
@@ -305,14 +312,17 @@ class _CounterfactualMixin:
         count-based DE on raw counts, use :meth:`export_pseudobulk` with donor-pseudobulk
         PyDESeq2, edgeR, or dreamlet.
 
-        Every table includes Smyth (2004) Empirical-Bayes moderated t-test columns
-        (``eb_lfc``, ``eb_t_stat``, ``eb_pvalue``, ``eb_fdr``, ``is_de_eb``) computed across
-        biological donors (with automatic paired within-donor testing when ``donor_key`` pairs
-        donors across ``group1`` and ``group2``), alongside Dirichlet donor-bootstrap summaries
-        (``lfc_mean``, ``prob_de``, ``expected_fdr``, ``is_de_fdr``). ``n_permutations > 0``
-        adds fast vectorized donor-label permutation p-values and Benjamini-Hochberg FDR
-        (``permutation_pvalue``, ``permutation_fdr``, ``is_de_permutation``), enforcing
-        ``|eb_lfc| >= delta`` when ``delta > 0`` consistently with ``is_de_eb``.
+        Every table includes McCarthy & Smyth (2009) ``limma::treat`` composite-null
+        Empirical-Bayes moderated t-test columns (``eb_lfc``, ``eb_t_stat``, ``eb_pvalue``,
+        ``eb_fdr``, ``is_de_eb``; exact Smyth 2004 moderated t-test when ``delta == 0``)
+        computed across biological donors (with automatic paired within-donor testing when
+        ``donor_key`` pairs donors across ``group1`` and ``group2``), alongside directional
+        Dirichlet donor-bootstrap summaries (``lfc_mean``, ``prob_de``, ``expected_fdr``,
+        ``is_de_fdr``). ``n_permutations > 0`` adds fast vectorized donor-label permutation
+        p-values and Benjamini-Hochberg FDR (``permutation_pvalue``, ``permutation_fdr``,
+        ``is_de_permutation``) using the composite-null ``limma::treat`` test when ``delta > 0``
+        (or ``|eb_t_stat|`` when ``delta == 0``). Emits a warning if any contrasted donor has
+        zero observed cells in the queried cell selection.
 
         Parameters
         ----------
@@ -337,12 +347,12 @@ class _CounterfactualMixin:
             Positions of the cells to use. Defaults to all cells.
         admissibility
             Optional boolean ``(cell_name, sample)`` support mask from
-            :meth:`get_outlier_cell_sample_pairs`. Each target sample averages only over cells
-            with support in that sample.
+            :meth:`get_outlier_cell_sample_pairs`. Intersects support across active contrasted
+            donors so both groups average over the same common-support cells.
         n_bootstrap
             Donor bootstrap replicates, at least 10.
         delta
-            Smallest absolute ``log2`` fold change that counts as different.
+            Smallest absolute ``log2`` fold change tested under the composite null ``H0: |LFC| <= delta``.
         fdr_target
             Cut-off for ``is_de_eb``, ``is_de_fdr``, and ``is_de_permutation``.
         switched_off_proteins
@@ -351,19 +361,22 @@ class _CounterfactualMixin:
         batch_size
             Cells per minibatch. It changes speed and memory only.
         transform_batch
-            Batch to decode in: ``None`` (default) averages across all registered batches
-            (geometric mean); an integer is a batch code, a string a batch name.
+            Batch to decode in: ``None`` (default) averages across all registered batches for RNA
+            and per-protein measured/stained batches for protein (geometric mean); an integer is a
+            batch code, a string a batch name.
         wt_decoder
             Optional fitted :class:`~hdprovi.WholeTranscriptomeDecoder` to test counterfactual
             RNA across all expressed genes instead of only the model's HVGs.
         min_group_mean
-            Leave out genes whose mean (at library size 10,000) is below this in both groups.
+            Group-blind independent filter: leave out genes whose pooled mean across contrasted
+            donors (at library size 10,000) is below this threshold.
         random_state
-            Seed of the bootstrap and the permutations.
+            Seed of the bootstrap, collapse check, and permutations.
         impute_unmeasured
             Return the model's prediction for proteins a sample did not measure. By default they are ``NaN``.
         n_permutations
-            Fast vectorized donor-label permutations on ``|eb_t_stat|``. ``0`` skips them.
+            Fast vectorized donor-label permutations (composite-null ``limma::treat`` when ``delta > 0``,
+            ``|eb_t_stat|`` when ``delta == 0``). ``0`` skips them.
         """
         if group1 is None or group2 is None:
             raise RuntimeError(
@@ -415,7 +428,7 @@ class _CounterfactualMixin:
         transform_batch: int | str | None = None,
         wt_decoder: WholeTranscriptomeDecoder | None = None,
         batch_size: int = 256,
-        max_gb: float = 2.0,
+        max_gb: float | None = 2.0,
         impute_unmeasured: bool = False,
     ) -> xr.Dataset:
         """Synthesize counterfactual expression for novel or combinatorial covariate profiles.
@@ -423,12 +436,15 @@ class _CounterfactualMixin:
         Uses local ``u``-conditioned ridge covariate slopes to predict counterfactual latent
         states, RNA rates, and ambient-clean native protein for arbitrary covariate profiles,
         with explicit ridge-leverage and range-based interpolation vs. extrapolation diagnostics
-        (``leverage``, ``is_extrapolation``, ``is_unseen_combination``).
+        (``leverage``, ``is_extrapolation``, ``is_unseen_combination``). Also warns when
+        observed numeric covariates extrapolate outside training bounds in
+        ``reference_mode="observed"`` or when ``admissibility`` restricts per-cell support.
 
         Parameters
         ----------
         adata
-            AnnData or MuData to use (may be a query object mapped via :meth:`load_query_data`).
+            AnnData or MuData to use (may be a query object mapped via :meth:`load_query_data`
+            together with reference donor covariates or an explicit ``sample_subset``).
             Defaults to the object the model was set up with.
         sample_cov_keys
             One or more sample-level covariate columns of ``adata.obs`` (categorical or numeric).
@@ -452,15 +468,16 @@ class _CounterfactualMixin:
         library_size
             RNA total that decoded expression is scaled to.
         transform_batch
-            Batch to decode in: ``None`` (default) averages across all registered batches
-            (geometric mean); an integer is a batch code, a string a batch name.
+            Batch to decode in: ``None`` (default) averages across all registered batches for RNA
+            and per-protein measured/stained batches for protein (geometric mean); an integer is a
+            batch code, a string a batch name.
         wt_decoder
             Optional fitted :class:`~hdprovi.WholeTranscriptomeDecoder` to decode counterfactual
             RNA across all expressed genes instead of only the model's HVGs.
         batch_size
             Cells per minibatch. It changes speed and memory only.
         max_gb
-            Raise before computing when the output would exceed this many GiB.
+            Raise before computing when the output would exceed this many GiB. ``None`` disables the check.
         impute_unmeasured
             Keep model predictions for proteins unmeasured across training donors. By default they are ``NaN``.
 
@@ -512,8 +529,10 @@ class _CounterfactualMixin:
         (perturbed) and ``group2`` (control) cells directly in ``u`` (robust under differential
         abundance), returning per-cell ``marginal_mass_ratio`` and ``low_support`` flags plus
         model-free paired Individual Treatment Effects (``ite_rna``, ``ite_protein_native``).
-        Cells with ``marginal_mass_ratio < 0.1`` are marked ``low_support=True`` and masked to
-        ``NaN`` in ``ite_rna`` and ``ite_protein_native``; non-convergence emits a
+        Cells with ``marginal_mass_ratio < 0.1`` or absolute row-mass ratio ``row_mass * n1 < 0.05``
+        are marked ``low_support=True`` and masked to ``NaN`` in ``ite_rna`` and
+        ``ite_protein_native``; unstained control cells (``unstained_mask=True``) and unmeasured
+        panel entries are excluded from ``ite_protein_native``; non-convergence emits a
         ``UserWarning``.
 
         Parameters
@@ -539,7 +558,7 @@ class _CounterfactualMixin:
             RNA total used to library-normalize observed RNA counts for ``ite_rna``.
         transform_batch
             Reference batch for harmonizing ``native_posterior`` protein efficiencies: ``None``
-            (default) uses the geometric mean across all registered batches.
+            (default) uses the geometric mean across per-protein measured/stained batches.
         batch_size
             Cells per minibatch. It changes speed and memory only.
         random_state
@@ -609,7 +628,7 @@ class _CounterfactualMixin:
         """Number of cells ``indices`` selects (all cells when ``None``)."""
         if indices is None:
             return adata.n_obs
-        return len(np.arange(adata.n_obs)[np.asarray(indices)])
+        return int(np.atleast_1d(np.arange(adata.n_obs)[np.asarray(indices)]).size)
 
     @staticmethod
     def _check_output_size(n_bytes: float, max_gb: float | None, what: str, hint: str) -> None:
@@ -778,12 +797,15 @@ class _CounterfactualMixin:
         target_samples
             Optional subset of registered sample names to compare. Defaults to all samples.
         space
-            Where to measure distance: ``"latent"``, ``"rna"`` or ``"protein_native"``.
+            Where to measure distance: ``"latent"``, ``"rna"`` or ``"protein_native"``
+            (for partial panels, ``"protein_native"`` distances are scaled by overlap
+            fraction to full-panel scale).
         library_size
             RNA total that decoded expression is scaled to.
         transform_batch
-            Batch to decode in: ``None`` (default) averages across all registered batches
-            (geometric mean); an integer is a batch code, a string a batch name.
+            Batch to decode in: ``None`` (default) averages across all registered batches for RNA
+            and per-protein measured/stained batches for protein (geometric mean); an integer is a
+            batch code, a string a batch name.
         wt_decoder
             Optional fitted :class:`~hdprovi.WholeTranscriptomeDecoder` used when ``space="rna"``.
         admissibility
@@ -831,10 +853,11 @@ class _CounterfactualMixin:
         p = 2.0 if norm == "l2" else 1.0
         group_keys = [cell_type_key] if isinstance(cell_type_key, str) else list(cell_type_key or [])
         obs_df = self._get_obs_df(adata)  # a MuData column may sit in a modality's obs
+        selected_idx = _resolve_cell_indices(adata, indices)
         for key in group_keys:
             if key not in obs_df:
                 raise KeyError(f"cell_type_key column {key!r} is not in adata.obs.")
-            if obs_df[key].isna().any():
+            if obs_df[key].iloc[selected_idx].isna().any():
                 raise ValueError(f"cell_type_key column {key!r} has missing labels; fill or drop them first.")
         if not keep_cell and not group_keys:
             raise ValueError("keep_cell=False needs cell_type_key; there would be no output.")

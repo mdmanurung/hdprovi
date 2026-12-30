@@ -102,7 +102,10 @@ def _loader_order(adata, indices):
     if indices is None:
         return indices, None
     indices = _as_indices(adata, indices)
-    if not getattr(adata, "isbacked", False):
+    is_backed = bool(getattr(adata, "isbacked", False)) or (
+        hasattr(adata, "mod") and any(bool(getattr(m, "isbacked", False)) for m in adata.mod.values())
+    )
+    if not is_backed:
         return indices, None
     unique_indices, inverse = np.unique(indices, return_inverse=True)
     return unique_indices, inverse
@@ -426,8 +429,16 @@ def differential_abundance(
             "compute_log_enrichment=True needs sample_cov_keys: enrichment is computed per covariate level."
         )
     obs = model._get_obs_df(adata) if hasattr(model, "_get_obs_df") else adata.obs
+    if validated_sample_order is not None:
+        sample_values = list(validated_sample_order)
+    else:
+        sample_values = list(model.sample_order) if hasattr(model, "sample_order") else list(obs[sample_key].unique())
+        if sample_subset is not None:
+            sample_values = [s for s in sample_values if s in set(sample_subset)]
+
+    obs_analysed = obs.loc[obs[sample_key].isin(sample_values)]
     if sample_cov_keys:
-        _validate_sample_level_covariates(obs, sample_key, list(sample_cov_keys))
+        _validate_sample_level_covariates(obs_analysed, sample_key, list(sample_cov_keys))
         # Covariate keys become output dimensions; a clash would relabel another one.
         taken = {"cell_name"} if sample_key == "sample" else {"cell_name", "sample"}
         if compute_log_enrichment:
@@ -438,13 +449,6 @@ def differential_abundance(
                 f"sample_cov_keys {clashes} have the same name as an output dimension. Rename these columns in obs."
             )
 
-    if validated_sample_order is not None:
-        sample_values = list(validated_sample_order)
-    else:
-        sample_values = list(model.sample_order) if hasattr(model, "sample_order") else list(obs[sample_key].unique())
-        if sample_subset is not None:
-            sample_values = [s for s in sample_values if s in set(sample_subset)]
-
     donor_column_groups: list[list[int]] = []
     if donor_key is not None:
         if omit_original_sample:
@@ -454,6 +458,7 @@ def differential_abundance(
                 "inflated value enters the donor mean that is subtracted from the "
                 "donor's other samples. Pass omit_original_sample=False."
             )
+        _validate_sample_level_covariates(obs_analysed, sample_key, [donor_key])
         if not sample_cov_keys:
             warnings.warn(
                 "donor_key only changes the covariate aggregates; without "
@@ -461,10 +466,12 @@ def differential_abundance(
                 UserWarning,
                 stacklevel=2,
             )
-        sample_info_da = obs[[sample_key, donor_key]].drop_duplicates(subset=sample_key).set_index(sample_key)
+        donor_cols = [sample_key] if donor_key == sample_key else [sample_key, donor_key]
+        sample_info_da = obs_analysed[donor_cols].drop_duplicates(subset=sample_key).set_index(sample_key)
+        donor_series = sample_info_da.index.to_series() if donor_key == sample_key else sample_info_da[donor_key]
         single_sample_donors = []
-        for donor_id in sample_info_da[donor_key].unique():
-            donor_samples = set(sample_info_da.index[sample_info_da[donor_key] == donor_id].tolist())
+        for donor_id in donor_series.unique():
+            donor_samples = set(sample_info_da.index[donor_series == donor_id].tolist())
             col_idx = [i for i, name in enumerate(sample_values) if name in donor_samples]
             if len(col_idx) == 1:
                 single_sample_donors.append(donor_id)
@@ -584,7 +591,7 @@ def differential_abundance(
         return log_probs_ds
 
     for key in sample_cov_keys:
-        n_cov_values = len(obs[key].unique())
+        n_cov_values = len(obs_analysed[key].unique())
         if n_cov_values > len(sample_values) / 2:
             warnings.warn(
                 f"The covariate '{key}' has {n_cov_values} unique values across "
@@ -595,7 +602,7 @@ def differential_abundance(
 
     # the sample key may itself be a covariate; a repeated column would make sample_info[key] a frame
     columns = [sample_key, *(key for key in sample_cov_keys if key != sample_key)]
-    sample_info = obs[columns].drop_duplicates(subset=sample_key)
+    sample_info = obs_analysed[columns].drop_duplicates(subset=sample_key)
     agg_ds = xr.DataArray(
         agg_log_probs,
         dims=["cell_name", "sample"],
@@ -607,6 +614,9 @@ def differential_abundance(
     def aggregate(samples: np.ndarray) -> np.ndarray:
         if density_estimator == "knn":
             cols = pd.Index(sample_values).get_indexer(samples)
+            if (cols < 0).any():
+                missing = [samples[i] for i in np.flatnonzero(cols < 0)]
+                raise ValueError(f"aggregate() received sample(s) outside analysed sample_values: {missing}.")
             n_ref = knn_n_ref[:, cols].sum(axis=1)
             empty_group[n_ref == 0] = True
             return _knn_log_density(knn_counts[:, cols].sum(axis=1), n_ref)
@@ -634,7 +644,7 @@ def differential_abundance(
     if density_estimator == "knn" and sample_cov_keys:
         # The fixed 0.5 pseudocount favours a group whose expected neighbour count is
         # below about 1.
-        cells_per_sample = obs[sample_key].value_counts()
+        cells_per_sample = obs_analysed[sample_key].value_counts()
         n_reference = cells_per_sample.reindex(sample_values).fillna(0).sum()
         small_groups = []
         for key in sample_cov_keys:
@@ -652,19 +662,19 @@ def differential_abundance(
                 UserWarning,
                 stacklevel=2,
             )
+    sample_values_arr = np.asarray(sample_values)
     for key in sample_cov_keys:
         per_value = {}
         per_enrich = {}
         for value in sample_info[key].unique():
             samples = sample_info.loc[sample_info[key] == value, sample_key].to_numpy()
-            if sample_subset is not None:
-                samples = np.intersect1d(samples, np.asarray(sample_subset))
+            samples = samples[np.isin(samples, sample_values_arr)]
             if len(samples) == 0:
                 continue
             val_log_probs = aggregate(samples)
             per_value[value] = val_log_probs
             if compute_log_enrichment:
-                rest = np.setdiff1d(np.asarray(sample_values), samples)
+                rest = np.setdiff1d(sample_values_arr, samples)
                 if len(rest) == 0:
                     continue
                 per_enrich[value] = val_log_probs - aggregate(rest)
@@ -754,11 +764,19 @@ def differential_abundance_test(
         raise ValueError(
             "differential_abundance_test needs density_estimator='knn'; 'posterior' is not calibrated under a null."
         )
+    if isinstance(n_permutations, bool) or not isinstance(n_permutations, (int, np.integer)) or int(n_permutations) < 1:
+        raise ValueError(f"n_permutations must be an integer >= 1; got {n_permutations!r}.")
     obs = model._get_obs_df(adata) if hasattr(model, "_get_obs_df") else adata.obs
-    extra_cols = [c for c in (donor_key, strata_key) if c is not None]
-    sample_info = obs[[sample_key, group_key, *extra_cols]].drop_duplicates(subset=sample_key).set_index(sample_key)
+    info_cols = list(dict.fromkeys(c for c in (sample_key, group_key, donor_key, strata_key) if c is not None))
+    sample_info = obs[info_cols].drop_duplicates(subset=sample_key).set_index(sample_key)
     samples = [s for s in validated_sample_order if s in sample_info.index]
-    levels = pd.unique(sample_info.loc[samples, group_key])
+
+    def _sample_col(col: str) -> np.ndarray:
+        if col == sample_key:
+            return np.asarray(samples)
+        return sample_info.loc[samples, col].to_numpy()
+
+    levels = pd.unique(_sample_col(group_key))
     if len(levels) != 2:
         raise ValueError(f"{group_key!r} must have exactly two levels across samples, found {len(levels)}.")
     level_a, level_b = sorted(levels, key=str)
@@ -778,7 +796,7 @@ def differential_abundance_test(
             "is unsupported. Subset to a pure between-donor or paired longitudinal cohort."
         )
 
-    labels = sample_info.loc[samples, group_key].to_numpy()
+    labels = _sample_col(group_key)
     n_a, n_b = int((labels == level_a).sum()), int((labels == level_b).sum())
     n_donors = int(design_row["n_donors"])
     min_unit = int(design_row["min_donors_per_level"]) if donor_key is not None else min(n_a, n_b)
@@ -813,8 +831,8 @@ def differential_abundance_test(
     samples_arr = np.asarray(samples)
     rng = np.random.default_rng(random_state if random_state is not None else settings.seed)
 
-    donor_arr = sample_info.loc[samples, donor_key].to_numpy() if donor_key is not None else None
-    strata_arr = sample_info.loc[samples, strata_key].to_numpy() if strata_key is not None else None
+    donor_arr = _sample_col(donor_key) if donor_key is not None else None
+    strata_arr = _sample_col(strata_key) if strata_key is not None else None
 
     if design_type == "within_donor_paired" and donor_arr is not None:
         if strata_arr is not None:
@@ -825,7 +843,8 @@ def differential_abundance_test(
                         "within-donor paired sign-flip permutations cannot preserve differing strata."
                     )
         # Pool raw k-NN neighbor counts & reference totals per (donor, cell_group) BEFORE
-        # taking log-ratios so unequal sample sizes do not bias the +0.5 pseudocount.
+        # taking log-ratios, using size-proportional pseudocounts c0 * n_ref / (n_a_ref + n_b_ref)
+        # (c0 = 1.0, reducing to 0.5 when n_a_ref == n_b_ref) so unequal sample sizes stay unbiased.
         knn_c = da_ds.attrs.get("_knn_counts")
         knn_r = da_ds.attrs.get("_knn_n_ref")
         lp_mat = np.asarray(da_ds["log_probs"].values, dtype=np.float64)
@@ -851,13 +870,18 @@ def differential_abundance_test(
                     elif k_a == 0.0 and k_b == 0.0:
                         donor_deltas[d_i, g_i] = 0.0
                     else:
-                        donor_deltas[d_i, g_i] = np.log((k_a + 0.5) / n_a_ref) - np.log((k_b + 0.5) / n_b_ref)
+                        tot_ref = n_a_ref + n_b_ref
+                        c_a = n_a_ref / tot_ref
+                        c_b = n_b_ref / tot_ref
+                        donor_deltas[d_i, g_i] = np.log((k_a + c_a) / n_a_ref) - np.log((k_b + c_b) / n_b_ref)
             else:
                 cell_diff = lp_mat[:, idx_a] - lp_mat[:, idx_b]
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", RuntimeWarning)
                     donor_deltas[d_i] = [np.nanmean(cell_diff[m]) for m in members]
-        observed = np.nanmean(donor_deltas, axis=0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            observed = np.nanmean(donor_deltas, axis=0)
         n_d = len(donor_order)
         if 2**n_d <= max_exact:
             import itertools
@@ -865,17 +889,27 @@ def differential_abundance_test(
             signs_list = [np.asarray(bits, dtype=np.float64) for bits in itertools.product((-1.0, 1.0), repeat=n_d)]
             exact = True
         else:
-            signs_list = [rng.choice((-1.0, 1.0), size=n_d) for _ in range(n_permutations)]
+            signs_list = [rng.choice((-1.0, 1.0), size=n_d) for _ in range(int(n_permutations))]
             exact = False
         exceed = np.zeros(len(group_names), dtype=np.float64)
-        for signs in signs_list:
-            perm_stat = np.nanmean(signs[:, None] * donor_deltas, axis=0)
-            exceed += np.abs(perm_stat) >= np.abs(observed) - 1e-12
+        valid_perms = np.zeros(len(group_names), dtype=np.float64)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            for signs in signs_list:
+                perm_stat = np.nanmean(signs[:, None] * donor_deltas, axis=0)
+                fin_p = np.isfinite(perm_stat)
+                exceed += fin_p & (np.abs(perm_stat) >= np.abs(observed) - 1e-12)
+                valid_perms += fin_p
         n_perms_used = len(signs_list)
-        pvalue = exceed / n_perms_used if exact else (1.0 + exceed) / (1.0 + n_perms_used)
-        finite = np.isfinite(observed)
+        finite = np.isfinite(observed) & (valid_perms > 0.0)
+        pvalue = np.where(
+            finite,
+            exceed / np.maximum(valid_perms, 1.0) if exact else (1.0 + exceed) / (1.0 + valid_perms),
+            np.nan,
+        )
         padj = np.full(len(group_names), np.nan)
-        padj[finite] = false_discovery_control(pvalue[finite], method="bh")
+        if finite.any():
+            padj[finite] = false_discovery_control(pvalue[finite], method="bh")
         df = pd.DataFrame(
             {
                 "statistic": observed,
@@ -998,6 +1032,7 @@ def differential_abundance_test(
         abs_obs = np.abs(observed)[:, None] - 1e-12
 
         exceed = np.zeros(n_g, dtype=np.float64)
+        valid_perms = np.zeros(n_g, dtype=np.float64)
         n_total_perms = len(perm_a_indices)
         chunk_size = max(1, min(n_total_perms, int(8_000_000 // max(int(sub_idx.size), 1))))
         for start in range(0, n_total_perms, chunk_size):
@@ -1007,7 +1042,9 @@ def differential_abundance_test(
             for col_i, a_idx in enumerate(batch_splits):
                 mask_mat[a_idx, col_i] = 1.0
             perm_stats = _eval_masks(mask_mat)
-            exceed += np.sum(np.abs(perm_stats) >= abs_obs, axis=1)
+            fin_p = np.isfinite(perm_stats)
+            exceed += np.sum(fin_p & (np.abs(perm_stats) >= abs_obs), axis=1)
+            valid_perms += np.sum(fin_p, axis=1)
     else:
 
         def statistic(a_idx: np.ndarray) -> np.ndarray:
@@ -1019,13 +1056,22 @@ def differential_abundance_test(
                 return np.asarray([np.nanmean(score[m]) for m in members])
 
         observed = statistic(obs_a_idx)
-        exceed = np.zeros(len(group_names))
+        exceed = np.zeros(len(group_names), dtype=np.float64)
+        valid_perms = np.zeros(len(group_names), dtype=np.float64)
         for a_idx in perm_a_indices:
-            exceed += np.abs(statistic(a_idx)) >= np.abs(observed) - 1e-12
-    pvalue = exceed / len(perm_a_indices) if exact else (1 + exceed) / (1 + len(perm_a_indices))
-    finite = np.isfinite(observed)
+            p_stat = statistic(a_idx)
+            fin_p = np.isfinite(p_stat)
+            exceed += fin_p & (np.abs(p_stat) >= np.abs(observed) - 1e-12)
+            valid_perms += fin_p
+    finite = np.isfinite(observed) & (valid_perms > 0.0)
+    pvalue = np.where(
+        finite,
+        exceed / np.maximum(valid_perms, 1.0) if exact else (1.0 + exceed) / (1.0 + valid_perms),
+        np.nan,
+    )
     padj = np.full(len(group_names), np.nan)
-    padj[finite] = false_discovery_control(pvalue[finite], method="bh")
+    if finite.any():
+        padj[finite] = false_discovery_control(pvalue[finite], method="bh")
     return pd.DataFrame(
         {
             "statistic": observed,
@@ -1076,6 +1122,12 @@ def get_outlier_cell_sample_pairs(
     """
     if subsample_size is not None and (isinstance(subsample_size, bool) or int(subsample_size) < 1):
         raise ValueError(f"subsample_size must be a positive integer or None; got {subsample_size!r}.")
+    if (
+        isinstance(quantile_threshold, bool)
+        or not np.isfinite(quantile_threshold)
+        or not (0.0 <= float(quantile_threshold) <= 1.0)
+    ):
+        raise ValueError(f"quantile_threshold must lie in [0, 1]; got {quantile_threshold!r}.")
     if threshold_mode not in {"global", "per_sample"}:
         raise ValueError(f"threshold_mode must be 'global' or 'per_sample'; got {threshold_mode!r}.")
     rng = np.random.default_rng(random_state if random_state is not None else settings.seed)
@@ -1171,9 +1223,17 @@ def get_outlier_cell_sample_pairs(
     if require_matched_modality:
         noise_modes = getattr(model, "sample_noise_modes_", None)
         if isinstance(noise_modes, dict) and noise_modes:
-            cell_modes = np.asarray([noise_modes.get(str(s), "") for s in cell_samples_str], dtype=object)[:, None]
-            tgt_modes = np.asarray([noise_modes.get(str(s), "") for s in sample_values], dtype=object)[None, :]
-            admissible = admissible & (cell_modes == tgt_modes)
+            cell_modes = np.asarray([noise_modes.get(str(s), None) for s in cell_samples_str], dtype=object)[:, None]
+            tgt_modes = np.asarray([noise_modes.get(str(s), None) for s in sample_values], dtype=object)[None, :]
+            known = (cell_modes != None) & (tgt_modes != None)  # noqa: E711
+            admissible = admissible & known & (cell_modes == tgt_modes)
+        else:
+            warnings.warn(
+                "require_matched_modality=True requested, but model has no populated sample_noise_modes_; "
+                "modality matching could not be applied.",
+                UserWarning,
+                stacklevel=2,
+            )
 
     coords = {"cell_name": adata.obs_names.to_numpy(), "sample": np.asarray(sample_values)}
     return xr.Dataset(
@@ -1277,11 +1337,44 @@ def _kth_cdist_pair(x: np.ndarray, y: np.ndarray, k: int, chunk: int = 1024) -> 
 
 def _knn_kl(x: np.ndarray, y: np.ndarray, k: int) -> float:
     """Directed KL(x || y) by the k-NN estimator of FNN::KL.divergence, ``log(m / n)`` term included."""
+    if isinstance(k, bool) or not isinstance(k, (int, np.integer)) or int(k) < 1:
+        raise ValueError(f"k must be an integer >= 1; got {k!r}.")
+    k = int(k)
     n, d = x.shape
     m = y.shape[0]
-    rho = _kth_distance(x, x, k, self_match=True)
-    nu = _kth_distance(x, y, k, self_match=False)
+    rho = np.maximum(_kth_distance(x, x, k, self_match=True), 1e-300)
+    nu = np.maximum(_kth_distance(x, y, k, self_match=False), 1e-300)
     return float(d * np.mean(np.log(nu) - np.log(rho)) + np.log(m / n))
+
+
+def _knn_js_terms(
+    d_self: np.ndarray,
+    d_cross: np.ndarray,
+    n_self: int,
+    n_cross: int,
+    dim: int,
+) -> np.ndarray:
+    """Compute per-point JS log-ratio terms matching GloScope's ``.calc_JS`` bit-for-bit.
+
+    Falls back to log-space ``logaddexp`` when ``r**d`` underflows or overflows (e.g. duplicate cells).
+    """
+    with np.errstate(over="ignore", under="ignore"):
+        v_self = d_self**dim
+        v_cross = d_cross**dim
+    bad = (v_self <= 0.0) | (v_cross <= 0.0) | (~np.isfinite(v_self)) | (~np.isfinite(v_cross))
+    if not bad.any():
+        return np.log(2 * n_cross * v_cross / (n_cross * v_cross + (n_self - 1) * v_self))
+    out = np.empty_like(d_self, dtype=np.float64)
+    good = ~bad
+    if good.any():
+        out[good] = np.log(2 * n_cross * v_cross[good] / (n_cross * v_cross[good] + (n_self - 1) * v_self[good]))
+    log_s = np.log(np.maximum(d_self[bad], 1e-300))
+    log_c = np.log(np.maximum(d_cross[bad], 1e-300))
+    out[bad] = np.log(2.0 * n_cross) - np.logaddexp(
+        np.log(float(n_cross)),
+        np.log(float(max(n_self - 1, 1))) + dim * (log_s - log_c),
+    )
+    return out
 
 
 def _knn_js(x: np.ndarray, y: np.ndarray, k: int) -> float:
@@ -1290,14 +1383,17 @@ def _knn_js(x: np.ndarray, y: np.ndarray, k: int) -> float:
     As there (``RANN::nn2`` with the sample as its own query), the within-sample k-th
     neighbour counts the point itself, so it is the (k-1)-th other point.
     """
+    if isinstance(k, bool) or not isinstance(k, (int, np.integer)) or int(k) < 1:
+        raise ValueError(f"k must be an integer >= 1; got {k!r}.")
+    k = int(k)
     n, d = x.shape
     m = y.shape[0]
-    x_in_x = _kth_distance(x, x, k, self_match=False) ** d
-    x_in_y = _kth_distance(x, y, k, self_match=False) ** d
-    y_in_y = _kth_distance(y, y, k, self_match=False) ** d
-    y_in_x = _kth_distance(y, x, k, self_match=False) ** d
-    term_x = np.log(2 * m * x_in_y / (m * x_in_y + (n - 1) * x_in_x))
-    term_y = np.log(2 * n * y_in_x / (n * y_in_x + (m - 1) * y_in_y))
+    d_xx = _kth_distance(x, x, k, self_match=False)
+    d_xy = _kth_distance(x, y, k, self_match=False)
+    d_yy = _kth_distance(y, y, k, self_match=False)
+    d_yx = _kth_distance(y, x, k, self_match=False)
+    term_x = _knn_js_terms(d_xx, d_xy, n, m, d)
+    term_y = _knn_js_terms(d_yy, d_yx, m, n, d)
     return float(term_x.mean() / 2 + term_y.mean() / 2)
 
 
@@ -1359,6 +1455,10 @@ def sample_divergence(
         raise ValueError(f"dist_metric must be 'KL' or 'JS', not {dist_metric!r}.")
     if gmm_model != "full":
         raise ValueError(f"gmm_model must be 'full', not {gmm_model!r}.")
+    if density_estimator == "knn":
+        if isinstance(k, bool) or not isinstance(k, (int, np.integer)) or int(k) < 1:
+            raise ValueError(f"k must be an integer >= 1; got {k!r}.")
+        k = int(k)
     x = np.asarray(embedding, dtype=np.float64)
     ids = np.asarray(sample_ids)
     if x.ndim != 2 or ids.shape != (x.shape[0],):
@@ -1402,9 +1502,13 @@ def sample_divergence(
                 dist_metric == "JS" and _knn_js is _DEFAULT_KNN_JS
             )
             if use_fast_knn and dist_metric == "KL":
-                log_rho = {s: np.log(_kth_cdist_self(groups[s], k, self_match=True)) for s in samples if usable[s]}
+                log_rho = {
+                    s: np.log(np.maximum(_kth_cdist_self(groups[s], k, self_match=True), 1e-300))
+                    for s in samples
+                    if usable[s]
+                }
             elif use_fast_knn:
-                self_vol = {s: _kth_cdist_self(groups[s], k, self_match=False) ** d for s in samples if usable[s]}
+                self_dist_js = {s: _kth_cdist_self(groups[s], k, self_match=False) for s in samples if usable[s]}
 
         n = len(samples)
         out = np.full((n, n), np.nan)
@@ -1441,29 +1545,27 @@ def sample_divergence(
                 elif dist_metric == "KL":
                     n_s, n_t = groups[s].shape[0], groups[t].shape[0]
                     nu_st, nu_ts = _kth_cdist_pair(groups[s], groups[t], k)
-                    kl_st = float(d * np.mean(np.log(nu_st) - log_rho[s]) + np.log(n_t / n_s))
-                    kl_ts = float(d * np.mean(np.log(nu_ts) - log_rho[t]) + np.log(n_s / n_t))
+                    kl_st = float(d * np.mean(np.log(np.maximum(nu_st, 1e-300)) - log_rho[s]) + np.log(n_t / n_s))
+                    kl_ts = float(d * np.mean(np.log(np.maximum(nu_ts, 1e-300)) - log_rho[t]) + np.log(n_s / n_t))
                     value = kl_st + kl_ts
                 else:
                     n_s, n_t = groups[s].shape[0], groups[t].shape[0]
                     d_st, d_ts = _kth_cdist_pair(groups[s], groups[t], k)
-                    s_in_t = d_st**d
-                    t_in_s = d_ts**d
-                    term_s = np.log(2 * n_t * s_in_t / (n_t * s_in_t + (n_s - 1) * self_vol[s]))
-                    term_t = np.log(2 * n_s * t_in_s / (n_s * t_in_s + (n_t - 1) * self_vol[t]))
+                    term_s = _knn_js_terms(self_dist_js[s], d_st, n_s, n_t, d)
+                    term_t = _knn_js_terms(self_dist_js[t], d_ts, n_t, n_s, d)
                     value = float(term_s.mean() / 2 + term_t.mean() / 2)
                 out[i, j] = out[j, i] = value
-    if dist_metric == "JS":
-        negative = out < 0
-        if negative.any():
-            warnings.warn(
-                f"{int(np.triu(negative).sum())} sample pairs have a negative Jensen-Shannon estimate "
-                f"(min {float(out[negative].min()):.3g}); they are set to 0, so that MDS and PERMANOVA, "
-                "which square the divergence, do not read them as distant.",
-                UserWarning,
-                stacklevel=2,
-            )
-            out[negative] = 0.0
+    negative = out < 0
+    if negative.any():
+        label = "Jensen-Shannon" if dist_metric == "JS" else "KL"
+        warnings.warn(
+            f"{int(np.triu(negative).sum())} sample pairs have a negative {label} estimate "
+            f"(min {float(out[negative].min()):.3g}); they are set to 0, so that MDS and PERMANOVA, "
+            "which square the divergence, do not read them as distant.",
+            UserWarning,
+            stacklevel=2,
+        )
+        out[negative] = 0.0
     return out, samples
 
 
@@ -1480,6 +1582,10 @@ def classical_mds(distances: npt.ArrayLike, n_components: int = 2) -> tuple[np.n
         raise ValueError("distances must be a square matrix.")
     if not np.isfinite(d).all():
         raise ValueError("distances contain NaN or inf; drop those samples first.")
+    if (d < 0.0).any():
+        raise ValueError(
+            "distances contain negative entries; clamp negative divergence estimates to 0 before classical_mds()."
+        )
     n = d.shape[0]
     centre = np.eye(n) - np.ones((n, n)) / n
     b = -0.5 * centre @ (d**2) @ centre

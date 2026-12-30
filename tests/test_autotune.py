@@ -73,7 +73,8 @@ def test_wrapper_fills_sample_key_and_adds_guard_metrics(adata, monkeypatch):
     assert seen["model_cls"] is HDProVI
     assert seen["metrics"] == ["elbo_validation", "residual_active_units_validation", "residual_share_validation"]
     assert seen["search_space"]["model_params"] == {"sample_key": "donor", "n_latent": [4, 8]}
-    assert seen["kwargs"] == {"seed": 1}
+    assert seen["kwargs"]["seed"] == 1
+    assert seen["kwargs"]["scheduler_kwargs"] == {"grace_period": 110, "max_t": 150}
 
 
 @needs_ray

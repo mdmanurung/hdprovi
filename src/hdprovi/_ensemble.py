@@ -66,6 +66,36 @@ _SETTING_FOR_OUTPUT = (
 _DENSITY_VARIABLES = ("log_density", "group_log_density")
 
 
+def _attr_values_equal(a: Any, b: Any) -> bool:
+    """Array- and NaN-safe equality for dataset estimand attributes."""
+    if a is b:
+        return True
+    if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
+        a_arr = np.asarray(a)
+        b_arr = np.asarray(b)
+        if a_arr.shape != b_arr.shape:
+            return False
+        if np.issubdtype(a_arr.dtype, np.floating) and np.issubdtype(b_arr.dtype, np.floating):
+            return bool(np.array_equal(a_arr, b_arr, equal_nan=True))
+        if a_arr.dtype == object or b_arr.dtype == object:
+            return all(_attr_values_equal(x, y) for x, y in zip(a_arr.flat, b_arr.flat, strict=True))
+        return bool(np.array_equal(a_arr, b_arr))
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return (
+            type(a) is type(b) and len(a) == len(b) and all(_attr_values_equal(x, y) for x, y in zip(a, b, strict=True))
+        )
+    if isinstance(a, (float, np.floating)) and isinstance(b, (float, np.floating)):
+        if np.isnan(a) and np.isnan(b):
+            return True
+    try:
+        eq = a == b
+        if isinstance(eq, (bool, np.bool_)):
+            return bool(eq)
+        return bool(np.all(eq))
+    except (ValueError, TypeError):
+        return False
+
+
 def combine_hdprovi_seed_results(
     results: Mapping[int, xr.Dataset],
 ) -> xr.Dataset:
@@ -169,23 +199,29 @@ def combine_hdprovi_seed_results(
             name: variable.dims for name, variable in template.data_vars.items()
         }:
             raise ValueError("Seed result variable dimensions must match exactly.")
-        if dataset.attrs.get("schema_version") != template.attrs.get("schema_version"):
+        if not _attr_values_equal(dataset.attrs.get("schema_version"), template.attrs.get("schema_version")):
             raise ValueError("Seed result schema_version attributes must match.")
-        mismatched = [
-            key
-            for key in _ESTIMAND_ATTRS
-            if not (key in _LATER_SETTING_ATTRS and (key not in dataset.attrs or key not in template.attrs))
-            and dataset.attrs.get(key) != template.attrs.get(key)
-        ]
-        if mismatched:
-            raise ValueError(
-                f"Seed results define different estimands (attributes {mismatched}); "
-                "they cannot share one between-seed SD."
-            )
         try:
             xr.align(template, dataset, join="exact", copy=False)
         except ValueError as error:
             raise ValueError("Seed result coordinates must match exactly.") from error
+
+    # Compare every estimand attribute across ALL seeds (for _LATER_SETTING_ATTRS, across all
+    # seeds that record the key so a legacy template lacking it cannot hide a mismatch).
+    mismatched: list[str] = []
+    for key in _ESTIMAND_ATTRS:
+        if key in _LATER_SETTING_ATTRS:
+            present_vals = [d.attrs[key] for d in datasets if key in d.attrs]
+            if len(present_vals) >= 2 and any(not _attr_values_equal(v, present_vals[0]) for v in present_vals[1:]):
+                mismatched.append(key)
+        else:
+            ref_val = template.attrs.get(key)
+            if any(not _attr_values_equal(d.attrs.get(key), ref_val) for d in datasets[1:]):
+                mismatched.append(key)
+    if mismatched:
+        raise ValueError(
+            f"Seed results define different estimands (attributes {mismatched}); they cannot share one between-seed SD."
+        )
     # Compare every seed that records a hash, so a template without one cannot hide a mismatch.
     present_hashes = {d.attrs["context_table_sha256"] for d in datasets if "context_table_sha256" in d.attrs}
     if template.attrs.get("observed_library_estimand") != "posterior_lognormal_mean" and len(present_hashes) > 1:
@@ -262,10 +298,13 @@ def combine_hdprovi_seed_results(
             continue
         additions[between_mean_name] = within_mean.mean("training_seed")
         additions[between_sd_name] = within_mean.std("training_seed", ddof=1)
-        # Each within-seed mean carries draw noise of variance var_within / D; remove it.
-        var_between = within_mean.var("training_seed", ddof=1)
-        var_within = variable.var("draw", ddof=1).mean("training_seed")
-        corrected: xr.DataArray = np.sqrt((var_between - var_within / variable.sizes["draw"]).clip(min=0))  # type: ignore[assignment]
+        # Each within-seed mean carries draw noise of variance var_within / D; compute in float64
+        # to avoid float32 catastrophic cancellation before subtracting and flooring at 0.
+        var_f64 = variable.astype(np.float64)
+        within_mean_f64 = var_f64.mean("draw")
+        var_between = within_mean_f64.var("training_seed", ddof=1)
+        var_within = var_f64.var("draw", ddof=1).mean("training_seed")
+        corrected: xr.DataArray = np.sqrt((var_between - var_within / float(variable.sizes["draw"])).clip(min=0.0))  # type: ignore[assignment]
         # With one shared draw stream the seeds' draw noise is correlated, so the subtraction is not valid.
         additions[corrected_sd_name] = corrected.where(not shared_stream)
         if "protein" in within_mean.dims and len(seeds) >= 2:
@@ -374,8 +413,21 @@ def summarize_protein_seed_stability(
     resolved_comp = component
     if resolved_comp == "native_posterior" and any("native_posterior" not in decompositions_by_seed[s] for s in seeds):
         if all("native" in decompositions_by_seed[s] for s in seeds):
+            warnings.warn(
+                "Component 'native_posterior' is absent in one or more seed decompositions; falling back to 'native'.",
+                UserWarning,
+                stacklevel=2,
+            )
             resolved_comp = "native"
+
+    def _require_unique_axes(df: pd.DataFrame, seed: Any, table_name: str) -> None:
+        if not df.index.is_unique:
+            raise ValueError(f"Seed {seed!r} table {table_name!r} has duplicate cell names in its index.")
+        if not df.columns.is_unique:
+            raise ValueError(f"Seed {seed!r} table {table_name!r} has duplicate protein names in its columns.")
+
     first_df = decompositions_by_seed[seeds[0]][resolved_comp]
+    _require_unique_axes(first_df, seeds[0], resolved_comp)
     ref_index = first_df.index
     prots = list(first_df.columns)
     if not prots:
@@ -386,6 +438,7 @@ def summarize_protein_seed_stability(
     aligned_comp: dict[Any, pd.DataFrame] = {seeds[0]: first_df}
     for s in seeds[1:]:
         df_s = decompositions_by_seed[s][resolved_comp]
+        _require_unique_axes(df_s, s, resolved_comp)
         if set(df_s.columns) != set(prots):
             raise ValueError(f"Seed {s!r} columns do not match seed {seeds[0]!r}.")
         _check_same_cells(df_s.index, ref_index, s, seeds[0])
@@ -394,8 +447,14 @@ def summarize_protein_seed_stability(
     has_fg = all("foreground_probability" in decompositions_by_seed[s] for s in seeds)
     aligned_fg: dict[Any, pd.DataFrame] = {}
     if has_fg:
+        first_fg = decompositions_by_seed[seeds[0]]["foreground_probability"]
+        _require_unique_axes(first_fg, seeds[0], "foreground_probability")
+        fg_cols_ref = set(first_fg.columns)
         for s in seeds:
             fg_s = decompositions_by_seed[s]["foreground_probability"]
+            _require_unique_axes(fg_s, s, "foreground_probability")
+            if set(fg_s.columns) != fg_cols_ref:
+                raise ValueError(f"Seed {s!r} 'foreground_probability' columns do not match seed {seeds[0]!r}.")
             _check_same_cells(fg_s.index, ref_index, s, seeds[0])
             aligned_fg[s] = fg_s if fg_s.index.equals(ref_index) else fg_s.reindex(ref_index)
 

@@ -499,6 +499,7 @@ class _CohortMixin:
         n_components: int = 2,
         *,
         n_bootstrap: int | None = None,
+        random_state: int | None = None,
         **kwargs,
     ) -> pd.DataFrame:
         """Sample-level embedding: classical MDS of the GloScope divergence matrix.
@@ -515,30 +516,56 @@ class _CohortMixin:
             the divergence was computed on (``attrs["cell_indices"]``, after ``indices``,
             ``min_cells`` and ``max_cells_per_sample``). A divergence without that record
             raises a ``ValueError``. ``None`` (default) skips the bootstrap.
+        random_state
+            Seed for ``n_bootstrap`` Procrustes resampling (and forwarded to
+            :meth:`get_sample_divergence` when ``divergence`` is ``None``). ``None`` uses
+            :attr:`scvi.settings.seed` when set, otherwise ``0``.
         **kwargs
             Passed to :meth:`get_sample_divergence` when ``divergence`` is ``None``.
 
         Returns
         -------
         :class:`~pandas.DataFrame` indexed by sample, one column per MDS axis
-        (``MDS1``, ``MDS2``, ...) and, when the divergence carries it, ``n_cells``. Samples with a
-        NaN divergence are left out, with a warning. In ``.attrs``: ``eigenvalues`` (kept axes),
-        ``eigenvalues_all``, ``variance_share`` (each kept axis over the sum of the positive
-        eigenvalues, so it is the share of the whole configuration, not of the kept axes),
+        (``MDS1``, ``MDS2``, ...) and, when the divergence carries it, ``n_cells``. Samples with
+        non-finite divergences are left out, with a warning. In ``.attrs``: ``eigenvalues``
+        (kept axes), ``eigenvalues_all``, ``variance_share`` (each kept axis over the sum of the
+        positive eigenvalues, so it is the share of the whole configuration, not of the kept axes),
         ``negative_share`` (negative eigenvalues over the positive sum; the divergence is not a
         metric, so it can be above zero) and ``dropped``. With ``n_bootstrap``, also
         ``attrs["procrustes_stability"]`` and a ``displacement_sd`` column. ``displacement_sd``
         is in the unit-Frobenius-norm scale of :func:`scipy.spatial.procrustes`, not in the
         units of the ``MDS`` columns; compare it between samples of one embedding only.
-        A ``ValueError`` is raised when no sample is left.
+        A ``ValueError`` is raised when fewer than 2 usable samples remain.
         """
         if divergence is None:
-            divergence = self.get_sample_divergence(**kwargs)
+            div_kw = {**kwargs, "random_state": random_state} if random_state is not None else kwargs
+            divergence = self.get_sample_divergence(**div_kw)
         elif kwargs:
             raise ValueError("Pass either divergence or get_sample_divergence arguments, not both.")
-        # A sample too small for the estimator has a NaN row and column; leave it out, by name.
-        unusable = np.isnan(divergence.values).all(axis=1)
+        # Drop samples with non-finite diagonals or non-finite off-diagonal divergences, by name.
+        vals = np.asarray(divergence.values, dtype=np.float64)
+        n_orig = vals.shape[0]
         names = divergence["sample_x"].values
+        keep = np.ones(n_orig, dtype=bool)
+        if n_orig > 0:
+            off_diag = ~np.eye(n_orig, dtype=bool)
+            diag_bad = ~np.isfinite(np.diag(vals))
+            if n_orig > 1:
+                no_finite_off = np.array(
+                    [not np.isfinite(vals[i, off_diag[i]]).any() for i in range(n_orig)],
+                    dtype=bool,
+                )
+            else:
+                no_finite_off = np.zeros(n_orig, dtype=bool)
+            keep &= ~(diag_bad | no_finite_off)
+            while int(keep.sum()) >= 2:
+                idx_k = np.flatnonzero(keep)
+                bad_mat = ~np.isfinite(vals[np.ix_(idx_k, idx_k)])
+                if not bad_mat.any():
+                    break
+                drop_pos = int(idx_k[int(np.argmax(bad_mat.sum(axis=1)))])
+                keep[drop_pos] = False
+        unusable = ~keep
         dropped = list(divergence.attrs.get("dropped", [])) + names[unusable].tolist()
         if unusable.any():
             warnings.warn(
@@ -546,11 +573,12 @@ class _CohortMixin:
                 UserWarning,
                 stacklevel=2,
             )
-            divergence = divergence.isel(sample_x=~unusable, sample_y=~unusable)
-        if divergence.sizes["sample_x"] == 0:
+            divergence = divergence.isel(sample_x=keep, sample_y=keep)
+        if divergence.sizes["sample_x"] < 2:
             raise ValueError(
-                f"No sample is left for the embedding; left out: {dropped}. Lower min_cells, "
-                "or lower k for density_estimator='knn', so that samples keep enough cells."
+                f"No sample is left for the embedding (usable samples: {divergence.sizes['sample_x']}; "
+                f"at least 2 required; left out: {dropped}). Lower min_cells, "
+                "or lower k for density_estimator='knn', so that at least 2 samples keep enough cells."
             )
         coords, eigval, eigval_all = classical_mds(divergence.values, n_components)
         positive = eigval_all[eigval_all > 0].sum()
@@ -561,8 +589,10 @@ class _CohortMixin:
         )
         frame.attrs["eigenvalues"] = eigval
         frame.attrs["eigenvalues_all"] = eigval_all
-        frame.attrs["variance_share"] = eigval / positive
-        frame.attrs["negative_share"] = float(-eigval_all[eigval_all < 0].sum() / positive)
+        frame.attrs["variance_share"] = eigval / positive if positive > 0 else np.full_like(eigval, np.nan)
+        frame.attrs["negative_share"] = (
+            float(-eigval_all[eigval_all < 0].sum() / positive) if positive > 0 else float("nan")
+        )
         frame.attrs["dropped"] = dropped
         if "n_cells" in divergence.coords:
             frame["n_cells"] = divergence["n_cells"].values
@@ -596,11 +626,14 @@ class _CohortMixin:
             sids = self._get_obs_df(adata_stab)[self.sample_key].to_numpy()[cell_idx]
             stab_div_kwargs = {
                 "n_draws": int(divergence.attrs.get("n_draws", kwargs.get("n_draws", 10000))),
-                "num_components": divergence.attrs.get(
-                    "num_components", kwargs.get("num_components", list(range(1, 10)))
+                "num_components": tuple(
+                    divergence.attrs.get("num_components", kwargs.get("num_components", (5, 10, 15, 20)))
                 ),
                 "gmm_model": divergence.attrs.get("gmm_model", kwargs.get("gmm_model", "full")),
             }
+            boot_seed = random_state if random_state is not None else settings.seed
+            if boot_seed is None:
+                boot_seed = 0
             stab = _procrustes_mds_stability(
                 emb,
                 sids,
@@ -611,7 +644,7 @@ class _CohortMixin:
                 density_estimator=divergence.attrs.get("density_estimator", kwargs.get("density_estimator", "knn")),
                 dist_metric=divergence.attrs.get("dist_metric", kwargs.get("dist_metric", "KL")),
                 k=int(divergence.attrs.get("k", kwargs.get("k", 50))),
-                random_state=int(kwargs.get("random_state") or 0),
+                random_state=int(boot_seed),
                 **stab_div_kwargs,
             )
             frame.attrs["procrustes_stability"] = stab
@@ -704,10 +737,12 @@ class _CohortMixin:
         random_state: int = 0,
         batch_size: int | None = None,
     ) -> xr.Dataset:
-        """Chain-rule kNN decomposition of sample KL into cell-type composition vs within-type state shift.
+        """Joint ``(z, c)`` chain-rule kNN KL upper bound decomposed into composition vs within-type state shift.
 
-        See :func:`hdprovi.decompose_sample_divergence` for the outputs. Each cell type
-        requires at least ``k + 1`` cells in both samples to enter ``cell_state``.
+        Computes the symmetric joint KL ``KL(p_s(z, c) || p_t(z, c)) + KL(p_t(z, c) || p_s(z, c))``,
+        which upper-bounds the marginal sample KL in ``z`` (and equals it only when cell types have
+        disjoint support in ``z``). See :func:`hdprovi.decompose_sample_divergence` for the outputs.
+        Each cell type requires at least ``k + 1`` cells in both samples to enter ``cell_state``.
 
         Parameters
         ----------

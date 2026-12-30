@@ -610,11 +610,11 @@ def test_eb_moderated_t_calibration_delta_parity_and_fast_permutations():
     assert np.isfinite(s0_sq) and 0.05 < s0_sq < 0.25
     assert float((p_null < 0.05).mean()) < 0.08  # well calibrated around 0.05
 
-    # 2. Planted large signal (|eb_lfc| > delta) + small-but-consistent signal (|eb_lfc| < delta) + fast perms
-    # Use 80 features with 200 perms so 10 tied signals attain BH FDR = 80 / (201 * 10) = 0.0398 <= 0.05.
+    # 2. Planted large signal (|eb_lfc| > delta) + sub-delta consistent signal (|eb_lfc| < delta) + fast perms
+    # Use 80 features with 200 perms and 10 true above-delta signals so BH FDR = 80 / (201 * 10) = 0.0398 <= 0.05.
     base = np.full((16, 80), 100.0, dtype=np.float64) * np.exp(rng.normal(0.0, 0.05, size=(16, 80)))
-    base[:8, :5] *= 2.0**1.2  # large LFC ~ 1.2 >= delta=0.5 -> called DE
-    base[:8, 5:10] *= 2.0**0.25  # tiny consistent LFC ~ 0.25 < delta=0.5 -> small FDR, blocked by |eb_lfc| >= delta
+    base[:8, :10] *= 2.0**1.2  # large LFC ~ 1.2 >= delta=0.5 -> called DE
+    base[:8, 10:15] *= 2.0**0.25  # sub-threshold LFC ~ 0.25 < delta=0.5 -> composite-null p ~ 1.0, NOT DE
     names = [f"G_{i}" for i in range(80)]
     t0 = time.perf_counter()
     obs_df = _dirichlet_bootstrap_de_table(
@@ -646,13 +646,13 @@ def test_eb_moderated_t_calibration_delta_parity_and_fast_permutations():
     assert not exact and n_done == 200
     assert elapsed < 3.0, f"Vectorized EB-t permutations took too long: {elapsed:.2f}s"
     assert "eb_lfc" in obs_df.columns
-    assert bool(obs_df.iloc[:5]["is_de_eb"].all()) is True
-    assert bool(obs_df.iloc[5:10]["is_de_eb"].any()) is False
-    # Tiny-LFC features achieve permutation_fdr <= 0.05, yet |eb_lfc| >= delta keeps is_de_permutation False
-    assert bool((calib.iloc[5:10]["permutation_fdr"] <= 0.05).all()) is True
-    assert bool(calib.iloc[:5]["is_de_permutation"].all()) is True
-    assert bool(calib.iloc[5:10]["is_de_permutation"].any()) is False
-    assert int(obs_df.iloc[10:]["is_de_eb"].sum()) <= 3
+    assert bool(obs_df.iloc[:10]["is_de_eb"].all()) is True
+    assert bool(obs_df.iloc[10:15]["is_de_eb"].any()) is False
+    # Composite-null treat permutations keep sub-delta features (LFC=0.25 < delta=0.5) non-significant
+    assert bool((calib.iloc[10:15]["permutation_fdr"] > 0.05).all()) is True
+    assert bool(calib.iloc[:10]["is_de_permutation"].all()) is True
+    assert bool(calib.iloc[10:15]["is_de_permutation"].any()) is False
+    assert int(obs_df.iloc[15:]["is_de_eb"].sum()) <= 3
 
 
 def test_seed_combiner_whole_transcriptome_attr_and_support_fraction_recompute(cf_fixture):

@@ -65,8 +65,8 @@ def _cell_nuisance_summaries(
 
     if not has_prot_nuis and not has_rna_amb:
         return {
-            "log_c": np.zeros(n_obs, dtype=np.float64),
-            "h": np.zeros(n_obs, dtype=np.float64),
+            "log_c": np.full(n_obs, np.nan, dtype=np.float64),
+            "h": np.full(n_obs, np.nan, dtype=np.float64),
             "log_c_rna": None,
             "rho_rna": None,
             "lib_rna": None,
@@ -118,8 +118,8 @@ def _cell_nuisance_summaries(
                 else:
                     h_parts.append(np.full(bsz, np.nan, dtype=np.float64))
             else:
-                log_c_parts.append(np.zeros(bsz, dtype=np.float64))
-                h_parts.append(np.zeros(bsz, dtype=np.float64))
+                log_c_parts.append(np.full(bsz, np.nan, dtype=np.float64))
+                h_parts.append(np.full(bsz, np.nan, dtype=np.float64))
 
             if has_rna_amb:
                 x = tensors[REGISTRY_KEYS.X_KEY].float()
@@ -243,8 +243,9 @@ def export_pseudobulk(
         If ``False`` (default), return ``dict[str, AnnData]`` with raw RNA counts in ``X``
         and ``layers["counts"]``, and protein DataFrames in ``obsm["protein_raw"]``,
         ``obsm["protein_native"]``, ``obsm["protein_native_mean"]``, ``obsm["protein_background"]``,
-        and ``obsm["protein_gated"]``. If ``True``, return ``dict[str, MuData]`` with ``"rna"``
-        and ``"protein"`` modalities.
+        ``obsm["protein_gated"]``, and ``obsm["protein_n_cells"]``. If ``True``, return
+        ``dict[str, MuData]`` with ``"rna"`` and ``"protein"`` modalities (including
+        ``layers["n_cells"]`` and ``float64`` count precision on ``protein``).
     adata_full
         Optional full-transcriptome ``AnnData`` or ``MuData`` paired with ``wt_decoder``
         to aggregate whole-transcriptome raw and ambient-cleaned RNA counts.
@@ -336,15 +337,24 @@ def export_pseudobulk(
             x_wt = x_wt_arr
         rna_raw = x_wt
         gene_names = list(wt_decoder.gene_names)
-        wt_pred_input = (
-            adata_full
-            if np.array_equal(row_pos, np.arange(rna_full_ad.n_obs))
-            else (
+        if np.array_equal(row_pos, np.arange(rna_full_ad.n_obs)):
+            wt_pred_input = adata_full
+        elif hasattr(adata_full, "mod"):
+            m_pos = pd.Index(adata_full.obs_names.astype(str)).get_indexer(target_obs)
+            if (m_pos >= 0).all():
+                wt_pred_input = adata_full[m_pos].copy()
+            else:
+                wt_pred_input = (
+                    rna_full_ad[row_pos].to_memory()
+                    if getattr(rna_full_ad, "isbacked", False)
+                    else rna_full_ad[row_pos].copy()
+                )
+        else:
+            wt_pred_input = (
                 rna_full_ad[row_pos].to_memory()
                 if getattr(rna_full_ad, "isbacked", False)
                 else rna_full_ad[row_pos].copy()
             )
-        )
     else:
         rna_raw = manager.get_from_registry(REGISTRY_KEYS.X_KEY)
         gene_names = [str(g) for g in manager.get_state_registry(REGISTRY_KEYS.X_KEY).column_names]
@@ -372,7 +382,10 @@ def export_pseudobulk(
     sample_vals = obs_df[s_key].astype(str).to_numpy()
     group_vals = obs_df[cell_type_key].astype(str).to_numpy()
     if sample_key is None or sample_key == model.sample_key:
-        sample_order = [str(s) for s in model.sample_order]
+        registered_order = [str(s) for s in model.sample_order]
+        reg_set = set(registered_order)
+        unseen_samples = [s for s in dict.fromkeys(sample_vals.tolist()) if s not in reg_set]
+        sample_order = [*registered_order, *unseen_samples]
     else:
         sample_order = list(dict.fromkeys(sample_vals.tolist()))
     group_order = sorted(set(group_vals.tolist()))
@@ -475,9 +488,16 @@ def export_pseudobulk(
             else np.zeros((n_rows, len(gene_names)), dtype=np.float64)
         )
 
+    # Exclude unstained control cells from protein pseudobulk summaries while keeping their RNA counts.
+    if "unstained_mask" in manager.data_registry:
+        unst_cells = np.asarray(manager.get_from_registry("unstained_mask"), dtype=np.float32).reshape(-1) > 0.5
+        stained_mask = ~unst_cells
+    else:
+        stained_mask = np.ones(n_obs, dtype=bool)
+
     # Vectorized protein and per-row nuisance aggregations via indicator_csr.
     if n_rows > 0:
-        valid_nat = np.isfinite(prot_native)
+        valid_nat = np.isfinite(prot_native) & stained_mask[:, None]
         valid_nat_cnt = np.asarray(indicator_csr @ valid_nat.astype(np.float64), dtype=np.float64)
         measured_all = valid_nat_cnt > 0.0
         p_raw_all = np.where(measured_all, indicator_csr @ np.where(valid_nat, prot_raw, 0.0), np.nan)
@@ -485,7 +505,7 @@ def export_pseudobulk(
         p_bg_all = np.where(measured_all, indicator_csr @ np.where(valid_nat, prot_bg, 0.0), np.nan)
         with np.errstate(invalid="ignore"):
             p_nat_mean_all = np.where(measured_all, p_nat_all / np.maximum(valid_nat_cnt, 1.0), np.nan)
-            valid_pos = np.isfinite(prot_pos_prob)
+            valid_pos = np.isfinite(prot_pos_prob) & stained_mask[:, None]
             valid_pos_cnt = np.asarray(indicator_csr @ valid_pos.astype(np.float64), dtype=np.float64)
             p_gated_all = np.where(
                 valid_pos_cnt > 0.0,
@@ -496,11 +516,12 @@ def export_pseudobulk(
                 / np.maximum(valid_pos_cnt, 1.0),
                 np.nan,
             )
+        p_ncells_all = np.rint(valid_nat_cnt).astype(np.int64)
         n_prot_cells_all = np.rint(
             np.asarray(indicator_csr @ valid_nat.any(axis=1).astype(np.float64), dtype=np.float64).ravel()
         ).astype(np.int64)
 
-        valid_amb = np.isfinite(prot_ambient) & np.isfinite(prot_observed)
+        valid_amb = np.isfinite(prot_ambient) & np.isfinite(prot_observed) & stained_mask[:, None]
         amb_tot_all = np.asarray(
             indicator_csr @ np.where(valid_amb, prot_ambient, 0.0).sum(axis=1), dtype=np.float64
         ).ravel()
@@ -508,9 +529,9 @@ def export_pseudobulk(
             indicator_csr @ np.where(valid_amb, prot_observed, 0.0).sum(axis=1), dtype=np.float64
         ).ravel()
         amb_any_all = np.asarray(indicator_csr @ valid_amb.any(axis=1).astype(np.float64), dtype=np.float64).ravel() > 0
-        amb_frac_all = np.where(amb_any_all, amb_tot_all / np.maximum(obs_tot_all, 1e-12), np.nan)
+        amb_frac_all = np.where(amb_any_all & (obs_tot_all > 0.0), amb_tot_all / np.maximum(obs_tot_all, 1e-12), np.nan)
 
-        lc_valid = np.isfinite(log_c_cells)
+        lc_valid = np.isfinite(log_c_cells) & stained_mask
         lc_cnt = np.asarray(indicator_csr @ lc_valid.astype(np.float64), dtype=np.float64).ravel()
         mean_lc_all = np.where(
             lc_cnt > 0.0,
@@ -518,7 +539,7 @@ def export_pseudobulk(
             / np.maximum(lc_cnt, 1.0),
             np.nan,
         )
-        h_valid = np.isfinite(h_cells)
+        h_valid = np.isfinite(h_cells) & stained_mask
         h_cnt = np.asarray(indicator_csr @ h_valid.astype(np.float64), dtype=np.float64).ravel()
         mean_h_all = np.where(
             h_cnt > 0.0,
@@ -540,7 +561,11 @@ def export_pseudobulk(
             if wt_has_ambient and rna_clean_all is not None:
                 tot_wt = rna_pb_all.sum(axis=1)
                 clean_wt = rna_clean_all.sum(axis=1)
-                rna_amb_frac_all = np.clip((tot_wt - clean_wt) / np.maximum(tot_wt, 1e-12), 0.0, 1.0)
+                rna_amb_frac_all = np.where(
+                    tot_wt > 0.0,
+                    np.clip((tot_wt - clean_wt) / np.maximum(tot_wt, 1e-12), 0.0, 1.0),
+                    np.nan,
+                )
             elif rho_rna_cells is not None and lib_rna_cells is not None:
                 rna_amb_umi = np.asarray(indicator_csr @ (lib_rna_cells * rho_rna_cells), dtype=np.float64).ravel()
                 rna_tot_umi = np.asarray(indicator_csr @ lib_rna_cells, dtype=np.float64).ravel()
@@ -548,7 +573,11 @@ def export_pseudobulk(
         elif wt_has_ambient and rna_clean_all is not None:
             tot_wt = rna_pb_all.sum(axis=1)
             clean_wt = rna_clean_all.sum(axis=1)
-            rna_amb_frac_all = np.clip((tot_wt - clean_wt) / np.maximum(tot_wt, 1e-12), 0.0, 1.0)
+            rna_amb_frac_all = np.where(
+                tot_wt > 0.0,
+                np.clip((tot_wt - clean_wt) / np.maximum(tot_wt, 1e-12), 0.0, 1.0),
+                np.nan,
+            )
     else:
         n_p = len(bio_prot_names)
         p_raw_all = np.zeros((0, n_p), dtype=np.float64)
@@ -556,6 +585,7 @@ def export_pseudobulk(
         p_nat_mean_all = np.zeros((0, n_p), dtype=np.float64)
         p_bg_all = np.zeros((0, n_p), dtype=np.float64)
         p_gated_all = np.zeros((0, n_p), dtype=np.float64)
+        p_ncells_all = np.zeros((0, n_p), dtype=np.int64)
         n_prot_cells_all = np.zeros(0, dtype=np.int64)
         amb_frac_all = np.zeros(0, dtype=np.float64)
         mean_lc_all = np.zeros(0, dtype=np.float64)
@@ -576,11 +606,12 @@ def export_pseudobulk(
     elif wt_has_ambient:
         computed_cols.append("rna_ambient_fraction")
 
+    obs_s_str = obs_df[s_key].astype(str)
     constant_cols: list[str] = []
     for col in obs_df.columns:
         if col in {s_key, cell_type_key} or str(col).startswith("_"):
             continue
-        nunique = obs_df.groupby(s_key, observed=True, dropna=False)[col].nunique(dropna=False)
+        nunique = obs_df[col].groupby(obs_s_str, observed=True, dropna=False).nunique(dropna=False)
         if bool((nunique == 1).all()):
             constant_cols.append(str(col))
     clashing = [col for col in constant_cols if col in computed_cols]
@@ -593,10 +624,7 @@ def export_pseudobulk(
         )
         constant_cols = [col for col in constant_cols if col not in computed_cols]
     sample_meta = (
-        obs_df[[s_key, *constant_cols]]
-        .assign(**{s_key: obs_df[s_key].astype(str)})
-        .drop_duplicates(subset=[s_key])
-        .set_index(s_key)
+        obs_df[[s_key, *constant_cols]].assign(**{s_key: obs_s_str}).drop_duplicates(subset=[s_key]).set_index(s_key)
     )
 
     out: dict[str, Any] = {}
@@ -643,6 +671,7 @@ def export_pseudobulk(
             p_nat_mean_df = pd.DataFrame(p_nat_mean_all[r_start:r_end], index=pb_obs.index, columns=bio_prot_names)
             p_bg_df = pd.DataFrame(p_bg_all[r_start:r_end], index=pb_obs.index, columns=bio_prot_names)
             p_gated_df = pd.DataFrame(p_gated_all[r_start:r_end], index=pb_obs.index, columns=bio_prot_names)
+            p_ncells_df = pd.DataFrame(p_ncells_all[r_start:r_end], index=pb_obs.index, columns=bio_prot_names)
         else:
             empty_idx = pd.Index([], dtype=str)
             pb_obs = pd.DataFrame(index=empty_idx, columns=[s_key, cell_type_key, *computed_cols, *constant_cols])
@@ -652,6 +681,7 @@ def export_pseudobulk(
             p_nat_mean_df = pd.DataFrame(index=empty_idx, columns=bio_prot_names)
             p_bg_df = pd.DataFrame(index=empty_idx, columns=bio_prot_names)
             p_gated_df = pd.DataFrame(index=empty_idx, columns=bio_prot_names)
+            p_ncells_df = pd.DataFrame(index=empty_idx, columns=bio_prot_names, dtype=np.int64)
 
         pb_rna = AnnData(
             X=rna_mat.copy(),
@@ -667,6 +697,7 @@ def export_pseudobulk(
         pb_rna.obsm["protein_native_mean"] = p_nat_mean_df
         pb_rna.obsm["protein_background"] = p_bg_df
         pb_rna.obsm["protein_gated"] = p_gated_df
+        pb_rna.obsm["protein_n_cells"] = p_ncells_df
         pb_rna.uns["dropped_samples"] = dropped_samples
         pb_rna.uns["cell_type_key"] = cell_type_key
         pb_rna.uns["group"] = grp
@@ -677,15 +708,16 @@ def export_pseudobulk(
 
         if as_mudata and mudata_mod is not None:
             pb_prot = AnnData(
-                X=p_raw_df.to_numpy(dtype=np.float32),
+                X=p_raw_df.to_numpy(dtype=np.float64),
                 obs=pb_obs.copy(),
                 var=pd.DataFrame(index=pd.Index(bio_prot_names, name="protein")),
             )
-            pb_prot.layers["raw"] = p_raw_df.to_numpy(dtype=np.float32)
-            pb_prot.layers["native"] = p_nat_df.to_numpy(dtype=np.float32)
-            pb_prot.layers["native_mean"] = p_nat_mean_df.to_numpy(dtype=np.float32)
-            pb_prot.layers["background"] = p_bg_df.to_numpy(dtype=np.float32)
-            pb_prot.layers["gated"] = p_gated_df.to_numpy(dtype=np.float32)
+            pb_prot.layers["raw"] = p_raw_df.to_numpy(dtype=np.float64)
+            pb_prot.layers["native"] = p_nat_df.to_numpy(dtype=np.float64)
+            pb_prot.layers["native_mean"] = p_nat_mean_df.to_numpy(dtype=np.float64)
+            pb_prot.layers["background"] = p_bg_df.to_numpy(dtype=np.float64)
+            pb_prot.layers["gated"] = p_gated_df.to_numpy(dtype=np.float64)
+            pb_prot.layers["n_cells"] = p_ncells_df.to_numpy(dtype=np.int64)
             mdata_pb = mudata_mod.MuData({"rna": pb_rna, "protein": pb_prot})
             mdata_pb.obs = pb_obs.copy()
             mdata_pb.uns["dropped_samples"] = dropped_samples

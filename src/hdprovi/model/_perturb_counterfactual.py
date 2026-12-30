@@ -31,7 +31,7 @@ from hdprovi.model._v2_counterfactual import (
     _resolve_batch_indices,
     _resolve_cell_indices,
     _resolve_donor_groups,
-    _resolve_protein_batch_indices,
+    _resolve_protein_batch_spec,
     _resolve_target_indices,
     _ridge_gram_inv,
     _ridge_projection,
@@ -50,11 +50,32 @@ if TYPE_CHECKING:
     from hdprovi.model._whole_transcriptome import WholeTranscriptomeDecoder
 
 
-def _reference_protein_efficiency(model: HDProVI, batch_indices: Sequence[int]) -> torch.Tensor:
-    """Geometric-mean per-protein batch efficiency across ``batch_indices``: shape ``(1, P)``."""
+def _reference_protein_efficiency(
+    model: HDProVI,
+    batch_indices: Sequence[int],
+    protein_batch_mask: np.ndarray | None = None,
+) -> torch.Tensor:
+    """Geometric-mean per-protein batch efficiency across ``batch_indices``: shape ``(1, P)``.
+
+    When ``protein_batch_mask`` ``(len(batch_indices), P)`` is supplied, averages each
+    protein's log efficiency strictly over the batches where that protein was measured.
+    """
     log_eff = model.module._effective_log_per_batch_efficiency()  # (P, B)
     idx_t = torch.as_tensor(list(batch_indices), dtype=torch.long, device=log_eff.device)
-    mean_log = log_eff.index_select(1, idx_t).mean(dim=1)  # (P,)
+    selected = log_eff.index_select(1, idx_t)  # (P, K)
+    if protein_batch_mask is not None and selected.shape[1] > 1:
+        pm_arr = np.asarray(protein_batch_mask, dtype=bool)
+        if not pm_arr.all():
+            mask_t = torch.as_tensor(pm_arr.T, dtype=log_eff.dtype, device=log_eff.device)  # (P, K)
+            denom = mask_t.sum(dim=1)
+            valid_p = denom > 0
+            mean_log = torch.where(
+                valid_p,
+                (selected * mask_t).sum(dim=1) / denom.clamp_min(1.0),
+                selected.mean(dim=1),
+            )
+            return torch.exp(mean_log).unsqueeze(0)
+    mean_log = selected.mean(dim=1)  # (P,)
     return torch.exp(mean_log).unsqueeze(0)
 
 
@@ -140,7 +161,7 @@ def predict_covariate_counterfactual(
     wt_decoder: WholeTranscriptomeDecoder | None = None,
     batch_size: int = 256,
     target_chunk_size: int = 32,
-    max_gb: float = 2.0,
+    max_gb: float | None = 2.0,
     impute_unmeasured: bool = False,
 ) -> xr.Dataset:
     """Synthesize counterfactual expression for arbitrary or combinatorial covariate profiles.
@@ -170,7 +191,7 @@ def predict_covariate_counterfactual(
     _check_library_size(library_size)
     _validate_wt_decoder(model, wt_decoder)
     batch_indices, batch_attr = _resolve_batch_indices(model, transform_batch)
-    prot_batch_indices = _resolve_protein_batch_indices(model, batch_indices, transform_batch)
+    prot_batch_indices, prot_batch_mask = _resolve_protein_batch_spec(model, batch_indices, transform_batch)
     cov_list = [sample_cov_keys] if isinstance(sample_cov_keys, str) else list(sample_cov_keys)
     if not cov_list:
         raise ValueError("sample_cov_keys must contain at least one column name.")
@@ -179,13 +200,16 @@ def predict_covariate_counterfactual(
     obs_df = model._get_obs_df(target)
     resolved_donor_key = model._resolve_donor_key(donor_key)
 
-    # Fit covariate design from obs_df whenever sample_cov_keys and training samples are present;
-    # fall back to model.adata only for query objects missing training samples or covariates.
+    # Fit covariate design from obs_df whenever sample_cov_keys and all training samples are present;
+    # fall back to model.adata only for query/subset objects missing training samples or covariates.
     obs_has_covs = set(cov_list) <= set(obs_df.columns)
-    obs_samples = (
-        set(pd.unique(obs_df[model.sample_key].dropna()).tolist()) if model.sample_key in obs_df.columns else set()
+    obs_samples_str = (
+        {str(s) for s in pd.unique(obs_df[model.sample_key].dropna()).tolist()}
+        if model.sample_key in obs_df.columns
+        else set()
     )
-    obs_has_training_samples = obs_samples == set(model.sample_order)
+    model_samples_str = {str(s) for s in model.sample_order}
+    obs_has_training_samples = bool(model_samples_str) and (model_samples_str <= obs_samples_str)
     if obs_has_covs and obs_has_training_samples:
         ref_obs = obs_df
     else:
@@ -194,26 +218,45 @@ def predict_covariate_counterfactual(
             ref_obs = model_obs
         else:
             ref_obs = obs_df
-    selected_samples, info = validate_sample_metadata(
-        ref_obs,
-        sample_key=model.sample_key,
-        covariate_keys=cov_list,
-        sample_subset=sample_subset,
-        authoritative_order=model.sample_order,
-    )
-    train_idx, _ = _resolve_target_indices(model, selected_samples)
-    _refuse_untrained_targets(model, train_idx)
-    unit_info, unit_names, unit_weights = _collapse_design_by_donor(
-        info,
-        [str(s) for s in selected_samples],
-        cov_list,
-        ref_obs,
-        sample_key=model.sample_key,
-        donor_key=resolved_donor_key,
-    )
-    design, _, spec = _build_covariate_design_matrix(unit_info, cov_list)
+
+    is_query_model = bool(getattr(model, "_is_query_model", False))
+    try:
+        selected_samples, info = validate_sample_metadata(
+            ref_obs,
+            sample_key=model.sample_key,
+            covariate_keys=cov_list,
+            sample_subset=sample_subset,
+            authoritative_order=model.sample_order,
+        )
+        train_idx, _ = _resolve_target_indices(model, selected_samples)
+        _refuse_untrained_targets(model, train_idx)
+        unit_info, unit_names, unit_weights = _collapse_design_by_donor(
+            info,
+            [str(s) for s in selected_samples],
+            cov_list,
+            ref_obs,
+            sample_key=model.sample_key,
+            donor_key=resolved_donor_key,
+        )
+        design, _, spec = _build_covariate_design_matrix(unit_info, cov_list)
+    except (KeyError, ValueError) as exc:
+        if is_query_model:
+            raise ValueError(
+                f"Cannot fit covariate slopes for {cov_list} on a query model because model.adata only "
+                "contains query cells (missing reference donor covariates or fewer than 2 covariate levels). "
+                "Pass an AnnData/MuData containing reference training samples with the required covariates, "
+                "specify sample_subset covering trained samples with >= 2 covariate levels, or call "
+                f"predict_covariate_counterfactual() on the reference model. Underlying error: {exc}"
+            ) from exc
+        raise
     unidentified = ~_estimable_terms(design)
     if unidentified.any():
+        if is_query_model:
+            raise ValueError(
+                f"Covariate design for {cov_list} is rank-deficient on this query model's available samples "
+                "(query models lack reference donor metadata in model.adata). Pass reference training samples "
+                "with covariates or run predict_covariate_counterfactual() on the reference model."
+            )
         raise ValueError(
             "Covariate design is rank-deficient on the selected training samples; "
             "drop collinear covariates or add samples before predicting covariate counterfactuals."
@@ -264,19 +307,32 @@ def predict_covariate_counterfactual(
     n_genes = len(gene_names)
     n_prots = len(prot_names)
 
-    est_bytes = n_cells * n_profiles * (n_latent + n_genes + 2 * n_prots) * 4
-    if est_bytes > int(max_gb * (1024**3)):
-        raise MemoryError(
-            f"predict_covariate_counterfactual would allocate ~{est_bytes / (1024**3):.2f} GiB "
-            f"(limit max_gb={max_gb:.2f} GiB). Reduce indices or target_covariates."
-        )
+    if max_gb is not None:
+        if not np.isfinite(max_gb) or float(max_gb) <= 0.0:
+            raise ValueError(f"max_gb must be None or a finite positive number; got {max_gb!r}.")
+        est_bytes = n_cells * n_profiles * (n_latent + n_genes + 2 * n_prots) * 4
+        if est_bytes > int(float(max_gb) * (1024**3)):
+            raise MemoryError(
+                f"predict_covariate_counterfactual would allocate ~{est_bytes / (1024**3):.2f} GiB "
+                f"(limit max_gb={float(max_gb):.2f} GiB). Reduce indices or target_covariates."
+            )
 
     x_obs_cells: np.ndarray | None = None
+    n_obs_out_of_range = 0
     if reference_mode == "observed":
         missing_obs = [c for c in cov_list if c not in obs_df.columns]
         if missing_obs:
             raise KeyError(f"reference_mode='observed' requires sample_cov_keys {missing_obs} in adata.obs.")
-        x_obs_cells, _ = _encode_covariate_rows(obs_df.iloc[cell_idx][cov_list], cov_list, spec)
+        x_obs_cells, obs_out_of_range = _encode_covariate_rows(obs_df.iloc[cell_idx][cov_list], cov_list, spec)
+        n_obs_out_of_range = int(obs_out_of_range.sum())
+        if n_obs_out_of_range > 0:
+            warnings.warn(
+                f"{n_obs_out_of_range} cell(s) in adata.obs have observed numeric covariate values outside "
+                "the training covariate range in reference_mode='observed'; linear context transfer "
+                "(x* - x_obs)^T B(u) extrapolates beyond training support.",
+                UserWarning,
+                stacklevel=3,
+            )
 
     admissible_train = (
         model._admissibility_rows(admissibility, cell_names)[:, train_idx] if admissibility is not None else None
@@ -304,6 +360,8 @@ def predict_covariate_counterfactual(
     step = max(1, int(target_chunk_size))
     loader = model._make_data_loader(adata=target, indices=loader_idx, batch_size=batch_size, shuffle=False)
     cursor = 0
+    n_restricted_cells = 0
+    n_unidentified_cells = 0
     with _eval_mode(model.module):
         for tensors in loader:
             tensors = _move_tensors_to_device(tensors, model.device)
@@ -344,6 +402,7 @@ def predict_covariate_counterfactual(
                         beta_b[i] = np.einsum("ks,sd->kd", sample_proj_full, eps_full[i])
                         valid_cell_b[i] = True
                     else:
+                        n_restricted_cells += 1
                         eps_masked = np.where(adm_b[i][:, None], eps_full[i], np.nan)
                         eps_u = _collapse_matrix_with_weights(eps_masked, unit_weights)
                         ok_u = np.isfinite(eps_u).all(axis=1)
@@ -351,6 +410,8 @@ def predict_covariate_counterfactual(
                             sub_proj = _ridge_projection(design[ok_u], ridge_alpha)
                             beta_b[i] = sub_proj @ eps_u[ok_u]
                             valid_cell_b[i] = True
+                        else:
+                            n_unidentified_cells += 1
 
             if reference_mode == "basal":
                 z_base_b = _project_z_base(model, u_loc).cpu().numpy().astype(np.float64)  # (B, D)
@@ -360,7 +421,10 @@ def predict_covariate_counterfactual(
                 sample_idx_b = tensors[REGISTRY_KEYS.SAMPLE_KEY]
                 zb_obs, eps_obs, _ = model.module.qz(u_loc, sample_idx_b, deterministic=True)
                 z_obs_b = (zb_obs + eps_obs).cpu().numpy().astype(np.float64)
-                assert x_obs_loaded is not None
+                if x_obs_loaded is None:
+                    raise RuntimeError(
+                        "Internal error: x_obs_loaded was not initialized for reference_mode='observed'."
+                    )
                 dx = x_star[None, :, :] - x_obs_loaded[cursor : cursor + bsz, None, :]  # (B, M, K)
                 eps_delta = np.einsum("bmk,bkd->bmd", dx, np.nan_to_num(beta_b, nan=0.0))
                 z_cf_np = z_obs_b[:, None, :] + eps_delta
@@ -372,6 +436,7 @@ def predict_covariate_counterfactual(
                 library_size=library_size,
                 batch_indices=batch_indices,
                 protein_batch_indices=prot_batch_indices,
+                protein_batch_mask=prot_batch_mask,
                 cont_covs=tensors.get(REGISTRY_KEYS.CONT_COVS_KEY),
                 cat_covs=tensors.get(REGISTRY_KEYS.CAT_COVS_KEY),
                 target_chunk_size=target_chunk_size,
@@ -399,6 +464,16 @@ def predict_covariate_counterfactual(
             prot_out[cursor : cursor + bsz] = prot_b
             fg_out[cursor : cursor + bsz] = fg_b
             cursor += bsz
+
+    if n_restricted_cells > 0:
+        warnings.warn(
+            f"admissibility restricted training-donor support for {n_restricted_cells} cell(s) "
+            f"({n_unidentified_cells} cell(s) lacked full-rank support and were set to NaN). "
+            "Note that profile leverage and extrapolation flags reflect the full training design; "
+            "inspect 'cell_support_fraction'.",
+            UserWarning,
+            stacklevel=3,
+        )
 
     if inverse is not None:
         z_out = z_out[inverse]
@@ -433,6 +508,7 @@ def predict_covariate_counterfactual(
             "sample_cov_keys": list(cov_list),
             "ridge_alpha": float(ridge_alpha),
             "max_train_leverage": max_train_lev,
+            "n_obs_out_of_range": int(n_obs_out_of_range),
             "n_train_samples": len(selected_samples),
             "n_train_units": len(unit_names),
             "donor_key": resolved_donor_key,
@@ -452,7 +528,7 @@ def _unbalanced_sinkhorn_log(
     max_iter: int = 500,
     tol: float = 1e-6,
 ) -> tuple[np.ndarray, int, bool]:
-    """Log-stabilized entropic unbalanced Sinkhorn OT (Chizat et al. 2018; balanced if ``reg_m=inf``)."""
+    """Log-stabilized entropic unbalanced Sinkhorn OT with ``a x b`` reference measure (Chizat et al. 2018)."""
     n1, n2 = cost.shape
     log_a = np.full(n1, -np.log(n1), dtype=np.float64)
     log_b = np.full(n2, -np.log(n2), dtype=np.float64)
@@ -469,16 +545,16 @@ def _unbalanced_sinkhorn_log(
         n_iter = it
         f_prev = f
         g_prev = g
-        lse_g = logsumexp(neg_c_scaled + g[None, :] * inv_reg, axis=1)
-        f = tau * (float(reg) * (log_a - lse_g))
-        lse_f = logsumexp(neg_c_scaled + f[:, None] * inv_reg, axis=0)
-        g = tau * (float(reg) * (log_b - lse_f))
+        lse_g = logsumexp(log_b[None, :] + neg_c_scaled + g[None, :] * inv_reg, axis=1)
+        f = -tau * float(reg) * lse_g
+        lse_f = logsumexp(log_a[:, None] + neg_c_scaled + f[:, None] * inv_reg, axis=0)
+        g = -tau * float(reg) * lse_f
         err = max(float(np.max(np.abs(f - f_prev))), float(np.max(np.abs(g - g_prev))))
         if err < tol:
             converged = True
             break
 
-    log_p = (f[:, None] + g[None, :] - cost) * inv_reg
+    log_p = log_a[:, None] + log_b[None, :] + (f[:, None] + g[None, :] - cost) * inv_reg
     # Clip extreme underflow cleanly before exp.
     p = np.exp(np.clip(log_p, -700.0, 50.0))
     return p, n_iter, converged
@@ -492,25 +568,31 @@ def _extract_observed_log_features(
     *,
     library_size: float,
     batch_indices: Sequence[int],
+    protein_batch_mask: np.ndarray | None = None,
     batch_size: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Extract ``(u, log1p_rna_norm, log1p_protein_native_posterior)`` for ``cell_idx``."""
     bio_prot_idx, _ = _bio_protein_indices(model)
     bio_prot_t = torch.as_tensor(bio_prot_idx, dtype=torch.long, device=model.device)
-    sp_mask = _sample_protein_mask_np(model)
-    bio_sample_mask = sp_mask[:, bio_prot_idx] if sp_mask is not None else None
-    eff_ref = _reference_protein_efficiency(model, batch_indices)
+    eff_ref = _reference_protein_efficiency(model, batch_indices, protein_batch_mask=protein_batch_mask)
 
     loader_idx, inverse, _ = _loader_rows(adata, cell_idx)
+    avail_full = model._protein_available(adata, loader_idx) if hasattr(model, "_protein_available") else None
+    bio_avail_loaded = avail_full[:, bio_prot_idx] if avail_full is not None else None
+    sp_mask = _sample_protein_mask_np(model) if bio_avail_loaded is None else None
+    bio_sample_mask = sp_mask[:, bio_prot_idx] if sp_mask is not None else None
+
     u_parts: list[np.ndarray] = []
     rna_parts: list[np.ndarray] = []
     prot_parts: list[np.ndarray] = []
 
     loader = model._make_data_loader(adata=adata, indices=loader_idx, batch_size=batch_size, shuffle=False)
+    cursor = 0
     with _eval_mode(model.module):
         for tensors in loader:
             tensors = _move_tensors_to_device(tensors, model.device)
             inf_out = model.module.inference(**model.module._get_inference_input(tensors))
+            bsz = int(inf_out["qu"].loc.shape[0])
             u_parts.append(inf_out["qu"].loc.cpu().numpy().astype(np.float64))
 
             x = tensors[REGISTRY_KEYS.X_KEY].float()
@@ -524,12 +606,21 @@ def _extract_observed_log_features(
             prot_log = (
                 torch.log1p(nat_harm.index_select(-1, bio_prot_t).clamp_min(0.0)).cpu().numpy().astype(np.float32)
             )
-            if bio_sample_mask is not None:
+            if bio_avail_loaded is not None:
+                unmeas = ~bio_avail_loaded[cursor : cursor + bsz]
+                if unmeas.any():
+                    prot_log[unmeas] = np.nan
+            elif bio_sample_mask is not None:
                 s_codes = tensors[REGISTRY_KEYS.SAMPLE_KEY].reshape(-1).cpu().numpy().astype(np.int64)
                 unmeas = ~bio_sample_mask[s_codes]
                 if unmeas.any():
                     prot_log[unmeas] = np.nan
+            if "unstained_mask" in tensors:
+                unst = tensors["unstained_mask"].reshape(-1).detach().cpu().numpy() > 0.5
+                if unst.any():
+                    prot_log[unst, :] = np.nan
             prot_parts.append(prot_log)
+            cursor += bsz
 
     u_all = np.concatenate(u_parts, axis=0)
     rna_all = np.concatenate(rna_parts, axis=0)
@@ -586,7 +677,7 @@ def ot_counterfactual_pairing(
     _validate_random_state(random_state)
     _check_library_size(library_size)
     batch_indices, batch_attr = _resolve_batch_indices(model, transform_batch)
-    prot_batch_indices = _resolve_protein_batch_indices(model, batch_indices, transform_batch)
+    prot_batch_indices, prot_batch_mask = _resolve_protein_batch_spec(model, batch_indices, transform_batch)
 
     target = model._validate_anndata(adata)
     obs_df = model._get_obs_df(target)
@@ -607,10 +698,22 @@ def ot_counterfactual_pairing(
         idx2 = np.sort(rng.choice(idx2, size=int(max_cells_per_group), replace=False))
 
     u1, rna1, prot1 = _extract_observed_log_features(
-        model, target, idx1, library_size=library_size, batch_indices=prot_batch_indices, batch_size=batch_size
+        model,
+        target,
+        idx1,
+        library_size=library_size,
+        batch_indices=prot_batch_indices,
+        protein_batch_mask=prot_batch_mask,
+        batch_size=batch_size,
     )
     u2, rna2, prot2 = _extract_observed_log_features(
-        model, target, idx2, library_size=library_size, batch_indices=prot_batch_indices, batch_size=batch_size
+        model,
+        target,
+        idx2,
+        library_size=library_size,
+        batch_indices=prot_batch_indices,
+        protein_batch_mask=prot_batch_mask,
+        batch_size=batch_size,
     )
 
     # Squared Euclidean cost in u, median-normalized so reg is scale-invariant.

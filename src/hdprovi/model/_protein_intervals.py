@@ -48,26 +48,42 @@ def _native_count_draws_from_generative(
     py_ = gen_out["py_"]
     eff = gen_out["per_batch_efficiency"]
     y = tensors[REGISTRY_KEYS.PROTEIN_EXP_KEY].float()
-    mu_fg = (eff * py_["rate_fore"]).clamp_min(1e-8)
+    mu_bg = eff * py_["rate_back"]
+    mu_fg_raw = eff * py_["rate_fore"]
+    mu_fg = mu_fg_raw.clamp_min(1e-8)
     pos = module._bayes_posterior_positivity(
         y,
-        eff * py_["rate_back"],
-        eff * py_["rate_fore"],
+        mu_bg,
+        mu_fg_raw,
         None,
         py_["r"],
         mixing_logits=py_["mixing"],
         outlier_bg_prob=outlier_bg_prob,
     )
+    # Identify flat/unidentifiable biological proteins (mu_fg <= mu_bg + 1e-7) that are not
+    # known isotypes or unstained controls; preserve NaN on those entries rather than coercing to 0.
+    flat = mu_fg_raw <= (mu_bg + 1e-7)
+    is_iso = getattr(module, "isotype_mask", None)
+    if is_iso is not None:
+        flat = flat & (~is_iso.to(device=flat.device, dtype=torch.bool))
+    unst = tensors.get("unstained_mask")
+    if unst is not None:
+        unst_b = (unst.reshape(-1) > 0.5).to(device=flat.device)
+        flat = flat & (~(unst_b.view(1, -1, 1) if flat.ndim == 3 else unst_b.view(-1, 1)))
     pos = torch.nan_to_num(pos, nan=0.0).clamp(0.0, 1.0)
     # Native share of the foreground mean, from the same draw in every noise model:
     # ambient_isotype (A + N + S) - (A + N); ambient and totalvi rate_back * (f - 1).
     rate_fore = py_["rate_fore"].clamp_min(1e-8)
     share = ((py_["rate_fore"] - py_["rate_back"]) / rate_fore).clamp(0.0, 1.0)
     if pos.ndim == 2:  # n_draws == 1 drops the draw axis
-        pos, share, mu_fg = pos.unsqueeze(0), share.unsqueeze(0), mu_fg.unsqueeze(0)
-    pos, share = pos.expand(n_draws, *y.shape), share.expand(n_draws, *y.shape)
+        pos, share, mu_fg, flat = pos.unsqueeze(0), share.unsqueeze(0), mu_fg.unsqueeze(0), flat.unsqueeze(0)
+    pos, share, flat = (
+        pos.expand(n_draws, *y.shape),
+        share.expand(n_draws, *y.shape),
+        flat.expand(n_draws, *y.shape),
+    )
     # Sample on CPU with an explicit generator so results do not depend on the device.
-    pos, share = pos.float().cpu(), share.float().cpu()
+    pos, share, flat_cpu = pos.float().cpu(), share.float().cpu(), flat.cpu()
     counts = y.cpu().round().clamp_min(0.0).expand_as(pos)
     fg = torch.rand(pos.shape, generator=generator) < pos
     if native_posterior_mode == "gamma_poisson":
@@ -81,11 +97,7 @@ def _native_count_draws_from_generative(
         if interior.any():
             a_b = np.maximum(theta_np[interior] * share_np[interior], 1e-7)
             b_b = np.maximum(theta_np[interior] * (1.0 - share_np[interior]), 1e-7)
-            g1 = rng.gamma(a_b, scale=1.0)
-            g2 = rng.gamma(b_b, scale=1.0)
-            tot = g1 + g2
-            p_int = np.divide(g1, tot, out=share_np[interior].copy(), where=tot > 0.0)
-            p_np[interior] = np.clip(p_int, 0.0, 1.0)
+            p_np[interior] = np.clip(rng.beta(a_b, b_b), 0.0, 1.0)
         p_draw = torch.from_numpy(p_np.astype(np.float32))
         if estimand == "rate":
             mu_fg_cpu = mu_fg.expand(n_draws, *y.shape).float().cpu()
@@ -103,7 +115,10 @@ def _native_count_draws_from_generative(
         native = mu_nat.expand(n_draws, *y.shape)
     else:
         native = torch.binomial(counts, share, generator=generator)
-    return torch.where(fg, native, torch.zeros_like(native))
+    draws = torch.where(fg, native, torch.zeros_like(native))
+    if flat_cpu.any():
+        draws = torch.where(flat_cpu, torch.full_like(draws, float("nan")), draws)
+    return draws
 
 
 @torch.inference_mode()
@@ -140,6 +155,10 @@ def _native_count_draws(
     if not (0.0 <= float(outlier_bg_prob) < 0.5):
         raise ValueError(f"outlier_bg_prob must lie in [0, 0.5); got {outlier_bg_prob!r}.")
     tensors = _move_tensors_to_device(tensors, module.device)
+    # Strip unstained_mask during predictive-interval evaluation so unstained calibration
+    # controls receive blind predictive intervals rather than forced [0, 0] training labels.
+    if "unstained_mask" in tensors:
+        tensors = {**tensors, "unstained_mask": torch.zeros_like(tensors["unstained_mask"])}
     inf_out = module.inference(**module._get_inference_input(tensors), n_samples=n_draws)
     with module._skip_rna_decoder():
         gen_out = module.generative(**module._get_generative_input(tensors, inf_out))
@@ -207,12 +226,13 @@ def protein_native_intervals(
     Returns
     -------
     dict of DataFrames (cells x proteins)
-        ``"q<level>"`` for each quantile (for example ``"q0.025"``), ``"mean"`` (mean native count
-        given the observed count; it differs from ``native_posterior``, which is
-        P(fg | y) x the model's native mean and does not split the observed count), and
+        ``"q<level>"`` for each quantile (for example ``"q0.025"``), ``"mean"`` (mean discrete
+        realized native count given the observed count; it differs from ``native_posterior``,
+        which is the continuous conjugate Gamma-Poisson posterior mean rate rather than discrete
+        count splits bounded in ``[0, y]``), and
         ``"between_seed_share"``: the share of the pooled draw variance that comes from differences
         between seed means (0 with one model; 1 when ``n_draws=1``, where within-seed variance is
-        not defined). Unmeasured proteins are ``NaN``.
+        not defined). Unmeasured or flat/unidentifiable proteins are ``NaN``.
     """
     models = [models] if hasattr(models, "module") else list(models)
     if not models:
@@ -228,17 +248,59 @@ def protein_native_intervals(
         m._check_if_trained(warn=False)
     first = models[0]
     adata = first._validate_anndata(adata)
+    indices = _as_indices(adata, indices)
     names = np.asarray(first.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names)
+    first_mode = getattr(first.module, "protein_noise_model", "totalvi")
+    first_iso = tuple(str(x) for x in (getattr(first, "isotype_names", None) or ()))
+    available = first._protein_available(adata, indices)
+
+    def _avail_equal(a: np.ndarray | None, b: np.ndarray | None) -> bool:
+        if a is None and b is None:
+            return True
+        if a is None:
+            return bool(b.all())
+        if b is None:
+            return bool(a.all())
+        return bool(np.array_equal(a, b))
+
     for m in models[1:]:
         m._validate_anndata(adata)
         other = np.asarray(m.adata_manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names)
         if other.shape != names.shape or not (other.astype(str) == names.astype(str)).all():
             raise ValueError("All models must share the same protein panel in the same order.")
+        other_mode = getattr(m.module, "protein_noise_model", "totalvi")
+        if other_mode != first_mode:
+            raise ValueError(
+                f"All models must share the same protein_noise_model; got {first_mode!r} vs {other_mode!r}."
+            )
+        other_iso = tuple(str(x) for x in (getattr(m, "isotype_names", None) or ()))
+        if other_iso != first_iso:
+            raise ValueError(
+                f"All models must share the same isotype_names; got {list(first_iso)!r} vs {list(other_iso)!r}."
+            )
+        if not _avail_equal(available, m._protein_available(adata, indices)):
+            raise ValueError(
+                "All models must share identical protein availability masks (_protein_available) on adata."
+            )
     keep = np.ones(names.size, dtype=bool)
     if drop_isotypes and getattr(first, "isotype_names", None):
         keep = ~np.isin(names.astype(str), first.isotype_names)
 
-    indices = _as_indices(adata, indices)
+    # Warn if any evaluated cell carries unstained_mask=True (we strip it during evaluation to prevent
+    # forced [0, 0] leakage, while reminding the caller that training controls are in-sample).
+    first_mgr = first.get_anndata_manager(adata, required=True)
+    if "unstained_mask" in first_mgr.data_registry:
+        u_all = np.asarray(first_mgr.get_from_registry("unstained_mask"), dtype=np.float32).reshape(-1) > 0.5
+        n_unst = int(u_all[indices].sum())
+        if n_unst > 0:
+            warnings.warn(
+                f"{n_unst} evaluated cell(s) have unstained_mask=True; stripping unstained_mask during "
+                "protein_native_intervals() so control cells receive blind predictive intervals rather than "
+                "forced [0, 0]. Prefer held-out unstained controls not used during training for calibration.",
+                UserWarning,
+                stacklevel=2,
+            )
+
     loader_indices, inverse = _loader_order(adata, indices)
     loaders = [m._make_data_loader(adata=adata, indices=loader_indices, batch_size=batch_size) for m in models]
     generator = torch.Generator().manual_seed(int(random_state))
@@ -267,23 +329,38 @@ def protein_native_intervals(
                 ]
                 # numpy quantiles: torch.quantile refuses inputs above 2**24 elements
                 pooled = torch.cat(per_model, dim=0).numpy()
-                values = dict(zip((f"q{q:g}" for q in qs), np.quantile(pooled, qs, axis=0), strict=True))
-                values["mean"] = pooled.mean(axis=0)
-                total_var = pooled.var(axis=0)
-                if len(models) > 1:
-                    between = np.stack([d.numpy().mean(axis=0) for d in per_model]).var(axis=0)
-                    values["between_seed_share"] = np.divide(
-                        between, total_var, out=np.zeros_like(total_var), where=total_var > 0
-                    )
+                if np.isnan(pooled).any():
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", RuntimeWarning)
+                        q_vals = np.nanquantile(pooled, qs, axis=0)
+                        mean_val = np.nanmean(pooled, axis=0)
+                        total_var = np.nanvar(pooled, axis=0)
+                        if len(models) > 1:
+                            between = np.nanvar(np.stack([np.nanmean(d.numpy(), axis=0) for d in per_model]), axis=0)
+                            share_val = np.divide(between, total_var, out=np.zeros_like(total_var), where=total_var > 0)
+                            share_val = np.where(np.isfinite(total_var), share_val, np.nan)
+                        else:
+                            share_val = np.where(np.isfinite(total_var), 0.0, np.nan)
+                    values = dict(zip((f"q{q:g}" for q in qs), q_vals, strict=True))
+                    values["mean"] = mean_val
+                    values["between_seed_share"] = share_val
                 else:
-                    values["between_seed_share"] = np.zeros_like(total_var)
+                    values = dict(zip((f"q{q:g}" for q in qs), np.quantile(pooled, qs, axis=0), strict=True))
+                    values["mean"] = pooled.mean(axis=0)
+                    total_var = pooled.var(axis=0)
+                    if len(models) > 1:
+                        between = np.stack([d.numpy().mean(axis=0) for d in per_model]).var(axis=0)
+                        values["between_seed_share"] = np.divide(
+                            between, total_var, out=np.zeros_like(total_var), where=total_var > 0
+                        )
+                    else:
+                        values["between_seed_share"] = np.zeros_like(total_var)
                 for key, v in values.items():
                     parts.setdefault(key, []).append(np.asarray(v, dtype=np.float32))
     finally:
         for m, was_training in zip(models, states, strict=True):
             m.module.train(was_training)
 
-    available = first._protein_available(adata, indices)
     index = adata.obs_names[indices]
     out = {}
     for key, chunks in parts.items():
@@ -368,14 +445,22 @@ def calibrate_protein_intervals(
         ``"uncalibrated"`` or ``"no controls"``), and ``"lower"`` / ``"upper"`` (adjusted bounds
         for all cells; uncalibrated proteins keep their values but are listed in ``"proteins"``).
     """
+    # Auto-detect get_protein_noise_decomposition(..., quantiles=...) keys ("native_count_q...")
+    if lower not in intervals and f"native_count_{lower}" in intervals:
+        lower = f"native_count_{lower}"
+    if upper not in intervals and f"native_count_{upper}" in intervals:
+        upper = f"native_count_{upper}"
     for key in (lower, upper):
         if key not in intervals:
             raise KeyError(f"intervals has no {key!r}; available: {sorted(intervals)}.")
-    if intervals[lower].attrs.get("estimand") == "rate" or intervals[upper].attrs.get("estimand") == "rate":
-        raise ValueError(
-            "calibrate_protein_intervals calibrates discrete count intervals (estimand='count') with integer "
-            "count offsets; recompute protein_native_intervals(..., estimand='count')."
-        )
+    for key in (lower, upper):
+        est = intervals[key].attrs.get("estimand")
+        if est not in (None, "count"):
+            raise ValueError(
+                "calibrate_protein_intervals calibrates discrete count intervals (estimand='count') with integer "
+                f"count offsets; got {key!r} with estimand={est!r}. Recompute with estimand='count' and "
+                "size_factor=None."
+            )
     if not (0.0 < target < 1.0):
         raise ValueError(f"target must lie strictly between 0 and 1; got {target!r}.")
     if max_offset is not None and (
@@ -385,9 +470,23 @@ def calibrate_protein_intervals(
     resolved_max_offset: int | None = (20 if not per_protein else None) if max_offset is None else int(max_offset)
 
     lo, hi = intervals[lower], intervals[upper]
-    if not lo.index.is_unique:
+    if not lo.index.is_unique or not hi.index.is_unique:
         raise ValueError("The intervals have duplicate cell names; make obs_names unique first.")
+    if not lo.columns.is_unique or not hi.columns.is_unique:
+        raise ValueError("The intervals have duplicate protein names; make protein columns unique first.")
+    if not (lo.index.equals(hi.index) and lo.columns.equals(hi.columns)):
+        if set(lo.index) != set(hi.index) or set(lo.columns) != set(hi.columns):
+            raise ValueError("lower and upper interval DataFrames must contain the same cells and proteins.")
+        hi = hi.reindex(index=lo.index, columns=lo.columns)
+    lo_vals = lo.to_numpy(dtype=float)
+    hi_vals = hi.to_numpy(dtype=float)
+    both_fin = np.isfinite(lo_vals) & np.isfinite(hi_vals)
+    if bool((lo_vals[both_fin] > hi_vals[both_fin] + 1e-9).any()):
+        raise ValueError("lower interval bounds exceed upper interval bounds on one or more entries.")
+
     if isinstance(controls, pd.DataFrame):
+        if not all(pd.api.types.is_bool_dtype(dt) for dt in controls.dtypes):
+            raise TypeError("DataFrame controls must have boolean dtype on all columns (e.g. controls.astype(bool)).")
         mask = controls.reindex(index=lo.index, columns=lo.columns)
         if mask.isna().to_numpy().any():
             raise KeyError("controls must cover every cell and protein of the intervals (one name-aligned bool table).")
@@ -405,14 +504,14 @@ def calibrate_protein_intervals(
         if isinstance(observed_counts, pd.DataFrame):
             obs_df = observed_counts.reindex(index=lo.index, columns=lo.columns)
             obs_arr = obs_df.to_numpy(dtype=float)
-            finite_iv = np.isfinite(lo.to_numpy(float)) | np.isfinite(hi.to_numpy(float))
+            finite_iv = np.isfinite(lo_vals) | np.isfinite(hi_vals)
             if (finite_iv & ~np.isfinite(obs_arr)).any():
                 raise KeyError("observed_counts must cover every measured cell and protein of the intervals.")
         else:
             obs_arr = np.asarray(observed_counts, dtype=float)
             if obs_arr.shape != lo.shape:
                 raise ValueError(f"observed_counts shape {obs_arr.shape} does not match interval shape {lo.shape}.")
-            finite_iv = np.isfinite(lo.to_numpy(float)) | np.isfinite(hi.to_numpy(float))
+            finite_iv = np.isfinite(lo_vals) | np.isfinite(hi_vals)
             if (finite_iv & ~np.isfinite(obs_arr)).any():
                 raise ValueError("observed_counts contains non-finite values on measured entries.")
         finite_obs = obs_arr[np.isfinite(obs_arr)]
@@ -420,10 +519,24 @@ def calibrate_protein_intervals(
             raise ValueError("observed_counts must be non-negative.")
         obs_cap = np.where(np.isfinite(obs_arr), obs_arr, np.inf)
 
-    ctrl_lo = np.where(mask, lo.to_numpy(float), np.nan)
+    ctrl_lo = np.where(mask, lo_vals, np.nan)
+    ctrl_hi = np.where(mask, hi_vals, np.nan)
     measured = np.isfinite(ctrl_lo)
     if not measured.any():
         raise ValueError("controls select no measured entry.")
+    # Guard against forced-zero [0, 0] control intervals (e.g. unstained_mask label leakage from decomposition).
+    ctrl_hi_meas = ctrl_hi[measured]
+    if (
+        np.isfinite(ctrl_hi_meas).all()
+        and bool((ctrl_lo[measured] == 0.0).all())
+        and bool((ctrl_hi_meas == 0.0).all())
+        and (obs_cap is None or bool((obs_cap[measured] > 0.0).any()))
+    ):
+        raise ValueError(
+            "All control entries have collapsed [0, 0] intervals (lower == 0 and upper == 0), indicating "
+            "unstained_mask label leakage rather than blind predictive intervals. Compute intervals with "
+            "protein_native_intervals() (which strips unstained_mask) on held-out control cells."
+        )
 
     if per_protein:
         if observed_counts is None:
@@ -440,7 +553,9 @@ def calibrate_protein_intervals(
         used_vec = np.zeros(n_prots, dtype=np.float64)
         per_protein_cov = np.full(n_prots, np.nan, dtype=np.float64)
         status_list: list[str] = []
-        any_capped = False
+        any_uncalibrated = False
+        insufficient_prots: list[tuple[str, int]] = []
+        min_req_controls = int(math.ceil(float(target) / (1.0 - float(target))))
         for j in range(n_prots):
             m_j = measured[:, j]
             n_p = int(m_j.sum())
@@ -449,14 +564,22 @@ def calibrate_protein_intervals(
                 status_list.append("no controls")
                 continue
             s_j = np.sort(ctrl_lo[m_j, j])
-            # Finite-sample split-conformal order statistic: ceil((n_p + 1) * target), capped at n_p.
-            k = min(int(math.ceil((n_p + 1) * float(target))), n_p)
-            q_val = float(s_j[k - 1])
+            # Exact finite-sample split-conformal rank: ceil((n_p + 1) * target) must not exceed n_p.
+            k_rank = int(math.ceil((n_p + 1) * float(target)))
+            if k_rank > n_p:
+                offsets_list.append(pd.NA)
+                used_vec[j] = 0.0
+                any_uncalibrated = True
+                per_protein_cov[j] = float(np.mean(s_j <= 0.0))
+                status_list.append("uncalibrated")
+                insufficient_prots.append((str(lo.columns[j]), n_p))
+                continue
+            q_val = float(s_j[k_rank - 1])
             a_p = max(0, int(math.ceil(q_val)))
             if resolved_max_offset is not None and a_p > resolved_max_offset:
                 offsets_list.append(pd.NA)
                 used_vec[j] = 0.0
-                any_capped = True
+                any_uncalibrated = True
                 per_protein_cov[j] = float(np.mean(s_j <= 0.0))
                 status_list.append("uncalibrated")
             else:
@@ -465,6 +588,15 @@ def calibrate_protein_intervals(
                 cov_j = float(np.mean((s_j - a_p) <= 0.0))
                 per_protein_cov[j] = cov_j
                 status_list.append("calibrated" if cov_j >= min_protein_coverage else "uncalibrated")
+        if insufficient_prots:
+            shown = ", ".join(f"{p!r} (n={n})" for p, n in insufficient_prots[:5])
+            more = f" and {len(insufficient_prots) - 5} more" if len(insufficient_prots) > 5 else ""
+            warnings.warn(
+                f"Split-conformal calibration at target={target:g} requires at least {min_req_controls} "
+                f"control cells per protein (ceil((n+1)*target) <= n); marked uncalibrated for {shown}{more}.",
+                UserWarning,
+                stacklevel=2,
+            )
         covered = np.where(measured, (ctrl_lo - used_vec[None, :]) <= 0.0, np.nan)
         pooled = float(np.nanmean(covered))
         offset_out: Any = pd.Series(offsets_list, index=lo.columns, dtype="Int64")
@@ -472,7 +604,7 @@ def calibrate_protein_intervals(
             {"offset": offset_out, "coverage": per_protein_cov, "status": status_list},
             index=lo.columns,
         )
-        within_tol = (not any_capped) and (pooled >= target - tolerance)
+        within_tol = (not any_uncalibrated) and (pooled >= target - tolerance)
         used_shift = pd.Series(used_vec, index=lo.columns)
         adj_lo = lo.sub(used_shift, axis=1).clip(lower=0.0)
         adj_hi = hi.add(used_shift, axis=1)
@@ -504,7 +636,13 @@ def calibrate_protein_intervals(
             status[status == "calibrated"] = "uncalibrated"
         offset_out = offset
         proteins = pd.DataFrame({"coverage": per_protein_cov, "status": status}, index=lo.columns)
-        within_tol = offset is not None and abs(pooled - target) <= tolerance
+        if offset is None:
+            within_tol = False
+        elif offset == 0 and not bool((status == "uncalibrated").any()):
+            # Already calibrated at offset=0 with every controlled protein calibrated: allow conservative coverage.
+            within_tol = pooled >= target - tolerance
+        else:
+            within_tol = abs(pooled - target) <= tolerance
         adj_lo = (lo - used).clip(lower=0.0)
         adj_hi = hi + used
 
