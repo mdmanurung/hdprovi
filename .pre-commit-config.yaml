@@ -1,7 +1,4 @@
 fail_fast: false
-# Checksum-sealed regression oracle from the scvi-tools fork, and frozen benchmark records
-# (rules, verdicts, patches whose hashes are logged): no hook may touch them.
-exclude: ^(tests/legacy_oracle/|benchmarks/(patches/|z_search/|verdicts/|frozen\.yaml$|searched\.json$|verdict_development\.json$))
 default_language_version:
   python: python3
 default_stages:
@@ -20,9 +17,7 @@ repos:
     hooks:
       - id: panache-format
         groups: [format]
-        exclude: ^docs/adr/ # design records stay verbatim
       - id: panache-lint
-        exclude: ^docs/adr/
   - repo: https://github.com/tox-dev/pyproject-fmt
     rev: v2.31.2
     hooks:

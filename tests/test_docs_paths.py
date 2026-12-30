@@ -16,7 +16,7 @@ def test_cited_evidence_files_are_kept_by_git():
     cited = {
         (page.name, path.rstrip("."))
         for page in PAGES
-        if page.name not in ("release_readiness.md", "contributing.md")  # not on the docs site
+        if page.name != "contributing.md"  # not on the docs site
         for path in re.findall(r"`((?:experiments|benchmarks|docs|tests)/[\w./-]+)`", page.read_text())
     }
     assert cited
