@@ -1,4 +1,4 @@
-"""Reviewed fixes for the 1.0 release (crashes, ambient outputs, seeds, input checks)."""
+"""Release contract regressions for getters, ambient outputs, seed combining, and input checks."""
 
 from __future__ import annotations
 

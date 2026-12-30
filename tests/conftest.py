@@ -40,7 +40,7 @@ def _set_default_noise_model(value):
 
 @pytest.fixture(scope="session", autouse=True)
 def totalvi_noise_model_default():
-    """Most tests fit a plain totalVI model, which needs no empty droplets (ADR-0016).
+    """Most tests fit a plain totalVI model, which needs no empty droplets.
 
     The package default is ``"ambient_isotype"``. For the whole session ``protein_noise_model`` defaults to
     ``"totalvi"``, so module fixtures work too. Tests marked ``package_default`` get the real default back.

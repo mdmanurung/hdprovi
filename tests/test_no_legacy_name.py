@@ -8,31 +8,15 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Whole paths that keep the old name (review records, sealed oracle files, benchmark and experiment folders,
-# whose run files hold checkout and data paths).
+# Whole paths that keep the old name (experiment scripts with legacy pickle compatibility).
 ALLOWED_PATHS = [
-    "docs/reviews/*",
-    "REVIEW.md",
-    "AMBIENT_ISOTYPE_REVIEW.md",
-    "tests/legacy_oracle/d8c8e997/*",
-    "tests/legacy_oracle/generate_legacy_oracle.py",
-    "tests/legacy_oracle/cpu_portability_policy.json",
-    "tests/test_legacy_checkpoint_load.py",
     "tests/test_no_legacy_name.py",
-    "benchmarks/*",
     "experiments/*",
 ]
 
 # Mixed files: a hit is allowed when its line holds one of these substrings.
 ALLOWED_LINES = {
-    "tests/legacy_oracle/cpu_portability.py": [
-        'ORACLE_MODEL_NAMES = ("mrtotalvi",)',
-        "mrtotalvi-pre-v2-oracle-cpu-portability-v1",
-        "mrtotalvi-pre-v2-oracle-cpu-portability-assessment-v1",
-        'model_name == "mrtotalvi"',
-    ],
     "tests/test_hdprovi_v2.py": [
-        "mrtotalvi-pre-v2-oracle-cpu-portability-v1",
         '"mrtotalvi"',
         "mrtotalvi-counterfactual-v1",
     ],
@@ -73,5 +57,5 @@ def test_no_legacy_name_in_text():
 
 def test_no_legacy_name_in_paths():
     paths = _git("ls-files")
-    bad = [p for p in paths if "mrtotal" in p.lower() and not p.startswith("tests/legacy_oracle/d8c8e997/mrtotalvi/")]
+    bad = [p for p in paths if "mrtotal" in p.lower()]
     assert not bad, f"old name in paths: {bad}"

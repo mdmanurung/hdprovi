@@ -1,4 +1,4 @@
-"""Memory fixes: the legacy outlier cutoff and the ambient statistics run in row chunks."""
+"""Memory-bounded execution for chunked outlier cutoffs and ambient log statistics."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from torch.distributions import Categorical, Independent, MixtureSameFamily, Nor
 import hdprovi.preprocessing._ambient as ambient
 from hdprovi.model._cohort import _rowwise_max_excluding_diagonal, get_outlier_cell_sample_pairs
 from tests._simulate_adt import simulate_citeseq
+from tests.test_cohort_and_de_edge_cases import _outlier_data
 from tests.test_minor_batch import _OutlierStub
-from tests.test_review_fixes import _outlier_data
 
 
 def test_leave_one_out_max_matches_full_matrix_in_chunks():

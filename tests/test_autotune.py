@@ -1,4 +1,4 @@
-"""Autotune support: residual-collapse metrics and the run_autotune wrapper (ADR-0013)."""
+"""Autotune support: residual-collapse metrics and the run_autotune wrapper."""
 
 from __future__ import annotations
 

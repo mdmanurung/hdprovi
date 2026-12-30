@@ -1,4 +1,4 @@
-"""Review 2026-11-23, inference-state: eval mode for inference and ambient input validation."""
+"""Inference state contracts: eval mode during inference and ambient input validation."""
 
 from __future__ import annotations
 

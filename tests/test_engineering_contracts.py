@@ -1,4 +1,4 @@
-"""Engineering review fixes: seed hash check, protein subset frames, dispersion options, load flag."""
+"""Engineering contracts: seed hash checks, protein subset frames, dispersion options, and load flags."""
 
 from __future__ import annotations
 

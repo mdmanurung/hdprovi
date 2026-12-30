@@ -1,4 +1,4 @@
-"""protein_noise_model defaults to 'ambient_isotype' (ADR-0016) and raises when its inputs are missing."""
+"""protein_noise_model defaults to 'ambient_isotype' and raises when its inputs are missing."""
 
 from __future__ import annotations
 

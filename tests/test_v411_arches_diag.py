@@ -93,11 +93,11 @@ def _documented_params(obj) -> set[str]:
 
 
 # ---------------------------------------------------------------------------
-# 1. P0-6a/b/c: Arches query mapping
+# 1. Arches query mapping
 # ---------------------------------------------------------------------------
 
 
-def test_p0_6a_arches_query_ambient_uses_replaced_batch_query_column():
+def test_arches_query_ambient_uses_replaced_batch_query_column():
     """prepare_query_anndata overwrites unseen batch to ref_order[0] & saves batch_query; load_query_data reads it."""
     ref_ad = _make_adata(["S0", "S1", "S2", "S3"], ["B0", "B1", "B0", "B1"], seed=10, tag="r")
     HDProVI.setup_anndata(
@@ -140,7 +140,7 @@ def test_p0_6a_arches_query_ambient_uses_replaced_batch_query_column():
     np.testing.assert_allclose(mix_rates[5], q_mix_amb.profile[1], rtol=1e-5, atol=1e-6)
 
 
-def test_p0_6b_arches_preserves_exact_ref_n_obs_per_batch_and_batch_protein_mask(tmp_path):
+def test_arches_preserves_exact_ref_n_obs_per_batch_and_batch_protein_mask(tmp_path):
     """load_query_data restores exact reference n_obs_per_batch and _batch_protein_mask (plus legacy compat)."""
     # Uneven 2-batch reference: B0 has 60 cells (S0, S1, S2 full panel), B1 has 20 cells (S3 RNA-only).
     ref_ad = _make_adata(["S0", "S1", "S2", "S3"], ["B0", "B0", "B0", "B1"], n=20, seed=20, tag="r")
@@ -224,8 +224,8 @@ def test_p0_6b_arches_preserves_exact_ref_n_obs_per_batch_and_batch_protein_mask
     )
 
 
-def test_p0_6c_arches_v2_defaults_donor_key_rna_ambient_and_missing_droplet_counts(tmp_path):
-    """P0-6c: v2.x defaults, donor_key forwarding (AnnData & MuData), query rna_ambient_profile, droplet_counts warning."""
+def test_arches_v2_defaults_donor_key_rna_ambient_and_missing_droplet_counts(tmp_path):
+    """Preserve v2.x defaults, forward donor_key (AnnData & MuData), support query rna_ambient_profile, and warn on missing droplet_counts."""
     # 1) v2.x saved checkpoint loads cleanly through load_query_data with v2.x defaults preserved
     ref_ad = _make_adata(
         ["S0", "S1", "S2", "S3"],
@@ -373,11 +373,11 @@ def test_p0_6c_arches_v2_defaults_donor_key_rna_ambient_and_missing_droplet_coun
 
 
 # ---------------------------------------------------------------------------
-# 2. P0-3: _DiagnosticsMixin._protein_available flattens (1, P) sparse masks
+# 2. _DiagnosticsMixin._protein_available flattens (1, P) sparse masks
 # ---------------------------------------------------------------------------
 
 
-def test_p0_3_diagnostics_mixin_protein_available_flattens_2d_sparse_mask():
+def test_diagnostics_mixin_protein_available_flattens_2d_sparse_mask():
     """Sparse MuData prot.X with 0-count batch protein produces 2D (cells, P) mask in _protein_available."""
     rng = np.random.default_rng(42)
     n_cells, n_genes, n_prots = 48, 16, 6

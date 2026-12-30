@@ -1,4 +1,4 @@
-"""Fixes from the 2026-11-24 ambient_isotype review (AMBIENT_ISOTYPE_REVIEW.md, engineering findings 1-5)."""
+"""Edge cases and validation contracts for ambient_isotype protein noise modeling."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def _unmeasured(sim, columns):
     return adata
 
 
-# Finding 1: isotype correlations depend on an unidentified gate -------------------------------
+# Isotype correlations depend on an unidentified gate ------------------------------------------
 
 
 def test_correlation_masks_isotypes_in_ambient_isotype(sim):
@@ -59,7 +59,7 @@ def test_correlation_keeps_isotypes_in_ambient_mode(sim):
     assert corr.loc[ISOTYPES, ISOTYPES].notna().all().all()
 
 
-# Finding 2: the foreground getter runs in evaluation mode --------------------------------------
+# Foreground getter runs in evaluation mode -----------------------------------------------------
 
 
 def test_foreground_probability_runs_in_eval_mode(sim):
@@ -78,7 +78,7 @@ def test_foreground_probability_runs_in_eval_mode(sim):
     assert model.module.training  # the caller's mode is restored
 
 
-# Finding 3: settings with no effect warn -------------------------------------------------------
+# Settings with no effect warn ------------------------------------------------------------------
 
 
 def test_panel_without_controls_warns(sim):
@@ -87,7 +87,7 @@ def test_panel_without_controls_warns(sim):
         _model(sim, adata=adata, protein_noise_model="ambient_isotype", isotype_names=ISOTYPES)
 
 
-# Finding 4: constructor values that break the objective ----------------------------------------
+# Constructor values that break the objective ---------------------------------------------------
 
 
 @pytest.mark.parametrize("reg", [-1.0, float("nan"), float("inf")])
@@ -115,7 +115,7 @@ def test_background_mixing_reg_locked_on_public_init(sim):
         _model(sim, protein_noise_model="ambient_isotype", isotype_names=ISOTYPES, background_mixing_reg=0.0)
 
 
-# Finding 2 (loss): unmeasured targets carry no mixing penalty ----------------------------------
+# Unmeasured targets carry no mixing penalty ----------------------------------------------------
 
 
 def _penalty(model, adata, mixing_shift):

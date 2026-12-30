@@ -1,4 +1,4 @@
-"""Regression tests for code-review fixes (DA, outlier pairs, backed order, seed combiner, getters)."""
+"""Regression tests for DA, outlier pairs, backed order, seed combiner, and expression getters."""
 
 from __future__ import annotations
 

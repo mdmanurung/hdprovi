@@ -1,4 +1,4 @@
-"""Regression tests for the ZINB counterfactual and sampler review fixes."""
+"""Regression tests for ZINB counterfactual decoding and posterior predictive sampling."""
 
 from __future__ import annotations
 

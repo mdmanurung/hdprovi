@@ -1,6 +1,6 @@
 """Planted CITE-seq simulator with known ambient, nonspecific and native ADT counts.
 
-ADR-0011 benchmark. Every ADT count is NB(A + N + S, theta) with
+Every ADT count is NB(A + N + S, theta) with
 A = c_i * a (free ambient, pooled composition a), N = softplus(eta + lam * h_i)
 (cell-associated nonspecific binding, larger in an FcR-high cell type) and S the
 native target signal (zero for isotypes and for absent markers). Cell-free droplets

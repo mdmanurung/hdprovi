@@ -1,4 +1,4 @@
-"""Review fixes: docs and metadata. Only the DA posterior-scale warning changes behaviour."""
+"""Differential abundance posterior-scale warning contracts."""
 
 from __future__ import annotations
 

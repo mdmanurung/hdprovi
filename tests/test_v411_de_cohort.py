@@ -1,4 +1,4 @@
-"""Regression tests for HDProVI v4.1.1 Step 3 DE, cohort statistics, OT/covariate, pseudobulk, and ensemble fixes."""
+"""Regression tests for HDProVI v4.1.1 DE, cohort statistics, OT/covariate, pseudobulk, and ensemble fixes."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from hdprovi.model._v2_counterfactual import (
 from tests.conftest import _build_multidonor_citeseq
 
 # ---------------------------------------------------------------------------
-# 1. P0-2: limma::treat composite-null EB moderated t-test & DE table sorting
+# 1. limma::treat composite-null EB moderated t-test & DE table sorting
 # ---------------------------------------------------------------------------
 
 

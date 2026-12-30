@@ -8,10 +8,23 @@ import pytest
 import hdprovi
 import hdprovi.diagnostics
 import hdprovi.preprocessing
-from hdprovi import HDProVI
+from hdprovi import (
+    AmbientProfile,
+    DiagnosticReport,
+    HDProVI,
+    RnaAmbientProfile,
+    WholeTranscriptomeDecoder,
+)
 
 # These always raise, whatever the arguments.
 UNSUPPORTED = {"get_likelihood_parameters", "minify_adata"}
+
+PUBLIC_CLASSES = (
+    WholeTranscriptomeDecoder,
+    AmbientProfile,
+    RnaAmbientProfile,
+    DiagnosticReport,
+)
 
 
 def _documented(doc: str) -> set[str]:
@@ -33,6 +46,17 @@ def _public_callables() -> dict[str, object]:
             attr = getattr(HDProVI, name)
             if callable(attr):
                 found[f"HDProVI.{name}"] = inspect.unwrap(getattr(attr, "__func__", attr))
+    for pub_cls in PUBLIC_CLASSES:
+        found[pub_cls.__name__] = pub_cls
+        for cls in pub_cls.__mro__:
+            if not cls.__module__.startswith("hdprovi."):
+                continue
+            for name in vars(cls):
+                if name.startswith("_") or f"{pub_cls.__name__}.{name}" in found:
+                    continue
+                attr = getattr(pub_cls, name)
+                if callable(attr):
+                    found[f"{pub_cls.__name__}.{name}"] = inspect.unwrap(getattr(attr, "__func__", attr))
     for module in (hdprovi, hdprovi.diagnostics, hdprovi.preprocessing):
         for name in module.__all__:
             if inspect.isfunction(getattr(module, name)):

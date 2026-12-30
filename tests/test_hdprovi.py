@@ -1,6 +1,6 @@
 """Tests for HDProVI — TotalVI + MrVI hierarchical donor latent space.
 
-Four invariants (CLAUDE.md "deepening invariance"):
+Four core hierarchical-model invariants:
   (a) smoke        — trains to completion with finite ELBO; counterfactual paths
                      (cf_sample, mc_samples=2) also produce finite tensors.
   (b) reconstruction — HDProVI's converged recon loss ≤ stock TotalVI × 1.05.
@@ -1119,14 +1119,14 @@ def test_differential_abundance_trained_model_smoke(adata_basic):
 
 
 # ---------------------------------------------------------------------------
-# P1-002 — n_labels == 0 / unlabeled_category smoke
+# Unsupervised n_labels == 0 / unlabeled_category smoke
 # ---------------------------------------------------------------------------
 
 
 def test_hdprovi_n_labels_zero_mog_prior_smoke(adata_basic):
     """HDProVI with the unsupervised MoG prior and no labels must not crash.
 
-    This exercises the zero-label MoG-prior / classifier-guard branch (C-002).
+    This exercises the zero-label MoG-prior / classifier-guard branch.
     Without a labels_key the n_labels summary stat is 0; the MoG prior must
     degrade gracefully to a standard Normal (or equivalent) rather than
     indexing an empty table and raising IndexError / division-by-zero.
@@ -1157,7 +1157,7 @@ def test_hdprovi_n_labels_zero_mog_prior_smoke(adata_basic):
 
 
 # ---------------------------------------------------------------------------
-# P1-004 — Default-flag determinism guard
+# Default-flag determinism guard
 # ---------------------------------------------------------------------------
 
 
@@ -1165,10 +1165,8 @@ def test_hdprovi_default_latent_is_deterministic(adata_basic):
     """Two HDProVI models trained with identical default flags and same seed
     must produce the same latent representations.
 
-    This locks default behaviour against silent flag-default changes (L-090:
-    protein_in_encoder reverted to True in session 58 silently widened the
-    u_vamp_pseudo_dim, breaking tests).  If this test fails, a default has
-    drifted and the change was not intentional.
+    This locks default behaviour against silent flag-default drift. If this
+    test fails, a default has drifted and the change was not intentional.
     """
     adata = adata_basic.copy()
 

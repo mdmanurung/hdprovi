@@ -20,7 +20,7 @@ from hdprovi import (
 from hdprovi.module._hdprovae import HDProVAE
 
 
-def test_p0_1_bright_expresser_posterior_no_tail_inversion():
+def test_bright_expresser_posterior_no_tail_inversion():
     """Bright expressers retain high P(fg | y) across large y while negative aggregates stay suppressed."""
     mu_bg = torch.tensor([5.0], dtype=torch.float64)
     mu_fg = torch.tensor([50.0], dtype=torch.float64)
@@ -47,7 +47,7 @@ def test_p0_1_bright_expresser_posterior_no_tail_inversion():
     assert float(p_agg.item()) <= 0.05
 
 
-def test_p0_3_sparse_mudata_zero_count_protein_no_index_error():
+def test_sparse_mudata_zero_count_protein_no_index_error():
     """Sparse MuData prot.X with a 0-count protein in one batch initializes and runs without IndexError."""
     rng = np.random.default_rng(7)
     n_cells = 48
@@ -93,7 +93,7 @@ def test_p0_3_sparse_mudata_zero_count_protein_no_index_error():
     assert bc["protein"].shape == (n_cells, n_prots)
 
 
-def test_p0_4_lane_ambient_input_excludes_adt_in_rna_soup_and_pooled_fallback():
+def test_lane_ambient_input_excludes_adt_in_rna_soup_and_pooled_fallback():
     """Combined RNA+ADT LaneAmbientInput strips adt_features, keeps gene_ids, and supports pooled fallback."""
     n_genes = 18
     n_prots = 6
@@ -146,7 +146,7 @@ def test_p0_4_lane_ambient_input_excludes_adt_in_rna_soup_and_pooled_fallback():
     np.testing.assert_allclose(prof_fb.profile.sum(axis=1), 1.0, atol=1e-6)
 
 
-def test_p0_6b_persistent_batch_protein_mask_and_legacy_state_dict_compat(tmp_path):
+def test_persistent_batch_protein_mask_and_legacy_state_dict_compat(tmp_path):
     """_batch_protein_mask persists in state_dict while state_dicts missing it still load cleanly."""
     rng = np.random.default_rng(21)
     n_cells = 48
@@ -186,7 +186,7 @@ def test_p0_6b_persistent_batch_protein_mask_and_legacy_state_dict_compat(tmp_pa
     assert torch.equal(reloaded.module.n_obs_per_batch, model.module.n_obs_per_batch)
 
 
-def test_hygiene_validate_args_restored_and_ambient_csr_array_and_error_msg():
+def test_validate_args_restored_and_ambient_csr_array_and_error_msg():
     """Distribution._validate_args stays intact after failed train(); estimate_adt_ambient handles csr_array."""
     rng = np.random.default_rng(5)
     n_cells, n_empty = 30, 80

@@ -1,4 +1,4 @@
-"""Cell selection by position: masks, request order and backed AnnData (review 2026-11-23)."""
+"""Cell selection by position: masks, request order, and backed AnnData."""
 
 from __future__ import annotations
 

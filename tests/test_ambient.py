@@ -1,4 +1,4 @@
-"""ADR-0011: ambient calibration and the opt-in protein noise models."""
+"""Ambient ADT calibration and the ambient/isotype protein noise models."""
 
 from __future__ import annotations
 
