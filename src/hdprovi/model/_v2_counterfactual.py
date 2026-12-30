@@ -20,6 +20,7 @@ from scvi import REGISTRY_KEYS
 
 from hdprovi._contracts import validate_sample_metadata, warn_if_samples_share_donors
 from hdprovi.model._cohort import _loader_order
+from hdprovi.module._components import _eval_mode, _move_tensors_to_device
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -29,8 +30,8 @@ if TYPE_CHECKING:
     from hdprovi.model._hdprovi import HDProVI
     from hdprovi.model._whole_transcriptome import WholeTranscriptomeDecoder
 
-# Below this many donors in the smaller group the bootstrap DE warns: false calls were 44-52% at 4 per group
-# and 0% at 8 in one simulation (ed5_de_power_fdr.tsv). It equals min_samples_per_group of the cohort tests.
+# Below 8 donors in the smaller group, donor-level bootstrap DE exhibits elevated
+# false-positive rates; matches min_samples_per_group of the cohort tests.
 MIN_DONORS_BOOTSTRAP_DE = 8
 
 
@@ -524,9 +525,7 @@ def _decode_wt_flat(
 ) -> torch.Tensor:
     """Decode whole-transcriptome RNA rates from flat ``z_flat`` across ``batch_indices``."""
     wt_dev = wt_decoder.device
-    was_training = wt_decoder.module.training
-    wt_decoder.module.eval()
-    try:
+    with _eval_mode(wt_decoder.module):
         z_wt = z_flat.to(wt_dev)
         flat_n = int(z_wt.shape[0])
         if len(batch_indices) == 1:
@@ -541,15 +540,11 @@ def _decode_wt_flat(
         scale_ref = torch.exp(log_sum / float(len(batch_indices)))
         scale_ref = scale_ref / scale_ref.sum(dim=-1, keepdim=True).clamp_min(1e-12)
         return (float(library_size) * scale_ref).to(z_flat.device)
-    finally:
-        if was_training:
-            wt_decoder.module.train()
 
 
 def _decode_z_cf_chunked(
     model: HDProVI,
     z_cf: torch.Tensor,
-    u: torch.Tensor,
     *,
     library_size: float,
     batch_indices: Sequence[int],
@@ -570,8 +565,6 @@ def _decode_z_cf_chunked(
         n_draws = 1
         bsz, n_targets, z_dim = z_cf.shape
 
-    use_z_base = getattr(model.module, "protein_background_source", "z") == "z_base"
-    z_base_u = _project_z_base(model, u) if use_z_base else None
     rna_batches = [int(b) for b in batch_indices]
     prot_batches = list(rna_batches) if protein_batch_indices is None else [int(b) for b in protein_batch_indices]
     if not rna_batches:
@@ -598,11 +591,6 @@ def _decode_z_cf_chunked(
         if is_3d:
             z_chunk = z_cf[:, :, start:end, :]
             flat_n = n_draws * bsz * k
-            zb_flat = (
-                z_base_u.unsqueeze(2).expand(n_draws, bsz, k, z_dim).reshape(flat_n, z_dim)
-                if z_base_u is not None
-                else None
-            )
             cont_flat = (
                 cont_covs.view(1, bsz, 1, -1).expand(n_draws, bsz, k, -1).reshape(flat_n, -1)
                 if cont_covs is not None
@@ -616,9 +604,6 @@ def _decode_z_cf_chunked(
         else:
             z_chunk = z_cf[:, start:end, :]
             flat_n = bsz * k
-            zb_flat = (
-                z_base_u.unsqueeze(1).expand(bsz, k, z_dim).reshape(flat_n, z_dim) if z_base_u is not None else None
-            )
             cont_flat = cont_covs.unsqueeze(1).expand(bsz, k, -1).reshape(flat_n, -1) if cont_covs is not None else None
             cat_flat = cat_covs.unsqueeze(1).expand(bsz, k, -1).reshape(flat_n, -1) if cat_covs is not None else None
 
@@ -632,7 +617,6 @@ def _decode_z_cf_chunked(
                 batch_flat,
                 cont_covs=cont_flat,
                 cat_covs=cat_flat,
-                z_base=zb_flat,
                 mask_isotypes=mask_isotypes,
             )
             rna_val = (
@@ -658,7 +642,6 @@ def _decode_z_cf_chunked(
                     batch_flat,
                     cont_covs=cont_flat,
                     cat_covs=cat_flat,
-                    z_base=zb_flat,
                     mask_isotypes=mask_isotypes,
                 )
                 if wt_decoder is None and b in rna_set:
@@ -795,8 +778,6 @@ def sample_counterfactual_expression(
 
     device = model.device
     targets_t = torch.as_tensor(target_idx, dtype=torch.long, device=device)
-    was_training = model.module.training
-    model.module.eval()
     loader = model._make_data_loader(adata=target, indices=loader_idx, batch_size=batch_size, shuffle=False)
     obs_names_is_unique = bool(target.obs_names.is_unique)
     loaded_keys = (
@@ -805,9 +786,9 @@ def sample_counterfactual_expression(
         else np.asarray([f"{target.obs_names[i]}\0{int(i)}" for i in loader_idx], dtype=object)
     )
     cursor = 0
-    try:
+    with _eval_mode(model.module):
         for tensors in loader:
-            tensors = {k: v.to(device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()}
+            tensors = _move_tensors_to_device(tensors, device)
             inf_out = model.module.inference(**model.module._get_inference_input(tensors))
             qu = inf_out["qu"]
             bsz = int(qu.loc.shape[0])
@@ -824,7 +805,6 @@ def sample_counterfactual_expression(
             dec = _decode_z_cf_chunked(
                 model,
                 z_cf,
-                u_draws,
                 library_size=library_size,
                 batch_indices=batch_indices,
                 protein_batch_indices=prot_batch_indices,
@@ -853,9 +833,6 @@ def sample_counterfactual_expression(
             prot_out[:, cursor : cursor + bsz] = prot_b
             fg_out[:, cursor : cursor + bsz] = fg_b
             cursor += bsz
-    finally:
-        if was_training:
-            model.module.train()
     if inverse is not None:
         rna_out, prot_out, fg_out = rna_out[:, inverse], prot_out[:, inverse], fg_out[:, inverse]
 
@@ -1000,13 +977,11 @@ def local_sample_distances_in_feature_space(
         group_sums[key] = {lv: np.zeros((n_samples, n_samples), dtype=np.float64) for lv in levels}
         group_counts[key] = {lv: np.zeros((n_samples, n_samples), dtype=np.int64) for lv in levels}
 
-    was_training = model.module.training
-    model.module.eval()
     loader = model._make_data_loader(adata=target, indices=loader_idx, batch_size=batch_size, shuffle=False)
     cursor = 0
-    try:
+    with _eval_mode(model.module):
         for tensors in loader:
-            tensors = {k: v.to(model.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()}
+            tensors = _move_tensors_to_device(tensors, model.device)
             inf_out = model.module.inference(**model.module._get_inference_input(tensors))
             u = inf_out["qu"].loc if give_mean else inf_out["u"]
             bsz = int(u.shape[0])
@@ -1014,7 +989,6 @@ def local_sample_distances_in_feature_space(
             dec = _decode_z_cf_chunked(
                 model,
                 z_cf,
-                u,
                 library_size=library_size,
                 batch_indices=batch_indices,
                 protein_batch_indices=prot_batch_indices,
@@ -1059,9 +1033,6 @@ def local_sample_distances_in_feature_space(
                         group_sums[key][str(lv)] += (np.where(finite, sub, 0.0) * w).sum(axis=0, dtype=np.float64)
                         group_counts[key][str(lv)] += (finite * w).sum(axis=0, dtype=np.int64)
             cursor += bsz
-    finally:
-        if was_training:
-            model.module.train()
     if per_cell is not None and inverse is not None:
         per_cell = per_cell[inverse]
 
@@ -1145,13 +1116,11 @@ def _stream_counterfactual_sample_means(
     g_arr = _in_loaded_rows(g_arr, inverse, n_loaded)
     adm_loaded = _in_loaded_rows(admissible_targets, inverse, n_loaded) if admissible_targets is not None else None
 
-    was_training = model.module.training
-    model.module.eval()
     loader = model._make_data_loader(adata=adata, indices=loader_idx, batch_size=batch_size, shuffle=False)
     cursor = 0
-    try:
+    with _eval_mode(model.module):
         for tensors in loader:
-            tensors = {k: v.to(model.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()}
+            tensors = _move_tensors_to_device(tensors, model.device)
             inf_out = model.module.inference(**model.module._get_inference_input(tensors))
             u_loc = inf_out["qu"].loc
             bsz = int(u_loc.shape[0])
@@ -1159,7 +1128,6 @@ def _stream_counterfactual_sample_means(
             dec = _decode_z_cf_chunked(
                 model,
                 z_cf,
-                u_loc,
                 library_size=library_size,
                 batch_indices=batch_indices,
                 protein_batch_indices=protein_batch_indices,
@@ -1202,9 +1170,6 @@ def _stream_counterfactual_sample_means(
                         prot_sums[lv_str] += np.einsum("bt,btp->tp", aw, prot_b[m])
                         target_counts[lv_str] += np.rint(aw.sum(axis=0)).astype(np.int64)
             cursor += bsz
-    finally:
-        if was_training:
-            model.module.train()
 
     rna_means: dict[str, np.ndarray] = {}
     prot_means: dict[str, np.ndarray] = {}
@@ -1663,15 +1628,13 @@ def get_sample_covariate_effects(
     n_loaded = int(loader_idx.size)
     adm_loaded = _in_loaded_rows(admissible_targets, inverse, n_loaded) if admissible_targets is not None else None
 
-    was_training = model.module.training
-    model.module.eval()
     loader = model._make_data_loader(adata=target, indices=loader_idx, batch_size=batch_size, shuffle=False)
     beta_chunks: list[np.ndarray] = []
     n_cov_terms = non_intercept_proj.shape[0]
     cursor = 0
-    try:
+    with _eval_mode(model.module):
         for tensors in loader:
-            tensors = {k: v.to(model.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()}
+            tensors = _move_tensors_to_device(tensors, model.device)
             inf_out = model.module.inference(**model.module._get_inference_input(tensors))
             u_loc = inf_out["qu"].loc
             bsz = int(u_loc.shape[0])
@@ -1716,9 +1679,6 @@ def get_sample_covariate_effects(
                             beta_b[i, ~_estimable_terms(design[ok_u])] = np.nan
                 beta_chunks.append(beta_b)
             cursor += bsz
-    finally:
-        if was_training:
-            model.module.train()
 
     beta_cells = np.concatenate(beta_chunks, axis=0)  # (N, K-1, D)
     if inverse is not None:

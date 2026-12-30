@@ -11,6 +11,8 @@ from scipy import sparse
 from scipy.stats import spearmanr
 from scvi import REGISTRY_KEYS
 
+from hdprovi._contracts import _as_dense_block
+
 from ._report import DiagnosticFlag, DiagnosticReport, DiagnosticThresholds
 
 if TYPE_CHECKING:
@@ -19,16 +21,6 @@ if TYPE_CHECKING:
     from anndata import AnnData
 
     from hdprovi.model._hdprovi import HDProVI
-
-
-def _dense_array(matrix: Any) -> np.ndarray:
-    if sparse.issparse(matrix):
-        return np.asarray(matrix.toarray(), dtype=np.float64)
-    if isinstance(matrix, pd.DataFrame):
-        return matrix.to_numpy(dtype=np.float64)
-    if hasattr(matrix, "toarray"):
-        return np.asarray(matrix.toarray(), dtype=np.float64)
-    return np.asarray(matrix, dtype=np.float64)
 
 
 def _safe_spearman(x: np.ndarray, y: np.ndarray) -> float:
@@ -59,7 +51,7 @@ def _raw_protein_frame(model: HDProVI, adata: Any, *, row_index: pd.Index | None
     manager = model.get_anndata_manager(target, required=True)
     prot_mat = manager.get_from_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY)
     names = list(manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names)
-    df = pd.DataFrame(_dense_array(prot_mat), index=target.obs_names, columns=names)
+    df = pd.DataFrame(_as_dense_block(prot_mat, dtype=np.float64), index=target.obs_names, columns=names)
     if row_index is not None and not df.index.equals(row_index):
         df = df.loc[row_index]
     return df

@@ -65,6 +65,22 @@ def generate_design_permutations(
       paired permutations (exact sign-flips / swaps for 2 levels).
 
     Raises ``ValueError`` for mixed designs where some donors vary and others do not.
+
+    Parameters
+    ----------
+    labels
+        1D array of group labels, one per sample.
+    donor_ids
+        Optional 1D array of biological donor identifiers aligned with ``labels``.
+    strata
+        Optional 1D array of stratification block labels (e.g. site or batch).
+    max_exact
+        Maximum number of distinct permutations to enumerate exhaustively before
+        falling back to Monte Carlo sampling.
+    n_permutations
+        Number of Monte Carlo permutations to draw when exact enumeration exceeds ``max_exact``.
+    rng
+        Optional NumPy random generator; defaults to ``np.random.default_rng(0)``.
     """
     lbl = np.asarray(labels)
     n = lbl.size
@@ -602,7 +618,7 @@ def sample_group_test(
             )
         else:
             # PERMANOVA is anticonservative when the smaller group has the larger spread
-            # (review audit: 8 vs 24 donors with 2x spread rejected 28% of true nulls).
+            # (unbalanced heteroscedastic designs inflate type-I error substantially).
             warnings.warn(
                 f"PERMDISP p={p_disp:.3g}: groups differ in spread, so the PERMANOVA p-value "
                 "mixes location and dispersion and can be too small when the smaller group is more spread out.",
@@ -659,6 +675,31 @@ def procrustes_mds_stability(
     and scales each to unit Frobenius norm, so this spread is in that unit-norm scale, not in
     the units of ``base_coords``: compare it between samples of one call only. Multiply by
     the Frobenius norm of the centred ``base_coords`` for an approximate MDS-unit value.
+
+    Parameters
+    ----------
+    embedding
+        2D cell embedding matrix ``(n_cells, n_dim)``.
+    sample_ids
+        1D array of sample identifiers aligned with rows of ``embedding``.
+    samples
+        Ordered list of sample identifiers matching rows of ``base_coords``.
+    base_coords
+        Reference classical MDS coordinates ``(n_samples, n_dim)`` to align against.
+    n_boot
+        Number of cell-resampling replicates (must be ``>= 2``).
+    n_components
+        Retained for API compatibility; target dimensionality is taken from ``base_coords.shape[1]``.
+    density_estimator
+        Density estimator passed to ``sample_divergence`` (``"knn"`` or ``"gmm"``).
+    dist_metric
+        Divergence metric (``"KL"`` or ``"JS"``).
+    k
+        Number of nearest neighbors when ``density_estimator="knn"``.
+    random_state
+        Base seed for deterministic cell resampling.
+    **div_kwargs
+        Additional keyword arguments forwarded to ``sample_divergence``.
     """
     from ._cohort import classical_mds, sample_divergence
 

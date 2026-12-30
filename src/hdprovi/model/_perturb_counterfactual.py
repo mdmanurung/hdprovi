@@ -39,6 +39,7 @@ from hdprovi.model._v2_counterfactual import (
     _validate_random_state,
     _validate_wt_decoder,
 )
+from hdprovi.module._components import _eval_mode, _move_tensors_to_device
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -301,13 +302,11 @@ def predict_covariate_counterfactual(
 
     train_t = torch.as_tensor(train_idx, dtype=torch.long, device=model.device)
     step = max(1, int(target_chunk_size))
-    was_training = model.module.training
-    model.module.eval()
     loader = model._make_data_loader(adata=target, indices=loader_idx, batch_size=batch_size, shuffle=False)
     cursor = 0
-    try:
+    with _eval_mode(model.module):
         for tensors in loader:
-            tensors = {k: v.to(model.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()}
+            tensors = _move_tensors_to_device(tensors, model.device)
             inf_out = model.module.inference(**model.module._get_inference_input(tensors))
             u_loc = inf_out["qu"].loc
             bsz = int(u_loc.shape[0])
@@ -370,7 +369,6 @@ def predict_covariate_counterfactual(
             dec = _decode_z_cf_chunked(
                 model,
                 z_cf_t,
-                u_loc,
                 library_size=library_size,
                 batch_indices=batch_indices,
                 protein_batch_indices=prot_batch_indices,
@@ -401,9 +399,6 @@ def predict_covariate_counterfactual(
             prot_out[cursor : cursor + bsz] = prot_b
             fg_out[cursor : cursor + bsz] = fg_b
             cursor += bsz
-    finally:
-        if was_training:
-            model.module.train()
 
     if inverse is not None:
         z_out = z_out[inverse]
@@ -511,12 +506,10 @@ def _extract_observed_log_features(
     rna_parts: list[np.ndarray] = []
     prot_parts: list[np.ndarray] = []
 
-    was_training = model.module.training
-    model.module.eval()
     loader = model._make_data_loader(adata=adata, indices=loader_idx, batch_size=batch_size, shuffle=False)
-    try:
+    with _eval_mode(model.module):
         for tensors in loader:
-            tensors = {k: v.to(model.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()}
+            tensors = _move_tensors_to_device(tensors, model.device)
             inf_out = model.module.inference(**model.module._get_inference_input(tensors))
             u_parts.append(inf_out["qu"].loc.cpu().numpy().astype(np.float64))
 
@@ -537,9 +530,6 @@ def _extract_observed_log_features(
                 if unmeas.any():
                     prot_log[unmeas] = np.nan
             prot_parts.append(prot_log)
-    finally:
-        if was_training:
-            model.module.train()
 
     u_all = np.concatenate(u_parts, axis=0)
     rna_all = np.concatenate(rna_parts, axis=0)

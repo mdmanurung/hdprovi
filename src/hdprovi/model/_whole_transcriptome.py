@@ -24,6 +24,7 @@ from torch import nn
 
 from hdprovi._contracts import validate_count_matrix
 from hdprovi._exceptions import FeatureMismatchError
+from hdprovi.module._components import _eval_mode, _move_tensors_to_device
 from hdprovi.preprocessing._ambient import _coerce_row_key
 from hdprovi.preprocessing._rna_ambient import RnaAmbientProfile
 
@@ -361,7 +362,6 @@ class WholeTranscriptomeDecoder:
         by_sample: bool,
         obs_df: pd.DataFrame | None = None,
         sample_key: str | None = None,
-        batch_key: str | None = None,
     ) -> np.ndarray:
         """Return ``mass_in_genes`` aligned 1:1 with the rows produced by ``_resolve_ambient_arrays``."""
         targets = sample_categories if by_sample else batch_categories
@@ -441,33 +441,26 @@ class WholeTranscriptomeDecoder:
                 c_parts: list[np.ndarray] = []
                 amb_idx_parts: list[np.ndarray] = []
                 mod = model.module
-                was_training = mod.training
-                mod.eval()
-                try:
+                with _eval_mode(mod), torch.inference_mode():
                     alpha = torch.sigmoid(mod.rna_rt_alpha_logit)
-                    with torch.inference_mode():
-                        for tensors in model._make_data_loader(
-                            adata=adata_model, indices=loader_indices, batch_size=batch_size
-                        ):
-                            tensors = {
-                                k: v.to(model.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()
-                            }
-                            inf = mod.inference(**mod._get_inference_input(tensors), n_samples=1)
-                            lib_g = (
-                                inf["library_gene"]
-                                if getattr(mod, "use_observed_lib_size", True) or inf.get("ql") is None
-                                else torch.exp(inf["ql"].loc)
-                            )
-                            amb_idx = inf["rna_amb_index"]
-                            log_lib_ratio = torch.log(lib_g.clamp_min(1.0)) - mod.rna_log_lib_med[amb_idx]
-                            qc_rna = inf["qc_rna"]
-                            c_eff = torch.exp(
-                                (qc_rna.loc + 0.5 * qc_rna.scale.square() + alpha * log_lib_ratio).clamp(max=20.0)
-                            )
-                            c_parts.append(c_eff.reshape(-1).cpu().numpy())
-                            amb_idx_parts.append(amb_idx.reshape(-1).cpu().numpy())
-                finally:
-                    mod.train(was_training)
+                    for tensors in model._make_data_loader(
+                        adata=adata_model, indices=loader_indices, batch_size=batch_size
+                    ):
+                        tensors = _move_tensors_to_device(tensors, model.device)
+                        inf = mod.inference(**mod._get_inference_input(tensors), n_samples=1)
+                        lib_g = (
+                            inf["library_gene"]
+                            if getattr(mod, "use_observed_lib_size", True) or inf.get("ql") is None
+                            else torch.exp(inf["ql"].loc)
+                        )
+                        amb_idx = inf["rna_amb_index"]
+                        log_lib_ratio = torch.log(lib_g.clamp_min(1.0)) - mod.rna_log_lib_med[amb_idx]
+                        qc_rna = inf["qc_rna"]
+                        c_eff = torch.exp(
+                            (qc_rna.loc + 0.5 * qc_rna.scale.square() + alpha * log_lib_ratio).clamp(max=20.0)
+                        )
+                        c_parts.append(c_eff.reshape(-1).cpu().numpy())
+                        amb_idx_parts.append(amb_idx.reshape(-1).cpu().numpy())
                 c_hvg = np.concatenate(c_parts, axis=0)
                 model_amb_idx = np.concatenate(amb_idx_parts, axis=0).astype(np.int64)
                 if inverse is not None:
@@ -492,7 +485,6 @@ class WholeTranscriptomeDecoder:
                         by_sample=m_by_sample,
                         obs_df=model._get_obs_df(model.adata),
                         sample_key=model.sample_key,
-                        batch_key=model.adata_manager.registry.get("setup_args", {}).get("batch_key"),
                     )
                     if m_mass_rows.size != n_m_rows:
                         m_mass_rows = np.full(n_m_rows, float(np.mean(model_prof.mass_in_genes)), dtype=np.float64)
@@ -659,7 +651,6 @@ class WholeTranscriptomeDecoder:
                 by_sample=amb_by_sample,
                 obs_df=model._get_obs_df(model.adata),
                 sample_key=model.sample_key,
-                batch_key=registered_batch_key,
             )
             group_codes = sample_codes if amb_by_sample else batch_codes
             rho_full = cls._estimate_rho_full(
@@ -1081,7 +1072,6 @@ class WholeTranscriptomeDecoder:
                 by_sample=amb_by_sample,
                 obs_df=obs_df,
                 sample_key=resolved_model.sample_key if resolved_model is not None else None,
-                batch_key=reg_bkey,
             )
             if amb_by_sample:
                 if z is not None and s_arr is None:

@@ -12,7 +12,6 @@ import torch
 from scipy import sparse
 from scipy.spatial import cKDTree
 from scipy.spatial.distance import pdist
-from scipy.stats import spearmanr
 from scvi import REGISTRY_KEYS
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import balanced_accuracy_score, silhouette_score
@@ -20,13 +19,14 @@ from sklearn.model_selection import StratifiedKFold
 from sklearn.neighbors import NearestNeighbors
 
 from hdprovi._ensemble import _check_same_cells
-from hdprovi.model._cohort_v2 import audit_sample_effects
+from hdprovi.model._cohort_v2 import audit_sample_effects as audit_sample_effects
+from hdprovi.module._components import _eval_mode, _move_tensors_to_device
 
-from ._protein import _dense_array, _lookup_col, _raw_protein_frame, _safe_spearman, _sample_labels_for_obs
+from ._protein import _lookup_col, _raw_protein_frame, _safe_spearman, _sample_labels_for_obs
 from ._report import DiagnosticFlag, DiagnosticReport, DiagnosticThresholds
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
 
     from anndata import AnnData
 
@@ -41,16 +41,14 @@ def _collect_latent_components(
     batch_size: int = 256,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Return posterior means ``(u, z_base, eps, z)`` in cell order for ``adata``."""
-    was_training = model.module.training
-    model.module.eval()
     loader = model._make_data_loader(adata=adata, batch_size=batch_size, shuffle=False)
     us: list[np.ndarray] = []
     z_bases: list[np.ndarray] = []
     eps_list: list[np.ndarray] = []
     zs: list[np.ndarray] = []
-    try:
+    with _eval_mode(model.module):
         for tensors in loader:
-            tensors = {k: v.to(model.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()}
+            tensors = _move_tensors_to_device(tensors, model.device)
             inf_out = model.module.inference(**model.module._get_inference_input(tensors))
             u_loc = inf_out["qu"].loc
             # Deterministic posterior mean of z_base and eps given u_loc
@@ -61,9 +59,6 @@ def _collect_latent_components(
             z_bases.append(z_base.detach().cpu().numpy())
             eps_list.append(eps.detach().cpu().numpy())
             zs.append(z.detach().cpu().numpy())
-    finally:
-        if was_training:
-            model.module.train()
     return (
         np.concatenate(us, axis=0),
         np.concatenate(z_bases, axis=0),
@@ -802,10 +797,3 @@ def check_seed_stability(
         tables["seed_protein_stability"] = prot_table
 
     return DiagnosticReport(flags=flags, tables=tables, metrics=metrics, thresholds=thr)
-
-
-# Keep sparse imported for helper parity if callers inspect sparse matrices
-_ = sparse
-_ = _dense_array
-_ = spearmanr
-_ = audit_sample_effects

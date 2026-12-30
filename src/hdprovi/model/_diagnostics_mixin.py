@@ -11,6 +11,8 @@ import pandas as pd
 import torch
 from scvi import REGISTRY_KEYS
 
+from hdprovi._contracts import _as_dense_block
+
 from ._cohort import _as_indices, _loader_order
 from ._io_mixin import _eval_mode
 
@@ -605,12 +607,7 @@ class _DiagnosticsMixin:
         """Per-cell raw protein total over its median across all cells, in ``adata`` order."""
         # The registered protein field, as the model trains on it; rows follow adata.obs_names.
         counts = self.get_anndata_manager(adata).get_from_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY)
-        if hasattr(counts, "toarray"):
-            counts = np.asarray(counts.toarray(), dtype=float)
-        elif isinstance(counts, pd.DataFrame):
-            counts = counts.to_numpy(dtype=float)
-        else:
-            counts = np.asarray(counts, dtype=float)
+        counts = _as_dense_block(counts, dtype=float)
         available = self._protein_available(adata, np.arange(adata.n_obs))
         if available is not None:
             counts = np.where(available, counts, 0.0)

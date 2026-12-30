@@ -12,22 +12,13 @@ from anndata import AnnData
 from scipy import sparse
 from scvi import REGISTRY_KEYS
 
-from hdprovi._contracts import take_matrix_rows, validate_count_matrix
+from hdprovi._contracts import _as_dense_block, take_matrix_rows, validate_count_matrix
 from hdprovi._exceptions import FeatureMismatchError
+from hdprovi.module._components import _eval_mode, _move_tensors_to_device
 
 if TYPE_CHECKING:
     from hdprovi.model._hdprovi import HDProVI
     from hdprovi.model._whole_transcriptome import WholeTranscriptomeDecoder
-
-
-def _as_dense(matrix: Any) -> np.ndarray:
-    if sparse.issparse(matrix):
-        return np.asarray(matrix.toarray(), dtype=np.float64)
-    if isinstance(matrix, pd.DataFrame):
-        return matrix.to_numpy(dtype=np.float64)
-    if hasattr(matrix, "toarray"):
-        return np.asarray(matrix.toarray(), dtype=np.float64)
-    return np.asarray(matrix, dtype=np.float64)
 
 
 def _aggregate_matrix_rows(indicator_csr: sparse.csr_matrix, matrix: Any) -> np.ndarray:
@@ -87,8 +78,6 @@ def _cell_nuisance_summaries(
     rna_clean_pb = np.zeros((n_rows, n_genes), dtype=np.float64) if do_rna_agg else None
     rna_den_pb = np.zeros((n_rows, n_genes), dtype=np.float64) if do_rna_agg else None
 
-    was_training = model.module.training
-    model.module.eval()
     loader = model._make_data_loader(adata=adata, batch_size=batch_size, shuffle=False)
     log_c_parts: list[np.ndarray] = []
     h_parts: list[np.ndarray] = []
@@ -98,88 +87,82 @@ def _cell_nuisance_summaries(
     devices = [model.device] if model.device.type == "cuda" else []
     n_mc = int(n_draws) if do_rna_agg else 1
     offset = 0
-    try:
-        with torch.random.fork_rng(devices=devices):
-            if do_rna_agg:
-                torch.manual_seed(0)
-            alpha = torch.sigmoid(model.module.rna_rt_alpha_logit) if has_rna_amb else None
-            for tensors in loader:
-                tensors = {k: v.to(model.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()}
-                inf_out = model.module.inference(**model.module._get_inference_input(tensors), n_samples=n_mc)
-                bsz = int(tensors[REGISTRY_KEYS.X_KEY].shape[0])
-                if has_prot_nuis:
-                    qc = inf_out.get("qc")
-                    qh = inf_out.get("qh")
-                    if qc is not None:
-                        lc = qc.loc.reshape(bsz).detach().cpu().numpy().astype(np.float64)
-                        cell_mask = inf_out.get("cell_protein_mask")
-                        if cell_mask is not None:
-                            has_prot = cell_mask.any(dim=-1).detach().cpu().numpy().reshape(bsz)
-                            lc = np.where(has_prot, lc, np.nan)
-                        log_c_parts.append(lc)
-                    else:
-                        log_c_parts.append(np.full(bsz, np.nan, dtype=np.float64))
-                    if qh is not None:
-                        hv = qh.loc.mean(dim=-1).reshape(bsz).detach().cpu().numpy().astype(np.float64)
-                        cell_mask = inf_out.get("cell_protein_mask")
-                        iso_mask = getattr(model.module, "isotype_mask", None)
-                        if cell_mask is not None and iso_mask is not None:
-                            has_iso = (
-                                (cell_mask & iso_mask.unsqueeze(0)).any(dim=-1).detach().cpu().numpy().reshape(bsz)
-                            )
-                            hv = np.where(has_iso, hv, np.nan)
-                        h_parts.append(hv)
-                    else:
-                        h_parts.append(np.full(bsz, np.nan, dtype=np.float64))
+    with _eval_mode(model.module), torch.random.fork_rng(devices=devices):
+        if do_rna_agg:
+            torch.manual_seed(0)
+        alpha = torch.sigmoid(model.module.rna_rt_alpha_logit) if has_rna_amb else None
+        for tensors in loader:
+            tensors = _move_tensors_to_device(tensors, model.device)
+            inf_out = model.module.inference(**model.module._get_inference_input(tensors), n_samples=n_mc)
+            bsz = int(tensors[REGISTRY_KEYS.X_KEY].shape[0])
+            if has_prot_nuis:
+                qc = inf_out.get("qc")
+                qh = inf_out.get("qh")
+                if qc is not None:
+                    lc = qc.loc.reshape(bsz).detach().cpu().numpy().astype(np.float64)
+                    cell_mask = inf_out.get("cell_protein_mask")
+                    if cell_mask is not None:
+                        has_prot = cell_mask.any(dim=-1).detach().cpu().numpy().reshape(bsz)
+                        lc = np.where(has_prot, lc, np.nan)
+                    log_c_parts.append(lc)
                 else:
-                    log_c_parts.append(np.zeros(bsz, dtype=np.float64))
-                    h_parts.append(np.zeros(bsz, dtype=np.float64))
+                    log_c_parts.append(np.full(bsz, np.nan, dtype=np.float64))
+                if qh is not None:
+                    hv = qh.loc.mean(dim=-1).reshape(bsz).detach().cpu().numpy().astype(np.float64)
+                    cell_mask = inf_out.get("cell_protein_mask")
+                    iso_mask = getattr(model.module, "isotype_mask", None)
+                    if cell_mask is not None and iso_mask is not None:
+                        has_iso = (cell_mask & iso_mask.unsqueeze(0)).any(dim=-1).detach().cpu().numpy().reshape(bsz)
+                        hv = np.where(has_iso, hv, np.nan)
+                    h_parts.append(hv)
+                else:
+                    h_parts.append(np.full(bsz, np.nan, dtype=np.float64))
+            else:
+                log_c_parts.append(np.zeros(bsz, dtype=np.float64))
+                h_parts.append(np.zeros(bsz, dtype=np.float64))
 
-                if has_rna_amb:
-                    x = tensors[REGISTRY_KEYS.X_KEY].float()
-                    lib_b = x.sum(dim=-1, keepdim=True)
-                    lib_g = (
-                        inf_out["library_gene"]
-                        if getattr(model.module, "use_observed_lib_size", True) or inf_out.get("ql") is None
-                        else torch.exp(inf_out["ql"].loc)
-                    )
-                    lib_g_2d = lib_g[0] if lib_g.ndim == 3 else lib_g
-                    amb_idx = inf_out["rna_amb_index"]
-                    log_lib_ratio = torch.log(lib_g_2d.clamp_min(1.0)) - model.module.rna_log_lib_med[amb_idx]
-                    qc_rna = inf_out["qc_rna"]
-                    log_c_rna_eff = (qc_rna.loc + alpha * log_lib_ratio).reshape(bsz)
-                    log_c_rna_parts.append(log_c_rna_eff.detach().cpu().numpy().astype(np.float64))
-                    lib_parts.append(lib_b.reshape(bsz).detach().cpu().numpy().astype(np.float64))
+            if has_rna_amb:
+                x = tensors[REGISTRY_KEYS.X_KEY].float()
+                lib_b = x.sum(dim=-1, keepdim=True)
+                lib_g = (
+                    inf_out["library_gene"]
+                    if getattr(model.module, "use_observed_lib_size", True) or inf_out.get("ql") is None
+                    else torch.exp(inf_out["ql"].loc)
+                )
+                lib_g_2d = lib_g[0] if lib_g.ndim == 3 else lib_g
+                amb_idx = inf_out["rna_amb_index"]
+                log_lib_ratio = torch.log(lib_g_2d.clamp_min(1.0)) - model.module.rna_log_lib_med[amb_idx]
+                qc_rna = inf_out["qc_rna"]
+                log_c_rna_eff = (qc_rna.loc + alpha * log_lib_ratio).reshape(bsz)
+                log_c_rna_parts.append(log_c_rna_eff.detach().cpu().numpy().astype(np.float64))
+                lib_parts.append(lib_b.reshape(bsz).detach().cpu().numpy().astype(np.float64))
 
-                    if do_rna_agg and indicator_csr is not None and rna_clean_pb is not None and rna_den_pb is not None:
-                        px_ = model.module.generative(**model.module._get_generative_input(tensors, inf_out))["px_"]
-                        prior_mean = px_["rate"].clamp_min(1e-10)
-                        native_rate = px_["native_rate"].clamp_min(0.0)
-                        share = (native_rate / prior_mean).clamp(0.0, 1.0)
-                        if share.ndim == 3:
-                            x_eval = x.unsqueeze(0)
-                            amb_clean_b = (x_eval * share).mean(dim=0)
-                            share_mean_b = share.mean(dim=0)
-                        else:
-                            amb_clean_b = x * share
-                            share_mean_b = share
-                        counts_den_b = torch.where(share_mean_b >= 0.5, amb_clean_b, torch.zeros_like(amb_clean_b))
-                        rho = px_["rho"]
-                        rho_mean = rho.mean(dim=0) if rho.ndim == 3 else rho
-                        rho_parts.append(rho_mean.reshape(bsz).detach().cpu().numpy().astype(np.float64))
-                        ind_blk = indicator_csr[:, offset : offset + bsz]
-                        rna_clean_pb += ind_blk @ amb_clean_b.detach().cpu().numpy().astype(np.float64)
-                        rna_den_pb += ind_blk @ counts_den_b.detach().cpu().numpy().astype(np.float64)
+                if do_rna_agg and indicator_csr is not None and rna_clean_pb is not None and rna_den_pb is not None:
+                    px_ = model.module.generative(**model.module._get_generative_input(tensors, inf_out))["px_"]
+                    prior_mean = px_["rate"].clamp_min(1e-10)
+                    native_rate = px_["native_rate"].clamp_min(0.0)
+                    share = (native_rate / prior_mean).clamp(0.0, 1.0)
+                    if share.ndim == 3:
+                        x_eval = x.unsqueeze(0)
+                        amb_clean_b = (x_eval * share).mean(dim=0)
+                        share_mean_b = share.mean(dim=0)
                     else:
-                        c_eff_mean = torch.exp(
-                            (qc_rna.loc + 0.5 * qc_rna.scale.square() + alpha * log_lib_ratio).clamp(max=20.0)
-                        )
-                        rho_est = (c_eff_mean / lib_g_2d.clamp_min(1.0)).clamp(max=0.90)
-                        rho_parts.append(rho_est.reshape(bsz).detach().cpu().numpy().astype(np.float64))
-                offset += bsz
-    finally:
-        if was_training:
-            model.module.train()
+                        amb_clean_b = x * share
+                        share_mean_b = share
+                    counts_den_b = torch.where(share_mean_b >= 0.5, amb_clean_b, torch.zeros_like(amb_clean_b))
+                    rho = px_["rho"]
+                    rho_mean = rho.mean(dim=0) if rho.ndim == 3 else rho
+                    rho_parts.append(rho_mean.reshape(bsz).detach().cpu().numpy().astype(np.float64))
+                    ind_blk = indicator_csr[:, offset : offset + bsz]
+                    rna_clean_pb += ind_blk @ amb_clean_b.detach().cpu().numpy().astype(np.float64)
+                    rna_den_pb += ind_blk @ counts_den_b.detach().cpu().numpy().astype(np.float64)
+                else:
+                    c_eff_mean = torch.exp(
+                        (qc_rna.loc + 0.5 * qc_rna.scale.square() + alpha * log_lib_ratio).clamp(max=20.0)
+                    )
+                    rho_est = (c_eff_mean / lib_g_2d.clamp_min(1.0)).clamp(max=0.90)
+                    rho_parts.append(rho_est.reshape(bsz).detach().cpu().numpy().astype(np.float64))
+            offset += bsz
 
     return {
         "log_c": np.concatenate(log_c_parts, axis=0) if log_c_parts else np.zeros(0, dtype=np.float64),
@@ -366,7 +349,7 @@ def export_pseudobulk(
         rna_raw = manager.get_from_registry(REGISTRY_KEYS.X_KEY)
         gene_names = [str(g) for g in manager.get_state_registry(REGISTRY_KEYS.X_KEY).column_names]
 
-    prot_raw_full = _as_dense(manager.get_from_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY))
+    prot_raw_full = _as_dense_block(manager.get_from_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY), dtype=np.float64)
     prot_all_names = [str(n) for n in manager.get_state_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY).column_names]
 
     decomp = model.get_protein_noise_decomposition(

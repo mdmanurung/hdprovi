@@ -1,7 +1,4 @@
-"""Per-cell intervals for decontaminated (native) protein counts, pooled across training seeds.
-
-Design and evidence: ``experiments/2026-12-22-protein-uncertainty/pilot/NOTES.md`` in the repository.
-"""
+"""Per-cell intervals for decontaminated (native) protein counts, pooled across training seeds."""
 
 from __future__ import annotations
 
@@ -15,6 +12,8 @@ import pandas as pd
 import torch
 from scvi import REGISTRY_KEYS
 
+from hdprovi.module._components import _move_tensors_to_device
+
 from ._cohort import _as_indices, _loader_order
 
 if TYPE_CHECKING:
@@ -22,7 +21,7 @@ if TYPE_CHECKING:
 
     from ._hdprovi import HDProVI
 
-#: Draws per seed below which interval tails are noisy (pilot: 25 draws lost 4-9 points of coverage at 95%).
+#: Draws per seed below which upper/lower quantile tails become noisy (especially at 95% coverage).
 MIN_INTERVAL_DRAWS = 100
 
 
@@ -140,7 +139,7 @@ def _native_count_draws(
         raise ValueError(f"estimand must be 'count' or 'rate'; got {estimand!r}.")
     if not (0.0 <= float(outlier_bg_prob) < 0.5):
         raise ValueError(f"outlier_bg_prob must lie in [0, 0.5); got {outlier_bg_prob!r}.")
-    tensors = {k: v.to(module.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()}
+    tensors = _move_tensors_to_device(tensors, module.device)
     inf_out = module.inference(**module._get_inference_input(tensors), n_samples=n_draws)
     with module._skip_rna_decoder():
         gen_out = module.generative(**module._get_generative_input(tensors, inf_out))

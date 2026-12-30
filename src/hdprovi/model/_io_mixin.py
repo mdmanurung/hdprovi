@@ -24,6 +24,7 @@ from hdprovi._scvi_compat import (
     _get_batch_code_from_category,
     _get_var_names_from_manager,
 )
+from hdprovi.module._components import _eval_mode, _move_tensors_to_device
 from hdprovi.preprocessing._ambient import _coerce_row_key
 from hdprovi.preprocessing._rna_ambient import RnaAmbientProfile
 
@@ -56,17 +57,6 @@ if TYPE_CHECKING:
 
     from ._hdprovi import HDProVI
     from ._whole_transcriptome import WholeTranscriptomeDecoder
-
-
-@contextmanager
-def _eval_mode(module):
-    """Run ``module`` in eval mode and restore the caller's training flag, so BatchNorm stats stay put."""
-    was_training = module.training
-    module.eval()
-    try:
-        yield
-    finally:
-        module.train(was_training)
 
 
 @contextmanager
@@ -671,7 +661,7 @@ class _IOMixin:
         with _eval_mode(self.module), torch.random.fork_rng(devices=devices):
             torch.manual_seed(random_state)
             for tensors in self._make_data_loader(adata=adata, indices=loader_indices, batch_size=batch_size):
-                tensors = {k: v.to(self.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()}
+                tensors = _move_tensors_to_device(tensors, self.device)
                 # One draw keeps the draw axis, so the averages below see the same shape
                 inference = self.module.inference(**self.module._get_inference_input(tensors), n_samples=n_draws)
                 px_ = self.module.generative(**self.module._get_generative_input(tensors, inference))["px_"]
@@ -948,7 +938,7 @@ class _IOMixin:
         with _eval_mode(self.module), torch.random.fork_rng(devices=devices):
             torch.manual_seed(int(random_state))
             for tensors in self._make_data_loader(adata=adata, indices=loader_indices, batch_size=batch_size):
-                tensors = {k: v.to(self.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()}
+                tensors = _move_tensors_to_device(tensors, self.device)
                 inf = self.module.inference(**self.module._get_inference_input(tensors), n_samples=int(n_draws))
                 gen_in = self.module._get_generative_input(tensors, inf)
                 gen_orig = self.module.generative(**gen_in)
@@ -1341,7 +1331,6 @@ class _IOMixin:
         """
         from collections.abc import Iterable
 
-        import pandas as pd
         from scipy.stats import spearmanr
         from scvi.utils import track
 
@@ -1457,10 +1446,8 @@ class _IOMixin:
         loader_indices, inverse = _loader_order(adata, indices)
         scdl = self._make_data_loader(adata=adata, indices=loader_indices, batch_size=batch_size)
 
-        was_training = self.module.training
-        self.module.eval()
         results = []
-        try:
+        with _eval_mode(self.module):
             for tensors in scdl:
                 inf_inputs = self.module._get_inference_input(tensors)
                 with torch.inference_mode():
@@ -1488,8 +1475,6 @@ class _IOMixin:
                         rep = out[MODULE_KEYS.Z_KEY]
 
                 results.append(rep.detach().cpu().numpy())
-        finally:
-            self.module.train(was_training)
         latent = np.concatenate(results, axis=0)
         return latent if inverse is None else latent[inverse]
 

@@ -20,6 +20,7 @@ from scvi.data import AnnDataManager, fields
 from scvi.utils import setup_anndata_dsp
 
 from hdprovi._contracts import (
+    _as_dense_block,
     authoritative_protein_names,
     take_matrix_rows,
     validate_anndata_counts,
@@ -73,9 +74,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Defaults taken from released MrVI (scvi.external.mrvi: DEFAULT_QZ_ATTENTION_KWARGS and
-# Adam eps=1e-8, weight_decay=1e-8), plus MrVI's two-layer u encoder (encoder_n_layers=2),
-# lr=2e-3 and no plateau schedule (candidate p05, user 2026-11-18).
+# Defaults follow MrVI (DEFAULT_QZ_ATTENTION_KWARGS, Adam eps=1e-8 and weight_decay=1e-8,
+# two-layer u encoder) with lr=2e-3 and no plateau LR decay.
 # True only while ``load`` rebuilds the model in this thread; see the empty-donor check in __init__.
 _LOADING_CHECKPOINT: ContextVar[bool] = ContextVar("hdprovi_loading_checkpoint", default=False)
 _LOADING_V2_MASK: ContextVar[np.ndarray | None] = ContextVar("hdprovi_loading_v2_mask", default=None)
@@ -89,11 +89,10 @@ _LOADING_MISSING_V3_DEFAULTS: ContextVar[frozenset[str]] = ContextVar(
 DEFAULT_QZ_KWARGS: dict = {"stop_gradients_mlp": True, "dropout_rate": 0.03}
 DEFAULT_QU_KWARGS: dict = {"n_layers": 2}
 DEFAULT_PLAN_KWARGS: dict = {"eps": 1e-8, "weight_decay": 1e-8}
-# The schedule every published benchmark fit used (experiments/figures/common/runners.py).
 DEFAULT_MAX_EPOCHS = 150
 DEFAULT_KL_WARMUP_EPOCHS = 100
-# The smallest benchmark data set has 5,527 cells. In simulations of 480 to 4,000 cells the default schedule missed
-# the donor effects in 3 of 24 fits, 400 epochs in 0 of 24 (experiments/2026-12-22-small-cohort-schedule/NOTES.md).
+# Below 5,000 cells the default 150-epoch schedule takes too few gradient steps to
+# reliably resolve donor effects; warn and recommend max_epochs >= 400.
 MIN_CELLS_DEFAULT_SCHEDULE = 5000
 
 
@@ -1710,11 +1709,7 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         cls.register_manager(adata_manager)
 
     # ------------------------------------------------------------------
-    # u-space statistical APIs
-    # ------------------------------------------------------------------
-
-    # ------------------------------------------------------------------
-    # ADR-0011: ambient- and isotype-aware protein noise model
+    # Ambient- and isotype-aware protein noise model
     # ------------------------------------------------------------------
 
     @staticmethod
@@ -1760,12 +1755,7 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
 
         prot_mat = manager.get_from_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY)
         sample_codes = np.asarray(manager.get_from_registry(REGISTRY_KEYS.SAMPLE_KEY)).reshape(-1).astype(int)
-        if hasattr(prot_mat, "toarray"):
-            prot_arr = np.asarray(prot_mat.toarray(), dtype=np.float64)
-        elif isinstance(prot_mat, pd.DataFrame):
-            prot_arr = prot_mat.to_numpy(dtype=np.float64)
-        else:
-            prot_arr = np.asarray(prot_mat, dtype=np.float64)
+        prot_arr = _as_dense_block(prot_mat, dtype=np.float64)
 
         mask = np.ones((n_samples, n_proteins), dtype=bool)
         sample_sizes = np.zeros(n_samples, dtype=int)
@@ -1870,21 +1860,13 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         sample_ambient_rates: np.ndarray | None = None
         sample_ambient_log_scale: np.ndarray | None = None
         if isinstance(ambient_profile, dict):
-            # One profile per registered batch (ADR-0011 C4 alternative), stacked in
-            # the batch registry order.
-            # Batch categories may be numeric; match profile keys by their string form,
-            # with whole-number floats written as ints so 1, 1.0 and np.int64(1) agree.
-            def batch_name(value) -> str:
-                if isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, (bool, np.bool_)):
-                    if float(value).is_integer():
-                        return str(int(value))
-                return str(value)
-
+            # One profile per registered batch, stacked in batch registry order.
+            # Canonicalize numeric batch keys via _coerce_row_key so 1, 1.0, and "1" agree.
             batches = [
-                batch_name(b)
+                _coerce_row_key(b)
                 for b in self.adata_manager.get_state_registry(REGISTRY_KEYS.BATCH_KEY).categorical_mapping
             ]
-            by_name = {batch_name(k): v for k, v in ambient_profile.items()}
+            by_name = {_coerce_row_key(k): v for k, v in ambient_profile.items()}
             if len(by_name) != len(ambient_profile):
                 raise ValueError("ambient_profile has keys that collide as strings (for example 1 and '1').")
             not_profiles = sorted(k for k, v in by_name.items() if not isinstance(v, AmbientProfile))

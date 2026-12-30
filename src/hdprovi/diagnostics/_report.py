@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
+import numpy as np
 import pandas as pd
 
 if TYPE_CHECKING:
@@ -212,9 +214,6 @@ class DiagnosticReport:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the report to a strict JSON-compatible plain dictionary."""
-        import math
-
-        import numpy as np
 
         def _sanitize(obj: Any) -> Any:
             if isinstance(obj, np.generic):

@@ -1,4 +1,4 @@
-"""Shared u-space statistical APIs for Mr multimodal models."""
+"""Shared u-space statistical APIs for HDProVI."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ from threadpoolctl import threadpool_limits
 from torch.distributions import Categorical, Independent, MixtureSameFamily, Normal
 from tqdm import tqdm
 
+from hdprovi.module._components import _eval_mode
+
 
 def _validate_sample_level_covariates(obs, sample_key: str, cov_keys: list[str]) -> None:
     """Raise ValueError if any cov in cov_keys is not constant within sample_key."""
@@ -35,11 +37,6 @@ def _validate_sample_level_covariates(obs, sample_key: str, cov_keys: list[str])
                 f"is incorrect. To test a within-sample condition (e.g. timepoint), retrain "
                 f"with a more granular sample_key (e.g. 'donor_timepoint')."
             )
-
-
-# Absolute cosine between a fixed covariate and another design column above which the
-# per-covariate Wald statistic is flagged as mixed (a warning only; no output changes).
-_CORRELATED_DESIGN_TOL = 0.1
 
 
 def _rowwise_max_excluding_diagonal(matrix: torch.Tensor) -> torch.Tensor:
@@ -120,24 +117,19 @@ def collect_u_posterior(model, adata=None, indices=None, batch_size: int = 256):
 
     locs = []
     scales = []
-    was_training = model.module.training
-    model.module.eval()
-    try:
-        with torch.inference_mode():
-            for tensors in dataloader:
-                inference_inputs = model.module._get_inference_input(tensors)
-                outputs = model.module.inference(**inference_inputs)
-                qu = outputs.get("qu")
-                if qu is None:
-                    qu = outputs.get("qz")
-                if qu is None:
-                    locs.append(outputs["qz_m"])
-                    scales.append(torch.sqrt(outputs["qz_v"]))
-                else:
-                    locs.append(qu.loc)
-                    scales.append(qu.scale)
-    finally:
-        model.module.train(was_training)
+    with _eval_mode(model.module), torch.inference_mode():
+        for tensors in dataloader:
+            inference_inputs = model.module._get_inference_input(tensors)
+            outputs = model.module.inference(**inference_inputs)
+            qu = outputs.get("qu")
+            if qu is None:
+                qu = outputs.get("qz")
+            if qu is None:
+                locs.append(outputs["qz_m"])
+                scales.append(torch.sqrt(outputs["qz_v"]))
+            else:
+                locs.append(qu.loc)
+                scales.append(qu.scale)
 
     loc, scale = torch.cat(locs, dim=0), torch.cat(scales, dim=0)
     if inverse is not None:
@@ -486,14 +478,11 @@ def differential_abundance(
                 "centered ones. Drop them with sample_subset or omit donor_key."
             )
 
-    # Per-cell modality-weight models cannot accept held-out adata in get_latent_representation.
-    # DA is always run on the training data, so adata=None (→ model.adata) is equivalent.
-    _repr_adata = None if getattr(getattr(model, "module", None), "modality_weights", None) == "cell" else adata
     if n_draws == 1:
-        us_list = [model.get_latent_representation(_repr_adata, give_mean=True, give_z=False, batch_size=batch_size)]
+        us_list = [model.get_latent_representation(adata, give_mean=True, give_z=False, batch_size=batch_size)]
     else:
         us_list = [
-            model.get_latent_representation(_repr_adata, give_mean=False, give_z=False, batch_size=batch_size)
+            model.get_latent_representation(adata, give_mean=False, give_z=False, batch_size=batch_size)
             for _ in range(n_draws)
         ]
 
@@ -1091,9 +1080,8 @@ def get_outlier_cell_sample_pairs(
         raise ValueError(f"threshold_mode must be 'global' or 'per_sample'; got {threshold_mode!r}.")
     rng = np.random.default_rng(random_state if random_state is not None else settings.seed)
     adata = model._validate_anndata(adata)
-    _repr_adata = None if getattr(getattr(model, "module", None), "modality_weights", None) == "cell" else adata
     us = model.get_latent_representation(
-        _repr_adata,
+        adata,
         give_mean=True,
         give_z=False,
         batch_size=batch_size,

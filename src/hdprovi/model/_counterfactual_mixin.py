@@ -12,6 +12,8 @@ import xarray as xr
 from scvi import REGISTRY_KEYS
 from tqdm import tqdm
 
+from hdprovi.module._components import _eval_mode
+
 from ._cohort import _loader_order
 from ._perturb_counterfactual import (
     ot_counterfactual_pairing as _ot_counterfactual_pairing,
@@ -588,25 +590,20 @@ class _CounterfactualMixin:
             else np.asarray(target_indices, dtype=np.int64)
         )
 
-        was_training = self.module.training
-        self.module.eval()
-        try:
-            with torch.inference_mode():
-                for tensors in tqdm(scdl, desc="Counterfactual representations"):
-                    cell_idx = tensors[REGISTRY_KEYS.INDICES_KEY].long().flatten()
-                    inf_inputs = self.module._get_inference_input(tensors)
-                    base_out = self.module.inference(**inf_inputs)
-                    u = base_out["qz"].loc if give_mean else base_out["u"]
-                    targets_t = torch.as_tensor(targets_np, dtype=torch.long, device=u.device)
-                    z_cf = self.module.compute_counterfactual_z(
-                        u,
-                        targets_t,
-                        target_chunk_size=target_chunk_size,
-                        deterministic=give_mean,
-                    )
-                    yield z_cf.detach().cpu().numpy(), cell_idx.numpy()
-        finally:
-            self.module.train(was_training)
+        with _eval_mode(self.module), torch.inference_mode():
+            for tensors in tqdm(scdl, desc="Counterfactual representations"):
+                cell_idx = tensors[REGISTRY_KEYS.INDICES_KEY].long().flatten()
+                inf_inputs = self.module._get_inference_input(tensors)
+                base_out = self.module.inference(**inf_inputs)
+                u = base_out["qz"].loc if give_mean else base_out["u"]
+                targets_t = torch.as_tensor(targets_np, dtype=torch.long, device=u.device)
+                z_cf = self.module.compute_counterfactual_z(
+                    u,
+                    targets_t,
+                    target_chunk_size=target_chunk_size,
+                    deterministic=give_mean,
+                )
+                yield z_cf.detach().cpu().numpy(), cell_idx.numpy()
 
     def _n_selected_cells(self, adata: AnnData, indices: npt.ArrayLike | None) -> int:
         """Number of cells ``indices`` selects (all cells when ``None``)."""

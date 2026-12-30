@@ -148,10 +148,10 @@ class _BufferedExperiment(SimpleExperiment):
         if self._frames is not None:
             super().log_metrics(metrics, step)
             return
-        if "step" in metrics.keys():
+        if "step" in metrics:
             time_point = metrics.pop("step")
             time_point_name = "step"
-        elif "epoch" in metrics.keys():
+        elif "epoch" in metrics:
             time_point = metrics.pop("epoch")
             time_point_name = "epoch"
         else:

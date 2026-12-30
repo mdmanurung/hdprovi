@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import math
 import re
 import warnings
@@ -29,23 +28,17 @@ def validate_u_prior(u_prior: str) -> str:
     return u_prior
 
 
-def ordered_indices_sha256(indices: Sequence[int] | np.ndarray) -> str:
-    """Hash an ordered integer index sequence with an unambiguous representation."""
-    values = np.asarray(indices, dtype=np.int64).reshape(-1)
-    header = f"int64:{values.size}:".encode()
-    return hashlib.sha256(header + values.astype("<i8", copy=False).tobytes()).hexdigest()
-
-
-def _as_dense_block(value: Any) -> np.ndarray:
+def _as_dense_block(value: Any, *, dtype: Any = None) -> np.ndarray:
+    """Coerce sparse matrices, pandas frames/series, or array-likes into a dense ndarray."""
     if sparse.issparse(value):
-        return np.asarray(value.toarray())
-    if isinstance(value, pd.DataFrame):
-        return value.to_numpy()
-    if isinstance(value, pd.Series):
-        return value.to_numpy()
+        arr = value.toarray()
+        return np.asarray(arr) if dtype is None else np.asarray(arr, dtype=dtype)
+    if isinstance(value, (pd.DataFrame, pd.Series)):
+        return value.to_numpy() if dtype is None else value.to_numpy(dtype=dtype)
     if hasattr(value, "toarray"):
-        return np.asarray(value.toarray())
-    return np.asarray(value)
+        arr = value.toarray()
+        return np.asarray(arr) if dtype is None else np.asarray(arr, dtype=dtype)
+    return np.asarray(value) if dtype is None else np.asarray(value, dtype=dtype)
 
 
 def _iter_matrix_values(matrix: Any, *, chunk_size: int = 1024):
@@ -146,15 +139,6 @@ def take_matrix_rows(matrix: Any, indices: Sequence[int] | np.ndarray) -> np.nda
         inverse[order] = np.arange(order.size)
         return np.asarray(sorted_value)[inverse]
     return _as_dense_block(value)
-
-
-def matrix_row(matrix: Any, index: int) -> np.ndarray:
-    """Return one dense row without interpreting a DataFrame index as a column."""
-    if isinstance(matrix, pd.DataFrame):
-        value = matrix.iloc[int(index)].to_numpy()
-    else:
-        value = matrix[int(index)]
-    return _as_dense_block(value).reshape(-1)
 
 
 def authoritative_protein_names(

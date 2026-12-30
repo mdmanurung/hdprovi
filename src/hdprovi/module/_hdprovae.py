@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import warnings
 from typing import Any
 
 import numpy as np
@@ -23,6 +24,7 @@ from ._components import (
     AmbientNuisanceEncoder,
     EncoderUZ,
     EncoderXU_TotalVI,
+    _move_tensors_to_device,
     init_u_prior,
 )
 from ._components import (
@@ -41,8 +43,6 @@ MAX_RNA_BURDEN_FEATS = 1024
 
 def residual_collapse_metrics(eps: torch.Tensor, z: torch.Tensor) -> dict[str, torch.Tensor]:
     """Minibatch collapse diagnostics of the donor residual ``eps``.
-
-    Pass posterior means: the loss passes the mean of ``q(eps)`` when ``use_map=False``.
 
     ``residual_active_units`` counts the ``eps`` dimensions whose variance across the
     cells of the minibatch exceeds :data:`RESIDUAL_ACTIVE_THRESHOLD` (Burda et al. 2016).
@@ -84,7 +84,7 @@ class _HDProDecoderTOTALVI(DecoderTOTALVI):
         px_["rate"] = library_gene * px_["scale"]
         main = torch.cuda.current_stream(z.device) if z.is_cuda else None
         if main is not None and torch.cuda.is_current_stream_capturing():
-            side = _side_stream(z.device)
+            side = _cuda_stream("side", z.device)
             side.wait_stream(main)
             for operand in (z, *cat_list):
                 if isinstance(operand, torch.Tensor):
@@ -135,30 +135,16 @@ class _HDProDecoderTOTALVI(DecoderTOTALVI):
         return log_pro_back_mean
 
 
-_SIDE_STREAMS: dict[int, torch.cuda.Stream] = {}
-_KL_STREAMS: dict[int, torch.cuda.Stream] = {}
-_DEFERRED_STREAMS: dict[int, torch.cuda.Stream] = {}
+_CUDA_STREAMS: dict[tuple[str, int], torch.cuda.Stream] = {}
 
 
-def _side_stream(device: torch.device) -> torch.cuda.Stream:
+def _cuda_stream(role: str, device: torch.device) -> torch.cuda.Stream:
+    """Return a cached auxiliary CUDA stream keyed by ``(role, device_index)``."""
     index = device.index if device.index is not None else torch.cuda.current_device()
-    if index not in _SIDE_STREAMS:
-        _SIDE_STREAMS[index] = torch.cuda.Stream(index)
-    return _SIDE_STREAMS[index]
-
-
-def _kl_stream(device: torch.device) -> torch.cuda.Stream:
-    index = device.index if device.index is not None else torch.cuda.current_device()
-    if index not in _KL_STREAMS:
-        _KL_STREAMS[index] = torch.cuda.Stream(index)
-    return _KL_STREAMS[index]
-
-
-def _deferred_side_stream(device: torch.device) -> torch.cuda.Stream:
-    index = device.index if device.index is not None else torch.cuda.current_device()
-    if index not in _DEFERRED_STREAMS:
-        _DEFERRED_STREAMS[index] = torch.cuda.Stream(index)
-    return _DEFERRED_STREAMS[index]
+    key = (role, index)
+    if key not in _CUDA_STREAMS:
+        _CUDA_STREAMS[key] = torch.cuda.Stream(index)
+    return _CUDA_STREAMS[key]
 
 
 def _record_tensors(stream: torch.cuda.Stream, *containers: dict) -> None:
@@ -229,6 +215,23 @@ class HDProVAE(TOTALVAE):
         Prior over ``u``: ``"mog"`` (default) or ``"standard"``.
     u_prior_mixture_k
         Number of mixture components for the ``"mog"`` prior.
+    qz_kwargs
+        Optional keyword overrides forwarded to :class:`~._components.EncoderUZ`.
+    qu_kwargs
+        Optional keyword overrides forwarded to :class:`~._components.EncoderXU_TotalVI`.
+    protein_dropout_rate
+        Per-cell probability of dropping protein inputs to ``qu`` during training so
+        cells without measured proteins share the same ``u`` manifold.
+    scale_global_priors_by_n_obs
+        Whether to normalize global protein-efficiency and nonspecific-binding priors
+        by the number of observations in each batch/cohort.
+    rna_dispersion_floor
+        Optional positive lower bound added to the RNA Negative Binomial dispersion ``theta``.
+    efficiency_prior_mode
+        Prior structure over per-batch protein capture efficiencies (``"hierarchical"``
+        or ``"independent"``).
+    fore_scale_min_margin
+        Minimum foreground-over-background fold-change margin added to ``fore_scale``.
     **kwargs
         All remaining keyword arguments forwarded verbatim to
         :class:`~scvi.module._totalvae.TOTALVAE`.
@@ -424,7 +427,6 @@ class HDProVAE(TOTALVAE):
             n_latent_u=n_latent_u,
             u_prior_mixture_k=self.u_prior_mixture_k,
             u_prior_type=getattr(self, "u_prior_type", "mog"),
-            u_vamp_pseudo_dim=self.n_input_genes + self.n_input_proteins,
         )
 
         # Keep fixed zero pz_scale buffer for standard Normal N(0, 1) prior on eps and v2.x state_dict parity.
@@ -457,23 +459,6 @@ class HDProVAE(TOTALVAE):
         else:
             self.register_buffer("n_obs_per_batch_protein", None, persistent=False)
             self.register_buffer("_batch_protein_mask", None, persistent=True)
-
-    def _vamp_component_dist(self) -> Normal:
-        """Run VampPrior pseudoinputs through qu to get K component distributions.
-
-        Pseudoinputs are in raw (rna+protein) input space; Softplus constrains
-        them to >= 0 so that log1p inside EncoderXU_TotalVI stays well-defined.
-        Reference donor (index 0) is used — the learnable pseudoinputs absorb
-        the manifold variation; sample conditioning is deliberately excluded
-        from the prior.
-        """
-        K = self.resolved_u_prior_mixture_k
-        pseudo = F.softplus(self.u_vamp_pseudo)  # (K, n_input_genes + n_input_proteins)
-        x_p = pseudo[:, : self.n_input_genes]
-        y_p = pseudo[:, self.n_input_genes :]
-        sample_idx = torch.zeros(K, 1, device=pseudo.device, dtype=torch.long)
-        batch_idx = torch.zeros(K, 1, device=pseudo.device, dtype=torch.long) if self.qu_encode_covariates else None
-        return self.qu(x_p, y_p, sample_idx, batch_index=batch_idx)
 
     # ------------------------------------------------------------------
     # DataLoader -> inference plumbing
@@ -563,7 +548,6 @@ class HDProVAE(TOTALVAE):
     def _observed_library_inference(
         self,
         x: torch.Tensor,
-        batch_index: torch.Tensor | None,
         panel_index: torch.Tensor | None,
         n_samples: int = 1,
     ) -> dict[str, torch.Tensor | None]:
@@ -658,7 +642,7 @@ class HDProVAE(TOTALVAE):
 
         ``QZ_KEY`` in the returned dict is replaced with ``qu``. Our ``loss()``
         override computes ``kl_u = KL(qu || p(u))`` with the configured ``u`` prior
-        (standard, MoG or Vamp) and adds ``kl_z`` for ``eps``.
+        (``"mog"`` or ``"standard"``) and adds ``kl_z`` for ``eps``.
 
         Parameters
         ----------
@@ -681,7 +665,7 @@ class HDProVAE(TOTALVAE):
         )
         skip_eval = (not self.training) and (not self._replay_encoder_in_eval) and n_samples >= 1
         if (replay_train_or_val or skip_eval) and self.use_observed_lib_size and hasattr(self, "qz") and x.dim() == 2:
-            out = self._observed_library_inference(x, batch_index, panel_index, n_samples=n_samples)
+            out = self._observed_library_inference(x, panel_index, n_samples=n_samples)
         else:
             # TotalVI encoder pass — we keep ql, library_gene, back_mean_prior, dispersions.
             # Its qz and z are discarded and replaced below.
@@ -707,7 +691,7 @@ class HDProVAE(TOTALVAE):
         main = torch.cuda.current_stream(y.device) if y.is_cuda else None
         forked = self.protein_noise_model != "totalvi" and main is not None and torch.cuda.is_current_stream_capturing()
         if forked:
-            side = _side_stream(y.device)
+            side = _cuda_stream("side", y.device)
             side.wait_stream(main)
             y.record_stream(side)
             if cell_mask is not None:
@@ -715,8 +699,8 @@ class HDProVAE(TOTALVAE):
             with torch.cuda.stream(side):
                 nuisance = self.nuisance_encoder(y, iso_idx, protein_mask=cell_mask)
 
-        # Pass technical covariates only when encode_covariates=True. Biological
-        # sample conditioning is controlled separately by u_encoder_mode.
+        # Pass technical covariates only when encode_covariates=True; sample conditioning
+        # is handled by EncoderXU_TotalVI's conditional normalization layers.
         y_qu = y_safe
         qu_protein_mask = cell_mask
         p_drop = float(getattr(self, "protein_dropout_rate", 0.0))
@@ -784,7 +768,7 @@ class HDProVAE(TOTALVAE):
                     h_draw = torch.where(has_iso, h_draw, torch.zeros_like(h_draw))
                 out["h"] = h_draw
         out["eps"] = eps
-        out["eps_dist"] = eps_dist  # None when use_map=True
+        out["eps_dist"] = eps_dist  # Always None for deterministic MAP EncoderUZ
         if self.rna_ambient:
             raw_idx = sample_index if self.rna_ambient_by_sample else batch_index
             amb_idx = self._rna_group_index(raw_idx, x.shape[0], x.device)
@@ -895,7 +879,7 @@ class HDProVAE(TOTALVAE):
         main = torch.cuda.current_stream(y.device) if y.is_cuda else None
         forked = skip_support_check and main is not None and torch.cuda.is_current_stream_capturing()
         if forked:
-            side = _side_stream(y.device)
+            side = _cuda_stream("side", y.device)
             side.wait_stream(main)
             for operand in (y, per_batch_efficiency, pro_batch_mask_minibatch, *py_.values()):
                 if isinstance(operand, torch.Tensor):
@@ -1178,8 +1162,6 @@ class HDProVAE(TOTALVAE):
         factor, so its protein samples sit on a different scale from the fitted
         distribution (stock TOTALVI shares this). This override uses the fitted means.
         """
-        from scvi.distributions import NegativeBinomial, NegativeBinomialMixture, ZeroInflatedNegativeBinomial
-
         _, generative_outputs = self.forward(
             tensors,
             inference_kwargs={"n_samples": n_samples},
@@ -1204,7 +1186,7 @@ class HDProVAE(TOTALVAE):
         """Not defined for HDProVAE.
 
         The inherited TOTALVAE estimator scores ``z = u + eps`` under N(0, I) and
-        evaluates ``q(u | x)`` at ``z``. That ignores the MoG/Vamp prior on ``u``
+        evaluates ``q(u | x)`` at ``z``. That ignores the MoG prior on ``u``
         and the ``eps`` terms, so the value is not an importance-sampled
         ``log p(x, y)`` for this model.
         """
@@ -1336,7 +1318,7 @@ class HDProVAE(TOTALVAE):
         joins = self._deferred_joins
         if joins is None or not x.is_cuda or not torch.cuda.is_current_stream_capturing():
             return None
-        stream = _deferred_side_stream(x.device)
+        stream = _cuda_stream("deferred", x.device)
         stream.wait_stream(torch.cuda.current_stream(x.device))
         if stream not in joins:
             joins.append(stream)
@@ -1344,8 +1326,8 @@ class HDProVAE(TOTALVAE):
 
     def _capture_kl_stream(self, x: torch.Tensor) -> torch.cuda.Stream | None:
         """The KL branch's side stream while a CUDA graph is captured, else ``None``."""
-        if x.is_cuda and getattr(self, "u_prior_type", "mog") != "vamp" and torch.cuda.is_current_stream_capturing():
-            return _kl_stream(x.device)
+        if x.is_cuda and torch.cuda.is_current_stream_capturing():
+            return _cuda_stream("kl", x.device)
         return None
 
     def _two_level_kl(
@@ -1493,15 +1475,13 @@ class HDProVAE(TOTALVAE):
             if protein_noise_model == "ambient_isotype":
                 mask = np.zeros(P, dtype=bool) if isotype_mask is None else np.asarray(isotype_mask, dtype=bool)
                 if mask.shape != (P,) or not mask.any():
-                    # C11: fail closed, never invent controls.
+                    # Fail closed: require explicit isotype controls rather than synthesizing them.
                     raise ValueError(
                         "protein_noise_model='ambient_isotype' needs at least one isotype control in isotype_names. "
                         "Pass protein_noise_model='totalvi' to fit without controls."
                     )
                 n_iso = int(mask.sum())
                 if int(n_nuisance) > 1 and n_iso < 4:
-                    import warnings
-
                     warnings.warn(
                         f"n_nuisance={int(n_nuisance)} with only {n_iso} isotype control(s) is weakly identified; "
                         "provide >= 4 distinct isotype subclasses (e.g. IgG1/IgG2a/IgG2b/IgM) or use n_nuisance=1.",
@@ -1930,7 +1910,8 @@ class HDProVAE(TOTALVAE):
 
         Returns ``native``, ``ambient``, ``nonspecific``, ``observed`` (their sum),
         ``foreground_probability``, and ``positive_probability``, each ``(cells, proteins)``,
-        averaged over ``n_samples`` posterior draws. ``efficiency`` multiplies every component (C7).
+        averaged over ``n_samples`` posterior draws; batch-protein ``efficiency`` scales
+        every component identically.
         With ``native_posterior_mode="gamma_poisson"`` (default), ``native_posterior`` uses the exact
         conjugate Gamma-Poisson foreground posterior conditioned on the observed count ``y``.
         With ``outlier_bg_prob > 0`` (default ``0.01``), ``positive_probability`` mixes a heavy-tailed
@@ -1942,9 +1923,9 @@ class HDProVAE(TOTALVAE):
             )
         if not (0.0 <= float(outlier_bg_prob) < 0.5):
             raise ValueError(f"outlier_bg_prob must lie in [0, 0.5); got {outlier_bg_prob!r}.")
-        # generative() and the z_base background head read batch tensors straight from
-        # ``tensors``; only inference() moves its inputs, so move them all here.
-        tensors = {k: v.to(self.device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()}
+        # generative() reads batch tensors straight from ``tensors``; only inference()
+        # auto-moves its inputs, so transfer the entire minibatch dict here.
+        tensors = _move_tensors_to_device(tensors, self.device)
         inf_in = self._get_inference_input(tensors)
         inf_out = self.inference(**inf_in, n_samples=n_samples)
         gen_in = self._get_generative_input(tensors, inf_out)
@@ -2081,7 +2062,7 @@ class HDProVAE(TOTALVAE):
             for mod in (self.encoder, self.qu):
                 for p in mod.parameters():
                     p.requires_grad_(False)
-            for attr in ("u_prior_means", "u_prior_scales", "u_prior_logits", "u_vamp_pseudo"):
+            for attr in ("u_prior_means", "u_prior_scales", "u_prior_logits"):
                 p = getattr(self, attr, None)
                 if isinstance(p, torch.nn.Parameter):
                     p.requires_grad_(False)
@@ -2158,9 +2139,6 @@ class HDProVAE(TOTALVAE):
     ) -> torch.Tensor:
         """Compute counterfactual ``z`` for cells ``u`` across ``target_sample_indices``.
 
-        ``deterministic=True`` (default) uses the posterior mean of ``eps`` in legacy
-        mode with ``use_map=False``, so mean-based estimators are reproducible.
-
         Parameters
         ----------
         u
@@ -2170,6 +2148,8 @@ class HDProVAE(TOTALVAE):
             1D integer tensor of registered target sample indices ``(n_targets,)``.
         target_chunk_size
             Optional chunk size over target samples to bound peak memory.
+        deterministic
+            Retained for call-site compatibility; forwarded to :class:`~._components.EncoderUZ`.
 
         Returns
         -------
@@ -2223,8 +2203,26 @@ class HDProVAE(TOTALVAE):
         native biological signal ``efficiency * (1 - pi(z)) * S(z)`` completely decoupled
         from ambient soup ``A`` and nonspecific binding ``N``. Isotype columns are set to
         ``NaN`` when ``mask_isotypes=True`` in ``ambient_isotype`` mode.
+
+        Parameters
+        ----------
+        z
+            Latent coordinates to decode, shape ``(n_cells, n_latent)``.
+        library_size
+            Target RNA library size tensor, shape ``(n_cells, 1)``.
+        batch_index
+            Integer batch index tensor, shape ``(n_cells, 1)``.
+        cont_covs
+            Optional continuous covariate matrix, shape ``(n_cells, n_continuous_cov)``.
+        cat_covs
+            Optional categorical covariate matrix, shape ``(n_cells, n_categorical_cov)``.
+        z_base
+            Optional base latent coordinates retained for API compatibility.
+        mask_isotypes
+            Whether to set isotype control columns to ``NaN`` in ``ambient_isotype`` mode.
         """
-        out = self._deterministic_decode(z, library_size, batch_index, cont_covs, cat_covs, z_base=z_base)
+        del z_base
+        out = self._deterministic_decode(z, library_size, batch_index, cont_covs, cat_covs)
         protein_native = out["protein_native_mean"]
         fg_prob = out["protein_foreground_probability"]
         if mask_isotypes and self.protein_noise_model == "ambient_isotype" and hasattr(self, "isotype_index"):
@@ -2238,19 +2236,6 @@ class HDProVAE(TOTALVAE):
             "protein_foreground_probability": fg_prob,
         }
 
-    def _deterministic_decoder_parameters(
-        self,
-        z: torch.Tensor,
-        library_size: torch.Tensor,
-        batch_index: torch.Tensor,
-        cont_covs: torch.Tensor | None = None,
-        cat_covs: torch.Tensor | None = None,
-        *,
-        z_base: torch.Tensor | None = None,
-    ) -> dict[str, torch.Tensor]:
-        """Decode RNA and protein means without using stochastic ``rate_back``."""
-        return self._deterministic_decode(z, library_size, batch_index, cont_covs, cat_covs, z_base=z_base)
-
     @torch.inference_mode()
     def _deterministic_decode(
         self,
@@ -2259,8 +2244,6 @@ class HDProVAE(TOTALVAE):
         batch_index: torch.Tensor,
         cont_covs: torch.Tensor | None = None,
         cat_covs: torch.Tensor | None = None,
-        *,
-        z_base: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         if cont_covs is None:
             decoder_input = z

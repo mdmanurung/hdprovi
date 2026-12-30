@@ -1,15 +1,14 @@
 """Neural network components for HDProVI.
 
 Ported from :mod:`scvi.external.mrvi_torch._components` (AttentionBlock, MLP, etc.)
-and :mod:`scvi.external.mrvi_torch._module` (EncoderUZ). These are the shared building
-blocks for the u→z hierarchical latent; ported here so MultiVI can reuse EncoderUZ
-without depending on mrvi_torch internals.
+and :mod:`scvi.external.mrvi_torch._module` (EncoderUZ) as the shared building blocks
+for the ``u -> z`` hierarchical latent space without depending on ``mrvi_torch`` internals.
 """
 
 from __future__ import annotations
 
-import math
-from typing import TYPE_CHECKING
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -22,9 +21,21 @@ from torch import nn
 from torch.distributions import Categorical, Independent, MixtureSameFamily, Normal, kl_divergence
 from torch.nn import init
 
-# Lower bound on the stochastic residual log-scale: log(1e-3), the scale floor of upstream
-# MrVI (scvi/external/mrvi/_module.py:572). User decision, 2026-11-20.
-_EPS_LOG_SCALE_MIN = math.log(1e-3)
+
+@contextmanager
+def _eval_mode(module: nn.Module):
+    """Run ``module`` in eval mode and restore the caller's training flag on exit."""
+    was_training = module.training
+    module.eval()
+    try:
+        yield
+    finally:
+        module.train(was_training)
+
+
+def _move_tensors_to_device(tensors: dict[str, Any], device: torch.device) -> dict[str, Any]:
+    """Transfer all :class:`torch.Tensor` entries in a minibatch dictionary to ``device``."""
+    return {k: v.to(device) if isinstance(v, torch.Tensor) else v for k, v in tensors.items()}
 
 
 def _gelu(x: torch.Tensor) -> torch.Tensor:
@@ -213,27 +224,26 @@ def init_u_prior(
     n_latent_u: int,
     u_prior_mixture_k: int = 20,
     u_prior_type: str = "mog",
-    u_vamp_pseudo_dim: int | None = None,
 ) -> None:
     """Register the MrVI-style prior over ``u`` on ``module``.
 
     Parameters
     ----------
+    module
+        Module on which prior parameters or buffers are registered.
+    n_latent_u
+        Dimensionality of the shared latent representation ``u``.
+    u_prior_mixture_k
+        Number of mixture components when ``u_prior_type="mog"``.
     u_prior_type
-        ``"mog"`` (default) for a learned mixture-of-Gaussians, ``"vamp"`` for
-        a VampPrior where ``K`` pseudoinputs in the encoder input space are
-        mapped through the **shared** ``module.qu`` to obtain component
-        distributions, or ``"standard"`` for an isotropic Gaussian.
-    u_vamp_pseudo_dim
-        Width of each VampPrior pseudoinput vector (required when
-        ``u_prior_type="vamp"``).
+        ``"mog"`` (default) for a learned mixture-of-Gaussians, or ``"standard"``
+        for an isotropic Gaussian prior.
     """
     prior_names = (
         "u_prior_logits",
         "u_prior_means",
         "u_prior_scales",
         "u_prior_scale",
-        "u_vamp_pseudo",
     )
     for name in prior_names:
         if hasattr(module, name):
@@ -243,15 +253,7 @@ def init_u_prior(
     module.u_prior_mixture_k = int(u_prior_mixture_k)
     module.u_prior_type = u_prior_type
 
-    if u_prior_type == "vamp":
-        if u_vamp_pseudo_dim is None:
-            raise ValueError("u_vamp_pseudo_dim is required when u_prior_type='vamp'")
-        resolved_k = int(u_prior_mixture_k)
-        module.resolved_u_prior_mixture_k = resolved_k
-        module.u_prior_logits = nn.Parameter(torch.zeros(resolved_k))
-        # Small-scale init; Softplus applied in _vamp_component_dist keeps TotalVI input >= 0.
-        module.u_vamp_pseudo = nn.Parameter(torch.randn(resolved_k, u_vamp_pseudo_dim) * 0.01)
-    elif u_prior_type == "mog":
+    if u_prior_type == "mog":
         resolved_k = int(u_prior_mixture_k)
         module.resolved_u_prior_mixture_k = resolved_k
         module.u_prior_logits = nn.Parameter(torch.zeros(resolved_k))
@@ -268,12 +270,6 @@ def build_u_prior(
 ) -> Normal | MixtureSameFamily:
     """Construct the prior distribution over ``u`` for the current minibatch."""
     prior_type = getattr(module, "u_prior_type", "mog")
-
-    if prior_type == "vamp":
-        comp_dist = module._vamp_component_dist()  # Normal(K, n_latent_u)
-        cats = Categorical(logits=module.u_prior_logits)
-        components = Independent(comp_dist, 1)
-        return MixtureSameFamily(cats, components)
 
     if prior_type == "mog":
         cats = Categorical(logits=module.u_prior_logits)
@@ -293,7 +289,7 @@ def kl_u(
     qu: Normal,
     sampled_u: torch.Tensor,
 ) -> torch.Tensor:
-    """Compute ``KL(q(u|x,s) || p(u))`` with MoG, Vamp, or Gaussian prior semantics."""
+    """Compute ``KL(q(u|x,s) || p(u))`` under the configured MoG or Gaussian prior."""
     pu = build_u_prior(module, sampled_u)
     if getattr(module, "u_prior_type", "mog") != "standard":
         kl = qu.log_prob(sampled_u).sum(-1) - pu.log_prob(sampled_u)
@@ -440,12 +436,22 @@ class EncoderXU_TotalVI(nn.Module):
         Dimensionality of the output latent space.
     n_sample
         Number of donors/samples.
+    n_batch
+        Number of registered technical batches (used when ``encode_covariates=True``).
+    n_continuous_cov
+        Number of registered continuous covariates.
+    n_cats_per_cov
+        Category cardinalities for each registered categorical covariate.
+    encode_covariates
+        Whether to concatenate registered batch and covariates onto the encoder input.
     n_hidden
         Number of hidden units in each linear layer.
     n_layers
         Number of resnet blocks in :class:`~NormalDistOutputNN`.
     activation
         Activation function applied after each :class:`~ConditionalNormalization`.
+    use_protein_mask_channels
+        Whether to append explicit binary protein-measurement mask channels to the input.
     """
 
     def __init__(
@@ -513,6 +519,12 @@ class EncoderXU_TotalVI(nn.Module):
             Raw protein count matrix, shape ``(batch, n_input_proteins)``.
         sample_covariate
             Integer donor index, shape ``(batch,)`` or ``(batch, 1)``.
+        batch_index
+            Optional integer batch index, shape ``(batch, 1)``, used when ``encode_covariates=True``.
+        cont_covs
+            Optional continuous covariate matrix, shape ``(batch, n_continuous_cov)``.
+        cat_covs
+            Optional categorical covariate matrix, shape ``(batch, n_categorical_cov)``.
         protein_mask
             Optional boolean/binary measurement mask of shape ``(batch, n_input_proteins)``.
             When provided, unmeasured protein channels are masked to zero and RNA-only
@@ -741,8 +753,7 @@ class EncoderUZ(nn.Module):
     ``z = z_base + eps``.
 
     When ``n_latent_u is None`` (isomorphic dims), ``z_base = u`` directly
-    (no projection), keeping the decoder input dimension unchanged. This is
-    the expected setting for TotalVI / MultiVI integration.
+    (no projection), keeping the decoder input dimension unchanged.
 
     Parameters
     ----------
@@ -884,6 +895,17 @@ class AmbientNuisanceEncoder(nn.Module):
     controls rather than by target proteins.
 
     The isotype block is joined by the log total over all proteins.
+
+    Parameters
+    ----------
+    n_proteins
+        Number of protein features in ``y``.
+    n_isotypes
+        Number of isotype control features used to infer ``q(h | y_iso)``.
+    n_nuisance
+        Dimensionality of the latent nonspecific-binding factor ``h``.
+    n_hidden
+        Hidden width of the encoder MLPs.
     """
 
     def __init__(
@@ -910,6 +932,17 @@ class AmbientNuisanceEncoder(nn.Module):
         isotype_index: torch.Tensor | None = None,
         protein_mask: torch.Tensor | None = None,
     ):
+        """Infer posterior distributions ``(qc, qh)`` from raw protein counts.
+
+        Parameters
+        ----------
+        y
+            Raw protein count matrix, shape ``(batch, n_proteins)``.
+        isotype_index
+            Optional 1D integer tensor indexing isotype control columns in ``y``.
+        protein_mask
+            Optional boolean measurement mask of shape ``(batch, n_proteins)``.
+        """
         if protein_mask is not None:
             m_bool = protein_mask.bool()
             y_safe = torch.where(m_bool, y.clamp_min(0.0), torch.zeros_like(y))
