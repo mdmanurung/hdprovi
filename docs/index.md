@@ -39,11 +39,11 @@ report = model.run_diagnostics(adata, marker_pairs={"CD3_PROT": "CD3D"})
 
 | Section | What it covers |
 | --- | --- |
-| [Installation](installation.md) | Python 3.12+ installation via `uv` or `pip`, optional extras (`autotune`, `plots`), and GPU scaling benchmarks. |
+| [Installation](installation.md) | Python 3.12+ installation via `uv` or `pip`, optional extras (`autotune`, `plots`), and hardware sizing. |
 | [Quickstart](quickstart.md) | A ~2-minute synthetic run, a first fit on 10x 5k PBMCs, and choosing a protein noise model. |
-| [Scope and limits](scope.md) | Modeling assumptions, comparison with existing packages, tested regimes, and empirical limits. |
+| [Scope and limits](scope.md) | Modeling assumptions, when to choose another tool, and empirical limits. |
 | [Tutorials & guides](user_guide.md) | Task-oriented walkthroughs on the 53,974-cell Mulè PBMC cohort: [PBMC showcase](guides/pbmc_showcase.md), [RNA & batch correction](guides/rna_and_batch_correction.md), [Reading the outputs](guides/outputs.md), [Cohort statistics & DE](guides/cohort_and_de.md), [MuData & query mapping](guides/mudata_and_query.md), and [Hyperparameter tuning](guides/autotune.md). |
-| [Method & reference](ambient_isotype.md) | [Ambient-isotype equations & plate diagram](ambient_isotype.md), [Why each default](defaults.md), and the [API reference](api.md). |
+| [Method & reference](ambient_isotype.md) | [Ambient-isotype equations & plate diagram](ambient_isotype.md) and the [API reference](api.md). |
 
 ```{toctree}
 :caption: Getting started
@@ -75,7 +75,6 @@ guides/autotune.md
 :maxdepth: 1
 
 ambient_isotype.md
-defaults.md
 api.md
 ```
 

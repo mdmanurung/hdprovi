@@ -28,6 +28,16 @@ HDProVI.setup_anndata(
 On shared workstations or HPC compute nodes, always initialize Ray with an explicit CPU budget (`ray.init(num_cpus=..., ignore_reinit_error=True, include_dashboard=False)`) before calling `run_autotune()`. Without a cap, Ray attempts to claim every core on the node and can stall at startup.
 ```
 
+## Tunable defaults
+
+The core protein-noise and regularization constants (`fore_scale_min_margin`, `outlier_bg_prob`, hierarchical efficiency priors, and modality dropout) are locked internally to prevent collapse. Focus sweeps on the public model and training parameters below:
+
+| Parameter | Default | Role |
+| --- | --- | --- |
+| `n_latent`, `n_latent_u`, `n_latent_sample` | `30`, `10`, `16` | Dimensions of donor-aware `z`, cell-state `u`, and sample embedding |
+| `max_epochs`, `n_epochs_kl_warmup` | `150`, `100` | Training duration and linear KL warm-up schedule |
+| `batch_size`, `lr` | `256`, `2e-3` | Minibatch size and Adam learning rate |
+
 ## Running a hyperparameter sweep
 
 Next, we define a `search_space` split into `model_params` and `train_params`, run the sweep inside a `try / finally` block so Ray shuts down cleanly, and forward our ambient profiles and panel controls:
@@ -97,5 +107,5 @@ Both `rna_ambient_profile` (from {func}`~hdprovi.estimate_rna_ambient` or {func}
 
 ## Next steps
 
-- **[Why each default](../defaults.md):** See which hyperparameters are empirically locked versus tunable.
+- **[How the ambient-isotype model works](../ambient_isotype.md):** Read the equations and locked architectural priors behind the protein likelihood.
 - **[PBMC cohort showcase](pbmc_showcase.md):** Audit your selected fit with `run_diagnostics()` and `get_decontamination_diff()`.

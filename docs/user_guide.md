@@ -26,6 +26,5 @@ Use these guides for donor-level hypothesis testing, heterogeneous cohorts, refe
 
 ## Method reference & standalone scripts
 
-- **[How the ambient-isotype model works](ambient_isotype.md):** Generative process, plate diagram, inference encoders, calibrated native-count intervals, and why unanchored joint VAEs create false double positives.
-- **[Why each default](defaults.md):** Empirical evidence behind every default setting and locked architectural choice.
+- **[How the ambient-isotype model works](ambient_isotype.md):** Generative process, plate diagram, inference encoders, `native_posterior`, and calibrated native-count intervals.
 - **Runnable scripts:** `docs/examples/first_fit.py` (10x 5k PBMC) and `docs/examples/v2_multidonor_workflow.py` (synthetic multi-donor workflow).

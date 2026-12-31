@@ -60,7 +60,7 @@ report = model.run_diagnostics(adata, marker_pairs={"CD3_PROT": "CD3D"})
 | Guide | What it covers |
 | --- | --- |
 | [Quickstart][quickstart] | A no-download example (about 2 minutes), a single-sample fit on 10x 5k PBMCs, and choosing a protein noise model (`ambient_isotype`, `ambient`, `totalvi`). |
-| [Scope and limits][scope] | What the package answers, comparison with existing packages (`totalVI`, `MrVI`, `dsb`, `scAR`, `CellBender`, `Seurat WNN`), the data it was tested on, and when not to use it. |
+| [Scope and limits][scope] | What the package answers, modeling assumptions, when to choose another tool, and empirical limits. |
 | [PBMC cohort showcase][pbmc] | End-to-end walkthrough on the public Mulè et al. (2022) human PBMC CITE-seq cohort (53,974 cells, 20 donors + unstained control, 87 proteins): denoising, Bayes gating, `run_diagnostics()`, and decontamination diffs. |
 | [RNA denoising & batch correction][rna-bc] | Whole-transcriptome ambient RNA profiling, post-fit sparse `WholeTranscriptomeDecoder`, sparsity-preserving `get_batch_corrected_counts()`, and `get_rna_dispersion_diagnostics()`. |
 | [Cohort statistics & DE][cohort] | Donor-aware differential abundance, sample-cloud MDS + PERMANOVA + null-floor audits, exploratory donor-bootstrapped DE, pseudobulk export, and multi-seed stability. |

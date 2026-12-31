@@ -71,17 +71,9 @@ HDProVI builds on `scvi-tools`, which depends on PyTorch. If you need a specific
 
 ## Time and memory
 
-The table below reports single-seed setup and training times alongside peak allocated CUDA VRAM (`torch.cuda.max_memory_allocated()`) on one GPU under default settings (150 epochs, 100-epoch KL warm-up, `batch_size=256`, `protein_noise_model="ambient_isotype"`, benchmarked on subsets of the 53,201 stained Mulè PBMCs with 4,000 genes and 87 proteins; `experiments/figures/output/tables/fig3_scaling.tsv`):
+Under default settings (150 epochs, 100-epoch KL warm-up, `batch_size=256`, 4,000 HVGs, `protein_noise_model="ambient_isotype"`), single-GPU training typically takes **10–25 seconds (< 0.5 GiB VRAM)** for 5,000–15,000 cells and **1–3 minutes (~1–2 GiB VRAM)** for 50,000–100,000 cells.
 
-| Cells | HDProVI (`ambient_isotype`) time | Peak GPU VRAM | `totalVI` time | `MrVI` time |
-| --- | --- | --- | --- | --- |
-| 5,000 | 12 s | 191 MiB (0.19 GiB) | 26 s | 24 s |
-| 15,000 | 23 s | 404 MiB (0.39 GiB) | 70 s | 68 s |
-| 30,000 | 52 s | 696 MiB (0.68 GiB) | 135 s | 136 s |
-| 53,201 | 101 s | 1,115 MiB (1.09 GiB) | 239 s | 244 s |
-| 100,000 *(resampled)* | 193 s | 1,903 MiB (1.86 GiB) | 441 s | 454 s |
-
-The 100,000-cell row was resampled with replacement. Peak VRAM reflects `device_cache=True` (default), which caches dense training tensors on CUDA when free memory allows (`device_cache=False` keeps them in host RAM).
+By default, `device_cache=True` caches dense training and validation tensors on CUDA when free GPU memory allows; pass `device_cache=False` to keep them in host RAM on smaller GPUs.
 
 ```{note}
 {meth}`~hdprovi.HDProVI.get_feature_correlation_matrix` requires significantly more memory than training and stops by default above `4 GiB`; pass a random cell subset or raise `max_gb` when running on large cohorts.
@@ -89,7 +81,7 @@ The 100,000-cell row was resampled with replacement. Peak VRAM reflects `device_
 
 ## Next steps
 
-- **[Scope and limits](scope.md):** Check assumptions, tested dataset ranges, and where other tools fit better.
+- **[Scope and limits](scope.md):** Check modeling assumptions, when to choose another tool, and empirical limits.
 - **[Quickstart](quickstart.md):** Run a synthetic sanity check or fit your first 10x PBMC CITE-seq dataset.
 - **[Tutorials & guides](user_guide.md):** Jump directly to multi-donor denoising, RNA workflows, cohort DE, or query mapping.
 

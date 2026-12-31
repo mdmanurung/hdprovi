@@ -2,7 +2,7 @@
 
 In this guide, we extend a standard HVG-based HDProVI fit to handle four RNA-focused tasks: ambient RNA removal, post-fit whole-transcriptome denoising of non-HVG genes, sparsity-preserving batch correction for both modalities, and gene-level dispersion QC.
 
-We recommend always training the core {class}`~hdprovi.HDProVI` model on **4,000 highly variable genes (HVGs)**. Training directly on 15,000–22,000 expressed genes degrades multi-batch `u` mixing (`-5.0 pp`), reduces cell-type purity (`-2.3 pp`), and increases GPU memory `5.3×` (see [Why each default](../defaults.md)). The opt-in modules below keep the 4,000-HVG latent space intact while still cleaning ambient RNA and decoding the entire transcriptome.
+We recommend always training the core {class}`~hdprovi.HDProVI` model on **4,000 highly variable genes (HVGs)**. Training directly on 15,000–22,000 expressed genes degrades multi-batch `u` mixing and cell-type purity while multiplying GPU memory usage. The opt-in modules below keep the 4,000-HVG latent space intact while still cleaning ambient RNA and decoding the entire transcriptome.
 
 ## Estimating whole-transcriptome ambient RNA
 
@@ -76,7 +76,7 @@ As a quick sanity check on PBMCs, inspect `counts_denoised` on a classic ambient
 
 Suppose we also want denoised counts for expressed genes outside the 4,000 training HVGs (for example, transcription factors, cytokines, or niche pathway genes). Rather than retraining `HDProVI` on the entire transcriptome, we fit a lightweight {class}`~hdprovi.WholeTranscriptomeDecoder` on the frozen donor-aware latent space `z`.
 
-Internally, {meth}`~hdprovi.HDProVI.fit_whole_transcriptome_decoder` trains with an exact zero-skip Negative Binomial loss, shuffled contiguous CSR minibatches, and 10% validation early stopping—achieving ~2–4.5× faster convergence while capturing 95–97% of direct all-gene denoising gains without disturbing `u` or ADT denoising:
+Internally, {meth}`~hdprovi.HDProVI.fit_whole_transcriptome_decoder` trains with an exact zero-skip Negative Binomial loss, shuffled contiguous CSR minibatches, and 10% validation early stopping—denoising all expressed genes quickly without disturbing `u` or ADT denoising:
 
 ```python
 wt_decoder = model.fit_whole_transcriptome_decoder(

@@ -135,7 +135,6 @@ Because HDProVI trains `qu` with built-in **15% modality dropout**, full CITE-se
 
 - **Full CITE-seq query:** `91.8%` `in_support`, `7.0%` `moderate_shift`, and `1.1%` `severe_ood` (`8.2%` total `is_ood`).
 - **RNA-only query (same cells):** `88.5%` `in_support`, `10.2%` `moderate_shift`, and `1.3%` `severe_ood` (`11.5%` total `is_ood`).
-- **Modality-dropout effect:** On the held-out Mulè benchmark (`experiments/figures/output/tables/number_ledger.md`), 15% modality dropout cuts the mean L2 gap between RNA-only and CITE-seq embeddings by `25.0%` (`0.469 → 0.352`, cosine `0.992 → 0.995`).
 
 ```{note}
 Keep two practical points in mind when reviewing query diagnostics:

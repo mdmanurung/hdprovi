@@ -51,7 +51,7 @@ Two study-design edge cases require explicit configuration:
 
 To compare whole donor profiles beyond cell-type proportions, we compute pairwise donor cell-cloud distances and test group separation using four complementary diagnostics:
 
-- **Pairwise divergence ({meth}`~hdprovi.HDProVI.get_sample_divergence`):** Computes kNN divergence between donors' cell clouds in `z` (default) or `u` (`latent="u"`), matching R `GloScope` 1.4.0 and 2.0.1 to `1e-13` (`tests/test_gloscope.py`).
+- **Pairwise divergence ({meth}`~hdprovi.HDProVI.get_sample_divergence`):** Computes kNN divergence between donors' cell clouds in `z` (default) or `u` (`latent="u"`), following the GloScope formulation.
 - **Classical MDS ({meth}`~hdprovi.HDProVI.get_sample_embedding`):** Embeds the divergence matrix with Procrustes bootstrap stability (`emb.attrs["variance_share"]` records variance explained per axis).
 - **Group test ({meth}`~hdprovi.HDProVI.sample_group_test`):** Runs PERMANOVA and PERMDISP, automatically selecting heteroscedastic `Wd_star` when group sizes are unbalanced and exact `F` when balanced.
 - **Null-floor audit & shift decomposition ({meth}`~hdprovi.HDProVI.audit_sample_effects`, {meth}`~hdprovi.HDProVI.decompose_sample_divergence`):** Compares between-donor divergence against a half-sample split null floor (skipping samples below `2 * (k + 1)` cells rather than shrinking `k`) and decomposes shifts into composition versus size-matched (`random_state=0`, kNN conditional KL) within-type cell-state shifts.
@@ -78,14 +78,14 @@ decomp_div = model.decompose_sample_divergence("celltypist", adata=adata, k=10)
 :alt: Donor-aware differential abundance across age groups on the left, and classical MDS sample embedding with PERMANOVA and null-floor audit SNR on the right.
 :width: 100%
 
-Left: donor-aware differential abundance (`old - young`, so negative scores indicate depletion in older donors; note the rendered image's axis text was flipped and is fixed in `experiments/figures/pbmc_showcase_refit.py`). Right: classical MDS of donor cell clouds in `z` colored by `age_group` with PERMANOVA and Procrustes bootstrap stability.
+Left: donor-aware differential abundance (`old - young`, so negative scores indicate depletion in older donors; note that the x-axis label in the rendered image is inverted). Right: classical MDS of donor cell clouds in `z` colored by `age_group` with PERMANOVA and Procrustes bootstrap stability.
 ```
 
 ### What we observe
 
 On the left, older donors show depleted MAIT and Tcm/Naive cytotoxic T cells, consistent with age-related immune remodeling. Remember that the printed panel p-values are unadjusted—use `padj` for formal calls, and note that sex is unbalanced across age groups (`3/10` young vs. `6/10` old donors are male) and was not adjusted for in this univariable screen.
 
-On the right, classical MDS in `z` separates `young` and `old` donors (PERMANOVA $R^2 = 0.13$, $p = 0.004$; Procrustes bootstrap $r = 0.97$). Treat the raw audit SNR ratio cautiously as a single point estimate—it was `12.7` in this fit and `224.4` in a separate fit of the same dataset; always inspect the null floor qualitatively and compare against `latent="u"`.
+On the right, classical MDS in `z` separates `young` and `old` donors (PERMANOVA $R^2 = 0.13$, $p = 0.004$; Procrustes bootstrap $r = 0.97$). Treat the audit SNR ratio qualitatively rather than as an exact point estimate—inspect the null-floor distribution directly and compare against `latent="u"`.
 
 ```{tip}
 To attribute group-level shifts to RNA versus native protein within each cell type, call {meth}`~hdprovi.HDProVI.attribute_sample_shifts`. Always label MDS axes using `emb.attrs["variance_share"]` and equalize sample sizes with `max_cells_per_sample`.
@@ -163,7 +163,7 @@ milo.make_nhoods(mdata_milo["rna"])
 Keep raw counts and denoised expectations strictly separated in formal count GLMs:
 
 - **RNA formal DE:** Fit `PyDESeq2`, `edgeR` QL, or `dreamlet` to raw integer counts (`.X` / `.layers["counts"]`) with `~ batch + condition`. Use `.layers["rna_ambient_clean"]` for ambient-clean effect sizes and soup diagnostics—do not pass float ambient-clean sums into NB count GLMs.
-- **Protein formal DE:** Fit count GLMs to `.obsm["protein_raw"]` with `batch` and `.obs["mean_log_ambient_burden"]` as donor-level covariates, and use `.obsm["protein_native"]` / `.obsm["protein_background"]` for ambient-clean effect sizes. Treating rounded `native_posterior` sums as raw NB counts inflated null `edgeR` QL rejections in Mulè CD4 T cells from `4%` to `28%`.
+- **Protein formal DE:** Fit count GLMs to `.obsm["protein_raw"]` with `batch` and `.obs["mean_log_ambient_burden"]` as donor-level covariates, and use `.obsm["protein_native"]` / `.obsm["protein_background"]` for ambient-clean effect sizes. Treating rounded `native_posterior` sums as raw NB counts inflates false positives in formal count GLMs.
 ```
 
 ## Running exploratory counterfactual DE and covariate transfer
@@ -189,8 +189,8 @@ sig_rna = de_sex["rna"].query("is_de_eb")
 ```{warning}
 Treat `differential_expression()` as exploratory screening rather than formal hypothesis testing:
 
-- **Global null:** `is_de_eb` controls FWER tightly (`0%` RNA and `0–1%` protein across 100 shuffled 10-vs-10 Mulè splits, vs. `11–12%` for legacy `is_de_fdr`; `experiments/figures/output/tables/fig4_de_null_100.tsv`).
-- **Partial-null shared-decoder pleiotropy:** When true donor effects shift a subset of features, decoding through a shared latent space can spill onto correlated null genes (`0.50` FDP for EB-t and `0.44` for `is_de_fdr` at `N=4` donors/group in `experiments/figures/output/tables/ed5_de_power_fdr.tsv`, dropping to `0.00` for EB-t at `N >= 6`, whereas pseudobulk `edgeR` and `PyDESeq2` stay at `0.00` across `N=4..8`).
+- **Prefer `is_de_eb` over legacy `is_de_fdr`:** The composite-null Empirical-Bayes moderated t-test (`is_de_eb`) controls global-null false positives much more tightly than the legacy donor bootstrap (`is_de_fdr`).
+- **Partial-null shared-decoder pleiotropy:** When true donor effects shift a subset of features, decoding through a shared latent space can spill onto correlated null genes—especially with small groups (`< 6` donors/group).
 - **Formal confirmation:** Confirm reported DE hits on raw pseudobulk counts via {meth}`~hdprovi.HDProVI.export_pseudobulk`.
 ```
 
@@ -247,7 +247,7 @@ Left: exploratory counterfactual RNA DE in CD4 T cells comparing Male versus Fem
 
 ### What we observe
 
-- **Sex DE positive control (left):** Cleanly isolates `XIST` ($\text{log}_2\text{FC} \approx -3.4$) alongside Y-chromosome transcripts (`RPS4Y1`, `DDX3Y`, `UTY`) at bootstrap $P(|\text{LFC}| > 0.5) = 1.0$. The plotted showcase fit calls `9` genes under legacy `is_de_fdr`; in the dedicated `F vs M` benchmark ledger (`experiments/figures/output/tables/number_ledger.md`), the recommended `is_de_eb` test calls `8` genes (100% sex-linked), while legacy `is_de_fdr`, `edgeR`, and `PyDESeq2` each call `10` genes.
+- **Sex DE positive control (left):** Cleanly isolates `XIST` ($\text{log}_2\text{FC} \approx -3.4$) alongside Y-chromosome transcripts (`RPS4Y1`, `DDX3Y`, `UTY`) at bootstrap $P(|\text{LFC}| > 0.5) = 1.0$. For routine reporting, filter with `is_de_eb` rather than legacy `is_de_fdr` and confirm key hits on raw pseudobulk counts.
 - **Cross-seed stability (right):** `native_posterior` rankings remain tightly reproducible across independent GPU fits (median Spearman $r = 0.948$ across all 83 biological proteins; latent `u` kNN overlap $= 0.42$).
 
 ## Next steps

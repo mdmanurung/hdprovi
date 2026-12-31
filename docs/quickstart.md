@@ -117,7 +117,7 @@ model.train()
 ```
 
 ```{tip}
-The standalone script `python docs/examples/first_fit.py data/` runs this entire workflow with `accelerator="cpu"` (~10 minutes on a single CPU thread). Switch to `accelerator="gpu"` when a CUDA GPU is available (~12 seconds for 5,000 cells; see [Installation](installation.md) for scaling benchmarks).
+The standalone script `python docs/examples/first_fit.py data/` runs this entire workflow with `accelerator="cpu"` (~10 minutes on a single CPU thread). Switch to `accelerator="gpu"` when a CUDA GPU is available (~15 seconds for 5,000 cells; see [Installation](installation.md) for hardware sizing).
 ```
 
 ## Inspecting the outputs
@@ -142,13 +142,13 @@ report = model.run_diagnostics(
 print(report.to_markdown())
 ```
 
-### What we observe on 10x 5k PBMCs
+### What to verify on 10x 5k PBMCs
 
-In illustrative GPU runs on this dataset (`docs/examples/first_fit.py`), denoised `native_posterior` counts stay high in RNA-positive populations—around median **505** counts for CD3 in T cells and **404** for CD19 in B cells—while dropping near zero in RNA-negative cells (**8** for CD3 and **0** for CD19). Two runs with the same fixed `scvi.settings.seed` on the same GPU type reproduced identical medians, whereas other random seeds varied modestly (497–542 for CD3 and 385–519 for CD19; exact count scales also shift slightly across releases as priors evolve).
+After running `docs/examples/first_fit.py`, check that denoised `native_posterior` counts remain high in lineage-positive populations (CD3 in `CD3E`-expressing T cells and CD19 in `MS4A1`-expressing B cells) while collapsing near zero in RNA-negative cells, and that `report.model_status` reports `"OK"` or `"WARN"` with positive marker concordance. Set `scvi.settings.seed` for deterministic reruns on the same GPU; modest count-scale variation across different random seeds is expected.
 
 ## Next steps
 
-- **[Scope and limits](scope.md):** Review tested data regimes, package comparisons, and where HDProVI should not be relied on.
+- **[Scope and limits](scope.md):** Review modeling assumptions, when to choose another tool, and where HDProVI should not be relied on.
 - **[PBMC cohort showcase](guides/pbmc_showcase.md):** Walk through multi-donor denoising, false-coexpression checks, Bayes gating, and executable diagnostics on 53,974 human PBMCs.
 - **[RNA denoising & batch correction](guides/rna_and_batch_correction.md):** Add whole-transcriptome ambient RNA removal, sparse post-fit non-HVG decoding, and sparsity-preserving batch correction.
 - **[Reading the outputs](guides/outputs.md):** Quick lookup table for every output scale and every diagnostic flag.

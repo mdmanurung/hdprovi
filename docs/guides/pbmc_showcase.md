@@ -86,7 +86,7 @@ Left: UMAP of the cell-state latent `u` across the 20-donor Mulè PBMC cohort. R
 The cell-state space `u` cleanly separates major immune lineages across donors while `native_posterior` drives off-target background medians near zero:
 
 - **Off-target suppression:** `CD8_PROT` in non-CD8 T cells falls from `31.0 → 0.0`, `CD16_PROT` in non-NK/monocytes from `10.0 → 0.0`, `CD3_PROT` in non-T cells from `7.0 → 0.3`, `CD14_PROT` in non-monocytes from `6.0 → 0.1`, `CD19_PROT` in non-B cells from `3.0 → 0.0`, and the unstained control from `3.0 → 0.0`.
-- **On-target retention:** True lineage signal stays intact, reaching a positive-lineage retention score (`positive_score`) of `0.902` across 5 benchmark seeds (`experiments/figures/output/tables/number_ledger.md`).
+- **On-target retention:** True lineage signal stays intact on target populations while off-target background drops sharply.
 
 ## Visualizing before vs. after decontamination on UMAP
 
@@ -158,14 +158,7 @@ Comparing columns reveals how background anchoring changes biaxial structure:
 - **Cross-lineage pairs:** `CD19+CD14+` drops from `12.2%` in `totalVI` to `0.1%` in both HDProVI columns, and `CD3+CD19+` drops to `0.3%` (`native_posterior`) and `0.2%` (compound-gated).
 - **Obligate positive control (`CD19/CD20`):** Genuine B-cell coexpression stays intact at `11.1%` (`native_posterior`) and `11.0%` (compound-gated), versus `11.7%` in `totalVI` and `22.0%` in `Raw ADT` (where raw ambient background adds off-target co-positivity).
 
-### Comparing complementary operating points
-
-A fixed 3-count cutoff favors methods that subtract background. To evaluate trade-offs honestly, we also check sensitivity-matched and rank-based metrics across 5 seeds on the same stained Mulè cells (excluding the 773 unstained cells; benchmark figures and ledger in `experiments/figures/output/png/fig2.png`, `experiments/figures/output/png/ed_fig7.png`, and `experiments/figures/output/tables/number_ledger.md`):
-
-- **Equal sensitivity (95% true-positive recall):** At fixed 95% recall, `totalVI` achieves a lower `CD4+CD8+` false discovery proportion than HDProVI (`0.167` vs. `0.314`).
-- **Fc-sticky `CD3+CD14+` pairs (`≥ 3` counts):** Remain elevated across every method—`43.5%` for HDProVI, `45.5%` for scAR, and `77.5%` for totalVI.
-- **True T-cell coexpression recall:** At the fixed 3-count threshold, `CD3+CD4+` recall is `0.895` (`totalVI`: `0.986`) and `CD3+CD8+` is `0.838` (`totalVI`: `0.988`).
-- **Within-lineage dynamic range:** Spearman rank correlation with raw counts inside positive lineages is `0.997` for HDProVI (`0.997 ± 0.0004` across 5 Mulè seeds; `0.993` median across 6 cohorts in [Why each default](../defaults.md)), compared with `0.936` for scAR, `0.894` for dsb, and `0.745` for totalVI.
+Keep in mind that a fixed 3-count cutoff favors background-subtracting methods, and strongly Fc-sticky pairs (such as `CD3+CD14+` on monocytes) can remain elevated across denoising methods; always inspect raw counts alongside `positive_probability` and tune gating guards to your panel.
 
 ```{tip}
 On high-background cohorts, tighten binary calls with `gate_proteins(..., min_native_counts=1.0, min_fold_over_background=2.0)`. On shallow panels with dim biological markers, start from the pure Bayes threshold (`min_native_counts=0.0`, `min_fold_over_background=None`) to avoid clipping dim positives.
@@ -253,7 +246,7 @@ Left: `log1p` denoised native sums versus raw ADT sums across all 83 biological 
 Across the 20 stained donors, HDProVI removes ~`15–22%` of total ADT counts per donor (~`20%` overall), whereas the `unstained` control sheds ~`95%` of its counts.
 
 ```{warning}
-In this walkthrough, the `unstained` control cells were included during training, so ~`95%` removal is in-sample (`81.7%` mean across 5 in-sample seeds; `experiments/figures/output/tables/ed_fig8_metrics.tsv`). When unstained cells are held out of training, v4.1 `gamma_poisson` `native_posterior` removes `74.0%` of their counts across 5 seeds (`73.3–74.5%` in `experiments/figures/output/tables/fig2_summary.tsv`; `72.6%` in [Why each default](../defaults.md)), leaving residual counts mainly on abundant ubiquitous proteins such as CD18 and HLA-ABC. Register known unstained controls via `unstained_key` or calibrate held-out intervals with {func}`~hdprovi.calibrate_protein_intervals`.
+In this walkthrough, the `unstained` control cells were included during training, so ~`95%` removal is in-sample. When unstained cells are held out of training, residual background remains higher—concentrated mainly on abundant ubiquitous proteins such as CD18 and HLA-ABC. Register known unstained controls via `unstained_key` or calibrate held-out intervals with {func}`~hdprovi.calibrate_protein_intervals`.
 ```
 
 ## Next steps

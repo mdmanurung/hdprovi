@@ -2,8 +2,6 @@
 
 `protein_noise_model="ambient_isotype"` is HDProVI's default surface-protein likelihood. Rather than relying solely on an unanchored two-component mixture, it uses empty droplets and isotype control antibodies to split each protein's expected count into three physically interpretable components—**ambient soup**, **nonspecific binding**, and **native biological signal**.
 
-On the Mulè PBMC benchmark cohort, the model removed `94.5%` of counts on a held-out isotype control that was not declared as an isotype (5 seeds, `94.1–95.0%`; `experiments/figures/output/tables/fig2_heldout_iso.tsv`).
-
 ````{admonition} Key features
 :class: tip
 
@@ -123,7 +121,7 @@ $$
   \frac{\theta_p + y_{cp}}{\theta_p / \mu^{\text{fg}}_{cp} + 1}
 $$
 
-  Conditioning on observed counts preserves sharp within-lineage dynamic range—reaching median positive-lineage Spearman rank agreement `0.993` across 6 benchmark cohorts ([Why each default](defaults.md)) and `0.997` across 5 Mulè PBMC seeds (`experiments/figures/output/tables/fig2_summary.tsv`).
+  Conditioning on observed counts preserves sharp within-lineage dynamic range while collapsing background cells toward zero.
 
 Isotype columns are omitted by default (`drop_isotypes=True`) and are `NaN` in `get_protein_foreground_probability()`. Unmeasured donor–protein entries stay `NaN` unless `impute_unmeasured=True`.
 
@@ -146,30 +144,17 @@ cal = calibrate_protein_intervals(
 - **`estimand="count"` (default):** Each draw samples foreground with probability `positive_probability` (else `0`) and splits $y_{cp}$ using the exact shared-dispersion $\text{BetaBinomial}(y_{cp},\, \theta_p s_{cp},\, \theta_p (1 - s_{cp}))$, guaranteeing every draw stays in $[0, y_{cp}]$ and compatible with integer-offset calibration.
 - **`estimand="rate"`:** Returns continuous underlying native-rate intervals $p \cdot \text{Gamma}(\theta_p + y_{cp},\, \theta_p / \mu_{\text{fg}} + 1)$ with $p \sim \text{Beta}(\theta_p s_{cp},\, \theta_p (1 - s_{cp}))$ (incompatible with integer-offset calibration).
 
-Pool draws across **multiple independent training seeds** (using `n_draws=100` per seed; `25` draws lose 4–9 points of tail coverage). In pilot benchmarks, a single fit covered planted native counts at `83%` for nominal `95%` intervals, rising to `89%` across 5 pooled seeds (`between_seed_share` reports the fraction of spread driven by seed disagreement).
+Follow three practical rules when constructing and calibrating native-count intervals:
 
-Key findings when calibrating against negative controls (unstained cells kept out of training, or a boolean `cells x proteins` absent-marker mask) via {func}`~hdprovi.calibrate_protein_intervals`:
-
-- **Simulation transfer:** On both simulations, a global offset (`1` and `2` counts) transferred `95%` nominal coverage onto stained signal cells (`0.948` on both, up from `0.89` and `0.84` pre-calibration), though worst-case single proteins stood at `0.90` and `0.68`.
-- **Do not use held-out isotypes as calibration controls:** They achieved full coverage even while abundant biological proteins in the same cells remained under-covered.
-- **Per-protein unstained calibration:** On held-out Mulè unstained cells (84 proteins: 83 biological antibodies plus 1 held-out undeclared isotype), a single global offset left `6/84` proteins uncalibrated (led by CD18 at `50%`, HLA-ABC at `58%`, and CD5 at `60%`). Passing `per_protein=True` (default `max_offset=None`) and `observed_counts` brings all 84 proteins into calibration (`0/84` uncalibrated, minimum `93.0%`) with zero median width increase on already-calibrated markers and `upper <= y` preserved everywhere.
-
-### Avoiding false marker coexpression
-
-Unanchored single-level multimodal VAEs such as `totalVI` can produce synthetic double-positive populations (e.g., `CD4+CD8+` T cells or `CD19+CD14+` streaks) via four compounding mechanisms:
-
-1. **Non-subtracted multiplicative foreground:** `totalVI`'s `get_normalized_expression(..., include_protein_background=False)` returns $(1 - \pi_{cp})\,\beta_{cp}\,\alpha_{cp}$, retaining background $\beta_{cp}$ inside foreground predictions.
-2. **Shared-latent smoothing across sparse 3'-mRNA boundaries:** High *CD4* mRNA dropout places CD4 and CD8 T cells in adjacent transcriptional neighborhoods, so decoding smooth prior weights $1 - \pi_{cp}(z_c)$ bridges them into `CD4+CD8+` cells.
-3. **Unmodeled per-cell ambient/Fc coupling:** Without empty-droplet or isotype anchoring, correlated technical noise (debris, Fc-sticky monocytes) enters `z` and creates cross-lineage diagonal streaks (`CD19+CD14+`, `CD3+CD14+`).
-4. **Prior-only decoding:** Decoding $1 - \pi_{cp}(z_c)$ alone predicts positive signal whenever nearby latent cells express a marker, even when the cell's own $y_{cp}$ sits at background.
-
-HDProVI breaks all four links via additive $A_{cp} + N_{cp}$ subtraction, 15% modality dropout in `qu`, count-conditioned `native_posterior` + robust Bayes positivity, and optional compound gating (`min_native_counts=3.0, min_fold_over_background=2.0`)—reducing Mulè `CD4+CD8+` (`≥ 3` counts) from `68.5%` in `totalVI` (`73.9%` within T cells) to `1.8%` (`2.0%` within T cells; `2.3% ± 0.8%` across 5 held-out seeds) with `native_posterior` and `1.0%` (`1.3%` within T cells) with compound gating, while preserving genuine `CD19+CD20+` B cells (`11.1%` / `11.0%` vs. `11.7%` in `totalVI` and `22.0%` raw; see [PBMC cohort showcase](guides/pbmc_showcase.md)).
+- **Pool multiple seeds with `n_draws=100`:** Single-fit variational intervals under-cover true native counts; pool draws across multiple independent training seeds (inspect `between_seed_share` for seed disagreement) and keep `n_draws=100` per seed so 95% interval tails remain stable.
+- **Calibrate per protein on held-out negative controls:** Pass `per_protein=True` (default `max_offset=None`) and `observed_counts` to {func}`~hdprovi.calibrate_protein_intervals` using held-out unstained cells or a boolean `cells x proteins` absent-marker mask so abundant ubiquitous markers (such as CD18 and HLA-ABC) achieve target coverage without inflating widths on already-calibrated markers while preserving `upper <= y`.
+- **Do not calibrate on held-out isotypes:** Isotype controls can achieve full coverage even while abundant biological proteins in the same cells remain under-covered.
 
 ## Known limits
 
 Review these structural limits before drawing conclusions from negative controls or long training runs:
 
-- **In-sample vs. unseen cell populations:** On Mulè unstained cells included in training, the model removed `81.7%` of counts (5 seeds, `78.1–86.4%`; `experiments/figures/output/tables/ed_fig8_metrics.tsv`). When kept out of training, removal dropped to `74.0%` (5 seeds, `73.3–74.5%`; `experiments/figures/output/tables/fig2_summary.tsv`; `72.6%` in the 3-seed sweep in [Why each default](defaults.md)), with residual counts concentrated on abundant ubiquitous markers (CD18, HLA-ABC). Include representative populations during training or register known unstained controls via `unstained_key`.
+- **In-sample vs. unseen cell populations:** Background removal is stronger when representative populations are seen during training than on completely unseen populations (where residual counts concentrate on abundant ubiquitous markers such as CD18 and HLA-ABC). Include representative populations during training or register known unstained controls via `unstained_key`.
 - **Native vs. nonspecific identifiability:** Where the data cannot separate $S$ from $N$ (or during overly long fits where native signal absorbs ambient), native and nonspecific parts are not uniquely identified; always inspect `model.run_diagnostics()` and `model.get_decontamination_diff()`.
 - **Missing `droplet_counts`:** Hand-constructed `AmbientProfile` objects without `droplet_counts` fall back to a $\mathcal{N}(0, 2^2)$ log-burden prior instead of empirical empty-droplet centering.
 - **Donors without isotype controls in multi-cohort panels:** Target-only donors fall back to the batch-level nonspecific baseline `softplus(nuisance_eta)` ($h = 0$) rather than hard-zeroing nonspecific binding (RNA-only donors remain `0`); inspect `model.sample_noise_modes_` to verify resolved per-sample modes.
@@ -177,5 +162,5 @@ Review these structural limits before drawing conclusions from negative controls
 ## Next steps
 
 - **[PBMC cohort showcase](guides/pbmc_showcase.md):** See `ambient_isotype` denoising, coexpression marginals, and diagnostics on real human PBMCs.
-- **[Why each default](defaults.md):** Inspect the multi-cohort ablation evidence behind `fore_scale_min_margin`, `outlier_bg_prob`, and hierarchical efficiency priors.
-- **[Scope and limits](scope.md):** Review tested cohort regimes and where alternative tools fit better.
+- **[Reading the outputs](guides/outputs.md):** Look up units, shapes, and diagnostic flags for every protein output.
+- **[Scope and limits](scope.md):** Review modeling assumptions and where alternative tools fit better.

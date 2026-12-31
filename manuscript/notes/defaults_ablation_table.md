@@ -1,6 +1,8 @@
-# Why each default
+# Manuscript Material — Hyperparameter Defaults & Ablation Table (Suppl. Table S2)
 
-This page lists the defaults of {class}`~hdprovi.HDProVI` and {meth}`~hdprovi.HDProVI.train`—both user-facing parameters and internally locked architectural constants—along with their provenance and benchmark evidence.
+> **Provenance:** Moved from `docs/defaults.md` so ReadTheDocs stays focused on user-facing workflows while retaining the complete hyperparameter provenance and multi-cohort ablation ledger for the manuscript Methods and Supplementary Tables.
+
+This table lists the defaults of `HDProVI` and `HDProVI.train`—both user-facing parameters and internally locked architectural constants—along with their provenance and benchmark evidence.
 
 - **Tested:** Directly ablated against alternatives in HDProVI benchmarks.
 - **Benchmarked:** Used across the full benchmark suite without a separate hyperparameter sweep.
@@ -19,7 +21,7 @@ This page lists the defaults of {class}`~hdprovi.HDProVI` and {meth}`~hdprovi.HD
 | `nonspecific_nonnegative`, `nonspecific_isotype_reg` *(locked)* | `False`, `0.0` | Tested, 3 seeds | Regularization values `0.0–1.0` gave comparable removal in v4.1 (`0.700–0.719` on Mulè, per-seed `0.690–0.728`; `0.694–0.700` on `GSE194315`, per-seed `0.688–0.705`; `experiments/figures/output/tables/ed2_nonspecific_grid.tsv`) |
 | `n_nuisance` | `1` | Not compared | One per-cell factor by default; `n_nuisance > 1` activates locked `nuisance_ortho_reg=1e-2` and warns if fewer than 4 isotype controls are present |
 | `nuisance_ortho_reg` *(locked)* | `0.0` (`n_nuisance=1`), `1e-2` (`>1`) | Reasoned | Off-diagonal Gram penalty on row-normalized nuisance loadings to prevent factor collapse across FcR subclasses |
-| `efficiency_prior_mode` *(locked)* | `"hierarchical"` | Tested, 6 cohorts × 3 seeds | Zero-sum centered Gaussian prior on `log_per_batch_efficiency` (`mean_b(log e_{bp}) = 0`) fixing global scale while keeping cross-batch titration ratios free ([ambient-isotype model](ambient_isotype.md)). Together with `scale_global_priors_by_n_obs=True`, `fore_scale_min_margin=0.3`, and `gamma_poisson` + `outlier_bg_prob=0.01`, lifted 6-cohort removal `52.9% → 79.7%` (Mulè unstained `6.8% → 72.6%`), cut `FDP95` `0.051 → 0.020`, lowered sim MAE `15.7 → 11.1`, and kept `0` dead proteins |
+| `efficiency_prior_mode` *(locked)* | `"hierarchical"` | Tested, 6 cohorts × 3 seeds | Zero-sum centered Gaussian prior on `log_per_batch_efficiency` (`mean_b(log e_{bp}) = 0`) fixing global scale while keeping cross-batch titration ratios free. Together with `scale_global_priors_by_n_obs=True`, `fore_scale_min_margin=0.3`, and `gamma_poisson` + `outlier_bg_prob=0.01`, lifted 6-cohort removal `52.9% → 79.7%` (Mulè unstained `6.8% → 72.6%`), cut `FDP95` `0.051 → 0.020`, lowered sim MAE `15.7 → 11.1`, and kept `0` dead proteins |
 | `fore_scale_min_margin` *(locked)* | `0.3` | Tested, 6 cohorts × 3 seeds | Lower separation margin above `1.0` on `fore_scale` (and `0.3·(A+N)` native floor) preventing flat foreground collapse (`max_flat = 1` across 18 fits; `0` on `10x 5k`, `sim_realistic`, and `sim_stress`) |
 | `rna_dispersion_floor` | `None` | Tested, 5 cohorts × 3 seeds | Opt-in smooth lower offset (`floor + exp(px_r)`) on RNA dispersion `theta` for clonal spikes; defaults to `None` because positive floors worsened general RNA RMSE and 90% interval coverage |
 | `rna_ambient_profile` | `None` | Tested, 7 cohorts × 3 seeds | Opt-in whole-transcriptome-anchored RNA ambient mixture with RT-efficiency coupling and `p >= 0.5` gating; defaults to `None` so fits without empty-droplet RNA matrices remain plain NB |
@@ -62,7 +64,7 @@ This page lists the defaults of {class}`~hdprovi.HDProVI` and {meth}`~hdprovi.HD
 | `max_epochs`, `n_epochs_kl_warmup` | `150`, `100` | Benchmarked | Used across all 30 default-model benchmark fits; below 5,000 cells, 150 epochs missed donor effects in 3 of 24 simulations vs. 0 of 24 at 400 epochs |
 | `lr` | `2e-3` | Inherited (MrVI) | — |
 | `batch_size` | `256` | Inherited (totalVI) | — |
-| Adam `eps`, `weight_decay` | `1e-8`, `1e-8` | Inherited (MrVI) | — |
+| `Adam eps`, `weight_decay` | `1e-8`, `1e-8` | Inherited (MrVI) | — |
 | `early_stopping` (`early_stopping_after_kl_warmup` *(locked)*) | `True` (`True`) | Reasoned | Stopping before warm-up completes under-regularizes the priors |
 | `reduce_lr_on_plateau` *(locked)* | `False` | Inherited (MrVI) | — |
 | `train_size` | `0.9` | Inherited (`scvi-tools`) | — |
@@ -77,9 +79,3 @@ This page lists the defaults of {class}`~hdprovi.HDProVI` and {meth}`~hdprovi.HD
 | `eb_prior_strength` *(locked)* | `50.0` (when `shrinkage="empirical_bayes"`) | Tested across mild and strong lane-shift regimes (`n_empty=60..2000`); avoids over-shrinking low-empty strong-shift lanes (`100.0` degraded L1 error) |
 | `rna_weight_temperature` *(locked)* | `0.01` (`missing_lane_fallback="rna_weighted"`) | Tested across 13-lane `GSE328561` LOO CV; cuts missing-lane L1 error `-23.1%` (`0.226 → 0.174`) vs. `0.10` |
 | `max_adt_umi` | Off (`None`) | Opt-in upper-tail filter when raw droplets contain antibody aggregates |
-
-## Next steps
-
-- **[How the ambient-isotype model works](ambient_isotype.md):** Read the equations and plate diagram behind the locked protein defaults.
-- **[Hyperparameter tuning](guides/autotune.md):** Sweep tunable parameters (`n_latent`, `n_latent_u`, `lr`, `batch_size`) with collapse monitoring.
-- **[Scope and limits](scope.md):** Review tested dataset sizes and study-design limits.
