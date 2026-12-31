@@ -26,17 +26,27 @@ design = check_design(
 )
 ```
 
-Next, we run donor-aware differential abundance across cell types with {meth}`~hdprovi.HDProVI.differential_abundance_test`, aggregating neighborhood density enrichment in `u` at the donor level:
+Next, we run donor-aware differential abundance across cell types with {meth}`~hdprovi.HDProVI.differential_abundance_test`. By default (`method="qlf_nb"`, `normalization="tmm"`), HDProVI fits a donor-by-cell-type Quasi-Likelihood Negative Binomial GLM with Robinson–Oshlack pooled TMM effective library sizes, empirical-Bayes quasi-dispersion moderation, and Kish effective degrees of freedom. This remains calibrated under 10-fold group-correlated cell-count imbalance and major-lineage compositional shifts, and supports multi-covariate adjustment (`covariates=["sex", "batch"]`), paired repeated donors (`donor_key`), and continuous donor predictors (`group_key="age"`). The legacy `u`-space kNN density permutation test remains available via `method="knn_permutation"` (guarded with a warning above 1.5-fold group cell-count imbalance):
 
 ```python
 da = model.differential_abundance_test(
     adata=adata,
     group_key="age_group",
     cell_type_key="celltypist",
+    covariates=["sex", "batch"],
     sample_subset=donor_ids,
-    k=30,
+    method="qlf_nb",
+    normalization="tmm",
     min_samples_per_group=5,
-    n_permutations=199,
+)
+
+# Continuous donor predictor (e.g., numeric age adjusted for sex and batch)
+da_age = model.differential_abundance_test(
+    adata=adata,
+    group_key="age",
+    cell_type_key="celltypist",
+    covariates=["sex", "batch"],
+    sample_subset=donor_ids,
 )
 ```
 
@@ -168,9 +178,16 @@ Keep raw counts and denoised expectations strictly separated in formal count GLM
 
 ## Running exploratory counterfactual DE and covariate transfer
 
-For **exploratory** donor-level counterfactual screening directly from ambient-clean decoding, pass explicit `group1` and `group2` to {meth}`~hdprovi.HDProVI.differential_expression` (ungrouped DE without `group1`/`group2` is disabled, and mixed partially-paired designs raise `ValueError`). It supports multi-capture `donor_key` collapse, common-support `admissibility` filtering across contrasted donors, `wt_decoder` whole-transcriptome contrasts, and batch-averaged geometric-mean decoding when `transform_batch=None` (excluding unstained and RNA-only batches from protein batch averaging).
+For **exploratory** donor-level counterfactual screening directly from ambient-clean decoding, pass explicit `group1` and `group2` (or a continuous/binary `covariate_key` such as `"age"`) to {meth}`~hdprovi.HDProVI.differential_expression` (ungrouped DE without `group1`/`group2` or `covariate_key` is disabled, and mixed partially-paired designs raise `ValueError`). It supports multi-capture `donor_key` collapse, multi-covariate donor OLS adjustment (`covariates=["sex", "batch"]`), common-support `admissibility` filtering across contrasted donors, `wt_decoder` whole-transcriptome contrasts, and batch-averaged geometric-mean decoding when `transform_batch=None` (excluding unstained and RNA-only batches from protein batch averaging).
 
-Prefer the McCarthy & Smyth (2009) `limma::treat` composite-null Empirical-Bayes moderated t-test columns (`eb_lfc`, `eb_t_stat`, `eb_pvalue`, `eb_fdr`, `is_de_eb`, testing $H_0: |\text{LFC}| \le \delta$ and reducing to Smyth 2004 at `delta=0`) over the legacy Dirichlet donor-bootstrap columns (`lfc_mean`, `prob_de`, `expected_fdr`, `is_de_fdr`):
+Default safeguards built into `differential_expression()` include:
+
+- **DESeq2 counterfactual RNA size-factor normalization (`normalize_size_factors="auto"`):** Automatically applies group-blind median-of-ratios normalization across donors' counterfactual RNA means when `delta > 0` (`delta >= 0.2` for `decoder_mode="drvi"`), removing softmax compositional drift without hurting `delta=0` calibration.
+- **Group-blind protein prior filtering (`min_protein_mean=1.0`, `min_protein_fg_prob=0.05`):** Excludes unexpressed or background-dominated antibodies (recorded in `excluded_low_expression` and `mean_fg_prob`) before estimating the Smyth Empirical-Bayes prior variance `s0_sq`.
+- **Observed raw pseudobulk diagnostics:** Appends `raw_mean_g1`, `raw_mean_g2`, `raw_lfc`, `pct_nonzero_g1`, `pct_nonzero_g2`, and `n_donors_nonzero` so counterfactual hits can be sanity-checked immediately against observed counts.
+- **Opt-in modes:** Pass `protein_mode="native_posterior"` for efficiency-harmonized observed-cell protein posteriors (recovering within-state protein shifts absorbed by `u`), or `pseudocount="auto"` for a group-blind near-zero RNA pseudocount that scales automatically between 4,000 HVGs and whole-transcriptome decoding.
+
+Prefer the McCarthy & Smyth (2009) `limma::treat` composite-null Empirical-Bayes moderated t-test columns (`eb_lfc`, `eb_t_stat`, `eb_pvalue`, `eb_fdr`, `is_de_eb`, testing $H_0: |\text{LFC}| \le \delta$ and reducing to Smyth 2004 at `delta=0`) over the legacy Dirichlet donor-bootstrap columns (`lfc_mean`, `prob_de`, `expected_fdr`, `is_de_fdr`). Donor-level EB-t statistics and BH FDRs are also returned by {meth}`~hdprovi.HDProVI.get_sample_covariate_effects` when `include_features=True`:
 
 ```python
 de_sex = model.differential_expression(
@@ -178,13 +195,60 @@ de_sex = model.differential_expression(
     group1="M",
     group2="F",
     group_key="sex",
+    covariates=["age_group", "batch"],
     cell_type_key="celltypist",
     cell_type="Tcm/Naive helper T cells",
     n_bootstrap=200,
-    n_permutations=500,  # vectorized delta-consistent donor permutations
+    n_permutations=500,  # vectorized delta-consistent / Freedman-Lane donor permutations
 )
 sig_rna = de_sex["rna"].query("is_de_eb")
+
+# Continuous donor predictor with opt-in auto pseudocount and native_posterior protein DE
+de_age = model.differential_expression(
+    adata,
+    covariate_key="age",
+    covariates=["sex", "batch"],
+    cell_type_key="celltypist",
+    cell_type="Tcm/Naive helper T cells",
+    pseudocount="auto",
+    protein_mode="native_posterior",
+)
 ```
+
+### Opt-in interpretable RNA programs (`decoder_mode="drvi"`)
+
+By default, HDProVI uses the standard MLP RNA decoder (`decoder_mode="mlp"`), which remains the recommended default for routine cohort integration and denoising. When you specifically want **disentangled, directly interpretable per-dimension RNA gene programs**, opt in to the experimental DRVI-style split-additive `logsumexp` RNA decoder (`decoder_mode="drvi"`, leaving the physical `ambient_isotype` protein decoder untouched):
+
+```python
+model_drvi = HDProVI(
+    adata,
+    sample_key="sample",
+    ambient_profile=ambient,
+    isotype_names=isotype_names,
+    decoder_mode="drvi",
+    drvi_kwargs={"n_split": 20, "reuse_weights": "everywhere"},
+)
+model_drvi.train()
+
+# Inspect per-split reconstruction effect, donor variance fraction, and vanished dimensions
+dim_stats = model_drvi.get_latent_dimension_stats(adata)
+
+# Score gene programs per split (out-of-distribution / within-distribution)
+split_eff = model_drvi.get_split_effects(adata, method="both", top_n=15)
+
+# Test split activity across donor groups or covariates with Smyth EB-t + top OOD genes
+split_de = model_drvi.test_split_effects(
+    adata,
+    group1="old",
+    group2="young",
+    group_key="age_group",
+    covariates=["sex", "batch"],
+    cell_type_key="celltypist",
+    cell_type="Tcm/Naive helper T cells",
+)
+```
+
+{meth}`~hdprovi.HDProVI.run_diagnostics` automatically runs {func}`~hdprovi.diagnostics.check_drvi_posterior_collapse` on DRVI-mode models to flag excessive vanished dimensions, and {func}`~hdprovi.plot_latent_dimension_stats` visualizes active versus vanished splits alongside their donor variance share. Note that `decoder_mode="drvi"` is opt-in and experimental: it supports `save()`/`load()`, Arches `load_query_data()`, `WholeTranscriptomeDecoder`, and `zinb`, while trading slightly different unsupervised embedding geometry for direct additive gene-program attribution.
 
 ```{warning}
 Treat `differential_expression()` as exploratory screening rather than formal hypothesis testing:

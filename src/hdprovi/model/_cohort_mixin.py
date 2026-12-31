@@ -40,6 +40,8 @@ from ._cohort_v2 import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     import numpy.typing as npt
     from anndata import AnnData
     from mudata import MuData
@@ -207,62 +209,81 @@ class _CohortMixin:
         cell_type_key: str,
         adata: AnnData | MuData | None = None,
         *,
+        method: Literal["qlf_nb", "knn_permutation"] = "qlf_nb",
+        covariates: str | Sequence[str] | None = None,
+        normalization: Literal["tmm", "libsize"] = "tmm",
         k: int = 50,
         sample_subset: list[str] | None = None,
         batch_size: int = 128,
-        min_samples_per_group: int = 8,
+        min_samples_per_group: int | None = None,
         n_permutations: int = 9999,
         donor_key: str | None = None,
         strata_key: str | None = None,
         random_state: int | None = 0,
     ) -> pd.DataFrame:
-        """Donor-level permutation test of differential abundance per cell group.
+        """Donor-level test of differential abundance per discrete cell group.
 
-        The per-cell score is the kNN log-enrichment of one level of the two-level sample
-        covariate ``group_key`` against the other, as in :meth:`differential_abundance`.
-        The statistic of each cell group in ``cell_type_key`` (for example cell-type labels) is the
-        mean score over its cells. Sample labels are permuted, never cells: every split when
-        there are at most 10,000 (an exact test), else ``n_permutations`` random splits
-        with ``p = (1 + b) / (1 + n)``. The test is two-sided, and ``padj`` is
-        Benjamini-Hochberg over the cell groups.
+        By default (``method="qlf_nb"``), fits a contrast-blind Quasi-Likelihood Negative Binomial
+        GLM across biological donors with Robinson-Oshlack pooled TMM effective library sizes,
+        Smyth Empirical-Bayes dispersion moderation with Phipson upper-tail outlier protection,
+        Kish Satterthwaite effective degrees of freedom, and exact zero-pseudocount deviance LRT
+        F-tests (with ``edgeR::predFC``-style shrunken display ``log2fc`` under complete separation).
+        Supports unblocked, multi-covariate (``covariates``), continuous (numeric ``group_key``),
+        between-donor, and within-donor paired longitudinal designs, remaining calibrated under
+        strong (10x) cell-count imbalance and compositional closure.
+
+        Legacy ``method="knn_permutation"`` retains donor-level kNN density-ratio permutations in
+        ``u`` (exact when at most 10,000 splits, else ``n_permutations`` random splits), emitting
+        a warning if group cell counts are imbalanced by more than 1.5x.
 
         Parameters
         ----------
         group_key
-            Sample-level ``adata.obs`` column with exactly two levels.
+            Sample-level ``adata.obs`` column to test: a binary factor (or, with ``method="qlf_nb"``,
+            a numeric continuous covariate such as age).
         cell_type_key
-            Cell-level ``adata.obs`` column defining the cell groups tested.
+            Cell-level ``adata.obs`` column defining the discrete cell groups tested.
         adata
-            AnnData object. Defaults to the object used to initialise the model.
+            AnnData or MuData object. Defaults to the object used to initialise the model.
+        method
+            ``"qlf_nb"`` (default, calibrated Quasi-Likelihood NB GLM) or ``"knn_permutation"``
+            (legacy kNN log-enrichment permutation test in ``u``).
+        covariates
+            Optional sample-level ``adata.obs`` column name or list of column names to adjust for
+            (e.g. ``["sex", "batch"]``). Supported with ``method="qlf_nb"``.
+        normalization
+            Effective library-size normalization for ``method="qlf_nb"``: ``"tmm"`` (default,
+            Robinson-Oshlack pooled-reference TMM robust to compositional closure) or ``"libsize"``
+            (raw donor cell counts).
         k
-            As in :meth:`differential_abundance`.
+            Neighbours per cell when ``method="knn_permutation"`` (ignored by ``"qlf_nb"``).
         sample_subset
-            Restrict to these samples: they are the only reference samples, and only
-            their cells enter the statistic and ``n_cells``.
+            Restrict to these samples: only their cells enter the test and ``n_cells``.
         batch_size
-            Dataloader batch size.
+            Dataloader batch size when ``method="knn_permutation"``.
         min_samples_per_group
-            Smallest number of samples allowed per level (default 8).
+            Smallest number of donors/samples allowed per level (defaults to ``4`` for ``"qlf_nb"``
+            and ``8`` for ``"knn_permutation"``).
         n_permutations
-            Random splits when exact enumeration exceeds 10,000.
+            Random splits when ``method="knn_permutation"`` exceeds 10,000 exact splits.
         donor_key
             Column in ``adata.obs`` of the donor behind each sample; ``None`` uses the
-            ``donor_key`` given to ``setup_anndata``. With donors that each have one level of
-            ``group_key``, whole donors are permuted between levels (between-donor design). With
-            donors that each have both levels (paired longitudinal design), the statistic of a
-            cell group is the mean over donors of the donor's log-ratio, ``log p(level_a)`` minus
-            ``log p(level_b)`` of the density of that group's cells, and the null flips the sign of
-            each donor's log-ratio. Mixed designs raise an error.
+            ``donor_key`` given to ``setup_anndata``. Collapses technical replicates for
+            between-donor designs and fits paired within-donor contrasts when donors span both
+            levels of ``group_key``. Mixed designs raise an error.
         strata_key
-            Column in ``adata.obs``, constant within each sample, inside which labels are permuted.
+            Optional sample-level stratification column (added as a covariate in ``"qlf_nb"``, or
+            used to restrict label permutations in ``"knn_permutation"``).
         random_state
-            Seed of the random splits (default 0). ``None`` uses :attr:`scvi.settings.seed`.
+            Seed for ``method="knn_permutation"`` random splits (default 0). ``None`` uses
+            :attr:`scvi.settings.seed`.
 
         Returns
         -------
-        :class:`~pandas.DataFrame` indexed by cell group, with ``statistic``, ``n_cells``,
-        ``pvalue``, ``padj`` and the design (``group_a`` and ``group_b`` are the two levels of
-        ``group_key``, samples per level, number of splits, ``exact``).
+        :class:`~pandas.DataFrame` indexed by cell group. With ``method="qlf_nb"``, returns
+        ``log2fc``, ``statistic``, ``F_stat``, ``n_cells``, ``pvalue``, ``padj``,
+        ``is_complete_separation``, and design metadata. With ``method="knn_permutation"``,
+        returns ``statistic``, ``n_cells``, ``pvalue``, ``padj``, and permutation metadata.
         """
         self._check_if_trained(warn=False)
         donor_key = self._resolve_donor_key(donor_key)
@@ -270,7 +291,12 @@ class _CohortMixin:
         obs_df = self._get_obs_df(adata)
         if cell_type_key not in obs_df:
             raise KeyError(f"cell_type_key column {cell_type_key!r} is not in adata.obs.")
-        cov_keys = [group_key, *([strata_key] if strata_key is not None else [])]
+        cov_list = (
+            []
+            if covariates is None
+            else ([covariates] if isinstance(covariates, str) else [str(c) for c in covariates])
+        )
+        cov_keys = list(dict.fromkeys([group_key, *cov_list, *([strata_key] if strata_key is not None else [])]))
         selected_samples, _ = validate_sample_metadata(
             obs_df,
             sample_key=self.sample_key,
@@ -286,7 +312,9 @@ class _CohortMixin:
             group_key=group_key,
             cell_type_key=cell_type_key,
             validated_sample_order=selected_samples,
-            density_estimator="knn",
+            method=method,
+            covariates=cov_list,
+            normalization=normalization,
             k=k,
             batch_size=batch_size,
             min_samples_per_group=min_samples_per_group,
@@ -296,7 +324,8 @@ class _CohortMixin:
             strata_key=strata_key,
             random_state=random_state,
         )
-        result.attrs["density_estimator"] = "knn"
+        if method == "knn_permutation":
+            result.attrs["density_estimator"] = "knn"
         return result
 
     def get_outlier_cell_sample_pairs(

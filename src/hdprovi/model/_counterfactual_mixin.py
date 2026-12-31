@@ -15,6 +15,15 @@ from tqdm import tqdm
 from hdprovi.module._components import _eval_mode
 
 from ._cohort import _loader_order
+from ._drvi_interpretability import (
+    get_latent_dimension_stats as _get_latent_dimension_stats,
+)
+from ._drvi_interpretability import (
+    get_split_effects as _get_split_effects,
+)
+from ._drvi_interpretability import (
+    test_split_effects as _test_split_effects,
+)
 from ._perturb_counterfactual import (
     ot_counterfactual_pairing as _ot_counterfactual_pairing,
 )
@@ -224,9 +233,18 @@ class _CounterfactualMixin:
         batch_size: int = 256,
         transform_batch: int | str | None = None,
         wt_decoder: WholeTranscriptomeDecoder | None = None,
+        pseudocount: float | Literal["auto"] | None = None,
+        normalize_size_factors: bool | Literal["auto"] = "auto",
+        delta: float = 0.0,
+        fdr_target: float = 0.05,
         impute_unmeasured: bool = False,
     ) -> xr.Dataset:
         """Closed-form ridge OLS (unpenalized intercept) of sample covariates onto ``eps`` and features.
+
+        When ``include_features=True``, also computes donor-level OLS Empirical-Bayes moderated t /
+        ``limma::treat`` statistics (``rna_eb_t_stat``, ``rna_eb_pvalue``, ``rna_eb_fdr``,
+        ``protein_native_eb_t_stat``, ``protein_native_eb_pvalue``, ``protein_native_eb_fdr``)
+        for every covariate term in its original units.
 
         Parameters
         ----------
@@ -247,7 +265,7 @@ class _CounterfactualMixin:
             :meth:`get_outlier_cell_sample_pairs`. Each cell/group fits the covariate design
             only over supported samples.
         include_features
-            Also fit gene and protein expression.
+            Also fit gene and protein expression (ridge slopes + EB moderated t / ``limma::treat``).
         cell_type_key
             Column of ``adata.obs`` to average the gene and protein effects by.
         batch_size
@@ -258,6 +276,20 @@ class _CounterfactualMixin:
         wt_decoder
             Optional fitted :class:`~hdprovi.WholeTranscriptomeDecoder` to estimate RNA
             covariate slopes across all expressed genes when ``include_features=True``.
+        pseudocount
+            RNA log2 pseudocount when ``include_features=True``: ``None`` (default) uses ``0.5``
+            at library size 10,000; ``"auto"`` uses the unweighted donor-pooled 90th-percentile
+            near-zero decoded rate; or pass a positive float.
+        normalize_size_factors
+            Apply DESeq2 median-of-ratios normalization to counterfactual RNA donor means before
+            log2 regression: ``"auto"`` (default) enables it when ``delta > 0`` and disables it
+            at ``delta == 0``; pass ``True`` or ``False`` to force.
+        delta
+            Smallest absolute log2 slope tested under the composite null ``H0: |beta| <= delta``
+            for the Empirical-Bayes ``limma::treat`` p-values when ``include_features=True``
+            (default ``0.0`` for exact Smyth moderated t-test).
+        fdr_target
+            Target Benjamini-Hochberg FDR stored in output metadata.
         impute_unmeasured
             Return the model's prediction for proteins a sample did not measure. By default they are ``NaN``.
         """
@@ -276,8 +308,11 @@ class _CounterfactualMixin:
             library_size=1e4,
             transform_batch=transform_batch,
             wt_decoder=wt_decoder,
-            pseudocount=None,
+            pseudocount=pseudocount,
             protein_pseudocount=0.5,
+            normalize_size_factors=normalize_size_factors,
+            delta=delta,
+            fdr_target=fdr_target,
             impute_unmeasured=impute_unmeasured,
         )
 
@@ -288,6 +323,9 @@ class _CounterfactualMixin:
         group1: str | Sequence[Any] | None = None,
         group2: str | Sequence[Any] | None = None,
         group_key: str | None = None,
+        covariate_key: str | None = None,
+        covariates: str | Sequence[str] | None = None,
+        sample_subset: Sequence[Any] | None = None,
         cell_type_key: str | None = None,
         cell_type: str | Sequence[str] | None = None,
         donor_key: str | None = None,
@@ -300,29 +338,35 @@ class _CounterfactualMixin:
         batch_size: int = 256,
         transform_batch: int | str | None = None,
         wt_decoder: WholeTranscriptomeDecoder | None = None,
+        pseudocount: float | Literal["auto"] | None = None,
+        normalize_size_factors: bool | Literal["auto"] = "auto",
+        protein_mode: Literal["counterfactual", "native_posterior"] = "counterfactual",
         min_group_mean: float = 0.0,
+        min_protein_mean: float = 1.0,
+        min_protein_fg_prob: float = 0.05,
         random_state: int = 0,
         impute_unmeasured: bool = False,
         n_permutations: int = 0,
     ) -> dict[str, pd.DataFrame]:
         """Donor-level counterfactual DE for RNA and ambient-clean native protein.
 
-        Requires explicit donor groups ``group1`` and ``group2`` (>= 2 donors per group).
-        Calling without donor groups refuses ungrouped cell-level DE; for frequentist
-        count-based DE on raw counts, use :meth:`export_pseudobulk` with donor-pseudobulk
-        PyDESeq2, edgeR, or dreamlet.
+        Requires explicit donor groups ``group1`` and ``group2`` (>= 2 donors per group) or
+        a sample-level ``covariate_key`` (continuous or binary). Calling without donor groups
+        or a covariate refuses ungrouped cell-level DE; for formal frequentist count-based DE
+        on raw counts, use :meth:`export_pseudobulk` with donor-pseudobulk PyDESeq2, edgeR,
+        or dreamlet.
 
         Every table includes McCarthy & Smyth (2009) ``limma::treat`` composite-null
         Empirical-Bayes moderated t-test columns (``eb_lfc``, ``eb_t_stat``, ``eb_pvalue``,
         ``eb_fdr``, ``is_de_eb``; exact Smyth 2004 moderated t-test when ``delta == 0``)
         computed across biological donors (with automatic paired within-donor testing when
-        ``donor_key`` pairs donors across ``group1`` and ``group2``), alongside directional
-        Dirichlet donor-bootstrap summaries (``lfc_mean``, ``prob_de``, ``expected_fdr``,
-        ``is_de_fdr``). ``n_permutations > 0`` adds fast vectorized donor-label permutation
-        p-values and Benjamini-Hochberg FDR (``permutation_pvalue``, ``permutation_fdr``,
-        ``is_de_permutation``) using the composite-null ``limma::treat`` test when ``delta > 0``
-        (or ``|eb_t_stat|`` when ``delta == 0``). Emits a warning if any contrasted donor has
-        zero observed cells in the queried cell selection.
+        ``donor_key`` pairs donors across ``group1`` and ``group2``, and optional donor-level
+        OLS adjustment for ``covariates``), alongside raw pseudobulk diagnostic columns
+        (``raw_mean_g1``, ``raw_mean_g2``, ``raw_lfc``, ``pct_nonzero_g1``, ``pct_nonzero_g2``,
+        ``n_donors_nonzero``) and directional Dirichlet donor-bootstrap summaries in 2-group
+        mode. ``n_permutations > 0`` adds fast vectorized donor-label or Freedman-Lane
+        residual permutation p-values and Benjamini-Hochberg FDR (``permutation_pvalue``,
+        ``permutation_fdr``, ``is_de_permutation``).
 
         Parameters
         ----------
@@ -330,11 +374,21 @@ class _CounterfactualMixin:
             AnnData or MuData to use. Defaults to the object the model was set up with.
         group1
             First donor group: a level of ``group_key``, or a list of sample names. Fold changes are ``group1``
-            over ``group2``.
+            over ``group2``. Mutually exclusive with ``covariate_key``.
         group2
             Second donor group, given in the same way as ``group1``.
         group_key
             Column of ``adata.obs`` that holds the group of each sample. Not needed with lists of sample names.
+        covariate_key
+            Optional sample-level column of ``adata.obs`` (continuous numeric or binary) to test
+            across donors via donor OLS Empirical-Bayes ``limma::treat`` without specifying
+            ``group1``/``group2``.
+        covariates
+            Optional sample-level column name or list of column names in ``adata.obs`` to adjust
+            for in the donor-level OLS Empirical-Bayes model (e.g. ``["sex", "batch"]``).
+        sample_subset
+            Optional list of registered sample names to restrict the analysis to when using
+            ``covariate_key``.
         cell_type_key
             Column of ``adata.obs`` with cell types. It needs ``cell_type``.
         cell_type
@@ -350,9 +404,10 @@ class _CounterfactualMixin:
             :meth:`get_outlier_cell_sample_pairs`. Intersects support across active contrasted
             donors so both groups average over the same common-support cells.
         n_bootstrap
-            Donor bootstrap replicates, at least 10.
+            Donor bootstrap replicates in 2-group mode, at least 10.
         delta
-            Smallest absolute ``log2`` fold change tested under the composite null ``H0: |LFC| <= delta``.
+            Smallest absolute ``log2`` fold change (or per-unit slope for continuous ``covariate_key``)
+            tested under the composite null ``H0: |LFC| <= delta``.
         fdr_target
             Cut-off for ``is_de_eb``, ``is_de_fdr``, and ``is_de_permutation``.
         switched_off_proteins
@@ -367,22 +422,47 @@ class _CounterfactualMixin:
         wt_decoder
             Optional fitted :class:`~hdprovi.WholeTranscriptomeDecoder` to test counterfactual
             RNA across all expressed genes instead of only the model's HVGs.
+        pseudocount
+            RNA log2 pseudocount: ``None`` (default) uses ``0.5`` at library size 10,000;
+            ``"auto"`` computes the group-blind unweighted donor-pooled 90th-percentile near-zero
+            decoded rate (adapting between HVGs and 20k whole-transcriptome decoding); or pass a
+            positive float. Protein pseudocount remains fixed at ``0.5``.
+        normalize_size_factors
+            Apply group-blind DESeq2 median-of-ratios size-factor normalization across donor
+            counterfactual RNA means before log2 testing to remove softmax compositional drift:
+            ``"auto"`` (default) enables it when ``delta > 0`` and disables it when ``delta == 0``;
+            pass ``True`` or ``False`` to force.
+        protein_mode
+            ``"counterfactual"`` (default, ambient- and batch-immune counterfactual native protein
+            decoding) or ``"native_posterior"`` (opt-in efficiency-harmonized observed-cell
+            ``native_posterior`` aggregated per donor, which recovers ``u``-absorbed sub-state
+            shifts; pair with ``delta >= 0.5`` or ``mean_log_ambient_burden`` under severe
+            group-confounded soup).
         min_group_mean
-            Group-blind independent filter: leave out genes whose pooled mean across contrasted
-            donors (at library size 10,000) is below this threshold.
+            Group-blind independent RNA filter: exclude genes whose pooled mean across contrasted
+            donors (at library size 10,000) is below this threshold from the EB prior and FDR.
+        min_protein_mean
+            Group-blind independent protein filter (default ``1.0``): exclude biological proteins
+            whose pooled donor mean is below this threshold from the Smyth EB prior and FDR,
+            preventing prior variance collapse on small panels. Pass ``0.0`` to disable.
+        min_protein_fg_prob
+            Group-blind independent protein foreground filter (default ``0.05``): exclude biological
+            proteins whose pooled donor foreground probability is below this threshold from the
+            Smyth EB prior and FDR. Pass ``0.0`` to disable.
         random_state
-            Seed of the bootstrap, collapse check, and permutations.
+            Seed of the bootstrap, collapse check, native posterior draws, and permutations.
         impute_unmeasured
             Return the model's prediction for proteins a sample did not measure. By default they are ``NaN``.
         n_permutations
-            Fast vectorized donor-label permutations (composite-null ``limma::treat`` when ``delta > 0``,
-            ``|eb_t_stat|`` when ``delta == 0``). ``0`` skips them.
+            Fast vectorized donor-label permutations (or Freedman-Lane donor-residual permutations
+            when ``covariates`` or ``covariate_key`` is set), testing the composite null when
+            ``delta > 0``. ``0`` skips them.
         """
-        if group1 is None or group2 is None:
+        if covariate_key is None and (group1 is None or group2 is None):
             raise RuntimeError(
                 "HDProVI.differential_expression() requires explicit donor groups (group1 and group2) "
-                "for donor-level counterfactual DE; ungrouped cell-level DE is disabled. "
-                "For frequentist count-based DE, use export_pseudobulk() with donor-pseudobulk "
+                "or a sample-level covariate_key for donor-level counterfactual DE; ungrouped cell-level DE "
+                "is disabled. For frequentist count-based DE, use export_pseudobulk() with donor-pseudobulk "
                 "PyDESeq2, edgeR, or dreamlet."
             )
         return _donor_bootstrapped_de(
@@ -391,6 +471,9 @@ class _CounterfactualMixin:
             group1=group1,
             group2=group2,
             group_key=group_key,
+            covariate_key=covariate_key,
+            covariates=covariates,
+            sample_subset=sample_subset,
             cell_type_key=cell_type_key,
             cell_type=cell_type,
             donor_key=donor_key,
@@ -405,9 +488,13 @@ class _CounterfactualMixin:
             library_size=1e4,
             transform_batch=transform_batch,
             wt_decoder=wt_decoder,
-            pseudocount=None,
+            pseudocount=pseudocount,
             protein_pseudocount=0.5,
+            normalize_size_factors=normalize_size_factors,
+            protein_mode=protein_mode,
             min_group_mean=min_group_mean,
+            min_protein_mean=min_protein_mean,
+            min_protein_fg_prob=min_protein_fg_prob,
             random_state=random_state,
             impute_unmeasured=impute_unmeasured,
             n_permutations=n_permutations,
@@ -936,3 +1023,202 @@ class _CounterfactualMixin:
         if keep_cell:
             group_coords["cell_name"] = cell_names
         return xr.Dataset(data_vars, coords={**coords, **group_coords})
+
+    def get_latent_dimension_stats(
+        self,
+        adata: AnnData | MuData | None = None,
+        *,
+        indices: npt.ArrayLike | None = None,
+        vanished_threshold: float = 0.5,
+        add_to_counts: float = 1.0,
+        batch_size: int = 256,
+    ) -> pd.DataFrame:
+        """Compute latent-dimension activity, posterior-collapse (vanished), and ``z_base``/``eps`` stats.
+
+        Works for both ``decoder_mode="mlp"`` and ``decoder_mode="drvi"``; with
+        ``decoder_mode="drvi"``, also computes exact DRVI per-split ``reconstruction_effect``
+        (and directional positive/negative effects when ``n_split == n_latent``).
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to evaluate. Defaults to the training data.
+        indices
+            Optional subset of cell positions. Defaults to all cells.
+        vanished_threshold
+            Latent dimensions with ``max(|z|) < vanished_threshold`` are flagged ``vanished=True``.
+        add_to_counts
+            Pseudocount (relative to a ``1e6``-count cell) used in the DRVI ``logsumexp`` effect.
+        batch_size
+            Minibatch size for streaming evaluation.
+        """
+        return _get_latent_dimension_stats(
+            self,
+            adata=adata,
+            indices=indices,
+            vanished_threshold=vanished_threshold,
+            add_to_counts=add_to_counts,
+            batch_size=batch_size,
+        )
+
+    def get_split_effects(
+        self,
+        adata: AnnData | MuData | None = None,
+        *,
+        indices: npt.ArrayLike | None = None,
+        method: Literal["ood", "ind", "both"] = "ood",
+        directional: bool = True,
+        add_to_counts: float = 1.0,
+        n_steps: int = 20,
+        n_samples: int = 64,
+        skip_threshold: float = 1.0,
+        vanished_threshold: float = 0.5,
+        hide_vanished: bool = True,
+        top_n: int = 10,
+        batch_size: int = 256,
+        random_state: int = 0,
+    ) -> dict[str, Any]:
+        """Extract sparse DRVI gene-program scores per split (requires ``decoder_mode="drvi"``).
+
+        Runs the DRVI interpretability pipeline (Moinfar & Theis 2024): per-dimension activity
+        and posterior-collapse stats (``"stats"``), out-of-distribution (``method="ood"``) and/or
+        in-distribution (``method="ind"``) per-gene score tables (``"scores"``, ``"raw_scores"``),
+        and a ranked summary of top driving genes per split (``"top_genes"``).
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to evaluate. Defaults to the training data.
+        indices
+            Optional subset of cell positions. Defaults to all cells.
+        method
+            ``"ood"`` (default, latent-traversal ``max_possible``, ``min_possible``, ``combined``),
+            ``"ind"`` (in-distribution activation-weighted means), or ``"both"``.
+        directional
+            Score positive (``+``) and negative (``-``) split directions separately (requires
+            ``n_split == n_latent``).
+        add_to_counts
+            Pseudocount (relative to a ``1e6``-count cell) for numerical stability.
+        n_steps
+            Even number of latent-traversal steps for ``method="ood"`` (default ``20``).
+        n_samples
+            Maximum number of registered batch/covariate combinations averaged in ``method="ood"``.
+        skip_threshold
+            Minimum activation magnitude for weighted-mean aggregations in ``method="ind"``.
+        vanished_threshold
+            Threshold on ``max(|z|)`` below which a split/direction is flagged ``vanished=True``.
+        hide_vanished
+            Exclude vanished splits/directions from ``"scores"`` and ``"top_genes"``.
+        top_n
+            Number of top genes listed per split/direction in ``"top_genes"``.
+        batch_size
+            Minibatch size for streaming evaluation.
+        random_state
+            Local RNG seed for sampling batch/covariate combinations in ``method="ood"``.
+        """
+        return _get_split_effects(
+            self,
+            adata=adata,
+            indices=indices,
+            method=method,
+            directional=directional,
+            add_to_counts=add_to_counts,
+            n_steps=n_steps,
+            n_samples=n_samples,
+            skip_threshold=skip_threshold,
+            vanished_threshold=vanished_threshold,
+            hide_vanished=hide_vanished,
+            top_n=top_n,
+            batch_size=batch_size,
+            random_state=random_state,
+        )
+
+    def test_split_effects(
+        self,
+        adata: AnnData | MuData | None = None,
+        *,
+        group1: str | Sequence[Any] | None = None,
+        group2: str | Sequence[Any] | None = None,
+        group_key: str | None = None,
+        covariate_key: str | None = None,
+        covariates: str | Sequence[str] | None = None,
+        sample_subset: Sequence[Any] | None = None,
+        cell_type_key: str | None = None,
+        cell_type: str | Sequence[str] | None = None,
+        donor_key: str | None = None,
+        indices: npt.ArrayLike | None = None,
+        delta: float = 0.0,
+        fdr_target: float = 0.05,
+        vanished_threshold: float = 0.5,
+        hide_vanished: bool = True,
+        top_n_genes: int = 10,
+        batch_size: int = 256,
+        random_state: int = 0,
+    ) -> pd.DataFrame:
+        """Donor-level Empirical-Bayes factor test across DRVI splits annotated with top OOD genes.
+
+        Tests which non-vanished splits shift between donor groups (``group1`` vs. ``group2``)
+        or along a continuous/binary ``covariate_key`` (with optional multi-covariate adjustment
+        via ``covariates`` and automatic paired-donor detection via ``donor_key``).
+
+        Parameters
+        ----------
+        adata
+            AnnData or MuData to evaluate. Defaults to the training data.
+        group1
+            First donor group (level of ``group_key`` or list of sample names).
+        group2
+            Second donor group (level of ``group_key`` or list of sample names).
+        group_key
+            Sample-level ``adata.obs`` column holding donor groups.
+        covariate_key
+            Sample-level ``adata.obs`` column (numeric or binary) to test directly instead of
+            ``(group1, group2)``.
+        covariates
+            Optional additional sample-level ``adata.obs`` covariate(s) to adjust for.
+        sample_subset
+            Optional subset of registered samples when testing ``covariate_key``.
+        cell_type_key
+            Optional ``adata.obs`` column holding cell types (requires ``cell_type``).
+        cell_type
+            Cell type or list of cell types to average counterfactual ``z`` over.
+        donor_key
+            Optional donor column used to collapse technical replicates and detect paired designs.
+        indices
+            Optional subset of cell positions. Defaults to all cells.
+        delta
+            Optional minimum absolute latent-effect threshold for composite-null ``limma::treat``.
+        fdr_target
+            BH FDR cut-off for ``is_sig``.
+        vanished_threshold
+            Threshold on ``max(|z|)`` below which splits are flagged ``vanished=True``.
+        hide_vanished
+            Exclude vanished splits from EB variance moderation and FDR testing.
+        top_n_genes
+            Number of top OOD driving genes listed in ``top_genes_pos`` / ``top_genes_neg``.
+        batch_size
+            Minibatch size for streaming evaluation.
+        random_state
+            Local RNG seed for OOD split-effect gene attribution.
+        """
+        return _test_split_effects(
+            self,
+            adata=adata,
+            group1=group1,
+            group2=group2,
+            group_key=group_key,
+            covariate_key=covariate_key,
+            covariates=covariates,
+            sample_subset=sample_subset,
+            cell_type_key=cell_type_key,
+            cell_type=cell_type,
+            donor_key=donor_key,
+            indices=indices,
+            delta=delta,
+            fdr_target=fdr_target,
+            vanished_threshold=vanished_threshold,
+            hide_vanished=hide_vanished,
+            top_n_genes=top_n_genes,
+            batch_size=batch_size,
+            random_state=random_state,
+        )

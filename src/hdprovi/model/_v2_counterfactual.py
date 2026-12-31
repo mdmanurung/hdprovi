@@ -1179,12 +1179,24 @@ def _stream_counterfactual_sample_means(
     admissible_targets: np.ndarray | None = None,
     wt_decoder: WholeTranscriptomeDecoder | None = None,
     impute_unmeasured: bool = False,
-) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, int], dict[str, np.ndarray]]:
+    return_fg_prob: bool = False,
+) -> (
+    tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, int], dict[str, np.ndarray]]
+    | tuple[
+        dict[str, np.ndarray],
+        dict[str, np.ndarray],
+        dict[str, np.ndarray],
+        dict[str, int],
+        dict[str, np.ndarray],
+    ]
+):
     """Stream mean counterfactual RNA rates and native proteins per group x target sample.
 
     When ``admissible_targets`` (boolean ``(n_cells, n_targets)``) is given, each
     ``(group, target)`` mean averages only over cells with support in that target sample;
     targets with zero admissible cells in a group become ``NaN``.
+    When ``return_fg_prob=True``, also returns ``prot_fg_means`` (mean foreground probability
+    per group x target sample) as the third tuple item.
     """
     bio_prot_idx, _ = _bio_protein_indices(model)
     bio_prot_cpu = torch.as_tensor(bio_prot_idx, dtype=torch.long)
@@ -1200,6 +1212,7 @@ def _stream_counterfactual_sample_means(
     levels = sorted(set(g_arr.tolist()))
     rna_sums = {lv: np.zeros((n_targets, n_genes), dtype=np.float64) for lv in levels}
     prot_sums = {lv: np.zeros((n_targets, n_prots), dtype=np.float64) for lv in levels}
+    fg_sums = {lv: np.zeros((n_targets, n_prots), dtype=np.float64) for lv in levels} if return_fg_prob else None
     counts = dict.fromkeys(levels, 0)
     target_counts = {lv: np.zeros(n_targets, dtype=np.int64) for lv in levels}
 
@@ -1238,6 +1251,11 @@ def _stream_counterfactual_sample_means(
 
             rna_b = dec["rna_rate"].cpu().numpy()
             prot_b = dec["protein_native"].index_select(-1, bio_prot_cpu).cpu().numpy()
+            fg_b = (
+                dec["protein_foreground_probability"].index_select(-1, bio_prot_cpu).cpu().numpy()
+                if fg_sums is not None
+                else None
+            )
             g_slice = g_arr[cursor : cursor + bsz]
             adm_slice = adm_loaded[cursor : cursor + bsz] if adm_loaded is not None else None
             w_slice = weights[cursor : cursor + bsz] if weights is not None else None
@@ -1249,11 +1267,15 @@ def _stream_counterfactual_sample_means(
                     if adm_slice is None:
                         rna_sums[lv_str] += rna_b[m].sum(axis=0, dtype=np.float64)
                         prot_sums[lv_str] += prot_b[m].sum(axis=0, dtype=np.float64)
+                        if fg_sums is not None and fg_b is not None:
+                            fg_sums[lv_str] += fg_b[m].sum(axis=0, dtype=np.float64)
                         target_counts[lv_str] += int(m.sum())
                     else:
                         a_m = adm_slice[m].astype(np.float64)  # (B_m, T)
                         rna_sums[lv_str] += np.einsum("bt,btg->tg", a_m, rna_b[m])
                         prot_sums[lv_str] += np.einsum("bt,btp->tp", a_m, prot_b[m])
+                        if fg_sums is not None and fg_b is not None:
+                            fg_sums[lv_str] += np.einsum("bt,btp->tp", a_m, fg_b[m])
                         target_counts[lv_str] += adm_slice[m].sum(axis=0, dtype=np.int64)
                 else:
                     w = w_slice[m].astype(np.float64)
@@ -1261,16 +1283,21 @@ def _stream_counterfactual_sample_means(
                     if adm_slice is None:
                         rna_sums[lv_str] += np.tensordot(w, rna_b[m], axes=(0, 0))
                         prot_sums[lv_str] += np.tensordot(w, prot_b[m], axes=(0, 0))
+                        if fg_sums is not None and fg_b is not None:
+                            fg_sums[lv_str] += np.tensordot(w, fg_b[m], axes=(0, 0))
                         target_counts[lv_str] += int(w.sum())
                     else:
                         aw = adm_slice[m].astype(np.float64) * w[:, None]  # (B_m, T)
                         rna_sums[lv_str] += np.einsum("bt,btg->tg", aw, rna_b[m])
                         prot_sums[lv_str] += np.einsum("bt,btp->tp", aw, prot_b[m])
+                        if fg_sums is not None and fg_b is not None:
+                            fg_sums[lv_str] += np.einsum("bt,btp->tp", aw, fg_b[m])
                         target_counts[lv_str] += np.rint(aw.sum(axis=0)).astype(np.int64)
             cursor += bsz
 
     rna_means: dict[str, np.ndarray] = {}
     prot_means: dict[str, np.ndarray] = {}
+    fg_means: dict[str, np.ndarray] = {}
     zero_support_groups: list[str] = []
     for lv in levels:
         tc = target_counts[lv]  # (T,)
@@ -1284,6 +1311,11 @@ def _stream_counterfactual_sample_means(
             pm = np.where(bio_target_mask, pm, np.nan)
         rna_means[lv] = rm
         prot_means[lv] = pm
+        if fg_sums is not None:
+            fm = np.where(has_sup[:, None], fg_sums[lv] / denom, np.nan)
+            if bio_target_mask is not None:
+                fm = np.where(bio_target_mask, fm, np.nan)
+            fg_means[lv] = fm
     if zero_support_groups:
         warnings.warn(
             f"Some target sample(s) had 0 admissible cells in group(s) {zero_support_groups}; "
@@ -1291,7 +1323,419 @@ def _stream_counterfactual_sample_means(
             UserWarning,
             stacklevel=4,
         )
+    if return_fg_prob:
+        return rna_means, prot_means, fg_means, counts, target_counts
     return rna_means, prot_means, counts, target_counts
+
+
+def _deseq2_size_factor_normalize(
+    mat: np.ndarray,
+    *,
+    min_positive_features: int = 3,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Group-blind DESeq2 median-of-ratios size-factor normalization across donor rows.
+
+    Eliminates softmax compositional drift on counterfactual RNA rates without using group
+    labels (exact permutation invariance). Rows with non-finite values or cohorts with fewer
+    than ``min_positive_features`` strictly positive shared genes fall back to factor 1.0.
+    """
+    arr = np.asarray(mat, dtype=np.float64)
+    n_rows = arr.shape[0]
+    if n_rows < 2 or arr.shape[1] < min_positive_features:
+        return arr.copy(), np.ones(n_rows, dtype=np.float64)
+    row_has_data = np.isfinite(arr).any(axis=1)
+    if int(row_has_data.sum()) < 2:
+        return arr.copy(), np.ones(n_rows, dtype=np.float64)
+    sub_rows = arr[row_has_data]
+    ok_cols = np.isfinite(sub_rows).all(axis=0) & (sub_rows > 0.0).all(axis=0)
+    if int(ok_cols.sum()) < min_positive_features:
+        return arr.copy(), np.ones(n_rows, dtype=np.float64)
+    log_m = np.log(sub_rows[:, ok_cols])
+    geo_ref = np.mean(log_m, axis=0, keepdims=True)
+    sf_sub = np.exp(np.median(log_m - geo_ref, axis=1))
+    valid_sf = np.isfinite(sf_sub) & (sf_sub > 0.0)
+    if not valid_sf.all():
+        sf_sub = np.where(valid_sf, sf_sub, 1.0)
+    sf_sub = sf_sub / float(np.exp(np.mean(np.log(sf_sub))))
+    sf = np.ones(n_rows, dtype=np.float64)
+    sf[row_has_data] = sf_sub
+    return arr / sf[:, None], sf
+
+
+def _estimate_auto_pseudocount(
+    rna_mat: np.ndarray,
+    raw_pct_nonzero: np.ndarray | None,
+    *,
+    library_size: float = 1e4,
+) -> float:
+    """Group-blind unweighted donor-pooled 90th-percentile near-zero decoded RNA rate.
+
+    Adapts pseudocount scale automatically between HVG subsets (~4k genes) and whole
+    transcriptomes (~20k genes) without dividing by ``n_genes`` and with exact donor-label
+    permutation invariance.
+    """
+    with np.errstate(invalid="ignore"):
+        pooled_mu = np.nanmean(np.asarray(rna_mat, dtype=np.float64), axis=0)
+    fin = np.isfinite(pooled_mu) & (pooled_mu >= 0.0)
+    if not fin.any():
+        return 0.5 * (float(library_size) / 1e4)
+    cand = None
+    if raw_pct_nonzero is not None and raw_pct_nonzero.shape == pooled_mu.shape:
+        near_zero = fin & np.isfinite(raw_pct_nonzero) & (raw_pct_nonzero <= 0.005)
+        if int(near_zero.sum()) >= 5:
+            cand = pooled_mu[near_zero]
+        else:
+            exact_zero = fin & np.isfinite(raw_pct_nonzero) & (raw_pct_nonzero == 0.0)
+            if int(exact_zero.sum()) >= 1:
+                cand = pooled_mu[exact_zero]
+    if cand is None or cand.size == 0:
+        # Fallback when raw counts are dense: bottom decile of pooled decoded means
+        vals = pooled_mu[fin]
+        cut = float(np.percentile(vals, 10.0))
+        cand = vals[vals <= cut]
+        if cand.size == 0:
+            cand = vals
+    pc = float(np.percentile(cand, 90.0))
+    hi = 10.0 * (float(library_size) / 1e4)
+    if not np.isfinite(pc) or pc <= 0.0:
+        return 0.5 * (float(library_size) / 1e4)
+    return float(np.clip(pc, 1e-4, hi))
+
+
+def _extract_raw_rna_slice(
+    model: HDProVI,
+    adata: Any,
+    cell_idx: np.ndarray,
+    gene_names: Sequence[str],
+    wt_decoder: WholeTranscriptomeDecoder | None,
+) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """Return ``(raw_rna_matrix_f64, cell_library_sizes_f64)`` aligned to ``gene_names``."""
+    from scipy import sparse
+
+    target_rna = adata.mod["rna"] if hasattr(adata, "mod") and "rna" in adata.mod else adata
+    if wt_decoder is not None:
+        # Match WT genes against the source AnnData when available; otherwise return None gracefully
+        src = target_rna
+        layer = getattr(wt_decoder, "_source_layer", None)
+        x_src = src.layers[layer] if (layer is not None and layer in src.layers) else src.X
+        var_pos = pd.Index(src.var_names.astype(str)).get_indexer([str(g) for g in gene_names])
+        if (var_pos < 0).all():
+            return None, None
+        sub = x_src[cell_idx]
+        if sparse.issparse(sub):
+            lib = np.asarray(sub.sum(axis=1), dtype=np.float64).ravel()
+            valid = var_pos >= 0
+            out = np.full((cell_idx.size, len(gene_names)), np.nan, dtype=np.float64)
+            out[:, valid] = sub[:, var_pos[valid]].toarray().astype(np.float64)
+        else:
+            arr = np.asarray(sub, dtype=np.float64)
+            lib = arr.sum(axis=1)
+            valid = var_pos >= 0
+            out = np.full((cell_idx.size, len(gene_names)), np.nan, dtype=np.float64)
+            out[:, valid] = arr[:, var_pos[valid]]
+        return out, np.maximum(lib, 1.0)
+
+    mgr = model.get_anndata_manager(adata, required=False)
+    x_mat = mgr.get_from_registry(REGISTRY_KEYS.X_KEY) if mgr is not None else target_rna.X
+    sub = x_mat[cell_idx]
+    arr = sub.toarray().astype(np.float64) if sparse.issparse(sub) else np.asarray(sub, dtype=np.float64)
+    lib = np.maximum(arr.sum(axis=1), 1.0)
+    return arr, lib
+
+
+def _extract_raw_protein_slice(
+    model: HDProVI,
+    adata: Any,
+    cell_idx: np.ndarray,
+    bio_prot_idx: np.ndarray,
+) -> np.ndarray | None:
+    """Return raw observed biological protein counts ``(len(cell_idx), n_bio_prot)``."""
+    from scipy import sparse
+
+    mgr = model.get_anndata_manager(adata, required=False)
+    if mgr is None:
+        return None
+    y_mat = mgr.get_from_registry(REGISTRY_KEYS.PROTEIN_EXP_KEY)
+    if isinstance(y_mat, pd.DataFrame):
+        arr = y_mat.iloc[cell_idx, bio_prot_idx].to_numpy(dtype=np.float64)
+    elif sparse.issparse(y_mat):
+        arr = y_mat[cell_idx][:, bio_prot_idx].toarray().astype(np.float64)
+    else:
+        arr = np.asarray(y_mat[cell_idx][:, bio_prot_idx], dtype=np.float64)
+    if "unstained_mask" in mgr.data_registry:
+        unst = np.asarray(mgr.get_from_registry("unstained_mask"), dtype=np.float32).reshape(-1)[cell_idx] > 0.5
+        if unst.any():
+            arr = arr.copy()
+            arr[unst, :] = np.nan
+    return arr
+
+
+def _compute_raw_pseudobulk_diagnostics(
+    model: HDProVI,
+    adata: Any,
+    obs_df: pd.DataFrame,
+    *,
+    cell_idx: np.ndarray,
+    sample_names: Sequence[str],
+    g1_names: Sequence[str] | None,
+    g2_names: Sequence[str] | None,
+    resolved_donor_key: str | None,
+    gene_names: Sequence[str],
+    prot_names: Sequence[str],
+    bio_prot_idx: np.ndarray,
+    library_size: float,
+    rna_pseudocount: float,
+    protein_pseudocount: float,
+    wt_decoder: WholeTranscriptomeDecoder | None,
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], np.ndarray | None]:
+    """Compute group-blind and per-group observed raw pseudobulk diagnostics (D3).
+
+    Returns ``(rna_diag_cols, prot_diag_cols, rna_pct_nonzero_pooled)``.
+    """
+    n_genes = len(gene_names)
+    n_prots = len(prot_names)
+    sample_col = obs_df[model.sample_key].iloc[cell_idx].astype(str).to_numpy()
+    active_set = {str(s) for s in sample_names}
+    in_active = np.isin(sample_col, list(active_set))
+
+    rna_raw_mat, rna_lib = _extract_raw_rna_slice(model, adata, cell_idx, gene_names, wt_decoder)
+    prot_raw_mat = _extract_raw_protein_slice(model, adata, cell_idx, bio_prot_idx)
+
+    # Mask unmeasured (sample, protein) entries to NaN
+    sp_mask = _sample_protein_mask_np(model)
+    if prot_raw_mat is not None and sp_mask is not None:
+        bio_sm = sp_mask[:, bio_prot_idx]
+        s_to_code = {str(s): i for i, s in enumerate(model.sample_order)}
+        c_codes = np.array([s_to_code.get(s, -1) for s in sample_col], dtype=np.int64)
+        valid_c = c_codes >= 0
+        if valid_c.any():
+            unmeas = np.zeros_like(prot_raw_mat, dtype=bool)
+            unmeas[valid_c] = ~bio_sm[c_codes[valid_c]]
+            if unmeas.any():
+                prot_raw_mat = prot_raw_mat.copy()
+                prot_raw_mat[unmeas] = np.nan
+
+    def _summarize_modality(
+        mat: np.ndarray | None,
+        n_feat: int,
+        pc: float,
+        *,
+        norm_lib: np.ndarray | None,
+    ) -> tuple[dict[str, np.ndarray], np.ndarray | None]:
+        nan_f = lambda: np.full(n_feat, np.nan, dtype=np.float64)
+        if mat is None or not in_active.any():
+            if g1_names is not None and g2_names is not None:
+                return (
+                    {
+                        "raw_mean_g1": nan_f(),
+                        "raw_mean_g2": nan_f(),
+                        "raw_lfc": nan_f(),
+                        "pct_nonzero_g1": nan_f(),
+                        "pct_nonzero_g2": nan_f(),
+                        "n_donors_nonzero": np.zeros(n_feat, dtype=np.int64),
+                    },
+                    None,
+                )
+            return (
+                {
+                    "raw_mean_pooled": nan_f(),
+                    "pct_nonzero": nan_f(),
+                    "n_donors_nonzero": np.zeros(n_feat, dtype=np.int64),
+                },
+                None,
+            )
+
+        vals = (mat / norm_lib[:, None]) * float(library_size) if norm_lib is not None else mat
+        active_vals = vals[in_active]
+        with np.errstate(invalid="ignore"):
+            fin_a = np.isfinite(active_vals)
+            cnt_a = fin_a.sum(axis=0)
+            pct_nz_pool = np.where(cnt_a > 0, (fin_a & (active_vals > 0.0)).sum(axis=0) / np.maximum(cnt_a, 1), np.nan)
+
+        # Per-sample means then collapse to biological donor level
+        s_list = [str(s) for s in sample_names]
+        s_means = np.full((len(s_list), n_feat), np.nan, dtype=np.float64)
+        s_nz = np.zeros((len(s_list), n_feat), dtype=bool)
+        for s_i, s_name in enumerate(s_list):
+            m = sample_col == s_name
+            if not m.any():
+                continue
+            sub = vals[m]
+            fin = np.isfinite(sub)
+            cnt = fin.sum(axis=0)
+            ok = cnt > 0
+            if ok.any():
+                s_means[s_i, ok] = np.where(fin[:, ok], sub[:, ok], 0.0).sum(axis=0) / cnt[ok]
+                s_nz[s_i, ok] = (fin[:, ok] & (sub[:, ok] > 0.0)).any(axis=0)
+
+        if g1_names is not None and g2_names is not None:
+            n1_s = len(g1_names)
+            m1_d, m2_d, _, _, _ = _collapse_two_groups_by_donor(
+                s_means[:n1_s],
+                s_means[n1_s:],
+                g1_names,
+                g2_names,
+                obs_df,
+                sample_key=model.sample_key,
+                donor_key=resolved_donor_key,
+            )
+            with np.errstate(invalid="ignore"):
+                raw_m1 = np.nanmean(m1_d, axis=0)
+                raw_m2 = np.nanmean(m2_d, axis=0)
+                raw_lfc = np.log2((raw_m1 + pc) / (raw_m2 + pc))
+            in_g1 = np.isin(sample_col, [str(s) for s in g1_names])
+            in_g2 = np.isin(sample_col, [str(s) for s in g2_names])
+            if in_g1.any():
+                v1 = vals[in_g1]
+                f1 = np.isfinite(v1)
+                c1 = f1.sum(axis=0)
+                pct1 = np.where(c1 > 0, (f1 & (v1 > 0.0)).sum(axis=0) / np.maximum(c1, 1), np.nan)
+            else:
+                pct1 = nan_f()
+            if in_g2.any():
+                v2 = vals[in_g2]
+                f2 = np.isfinite(v2)
+                c2 = f2.sum(axis=0)
+                pct2 = np.where(c2 > 0, (f2 & (v2 > 0.0)).sum(axis=0) / np.maximum(c2, 1), np.nan)
+            else:
+                pct2 = nan_f()
+            m_all = np.vstack([m1_d, m2_d])
+            n_donors_nz = (np.isfinite(m_all) & (m_all > 0.0)).sum(axis=0).astype(np.int64)
+            return (
+                {
+                    "raw_mean_g1": raw_m1,
+                    "raw_mean_g2": raw_m2,
+                    "raw_lfc": raw_lfc,
+                    "pct_nonzero_g1": pct1,
+                    "pct_nonzero_g2": pct2,
+                    "n_donors_nonzero": n_donors_nz,
+                },
+                pct_nz_pool,
+            )
+
+        # Continuous covariate mode: collapse across donors via donor_key if present
+        if resolved_donor_key is not None and resolved_donor_key != model.sample_key:
+            s2d = _sample_to_donor_map(
+                obs_df, sample_key=model.sample_key, donor_key=resolved_donor_key, sample_names=s_list
+            )
+            d_means, _ = _collapse_rows_by_donor(s_means, s_list, s2d)
+        else:
+            d_means = s_means
+        with np.errstate(invalid="ignore"):
+            raw_pool = np.nanmean(d_means, axis=0)
+        n_donors_nz = (np.isfinite(d_means) & (d_means > 0.0)).sum(axis=0).astype(np.int64)
+        return (
+            {
+                "raw_mean_pooled": raw_pool,
+                "pct_nonzero": pct_nz_pool,
+                "n_donors_nonzero": n_donors_nz,
+            },
+            pct_nz_pool,
+        )
+
+    rna_diag, rna_pct_nz = _summarize_modality(rna_raw_mat, n_genes, rna_pseudocount, norm_lib=rna_lib)
+    prot_diag, _ = _summarize_modality(prot_raw_mat, n_prots, protein_pseudocount, norm_lib=None)
+    return rna_diag, prot_diag, rna_pct_nz
+
+
+@torch.inference_mode()
+def _stream_native_posterior_sample_means(
+    model: HDProVI,
+    adata: Any,
+    obs_df: pd.DataFrame,
+    *,
+    cell_idx: np.ndarray,
+    sample_names: Sequence[str],
+    batch_size: int = 256,
+    protein_batch_indices: Sequence[int] = (0,),
+    protein_batch_mask: np.ndarray | None = None,
+    impute_unmeasured: bool = False,
+    random_state: int = 0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Stream efficiency-harmonized observed-cell ``native_posterior`` and foreground prob per sample (P4c).
+
+    Divides each cell's ``native_posterior`` by its observed batch efficiency
+    ``exp(_effective_log_per_batch_efficiency())[p, b]`` and rescales to the target reference
+    efficiency, eliminating batch-efficiency leakage while retaining ``u``-absorbed sub-state shifts.
+    """
+    from hdprovi.model._perturb_counterfactual import _cell_observed_efficiency, _reference_protein_efficiency
+
+    bio_prot_idx, _ = _bio_protein_indices(model)
+    bio_prot_t = torch.as_tensor(bio_prot_idx, dtype=torch.long, device=model.device)
+    n_prots = int(bio_prot_idx.size)
+    s_list = [str(s) for s in sample_names]
+    n_samples = len(s_list)
+    s_to_pos = {s: i for i, s in enumerate(s_list)}
+
+    sample_col = obs_df[model.sample_key].iloc[cell_idx].astype(str).to_numpy()
+    keep_mask = np.isin(sample_col, s_list)
+    sub_cell_idx = cell_idx[keep_mask]
+    prot_means = np.full((n_samples, n_prots), np.nan, dtype=np.float64)
+    fg_means = np.full((n_samples, n_prots), np.nan, dtype=np.float64)
+    if sub_cell_idx.size == 0:
+        return prot_means, fg_means
+
+    eff_ref = _reference_protein_efficiency(model, protein_batch_indices, protein_batch_mask=protein_batch_mask)
+    loader_idx, inverse, weights = _loader_rows(adata, sub_cell_idx)
+    n_loaded = int(loader_idx.size)
+    s_codes_sub = np.array([s_to_pos[s] for s in sample_col[keep_mask]], dtype=np.int64)
+    s_codes_loaded = _in_loaded_rows(s_codes_sub, inverse, n_loaded)
+
+    avail_full = model._protein_available(adata, loader_idx) if hasattr(model, "_protein_available") else None
+    bio_avail_loaded = avail_full[:, bio_prot_idx] if (avail_full is not None and not impute_unmeasured) else None
+    sp_mask = _sample_protein_mask_np(model) if (bio_avail_loaded is None and not impute_unmeasured) else None
+    bio_sp_mask = sp_mask[:, bio_prot_idx] if sp_mask is not None else None
+
+    prot_sums = np.zeros((n_samples, n_prots), dtype=np.float64)
+    fg_sums = np.zeros((n_samples, n_prots), dtype=np.float64)
+    prot_counts = np.zeros((n_samples, n_prots), dtype=np.float64)
+
+    loader = model._make_data_loader(adata=adata, indices=loader_idx, batch_size=batch_size, shuffle=False)
+    devices = [model.device] if model.device.type == "cuda" else []
+    cursor = 0
+    with _eval_mode(model.module), torch.random.fork_rng(devices=devices):
+        torch.manual_seed(int(random_state))
+        for tensors in loader:
+            tensors = _move_tensors_to_device(tensors, model.device)
+            p_comp = model.module.protein_components(tensors, n_samples=1)
+            eff_orig = _cell_observed_efficiency(model, tensors[REGISTRY_KEYS.BATCH_KEY]).clamp_min(1e-8)
+            nat_harm = (p_comp["native_posterior"] / eff_orig) * eff_ref
+            nat_np = nat_harm.index_select(-1, bio_prot_t).clamp_min(0.0).cpu().numpy().astype(np.float64)
+            fg_np = p_comp["foreground_probability"].index_select(-1, bio_prot_t).cpu().numpy().astype(np.float64)
+            bsz = nat_np.shape[0]
+            valid = np.isfinite(nat_np) & np.isfinite(fg_np)
+            if bio_avail_loaded is not None:
+                valid &= bio_avail_loaded[cursor : cursor + bsz]
+            elif bio_sp_mask is not None:
+                reg_codes = tensors[REGISTRY_KEYS.SAMPLE_KEY].reshape(-1).cpu().numpy().astype(np.int64)
+                valid &= bio_sp_mask[reg_codes]
+            if "unstained_mask" in tensors:
+                unst = tensors["unstained_mask"].reshape(-1).detach().cpu().numpy() > 0.5
+                if unst.any():
+                    valid[unst, :] = False
+
+            sc_slice = s_codes_loaded[cursor : cursor + bsz]
+            w_slice = weights[cursor : cursor + bsz] if weights is not None else None
+            for s_pos in np.unique(sc_slice):
+                m = sc_slice == s_pos
+                v_m = valid[m]
+                if not v_m.any():
+                    continue
+                if w_slice is None:
+                    prot_sums[s_pos] += np.where(v_m, nat_np[m], 0.0).sum(axis=0)
+                    fg_sums[s_pos] += np.where(v_m, fg_np[m], 0.0).sum(axis=0)
+                    prot_counts[s_pos] += v_m.sum(axis=0)
+                else:
+                    w_m = w_slice[m].astype(np.float64)[:, None] * v_m
+                    prot_sums[s_pos] += (np.where(v_m, nat_np[m], 0.0) * w_m).sum(axis=0)
+                    fg_sums[s_pos] += (np.where(v_m, fg_np[m], 0.0) * w_m).sum(axis=0)
+                    prot_counts[s_pos] += w_m.sum(axis=0)
+            cursor += bsz
+
+    ok = prot_counts > 0.0
+    prot_means[ok] = prot_sums[ok] / prot_counts[ok]
+    fg_means[ok] = fg_sums[ok] / prot_counts[ok]
+    return prot_means, fg_means
 
 
 def attribute_sample_shifts(
@@ -1667,8 +2111,11 @@ def get_sample_covariate_effects(
     library_size: float = 1e4,
     transform_batch: int | str | None = None,
     wt_decoder: WholeTranscriptomeDecoder | None = None,
-    pseudocount: float | None = None,
+    pseudocount: float | Literal["auto"] | None = None,
     protein_pseudocount: float = 0.5,
+    normalize_size_factors: bool | Literal["auto"] = "auto",
+    delta: float = 0.0,
+    fdr_target: float = 0.05,
     impute_unmeasured: bool = False,
 ) -> xr.Dataset:
     """Closed-form ridge OLS (unpenalized intercept) of sample covariates onto ``eps`` and features.
@@ -1677,17 +2124,42 @@ def get_sample_covariate_effects(
     samples) onto counterfactual residuals ``eps_theta(mu_u(n), s)`` per cell and, when
     ``include_features=True``, onto ``cell_type_key``-averaged ``log2`` counterfactual RNA
     (or whole-transcriptome RNA via ``wt_decoder``) and ambient-clean native protein
-    expression. Supports biological donor collapse via ``donor_key`` and support masking via
+    expression, together with donor-level OLS Empirical-Bayes moderated t / ``limma::treat``
+    p-values and BH FDRs (``rna_eb_t_stat``, ``rna_eb_pvalue``, ``rna_eb_fdr``,
+    ``protein_native_eb_t_stat``, ``protein_native_eb_pvalue``, ``protein_native_eb_fdr``).
+    Supports biological donor collapse via ``donor_key`` and support masking via
     ``admissibility``.
     """
     model._check_if_trained(warn=False)
     if ridge_alpha < 0 or not np.isfinite(ridge_alpha):
         raise ValueError("ridge_alpha must be finite and >= 0.")
+    if not np.isfinite(delta) or float(delta) < 0.0:
+        raise ValueError(f"delta must be finite and >= 0; got {delta!r}.")
+    if not (0.0 < float(fdr_target) < 1.0):
+        raise ValueError(f"fdr_target must lie in (0, 1); got {fdr_target!r}.")
     _check_library_size(library_size)
     _validate_wt_decoder(model, wt_decoder)
-    pseudocount = 0.5 * (float(library_size) / 1e4) if pseudocount is None else float(pseudocount)
-    if pseudocount <= 0 or protein_pseudocount <= 0:
+    if pseudocount is None:
+        resolved_pc_mode: str = "fixed"
+        eff_pseudocount = 0.5 * (float(library_size) / 1e4)
+    elif pseudocount == "auto":
+        resolved_pc_mode = "auto"
+        eff_pseudocount = 0.5 * (float(library_size) / 1e4)
+    else:
+        resolved_pc_mode = "fixed"
+        eff_pseudocount = float(pseudocount)
+    if eff_pseudocount <= 0 or protein_pseudocount <= 0:
         raise ValueError("pseudocount and protein_pseudocount must be positive.")
+    if normalize_size_factors == "auto":
+        use_sf = (
+            float(delta) >= 0.2
+            if getattr(model.module, "decoder_mode", "mlp") == "drvi"
+            else float(delta) > 0.0
+        )
+    elif isinstance(normalize_size_factors, bool):
+        use_sf = normalize_size_factors
+    else:
+        raise ValueError(f"normalize_size_factors must be True, False, or 'auto'; got {normalize_size_factors!r}.")
     batch_indices, _ = _resolve_batch_indices(model, transform_batch)
     prot_batch_indices, prot_batch_mask = _resolve_protein_batch_spec(model, batch_indices, transform_batch)
     cov_list = [sample_cov_keys] if isinstance(sample_cov_keys, str) else list(sample_cov_keys)
@@ -1845,11 +2317,26 @@ def get_sample_covariate_effects(
         _, prot_names = _bio_protein_indices(model)
         rna_beta_list: list[np.ndarray] = []
         prot_beta_list: list[np.ndarray] = []
+        rna_eb_lfc_list: list[np.ndarray] = []
+        rna_eb_t_list: list[np.ndarray] = []
+        rna_eb_p_list: list[np.ndarray] = []
+        rna_eb_fdr_list: list[np.ndarray] = []
+        prot_eb_lfc_list: list[np.ndarray] = []
+        prot_eb_t_list: list[np.ndarray] = []
+        prot_eb_p_list: list[np.ndarray] = []
+        prot_eb_fdr_list: list[np.ndarray] = []
         for lv in levels:
             rm_u = _collapse_matrix_with_weights(rna_means[lv], unit_weights)
+            if use_sf:
+                rm_u, _ = _deseq2_size_factor_normalize(rm_u)
+            pc_lv = (
+                _estimate_auto_pseudocount(rm_u, None, library_size=library_size)
+                if resolved_pc_mode == "auto"
+                else eff_pseudocount
+            )
             pm_u = _collapse_matrix_with_weights(prot_means[lv], unit_weights)
             with np.errstate(invalid="ignore"):
-                rm_log = np.where(np.isfinite(rm_u), np.log2(rm_u + pseudocount), np.nan)
+                rm_log = np.where(np.isfinite(rm_u), np.log2(rm_u + pc_lv), np.nan)
                 pm_log = np.where(np.isfinite(pm_u), np.log2(pm_u + protein_pseudocount), np.nan)
             rna_beta_list.append(
                 _fit_ridge_with_nan_rows(
@@ -1861,6 +2348,31 @@ def get_sample_covariate_effects(
                     pm_log, design, ridge_alpha, unidentified, non_intercept_proj, col_scales=col_scales
                 )
             )
+            r_lfc_k = np.full((n_cov_terms, len(gene_names)), np.nan, dtype=np.float64)
+            r_t_k = np.full((n_cov_terms, len(gene_names)), np.nan, dtype=np.float64)
+            r_p_k = np.full((n_cov_terms, len(gene_names)), np.nan, dtype=np.float64)
+            r_q_k = np.full((n_cov_terms, len(gene_names)), np.nan, dtype=np.float64)
+            p_lfc_k = np.full((n_cov_terms, len(prot_names)), np.nan, dtype=np.float64)
+            p_t_k = np.full((n_cov_terms, len(prot_names)), np.nan, dtype=np.float64)
+            p_p_k = np.full((n_cov_terms, len(prot_names)), np.nan, dtype=np.float64)
+            p_q_k = np.full((n_cov_terms, len(prot_names)), np.nan, dtype=np.float64)
+            for k_i in range(n_cov_terms):
+                if unidentified[k_i]:
+                    continue
+                c_vec = np.zeros(design.shape[1], dtype=np.float64)
+                c_vec[k_i + 1] = 1.0 / col_scales[k_i]
+                rl, rt, rp, _, _, _ = _compute_eb_moderated_t_glm(rm_log, design, c_vec, delta=float(delta))
+                pl, pt, pp, _, _, _ = _compute_eb_moderated_t_glm(pm_log, design, c_vec, delta=float(delta))
+                r_lfc_k[k_i], r_t_k[k_i], r_p_k[k_i], r_q_k[k_i] = rl, rt, rp, _benjamini_hochberg(rp)
+                p_lfc_k[k_i], p_t_k[k_i], p_p_k[k_i], p_q_k[k_i] = pl, pt, pp, _benjamini_hochberg(pp)
+            rna_eb_lfc_list.append(r_lfc_k)
+            rna_eb_t_list.append(r_t_k)
+            rna_eb_p_list.append(r_p_k)
+            rna_eb_fdr_list.append(r_q_k)
+            prot_eb_lfc_list.append(p_lfc_k)
+            prot_eb_t_list.append(p_t_k)
+            prot_eb_p_list.append(p_p_k)
+            prot_eb_fdr_list.append(p_q_k)
         data_vars["rna_log2_beta"] = (
             ("group", "covariate", "gene"),
             np.stack(rna_beta_list, axis=0).astype(np.float32),
@@ -1868,6 +2380,38 @@ def get_sample_covariate_effects(
         data_vars["protein_native_log2_beta"] = (
             ("group", "covariate", "protein"),
             np.stack(prot_beta_list, axis=0).astype(np.float32),
+        )
+        data_vars["rna_eb_lfc"] = (
+            ("group", "covariate", "gene"),
+            np.stack(rna_eb_lfc_list, axis=0).astype(np.float32),
+        )
+        data_vars["rna_eb_t_stat"] = (
+            ("group", "covariate", "gene"),
+            np.stack(rna_eb_t_list, axis=0).astype(np.float32),
+        )
+        data_vars["rna_eb_pvalue"] = (
+            ("group", "covariate", "gene"),
+            np.stack(rna_eb_p_list, axis=0).astype(np.float64),
+        )
+        data_vars["rna_eb_fdr"] = (
+            ("group", "covariate", "gene"),
+            np.stack(rna_eb_fdr_list, axis=0).astype(np.float64),
+        )
+        data_vars["protein_native_eb_lfc"] = (
+            ("group", "covariate", "protein"),
+            np.stack(prot_eb_lfc_list, axis=0).astype(np.float32),
+        )
+        data_vars["protein_native_eb_t_stat"] = (
+            ("group", "covariate", "protein"),
+            np.stack(prot_eb_t_list, axis=0).astype(np.float32),
+        )
+        data_vars["protein_native_eb_pvalue"] = (
+            ("group", "covariate", "protein"),
+            np.stack(prot_eb_p_list, axis=0).astype(np.float64),
+        )
+        data_vars["protein_native_eb_fdr"] = (
+            ("group", "covariate", "protein"),
+            np.stack(prot_eb_fdr_list, axis=0).astype(np.float64),
         )
         coords["group"] = levels
         coords["gene"] = gene_names
@@ -1878,6 +2422,9 @@ def get_sample_covariate_effects(
         coords=coords,
         attrs={
             "ridge_alpha": float(ridge_alpha),
+            "delta": float(delta),
+            "fdr_target": float(fdr_target),
+            "normalize_size_factors": bool(use_sf),
             "n_samples": len(selected_samples),
             "n_units": len(unit_names),
             "donor_key": resolved_donor_key,
@@ -1913,6 +2460,163 @@ def _fit_smyth_eb_prior(s2: np.ndarray, df: np.ndarray) -> tuple[float, float]:
     return d0, s0_sq
 
 
+def _smyth_eb_treat_from_stats(
+    lfc: np.ndarray,
+    s2: np.ndarray,
+    df: np.ndarray,
+    v_unscaled: np.ndarray,
+    *,
+    delta: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, float, np.ndarray]:
+    """Apply Smyth (2004) EB variance moderation and McCarthy & Smyth (2009) ``limma::treat``."""
+    delta_f = float(delta)
+    n_feat = lfc.shape[0]
+    d0, s0_sq = _fit_smyth_eb_prior(s2, df)
+    t_stat = np.full(n_feat, np.nan, dtype=np.float64)
+    pvalue = np.full(n_feat, np.nan, dtype=np.float64)
+    se_out = np.full(n_feat, np.nan, dtype=np.float64)
+
+    ok_idx = np.flatnonzero(np.isfinite(lfc) & np.isfinite(s2) & np.isfinite(df) & (df > 0) & np.isfinite(v_unscaled))
+    if ok_idx.size:
+        lfc_o = lfc[ok_idx]
+        s2_o = s2[ok_idx]
+        df_o = df[ok_idx]
+        v_o = np.maximum(v_unscaled[ok_idx], 0.0)
+        if np.isinf(d0) and np.isfinite(s0_sq) and s0_sq > 0:
+            s2_post = np.full_like(s2_o, s0_sq)
+            se = np.sqrt(np.maximum(s2_post, 1e-12) * v_o)
+            t_o = np.where((lfc_o == 0.0) & (s2_o == 0.0), 0.0, lfc_o / se)
+            if delta_f > 0.0:
+                abs_lfc = np.abs(lfc_o)
+                t_right = (abs_lfc - delta_f) / se
+                t_left = (abs_lfc + delta_f) / se
+                p_o = np.minimum(1.0, scipy_norm.sf(t_right) + scipy_norm.sf(t_left))
+            else:
+                p_o = 2.0 * scipy_norm.sf(np.abs(t_o))
+        else:
+            if d0 > 0.0 and np.isfinite(s0_sq):
+                s2_post = (d0 * s0_sq + df_o * s2_o) / (d0 + df_o)
+                df_post = d0 + df_o
+            else:
+                s2_post = s2_o
+                df_post = df_o
+            se = np.sqrt(np.maximum(s2_post, 1e-12) * v_o)
+            t_o = np.where((lfc_o == 0.0) & (s2_post <= 1e-12), 0.0, lfc_o / se)
+            if delta_f > 0.0:
+                abs_lfc = np.abs(lfc_o)
+                t_right = (abs_lfc - delta_f) / se
+                t_left = (abs_lfc + delta_f) / se
+                p_o = np.minimum(1.0, scipy_t.sf(t_right, df=df_post) + scipy_t.sf(t_left, df=df_post))
+            else:
+                p_o = 2.0 * scipy_t.sf(np.abs(t_o), df=df_post)
+        t_stat[ok_idx] = t_o
+        pvalue[ok_idx] = np.clip(p_o, 0.0, 1.0)
+        se_out[ok_idx] = se
+    return lfc, t_stat, pvalue, d0, s0_sq, se_out
+
+
+def _compute_eb_moderated_t_glm(
+    y_mat: np.ndarray,
+    design: np.ndarray,
+    contrast: np.ndarray,
+    *,
+    excluded_mask: np.ndarray | None = None,
+    delta: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, float, np.ndarray]:
+    """General donor OLS ``Y = X B`` + Smyth (2004) / ``limma::treat`` contrast ``c^T B``.
+
+    Handles arbitrary multi-covariate and continuous donor designs with exact estimability
+    checks and per-feature NaN-masked column pruning (for partial panels or admissibility).
+    Matches :func:`_compute_eb_moderated_t_core` to ``<1e-14`` on 2-group and paired designs.
+    """
+    if not np.isfinite(delta) or float(delta) < 0.0:
+        raise ValueError(f"delta must be finite and >= 0; got {delta!r}.")
+    Y = np.asarray(y_mat, dtype=np.float64)
+    X = np.asarray(design, dtype=np.float64)
+    c = np.asarray(contrast, dtype=np.float64).reshape(-1)
+    n_obs, n_feat = Y.shape
+    if X.shape[0] != n_obs or X.shape[1] != c.size:
+        raise ValueError(f"Incompatible shapes: Y={Y.shape}, X={X.shape}, contrast={c.shape}.")
+    excl = np.zeros(n_feat, dtype=bool) if excluded_mask is None else np.asarray(excluded_mask, dtype=bool)
+
+    lfc = np.full(n_feat, np.nan, dtype=np.float64)
+    df = np.full(n_feat, np.nan, dtype=np.float64)
+    s2 = np.full(n_feat, np.nan, dtype=np.float64)
+    v_unscaled = np.full(n_feat, np.nan, dtype=np.float64)
+
+    c_norm = float(np.linalg.norm(c))
+    if c_norm <= 1e-12:
+        return _smyth_eb_treat_from_stats(lfc, s2, df, v_unscaled, delta=delta)
+
+    active_idx = np.flatnonzero(~excl)
+    if active_idx.size == 0:
+        return _smyth_eb_treat_from_stats(lfc, s2, df, v_unscaled, delta=delta)
+
+    def _fit_design_subset(X_sub: np.ndarray, c_sub: np.ndarray) -> tuple[bool, float, np.ndarray, float]:
+        keep_cols = np.linalg.norm(X_sub, axis=0) > 1e-12
+        if not np.allclose(c_sub[~keep_cols], 0.0, atol=1e-12):
+            return False, 0.0, np.zeros(0), float("nan")
+        X_k = X_sub[:, keep_cols]
+        c_k = c_sub[keep_cols]
+        if X_k.size == 0:
+            return False, 0.0, np.zeros(0), float("nan")
+        rank = int(np.linalg.matrix_rank(X_k))
+        df_sub = float(X_k.shape[0] - rank)
+        if df_sub <= 0.0:
+            return False, 0.0, np.zeros(0), float("nan")
+        X_pinv = np.linalg.pinv(X_k)
+        # Contrast c_k is estimable iff it lies in the row space of X_k: ||c_k - X_k^+ X_k c_k|| == 0
+        proj_c = X_pinv @ (X_k @ c_k)
+        if float(np.linalg.norm(c_k - proj_c)) > 1e-7 * max(float(np.linalg.norm(c_k)), 1e-12):
+            return False, 0.0, np.zeros(0), float("nan")
+        g_pinv = X_pinv @ X_pinv.T
+        v_val = float(c_k @ g_pinv @ c_k)
+        if not np.isfinite(v_val) or v_val <= 0.0:
+            return False, 0.0, np.zeros(0), float("nan")
+        return True, df_sub, X_pinv, v_val
+
+    y_act = Y[:, active_idx]
+    fin_act = np.isfinite(y_act)
+    full_cols_rel = np.flatnonzero(fin_act.all(axis=0))
+    if full_cols_rel.size > 0:
+        ok_full, df_full, X_pinv_full, v_full = _fit_design_subset(X, c)
+        if ok_full:
+            keep_cols = np.linalg.norm(X, axis=0) > 1e-12
+            X_k = X[:, keep_cols]
+            c_k = c[keep_cols]
+            y_full = y_act[:, full_cols_rel]
+            B_full = X_pinv_full @ y_full
+            resid_full = y_full - X_k @ B_full
+            orig_idx = active_idx[full_cols_rel]
+            lfc[orig_idx] = c_k @ B_full
+            df[orig_idx] = df_full
+            s2[orig_idx] = np.sum(resid_full * resid_full, axis=0) / df_full
+            v_unscaled[orig_idx] = v_full
+
+    partial_cols_rel = np.flatnonzero(~fin_act.all(axis=0))
+    for rel_j in partial_cols_rel:
+        orig_j = int(active_idx[rel_j])
+        ok_r = fin_act[:, rel_j]
+        if int(ok_r.sum()) < 2:
+            continue
+        X_sub = X[ok_r]
+        ok_sub, df_sub, X_pinv_sub, v_sub = _fit_design_subset(X_sub, c)
+        if not ok_sub:
+            continue
+        keep_cols = np.linalg.norm(X_sub, axis=0) > 1e-12
+        X_k = X_sub[:, keep_cols]
+        c_k = c[keep_cols]
+        y_sub = y_act[ok_r, rel_j]
+        b_sub = X_pinv_sub @ y_sub
+        r_sub = y_sub - X_k @ b_sub
+        lfc[orig_j] = float(c_k @ b_sub)
+        df[orig_j] = df_sub
+        s2[orig_j] = float(np.dot(r_sub, r_sub) / df_sub)
+        v_unscaled[orig_j] = v_sub
+
+    return _smyth_eb_treat_from_stats(lfc, s2, df, v_unscaled, delta=delta)
+
+
 def _compute_eb_moderated_t_core(
     y1: np.ndarray,
     y2: np.ndarray,
@@ -1924,7 +2628,6 @@ def _compute_eb_moderated_t_core(
     """Core Smyth (2004) / McCarthy & Smyth (2009) EB moderated t-test returning ``se`` as well."""
     if not np.isfinite(delta) or delta < 0.0:
         raise ValueError(f"delta must be finite and >= 0; got {delta!r}.")
-    delta_f = float(delta)
     n_feat = y1.shape[1]
     excl = np.zeros(n_feat, dtype=bool) if excluded_mask is None else np.asarray(excluded_mask, dtype=bool)
     lfc = np.full(n_feat, np.nan, dtype=np.float64)
@@ -1971,48 +2674,7 @@ def _compute_eb_moderated_t_core(
             s2[ok] = (np.sum(r1 * r1, axis=0) + np.sum(r2 * r2, axis=0)) / df_ok
             v_unscaled[ok] = (1.0 / c1) + (1.0 / c2)
 
-    d0, s0_sq = _fit_smyth_eb_prior(s2, df)
-    t_stat = np.full(n_feat, np.nan, dtype=np.float64)
-    pvalue = np.full(n_feat, np.nan, dtype=np.float64)
-    se_out = np.full(n_feat, np.nan, dtype=np.float64)
-
-    ok_idx = np.flatnonzero(np.isfinite(lfc) & np.isfinite(s2) & np.isfinite(df) & (df > 0))
-    if ok_idx.size:
-        lfc_o = lfc[ok_idx]
-        s2_o = s2[ok_idx]
-        df_o = df[ok_idx]
-        v_o = v_unscaled[ok_idx]
-        if np.isinf(d0) and np.isfinite(s0_sq) and s0_sq > 0:
-            s2_post = np.full_like(s2_o, s0_sq)
-            se = np.sqrt(np.maximum(s2_post, 1e-12) * v_o)
-            t_o = np.where((lfc_o == 0.0) & (s2_o == 0.0), 0.0, lfc_o / se)
-            if delta_f > 0.0:
-                abs_lfc = np.abs(lfc_o)
-                t_right = (abs_lfc - delta_f) / se
-                t_left = (abs_lfc + delta_f) / se
-                p_o = np.minimum(1.0, scipy_norm.sf(t_right) + scipy_norm.sf(t_left))
-            else:
-                p_o = 2.0 * scipy_norm.sf(np.abs(t_o))
-        else:
-            if d0 > 0.0 and np.isfinite(s0_sq):
-                s2_post = (d0 * s0_sq + df_o * s2_o) / (d0 + df_o)
-                df_post = d0 + df_o
-            else:
-                s2_post = s2_o
-                df_post = df_o
-            se = np.sqrt(np.maximum(s2_post, 1e-12) * v_o)
-            t_o = np.where((lfc_o == 0.0) & (s2_post <= 1e-12), 0.0, lfc_o / se)
-            if delta_f > 0.0:
-                abs_lfc = np.abs(lfc_o)
-                t_right = (abs_lfc - delta_f) / se
-                t_left = (abs_lfc + delta_f) / se
-                p_o = np.minimum(1.0, scipy_t.sf(t_right, df=df_post) + scipy_t.sf(t_left, df=df_post))
-            else:
-                p_o = 2.0 * scipy_t.sf(np.abs(t_o), df=df_post)
-        t_stat[ok_idx] = t_o
-        pvalue[ok_idx] = np.clip(p_o, 0.0, 1.0)
-        se_out[ok_idx] = se
-    return lfc, t_stat, pvalue, d0, s0_sq, se_out
+    return _smyth_eb_treat_from_stats(lfc, s2, df, v_unscaled, delta=delta)
 
 
 def _compute_eb_moderated_t_arrays(
@@ -2050,12 +2712,22 @@ def _dirichlet_bootstrap_de_table(
     pseudocount: float,
     rng: np.random.Generator,
     excluded_mask: np.ndarray | None = None,
+    low_expr_mask: np.ndarray | None = None,
     paired: bool = False,
+    glm_design: np.ndarray | None = None,
+    glm_contrast: np.ndarray | None = None,
     sort: bool = True,
 ) -> pd.DataFrame:
     """Donor-level Dirichlet Bayesian bootstrap + Empirical-Bayes moderated t-test DE table.
 
-    Rows follow ``feature_names`` when ``sort=False``; see :func:`_sort_de_table`.
+    ``excluded_mask`` marks collapsed/switched-off features (masked to ``NaN`` across all
+    effect and inference columns). ``low_expr_mask`` marks group-blind independently filtered
+    low-expression features (excluded from the Smyth EB variance prior and multiple testing
+    so ``eb_pvalue``/``eb_fdr`` are ``NaN`` and ``is_de_eb``/``is_de_fdr`` are ``False``,
+    while keeping point-estimate ``lfc_mean`` and group means visible for inspection).
+    When ``glm_design`` and ``glm_contrast`` are provided, computes covariate-adjusted donor
+    OLS Empirical-Bayes moderated t / ``limma::treat`` statistics via
+    :func:`_compute_eb_moderated_t_glm`.
     """
     n1, n_feat = g1_mat.shape
     n2 = g2_mat.shape[0]
@@ -2065,6 +2737,8 @@ def _dirichlet_bootstrap_de_table(
         )
 
     excl = np.zeros(n_feat, dtype=bool) if excluded_mask is None else np.asarray(excluded_mask, dtype=bool).copy()
+    low_excl = np.zeros(n_feat, dtype=bool) if low_expr_mask is None else np.asarray(low_expr_mask, dtype=bool).copy()
+    eb_excl = excl | low_excl
     lfc_mean = np.full(n_feat, np.nan, dtype=np.float64)
     lfc_median = np.full(n_feat, np.nan, dtype=np.float64)
     lfc_sd = np.full(n_feat, np.nan, dtype=np.float64)
@@ -2142,16 +2816,26 @@ def _dirichlet_bootstrap_de_table(
     with np.errstate(invalid="ignore"):
         y1 = np.where(np.isfinite(g1_mat), np.log2(g1_mat + pseudocount), np.nan)
         y2 = np.where(np.isfinite(g2_mat), np.log2(g2_mat + pseudocount), np.nan)
-    eb_lfc, eb_t, eb_p, eb_d0, eb_s0_sq = _compute_eb_moderated_t_arrays(
-        y1,
-        y2,
-        excluded_mask=excl,
-        paired=paired,
-        delta=delta,
-    )
+    if glm_design is not None and glm_contrast is not None:
+        y_all = np.vstack([y1, y2])
+        eb_lfc, eb_t, eb_p, eb_d0, eb_s0_sq, _ = _compute_eb_moderated_t_glm(
+            y_all,
+            glm_design,
+            glm_contrast,
+            excluded_mask=eb_excl,
+            delta=delta,
+        )
+    else:
+        eb_lfc, eb_t, eb_p, eb_d0, eb_s0_sq = _compute_eb_moderated_t_arrays(
+            y1,
+            y2,
+            excluded_mask=eb_excl,
+            paired=paired,
+            delta=delta,
+        )
     eb_fdr = _benjamini_hochberg(eb_p)
     is_de_eb = (eb_fdr <= fdr_target) & (np.abs(eb_lfc) >= delta) if delta > 0.0 else (eb_fdr <= fdr_target)
-    is_de_eb = np.where(np.isfinite(eb_fdr), is_de_eb, False)
+    is_de_eb = np.where(np.isfinite(eb_fdr) & (~eb_excl), is_de_eb, False)
 
     df = pd.DataFrame(
         {
@@ -2165,6 +2849,7 @@ def _dirichlet_bootstrap_de_table(
             "group1_mean": group1_mean,
             "group2_mean": group2_mean,
             "excluded_switched_off": excl,
+            "excluded_low_expression": low_excl,
             "eb_lfc": eb_lfc,
             "eb_t_stat": eb_t,
             "eb_pvalue": eb_p,
@@ -2174,7 +2859,7 @@ def _dirichlet_bootstrap_de_table(
         index=pd.Index(feature_names, name="feature"),
     )
 
-    # Mask excluded proteins before expected FDP ranking
+    # Mask excluded switched-off proteins before expected FDP ranking
     if excl.any():
         for col in (
             "lfc_mean",
@@ -2195,7 +2880,7 @@ def _dirichlet_bootstrap_de_table(
     # Expected FDP (Newton et al. / scVI Bayesian FDR) separately within this modality,
     # assigning every tie group of equal prob_de the FDP at the end of the tie group so
     # identical features never split arbitrarily by column index.
-    valid_idx = np.flatnonzero(~excl & np.isfinite(prob_de))
+    valid_idx = np.flatnonzero(~eb_excl & np.isfinite(prob_de))
     expected_fdr = np.full(n_feat, np.nan, dtype=np.float64)
     is_de_fdr = np.zeros(n_feat, dtype=bool)
     if valid_idx.size > 0:
@@ -2229,22 +2914,26 @@ def _dirichlet_bootstrap_de_table(
 def _sort_de_table(df: pd.DataFrame) -> pd.DataFrame:
     """Order a DE table: kept features first, then by ``eb_pvalue`` ascending and ``|eb_lfc|`` descending."""
     df = df.copy()
+    excl_any = df["excluded_switched_off"].astype(bool)
+    if "excluded_low_expression" in df.columns:
+        excl_any = excl_any | df["excluded_low_expression"].astype(bool)
+    df["_excl_sort"] = excl_any
     if "eb_pvalue" in df.columns:
         lfc_col = "eb_lfc" if "eb_lfc" in df.columns else "lfc_mean"
         df["_abs_lfc"] = df[lfc_col].abs()
         return df.sort_values(
-            by=["excluded_switched_off", "eb_pvalue", "_abs_lfc"],
+            by=["_excl_sort", "eb_pvalue", "_abs_lfc"],
             ascending=[True, True, False],
             na_position="last",
             kind="mergesort",
-        ).drop(columns=["_abs_lfc"])
+        ).drop(columns=["_abs_lfc", "_excl_sort"])
     df["_abs_lfc"] = df["lfc_mean"].abs()
     return df.sort_values(
-        by=["excluded_switched_off", "prob_de", "_abs_lfc"],
+        by=["_excl_sort", "prob_de", "_abs_lfc"],
         ascending=[True, False, False],
         na_position="last",
         kind="mergesort",
-    ).drop(columns=["_abs_lfc"])
+    ).drop(columns=["_abs_lfc", "_excl_sort"])
 
 
 def _benjamini_hochberg(pvalues: np.ndarray) -> np.ndarray:
@@ -2510,13 +3199,237 @@ def _permutation_calibration(
     return frame, n_total, exact
 
 
+def _freedman_lane_glm_permutation_calibration(
+    mat: np.ndarray,
+    design: np.ndarray,
+    contrast: np.ndarray,
+    observed: pd.DataFrame,
+    *,
+    n_permutations: int,
+    delta: float,
+    fdr_target: float,
+    pseudocount: float,
+    rng: np.random.Generator,
+    excluded_mask: np.ndarray | None,
+) -> tuple[pd.DataFrame, int, bool]:
+    """Freedman-Lane donor-residual permutation p-values for covariate-adjusted GLM EB-t / ``limma::treat``."""
+    n_rows, n_feat = mat.shape
+    with np.errstate(invalid="ignore"):
+        y_all = np.where(np.isfinite(mat), np.log2(mat + pseudocount), np.nan)
+    obs_lfc, obs_t, _, _, _, obs_se = _compute_eb_moderated_t_glm(
+        y_all,
+        design,
+        contrast,
+        excluded_mask=excluded_mask,
+        delta=0.0,
+    )
+    obs_fin = np.isfinite(obs_t) & np.isfinite(obs_se) & np.isfinite(obs_lfc)
+    delta_f = float(delta)
+
+    # Reduced design X_null drops the column(s) carrying the tested contrast
+    test_cols = np.flatnonzero(np.abs(contrast) > 1e-12)
+    null_cols = [j for j in range(design.shape[1]) if j not in set(test_cols.tolist())]
+    X_null = design[:, null_cols] if null_cols else np.ones((n_rows, 1), dtype=np.float64)
+    X_null_pinv = np.linalg.pinv(X_null)
+
+    # For delta > 0, shift out clip(obs_lfc, -delta, delta) along the tested predictor so
+    # residuals are exchangeable at the |LFC| == delta boundary.
+    y_work = y_all.copy()
+    if delta_f > 0.0 and test_cols.size == 1:
+        t_col = int(test_cols[0])
+        c_scale = float(contrast[t_col])
+        shift = np.where(np.isfinite(obs_lfc), np.clip(obs_lfc, -delta_f, delta_f) / c_scale, 0.0)
+        y_work = y_all - design[:, t_col : t_col + 1] * shift[None, :]
+
+    # Fit reduced model per feature (NaN-safe) to obtain fitted values and residuals
+    y_hat_null = np.full_like(y_work, np.nan)
+    resid_null = np.full_like(y_work, np.nan)
+    fin_all = np.isfinite(y_work)
+    full_cols = np.flatnonzero(fin_all.all(axis=0))
+    if full_cols.size:
+        b_null = X_null_pinv @ y_work[:, full_cols]
+        y_hat_null[:, full_cols] = X_null @ b_null
+        resid_null[:, full_cols] = y_work[:, full_cols] - y_hat_null[:, full_cols]
+    for j in np.flatnonzero(~fin_all.all(axis=0)):
+        ok = fin_all[:, j]
+        if int(ok.sum()) > X_null.shape[1]:
+            xn = X_null[ok]
+            bh = np.linalg.pinv(xn) @ y_work[ok, j]
+            yh = xn @ bh
+            y_hat_null[ok, j] = yh
+            resid_null[ok, j] = y_work[ok, j] - yh
+
+    n_perm = int(n_permutations)
+    if delta_f > 0.0:
+        sgn_obs = np.where(np.isfinite(obs_lfc) & (obs_lfc < 0.0), -1.0, 1.0)
+        t_right_obs = np.where(obs_fin, (np.abs(obs_lfc) - delta_f) / obs_se, np.nan)
+        t_left_obs = np.where(obs_fin, (np.abs(obs_lfc) + delta_f) / obs_se, np.nan)
+        n_ext_r = np.zeros(n_feat, dtype=np.float64)
+        n_ext_l = np.zeros(n_feat, dtype=np.float64)
+        n_valid = np.zeros(n_feat, dtype=np.float64)
+        for _ in range(n_perm):
+            perm = rng.permutation(n_rows)
+            y_star = y_hat_null + resid_null[perm]
+            _, perm_t, _, _, _, _ = _compute_eb_moderated_t_glm(
+                y_star, design, contrast, excluded_mask=excluded_mask, delta=0.0
+            )
+            fin = np.isfinite(perm_t)
+            st = sgn_obs * perm_t
+            n_ext_r += fin & (st >= t_right_obs - 1e-12)
+            n_ext_l += fin & (st >= t_left_obs - 1e-12)
+            n_valid += fin
+        obs_r = np.ones(n_feat, dtype=np.float64)
+        obs_l = (-t_right_obs >= t_left_obs - 1e-12).astype(np.float64)
+        pvalues = np.where(obs_fin, np.minimum(1.0, (n_ext_r + obs_r + n_ext_l + obs_l) / (n_valid + 1.0)), np.nan)
+        fdr = _benjamini_hochberg(pvalues)
+        is_de_perm = np.where(np.isfinite(fdr), (fdr <= fdr_target) & (t_right_obs > 0.0), False)
+    else:
+        obs_stat = np.abs(obs_t)
+        n_extreme = np.zeros(n_feat, dtype=np.float64)
+        n_valid = np.zeros(n_feat, dtype=np.float64)
+        for _ in range(n_perm):
+            perm = rng.permutation(n_rows)
+            y_star = y_hat_null + resid_null[perm]
+            _, perm_t, _, _, _, _ = _compute_eb_moderated_t_glm(
+                y_star, design, contrast, excluded_mask=excluded_mask, delta=0.0
+            )
+            p_abs = np.abs(perm_t)
+            fin = np.isfinite(p_abs)
+            n_extreme += fin & (p_abs >= obs_stat - 1e-12)
+            n_valid += fin
+        pvalues = np.where(obs_fin, (n_extreme + 1.0) / (n_valid + 1.0), np.nan)
+        fdr = _benjamini_hochberg(pvalues)
+        is_de_perm = np.where(np.isfinite(fdr), fdr <= fdr_target, False)
+
+    frame = pd.DataFrame(
+        {"permutation_pvalue": pvalues, "permutation_fdr": fdr, "is_de_permutation": is_de_perm},
+        index=observed.index,
+    )
+    return frame, n_perm, False
+
+
+def _build_two_group_covariate_design(
+    obs_df: pd.DataFrame,
+    *,
+    sample_key: str,
+    donor_key: str | None,
+    g1_names: Sequence[str],
+    g2_names: Sequence[str],
+    g1_units: Sequence[str],
+    g2_units: Sequence[str],
+    is_paired: bool,
+    covariates: Sequence[str],
+) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    """Build donor-level design ``[intercept, group1_vs_group2, covariates (+ paired donor blocks)]``."""
+    n1 = len(g1_units)
+    n2 = len(g2_units)
+    n_u = n1 + n2
+    all_samples = [*[str(s) for s in g1_names], *[str(s) for s in g2_names]]
+    cov_list = [str(c) for c in covariates]
+    missing = [c for c in cov_list if c not in obs_df.columns]
+    if missing:
+        raise KeyError(f"Covariate column(s) {missing} are absent from adata.obs.")
+
+    _, info = validate_sample_metadata(
+        obs_df,
+        sample_key=sample_key,
+        covariate_keys=cov_list,
+        sample_subset=all_samples,
+    )
+    info_str = info.copy()
+    info_str.index = info_str.index.astype(str)
+
+    # Collapse per-sample covariates onto (g1_units, g2_units) order
+    def _unit_cov_table(s_names: Sequence[str], u_names: Sequence[str]) -> pd.DataFrame:
+        if donor_key is None or donor_key == sample_key:
+            return info_str.loc[[str(s) for s in s_names], cov_list].reset_index(drop=True)
+        s2d = _sample_to_donor_map(obs_df, sample_key=sample_key, donor_key=donor_key, sample_names=s_names)
+        rows = []
+        for u in u_names:
+            members = [str(s) for s in s_names if s2d[str(s)] == str(u)]
+            sub = info_str.loc[members, cov_list]
+            row_vals = {}
+            for c in cov_list:
+                if pd.api.types.is_numeric_dtype(sub[c]) and not pd.api.types.is_bool_dtype(sub[c]):
+                    row_vals[c] = float(sub[c].mean())
+                else:
+                    uniq = list(dict.fromkeys(sub[c].astype(str).tolist()))
+                    if len(uniq) > 1:
+                        # Bridge donor spanning multiple batches/levels: encode multi-level combination
+                        row_vals[c] = "__".join(sorted(uniq))
+                    else:
+                        row_vals[c] = uniq[0]
+            rows.append(row_vals)
+        return pd.DataFrame(rows)
+
+    cov_df = pd.concat([_unit_cov_table(g1_names, g1_units), _unit_cov_table(g2_names, g2_units)], ignore_index=True)
+
+    cols: list[np.ndarray] = [
+        np.ones(n_u, dtype=np.float64),
+        np.concatenate([np.ones(n1, dtype=np.float64), np.zeros(n2, dtype=np.float64)]),
+    ]
+    names: list[str] = ["intercept", "group1_vs_group2"]
+    cur = np.column_stack(cols)
+    cur_rank = int(np.linalg.matrix_rank(cur))
+
+    if is_paired:
+        for d_i in range(1, n1):
+            d_col = np.zeros(n_u, dtype=np.float64)
+            d_col[d_i] = 1.0
+            d_col[n1 + d_i] = 1.0
+            trial = np.column_stack([cur, d_col])
+            rk = int(np.linalg.matrix_rank(trial))
+            if rk > cur_rank:
+                cols.append(d_col)
+                names.append(f"donor[{g1_units[d_i]}]")
+                cur = trial
+                cur_rank = rk
+
+    for c in cov_list:
+        s = cov_df[c]
+        cand: list[tuple[str, np.ndarray]] = []
+        if pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s):
+            vals = s.to_numpy(dtype=np.float64)
+            if not np.isfinite(vals).all():
+                raise ValueError(f"Covariate {c!r} contains non-finite values.")
+            std = float(np.std(vals))
+            if std > 1e-12:
+                cand.append((c, (vals - float(np.mean(vals))) / std))
+        else:
+            vals_str = s.astype(str).to_numpy()
+            levels = sorted(set(vals_str.tolist()))
+            if len(levels) >= 2:
+                for lv in levels[1:]:
+                    cand.append((f"{c}[{lv}]", (vals_str == lv).astype(np.float64)))
+        for cname, cvec in cand:
+            trial = np.column_stack([cur, cvec])
+            rk = int(np.linalg.matrix_rank(trial))
+            if rk > cur_rank:
+                cols.append(cvec)
+                names.append(cname)
+                cur = trial
+                cur_rank = rk
+
+    if n_u - cur_rank < 1:
+        raise ValueError(
+            f"Covariate-adjusted DE design has insufficient residual df (n_donors={n_u}, rank={cur_rank}). "
+            "Reduce covariates or add donors."
+        )
+    contrast = np.zeros(cur.shape[1], dtype=np.float64)
+    contrast[1] = 1.0
+    return cur, contrast, names
+
+
 def donor_bootstrapped_differential_expression(
     model: HDProVI,
     adata: AnnData | Any | None = None,
     *,
-    group1: str | Sequence[Any],
-    group2: str | Sequence[Any],
+    group1: str | Sequence[Any] | None = None,
+    group2: str | Sequence[Any] | None = None,
     group_key: str | None = None,
+    covariate_key: str | None = None,
+    covariates: str | Sequence[str] | None = None,
+    sample_subset: Sequence[Any] | None = None,
     cell_type_key: str | None = None,
     cell_type: str | Sequence[str] | None = None,
     donor_key: str | None = None,
@@ -2531,9 +3444,13 @@ def donor_bootstrapped_differential_expression(
     library_size: float = 1e4,
     transform_batch: int | str | None = None,
     wt_decoder: WholeTranscriptomeDecoder | None = None,
-    pseudocount: float | None = None,
+    pseudocount: float | Literal["auto"] | None = None,
     protein_pseudocount: float = 0.5,
+    normalize_size_factors: bool | Literal["auto"] = "auto",
+    protein_mode: Literal["counterfactual", "native_posterior"] = "counterfactual",
     min_group_mean: float = 0.0,
+    min_protein_mean: float = 1.0,
+    min_protein_fg_prob: float = 0.05,
     random_state: int = 0,
     impute_unmeasured: bool = False,
     n_permutations: int = 0,
@@ -2542,30 +3459,36 @@ def donor_bootstrapped_differential_expression(
 
     Combines exact McCarthy & Smyth (2009) ``limma::treat`` composite-null Empirical-Bayes
     moderated t-testing (``H0: |LFC| <= delta`` when ``delta > 0``; exact Smyth 2004
-    moderated t-test when ``delta == 0``) across donor log2 counterfactual means
-    (``eb_lfc``, ``eb_t_stat``, ``eb_pvalue``, ``eb_fdr``, ``is_de_eb``) with Dirichlet
-    donor-bootstrap effect summaries (``lfc_mean``, ``prob_de``, ``expected_fdr``,
-    ``is_de_fdr``) and optional fast vectorized donor-label permutations
-    (``n_permutations > 0``). Output tables are ordered by ``eb_pvalue`` ascending (kept
-    features first, ``|eb_lfc|`` descending as tie-breaker).
+    moderated t-test when ``delta == 0``) across donor log2 means (``eb_lfc``, ``eb_t_stat``,
+    ``eb_pvalue``, ``eb_fdr``, ``is_de_eb``) with Dirichlet donor-bootstrap effect summaries
+    (``lfc_mean``, ``prob_de``, ``expected_fdr``, ``is_de_fdr``) in 2-group mode and optional
+    fast vectorized donor-label / Freedman-Lane permutations (``n_permutations > 0``).
 
-    **Scope (exploratory screening vs. formal inference):** Counterfactual DE is intended for
-    exploratory screening and prioritization of ambient-clean cell-state shifts. Because all
-    genes and proteins are decoded through a shared latent representation and neural decoder,
-    strong true biological shifts on a subset of features can induce partial-null pleiotropic
-    spillover onto correlated null features. For formal frequentist DE claims and calibrated
-    hypothesis tests, export raw integer pseudobulk counts with
-    :meth:`~hdprovi.HDProVI.export_pseudobulk` and test with ``edgeR``, ``DESeq2``/``PyDESeq2``,
-    or ``dreamlet``.
+    Supports:
+    - DESeq2 median-of-ratios size-factor normalization on counterfactual RNA means
+      (``normalize_size_factors="auto"`` enables it when ``delta > 0``, off at ``delta == 0``).
+    - Multi-covariate donor OLS adjustment (``covariates=["sex", "batch"]``) and continuous
+      or binary donor covariate testing (``covariate_key="age"``).
+    - Opt-in group-blind auto RNA pseudocount (``pseudocount="auto"``) adapting between HVGs
+      and whole-transcriptome decoding.
+    - Group-blind protein low-expression / low-foreground prior filtering
+      (``min_protein_mean=1.0``, ``min_protein_fg_prob=0.05``) preventing Smyth ``s0_sq``
+      collapse on small panels.
+    - Opt-in efficiency-harmonized observed-cell ``protein_mode="native_posterior"`` for
+      recovering ``u``-absorbed sub-state protein shifts (while counterfactual remains default).
+    - Observed raw pseudobulk diagnostic columns (``raw_mean_g1``, ``raw_mean_g2``,
+      ``raw_lfc``, ``pct_nonzero_g1``, ``pct_nonzero_g2``, ``n_donors_nonzero``).
 
-    Supports biological donor collapsing via ``donor_key`` (auto-detecting paired longitudinal
-    designs when the same donors appear in both groups), common-support intersection across
-    active contrasted donors when ``admissibility`` is provided, geometric-mean cross-batch
-    decoding (``transform_batch=None``, automatically excluding unstained and RNA-only batches
-    from protein batch averaging while keeping all batches for RNA), and whole-transcriptome
-    RNA decoding via ``wt_decoder``.
+    For formal frequentist DE claims on raw integer counts, export donor pseudobulks with
+    :meth:`~hdprovi.HDProVI.export_pseudobulk` and test with ``edgeR``, ``PyDESeq2``, or
+    ``dreamlet``.
     """
     model._check_if_trained(warn=False)
+    is_cov_mode = covariate_key is not None
+    if is_cov_mode and (group1 is not None or group2 is not None):
+        raise ValueError("Pass either (group1, group2) or covariate_key, not both.")
+    if not is_cov_mode and (group1 is None or group2 is None):
+        raise ValueError("Provide either (group1, group2) or covariate_key.")
     if n_bootstrap < 10:
         raise ValueError("n_bootstrap must be >= 10.")
     if isinstance(n_permutations, bool) or not isinstance(n_permutations, (int, np.integer)) or n_permutations < 0:
@@ -2574,11 +3497,43 @@ def donor_bootstrapped_differential_expression(
         raise ValueError("delta must be >= 0.")
     if not (0.0 < fdr_target < 1.0):
         raise ValueError("fdr_target must lie in (0, 1).")
+    if protein_mode not in ("counterfactual", "native_posterior"):
+        raise ValueError(f"protein_mode must be 'counterfactual' or 'native_posterior'; got {protein_mode!r}.")
+    if normalize_size_factors == "auto":
+        use_sf = (
+            float(delta) >= 0.2
+            if getattr(model.module, "decoder_mode", "mlp") == "drvi"
+            else float(delta) > 0.0
+        )
+    elif isinstance(normalize_size_factors, bool):
+        use_sf = normalize_size_factors
+    else:
+        raise ValueError(f"normalize_size_factors must be True, False, or 'auto'; got {normalize_size_factors!r}.")
+    if not (np.isfinite(min_group_mean) and min_group_mean >= 0.0):
+        raise ValueError("min_group_mean must be finite and >= 0.")
+    if not (np.isfinite(min_protein_mean) and min_protein_mean >= 0.0):
+        raise ValueError("min_protein_mean must be finite and >= 0.")
+    if not (np.isfinite(min_protein_fg_prob) and 0.0 <= min_protein_fg_prob <= 1.0):
+        raise ValueError("min_protein_fg_prob must lie in [0, 1].")
     _check_library_size(library_size)
     _validate_wt_decoder(model, wt_decoder)
-    pseudocount = 0.5 * (float(library_size) / 1e4) if pseudocount is None else float(pseudocount)
-    if pseudocount <= 0 or protein_pseudocount <= 0:
+    if pseudocount is None:
+        pc_mode = "fixed"
+        fixed_pseudocount = 0.5 * (float(library_size) / 1e4)
+    elif pseudocount == "auto":
+        pc_mode = "auto"
+        fixed_pseudocount = 0.5 * (float(library_size) / 1e4)
+    else:
+        pc_mode = "fixed"
+        fixed_pseudocount = float(pseudocount)
+    if fixed_pseudocount <= 0 or protein_pseudocount <= 0:
         raise ValueError("pseudocount and protein_pseudocount must be positive.")
+
+    cov_list = (
+        []
+        if covariates is None
+        else ([str(covariates)] if isinstance(covariates, str) else [str(c) for c in covariates])
+    )
     batch_indices, batch_attr = _resolve_batch_indices(model, transform_batch)
     prot_batch_indices, prot_batch_mask = _resolve_protein_batch_spec(model, batch_indices, transform_batch)
     resolved_donor_key = model._resolve_donor_key(donor_key)
@@ -2607,98 +3562,10 @@ def donor_bootstrapped_differential_expression(
     elif cell_idx.size == 0:
         raise ValueError("No cells selected for differential_expression().")
 
-    g1_idx, g1_names, g2_idx, g2_names = _resolve_donor_groups(
-        model, target, group1=group1, group2=group2, group_key=group_key
-    )
-    if model.sample_key in obs_df.columns:
-        observed_in_query = set(obs_df[model.sample_key].iloc[cell_idx].astype(str).tolist())
-        zero_cell_samples = [s for s in (*g1_names, *g2_names) if s not in observed_in_query]
-        if zero_cell_samples:
-            warnings.warn(
-                f"Contrasted donor/sample(s) {zero_cell_samples} have 0 observed cells in the queried "
-                "cell selection; their counterfactual expression is extrapolated solely from the donor "
-                "embedding without direct positivity support in this cell selection.",
-                UserWarning,
-                stacklevel=3,
-            )
-    if resolved_donor_key is None:
-        warn_if_samples_share_donors(obs_df, sample_key=model.sample_key, samples=[*g1_names, *g2_names])
-    all_targets = np.concatenate([g1_idx, g2_idx])
-    _refuse_untrained_targets(model, all_targets)
-    n1_raw = int(g1_idx.size)
-
-    cell_names = [str(target.obs_names[i]) for i in cell_idx]
-    admissible_targets = (
-        model._admissibility_rows(admissibility, cell_names)[:, all_targets] if admissibility is not None else None
-    )
-    if admissible_targets is not None:
-        # Intersect support across all active contrasted donors so both groups are averaged
-        # on the exact same common-support cells rather than mixing cell composition into LFCs.
-        active_targets = admissible_targets.any(axis=0)
-        if active_targets.any():
-            common_cells = admissible_targets[:, active_targets].all(axis=1)
-            if not common_cells.any():
-                warnings.warn(
-                    "Common-support intersection across active contrasted donors has 0 admissible "
-                    "cells; counterfactual means and DE statistics will be NaN.",
-                    UserWarning,
-                    stacklevel=3,
-                )
-            admissible_targets = np.where(active_targets[None, :], common_cells[:, None], False)
-
-    rna_means, prot_means, counts, target_counts = _stream_counterfactual_sample_means(
-        model,
-        target,
-        cell_idx=cell_idx,
-        target_idx=all_targets,
-        batch_size=batch_size,
-        library_size=library_size,
-        batch_indices=batch_indices,
-        protein_batch_indices=prot_batch_indices,
-        protein_batch_mask=prot_batch_mask,
-        group_labels=None,
-        admissible_targets=admissible_targets,
-        wt_decoder=wt_decoder,
-        impute_unmeasured=impute_unmeasured,
-    )
-    rna_raw = rna_means["__all__"]
-    prot_raw = prot_means["__all__"]
-
-    r_g1, r_g2, g1_units, g2_units, is_paired = _collapse_two_groups_by_donor(
-        rna_raw[:n1_raw],
-        rna_raw[n1_raw:],
-        g1_names,
-        g2_names,
-        obs_df,
-        sample_key=model.sample_key,
-        donor_key=resolved_donor_key,
-    )
-    p_g1, p_g2, _, _, _ = _collapse_two_groups_by_donor(
-        prot_raw[:n1_raw],
-        prot_raw[n1_raw:],
-        g1_names,
-        g2_names,
-        obs_df,
-        sample_key=model.sample_key,
-        donor_key=resolved_donor_key,
-    )
-    n1 = int(r_g1.shape[0])
-    n_min = min(n1, int(r_g2.shape[0]))
-    if n_min < MIN_DONORS_BOOTSTRAP_DE and n_permutations == 0:
-        warnings.warn(
-            f"The smaller group has {n_min} donors. With fewer than {MIN_DONORS_BOOTSTRAP_DE} per group, many calls "
-            "of this bootstrap can be false (44-52% with 4 per group in a simulation). Prefer eb_fdr/is_de_eb "
-            "(Empirical-Bayes moderated t-test) or test donor pseudobulks from export_pseudobulk() with edgeR, "
-            "DESeq2 or dreamlet.",
-            UserWarning,
-            stacklevel=3,
-        )
-
-    rna_mat = np.vstack([r_g1, r_g2])
-    prot_mat = np.vstack([p_g1, p_g2])
     gene_names = _active_gene_names(model, wt_decoder)
-    _, prot_names = _bio_protein_indices(model)
+    bio_prot_idx, prot_names = _bio_protein_indices(model)
 
+    # Resolve switched-off proteins once (shared across 2-group and covariate_key modes)
     excluded_set: set[str] = set()
     if switched_off_proteins is not None:
         if isinstance(switched_off_proteins, (str, bytes)):
@@ -2752,17 +3619,419 @@ def donor_bootstrapped_differential_expression(
                 )
     prot_excl_mask = np.asarray([p in excluded_set for p in prot_names], dtype=bool)
 
-    if not (np.isfinite(min_group_mean) and min_group_mean >= 0.0):
-        raise ValueError("min_group_mean must be finite and >= 0.")
-    eff_pseudocount = 0.5 * (float(library_size) / 1e4) if pseudocount is None else float(pseudocount)
+    # ------------------------------------------------------------------
+    # Mode A: Continuous or binary sample-level covariate GLM mode (D6)
+    # ------------------------------------------------------------------
+    if is_cov_mode:
+        all_cov_keys = list(dict.fromkeys([str(covariate_key), *cov_list]))
+        selected_samples, info = validate_sample_metadata(
+            obs_df,
+            sample_key=model.sample_key,
+            covariate_keys=all_cov_keys,
+            sample_subset=sample_subset,
+            authoritative_order=model.sample_order,
+        )
+        all_targets, all_sample_names = _resolve_target_indices(model, selected_samples)
+        _refuse_untrained_targets(model, all_targets)
+        if resolved_donor_key is None:
+            warn_if_samples_share_donors(obs_df, sample_key=model.sample_key, samples=all_sample_names)
+
+        unit_info, unit_names, unit_weights = _collapse_design_by_donor(
+            info,
+            all_sample_names,
+            all_cov_keys,
+            obs_df,
+            sample_key=model.sample_key,
+            donor_key=resolved_donor_key,
+        )
+        design, term_names, spec = _build_covariate_design_matrix(unit_info, all_cov_keys)
+        col_scales = _covariate_term_scales(all_cov_keys, spec)
+        test_spec = spec[str(covariate_key)]
+        if test_spec["kind"] == "categorical" and len(test_spec["levels"]) != 2:
+            raise ValueError(
+                f"covariate_key={covariate_key!r} must be numeric or binary; got levels {test_spec['levels']}."
+            )
+        contrast = np.zeros(design.shape[1], dtype=np.float64)
+        contrast[1] = 1.0 / col_scales[0]
+
+        cell_names = [str(target.obs_names[i]) for i in cell_idx]
+        admissible_targets = (
+            model._admissibility_rows(admissibility, cell_names)[:, all_targets] if admissibility is not None else None
+        )
+        rna_means, prot_means, prot_fg_means, counts, target_counts = _stream_counterfactual_sample_means(
+            model,
+            target,
+            cell_idx=cell_idx,
+            target_idx=all_targets,
+            batch_size=batch_size,
+            library_size=library_size,
+            batch_indices=batch_indices,
+            protein_batch_indices=prot_batch_indices,
+            protein_batch_mask=prot_batch_mask,
+            group_labels=None,
+            admissible_targets=admissible_targets,
+            wt_decoder=wt_decoder,
+            impute_unmeasured=impute_unmeasured,
+            return_fg_prob=True,
+        )
+        rna_raw = rna_means["__all__"]
+        if protein_mode == "native_posterior":
+            prot_raw, prot_fg_raw = _stream_native_posterior_sample_means(
+                model,
+                target,
+                obs_df,
+                cell_idx=cell_idx,
+                sample_names=all_sample_names,
+                batch_size=batch_size,
+                protein_batch_indices=prot_batch_indices,
+                protein_batch_mask=prot_batch_mask,
+                impute_unmeasured=impute_unmeasured,
+                random_state=random_state,
+            )
+        else:
+            prot_raw = prot_means["__all__"]
+            prot_fg_raw = prot_fg_means["__all__"]
+
+        rna_mat = _collapse_matrix_with_weights(rna_raw, unit_weights)
+        prot_mat = _collapse_matrix_with_weights(prot_raw, unit_weights)
+        prot_fg_mat = _collapse_matrix_with_weights(prot_fg_raw, unit_weights)
+
+        rna_sf = np.ones(rna_mat.shape[0], dtype=np.float64)
+        if use_sf:
+            rna_mat, rna_sf = _deseq2_size_factor_normalize(rna_mat)
+
+        rna_diag, prot_diag, rna_pct_nz = _compute_raw_pseudobulk_diagnostics(
+            model,
+            target,
+            obs_df,
+            cell_idx=cell_idx,
+            sample_names=all_sample_names,
+            g1_names=None,
+            g2_names=None,
+            resolved_donor_key=resolved_donor_key,
+            gene_names=gene_names,
+            prot_names=prot_names,
+            bio_prot_idx=bio_prot_idx,
+            library_size=library_size,
+            rna_pseudocount=fixed_pseudocount,
+            protein_pseudocount=protein_pseudocount,
+            wt_decoder=wt_decoder,
+        )
+        eff_pseudocount = (
+            _estimate_auto_pseudocount(rna_mat, rna_pct_nz, library_size=library_size)
+            if pc_mode == "auto"
+            else fixed_pseudocount
+        )
+
+        with np.errstate(invalid="ignore"):
+            pooled_r = np.nanmean(rna_mat, axis=0)
+            pooled_p = np.nanmean(prot_mat, axis=0)
+            pooled_fg = np.nanmean(prot_fg_mat, axis=0)
+        rna_low_excl = (
+            (np.isfinite(pooled_r) & (pooled_r < float(min_group_mean)))
+            if min_group_mean > 0.0
+            else np.zeros(len(gene_names), dtype=bool)
+        )
+        prot_low_excl = (
+            (
+                (np.isfinite(pooled_p) & (pooled_p < float(min_protein_mean)))
+                | (np.isfinite(pooled_fg) & (pooled_fg < float(min_protein_fg_prob)))
+            )
+            & (~prot_excl_mask)
+        )
+
+        def _build_cov_table(
+            mat_u: np.ndarray,
+            names: Sequence[str],
+            pc: float,
+            excl_sw: np.ndarray,
+            excl_low: np.ndarray,
+            diag_cols: dict[str, np.ndarray],
+        ) -> pd.DataFrame:
+            eb_excl = excl_sw | excl_low
+            with np.errstate(invalid="ignore"):
+                y_log = np.where(np.isfinite(mat_u), np.log2(mat_u + pc), np.nan)
+                p_mean = np.nanmean(mat_u, axis=0)
+            eb_lfc, eb_t, eb_p, eb_d0, eb_s0_sq, _ = _compute_eb_moderated_t_glm(
+                y_log, design, contrast, excluded_mask=eb_excl, delta=delta
+            )
+            eb_fdr = _benjamini_hochberg(eb_p)
+            is_de_eb = (eb_fdr <= fdr_target) & (np.abs(eb_lfc) >= delta) if delta > 0.0 else (eb_fdr <= fdr_target)
+            is_de_eb = np.where(np.isfinite(eb_fdr) & (~eb_excl), is_de_eb, False)
+            frame = pd.DataFrame(
+                {
+                    "pooled_mean": p_mean,
+                    "excluded_switched_off": excl_sw,
+                    "excluded_low_expression": excl_low,
+                    "eb_lfc": eb_lfc,
+                    "eb_t_stat": eb_t,
+                    "eb_pvalue": eb_p,
+                    "eb_fdr": eb_fdr,
+                    "is_de_eb": is_de_eb,
+                    **diag_cols,
+                },
+                index=pd.Index(names, name="feature"),
+            )
+            if excl_sw.any():
+                for col in ("eb_lfc", "eb_t_stat", "eb_pvalue", "eb_fdr"):
+                    frame.loc[excl_sw, col] = np.nan
+                frame.loc[excl_sw, "is_de_eb"] = False
+            frame.attrs["eb_prior_df"] = float(eb_d0)
+            frame.attrs["eb_prior_var"] = float(eb_s0_sq)
+            return frame
+
+        rna_df = _build_cov_table(
+            rna_mat, gene_names, eff_pseudocount, np.zeros(len(gene_names), dtype=bool), rna_low_excl, rna_diag
+        )
+        prot_df = _build_cov_table(
+            prot_mat, prot_names, protein_pseudocount, prot_excl_mask, prot_low_excl, prot_diag
+        )
+        prot_df["mean_fg_prob"] = pooled_fg
+        permutation_attrs: dict[str, Any] = {}
+        if n_permutations > 0:
+            perm_rng = np.random.default_rng([int(random_state), 1])
+            for frame, mat_u, pc, eb_excl in (
+                (rna_df, rna_mat, eff_pseudocount, rna_low_excl),
+                (prot_df, prot_mat, protein_pseudocount, prot_excl_mask | prot_low_excl),
+            ):
+                calib, n_done, exact = _freedman_lane_glm_permutation_calibration(
+                    mat_u,
+                    design,
+                    contrast,
+                    frame,
+                    n_permutations=int(n_permutations),
+                    delta=delta,
+                    fdr_target=fdr_target,
+                    pseudocount=pc,
+                    rng=perm_rng,
+                    excluded_mask=eb_excl,
+                )
+                for col in calib.columns:
+                    frame[col] = calib[col].to_numpy()
+            permutation_attrs = {
+                "n_permutations": int(n_done),
+                "permutation_scheme": "freedman_lane_donor_residuals",
+                "permutation_statistic": "eb_treat_t_stat" if delta > 0.0 else "eb_t_stat",
+            }
+        rna_df = _sort_de_table(rna_df)
+        prot_df = _sort_de_table(prot_df)
+        sup_frac = float(np.mean(target_counts["__all__"]) / max(counts["__all__"], 1))
+        for mod_name, frame in (("rna", rna_df), ("protein", prot_df)):
+            frame.attrs.update(
+                {
+                    "covariate_key": str(covariate_key),
+                    "covariates": cov_list,
+                    "design_terms": term_names,
+                    "donor_units": unit_names,
+                    "donor_key": resolved_donor_key,
+                    "transform_batch": batch_attr,
+                    "support_fraction": sup_frac,
+                    "whole_transcriptome": wt_decoder is not None,
+                    "delta": float(delta),
+                    "fdr_target": float(fdr_target),
+                    "normalize_size_factors": bool(use_sf) if mod_name == "rna" else False,
+                    "pseudocount": float(eff_pseudocount) if mod_name == "rna" else float(protein_pseudocount),
+                    "pseudocount_mode": pc_mode if mod_name == "rna" else "fixed",
+                    "protein_mode": protein_mode if mod_name == "protein" else "counterfactual",
+                    "random_state": int(random_state),
+                    "impute_unmeasured": bool(impute_unmeasured),
+                    **({"rna_size_factors": rna_sf} if mod_name == "rna" else {}),
+                    **permutation_attrs,
+                }
+            )
+        return {"rna": rna_df, "protein": prot_df}
+
+    # ------------------------------------------------------------------
+    # Mode B: 2-group contrast (with optional multi-covariate GLM D6)
+    # ------------------------------------------------------------------
+    g1_idx, g1_names, g2_idx, g2_names = _resolve_donor_groups(
+        model, target, group1=group1, group2=group2, group_key=group_key
+    )
+    if model.sample_key in obs_df.columns:
+        observed_in_query = set(obs_df[model.sample_key].iloc[cell_idx].astype(str).tolist())
+        zero_cell_samples = [s for s in (*g1_names, *g2_names) if s not in observed_in_query]
+        if zero_cell_samples:
+            warnings.warn(
+                f"Contrasted donor/sample(s) {zero_cell_samples} have 0 observed cells in the queried "
+                "cell selection; their counterfactual expression is extrapolated solely from the donor "
+                "embedding without direct positivity support in this cell selection.",
+                UserWarning,
+                stacklevel=3,
+            )
+    if resolved_donor_key is None:
+        warn_if_samples_share_donors(obs_df, sample_key=model.sample_key, samples=[*g1_names, *g2_names])
+    all_targets = np.concatenate([g1_idx, g2_idx])
+    _refuse_untrained_targets(model, all_targets)
+    n1_raw = int(g1_idx.size)
+
+    cell_names = [str(target.obs_names[i]) for i in cell_idx]
+    admissible_targets = (
+        model._admissibility_rows(admissibility, cell_names)[:, all_targets] if admissibility is not None else None
+    )
+    if admissible_targets is not None:
+        # Intersect support across all active contrasted donors so both groups are averaged
+        # on the exact same common-support cells rather than mixing cell composition into LFCs.
+        active_targets = admissible_targets.any(axis=0)
+        if active_targets.any():
+            common_cells = admissible_targets[:, active_targets].all(axis=1)
+            if not common_cells.any():
+                warnings.warn(
+                    "Common-support intersection across active contrasted donors has 0 admissible "
+                    "cells; counterfactual means and DE statistics will be NaN.",
+                    UserWarning,
+                    stacklevel=3,
+                )
+            admissible_targets = np.where(active_targets[None, :], common_cells[:, None], False)
+
+    rna_means, prot_means, prot_fg_means, counts, target_counts = _stream_counterfactual_sample_means(
+        model,
+        target,
+        cell_idx=cell_idx,
+        target_idx=all_targets,
+        batch_size=batch_size,
+        library_size=library_size,
+        batch_indices=batch_indices,
+        protein_batch_indices=prot_batch_indices,
+        protein_batch_mask=prot_batch_mask,
+        group_labels=None,
+        admissible_targets=admissible_targets,
+        wt_decoder=wt_decoder,
+        impute_unmeasured=impute_unmeasured,
+        return_fg_prob=True,
+    )
+    rna_raw = rna_means["__all__"]
+    if protein_mode == "native_posterior":
+        prot_raw, prot_fg_raw = _stream_native_posterior_sample_means(
+            model,
+            target,
+            obs_df,
+            cell_idx=cell_idx,
+            sample_names=[*g1_names, *g2_names],
+            batch_size=batch_size,
+            protein_batch_indices=prot_batch_indices,
+            protein_batch_mask=prot_batch_mask,
+            impute_unmeasured=impute_unmeasured,
+            random_state=random_state,
+        )
+    else:
+        prot_raw = prot_means["__all__"]
+        prot_fg_raw = prot_fg_means["__all__"]
+
+    r_g1, r_g2, g1_units, g2_units, is_paired = _collapse_two_groups_by_donor(
+        rna_raw[:n1_raw],
+        rna_raw[n1_raw:],
+        g1_names,
+        g2_names,
+        obs_df,
+        sample_key=model.sample_key,
+        donor_key=resolved_donor_key,
+    )
+    p_g1, p_g2, _, _, _ = _collapse_two_groups_by_donor(
+        prot_raw[:n1_raw],
+        prot_raw[n1_raw:],
+        g1_names,
+        g2_names,
+        obs_df,
+        sample_key=model.sample_key,
+        donor_key=resolved_donor_key,
+    )
+    pfg_g1, pfg_g2, _, _, _ = _collapse_two_groups_by_donor(
+        prot_fg_raw[:n1_raw],
+        prot_fg_raw[n1_raw:],
+        g1_names,
+        g2_names,
+        obs_df,
+        sample_key=model.sample_key,
+        donor_key=resolved_donor_key,
+    )
+    n1 = int(r_g1.shape[0])
+    n_min = min(n1, int(r_g2.shape[0]))
+    if n_min < MIN_DONORS_BOOTSTRAP_DE and n_permutations == 0:
+        warnings.warn(
+            f"The smaller group has {n_min} donors. With fewer than {MIN_DONORS_BOOTSTRAP_DE} per group, many calls "
+            "of this bootstrap can be false (44-52% with 4 per group in a simulation). Prefer eb_fdr/is_de_eb "
+            "(Empirical-Bayes moderated t-test) or test donor pseudobulks from export_pseudobulk() with edgeR, "
+            "DESeq2 or dreamlet.",
+            UserWarning,
+            stacklevel=3,
+        )
+
+    # Group-blind DESeq2 median-of-ratios size-factor normalization on counterfactual RNA (D1a)
+    rna_mat = np.vstack([r_g1, r_g2])
+    rna_sf = np.ones(rna_mat.shape[0], dtype=np.float64)
+    if use_sf:
+        rna_mat, rna_sf = _deseq2_size_factor_normalize(rna_mat)
+        r_g1 = rna_mat[:n1]
+        r_g2 = rna_mat[n1:]
+
+    prot_mat = np.vstack([p_g1, p_g2])
+    prot_fg_mat = np.vstack([pfg_g1, pfg_g2])
+
+    # Raw pseudobulk diagnostic columns (D3) + optional auto RNA pseudocount (D2)
+    rna_diag, prot_diag, rna_pct_nz = _compute_raw_pseudobulk_diagnostics(
+        model,
+        target,
+        obs_df,
+        cell_idx=cell_idx,
+        sample_names=[*g1_names, *g2_names],
+        g1_names=g1_names,
+        g2_names=g2_names,
+        resolved_donor_key=resolved_donor_key,
+        gene_names=gene_names,
+        prot_names=prot_names,
+        bio_prot_idx=bio_prot_idx,
+        library_size=library_size,
+        rna_pseudocount=fixed_pseudocount,
+        protein_pseudocount=protein_pseudocount,
+        wt_decoder=wt_decoder,
+    )
+    eff_pseudocount = (
+        _estimate_auto_pseudocount(rna_mat, rna_pct_nz, library_size=library_size)
+        if pc_mode == "auto"
+        else fixed_pseudocount
+    )
+    if pc_mode == "auto":
+        with np.errstate(invalid="ignore"):
+            rna_diag["raw_lfc"] = np.log2(
+                (rna_diag["raw_mean_g1"] + eff_pseudocount) / (rna_diag["raw_mean_g2"] + eff_pseudocount)
+            )
+
+    glm_design: np.ndarray | None = None
+    glm_contrast: np.ndarray | None = None
+    glm_terms: list[str] | None = None
+    if cov_list:
+        glm_design, glm_contrast, glm_terms = _build_two_group_covariate_design(
+            obs_df,
+            sample_key=model.sample_key,
+            donor_key=resolved_donor_key,
+            g1_names=g1_names,
+            g2_names=g2_names,
+            g1_units=g1_units,
+            g2_units=g2_units,
+            is_paired=is_paired,
+            covariates=cov_list,
+        )
+
     rng = np.random.default_rng(int(random_state))
     sort_now = n_permutations == 0
-    rna_excl_mask: np.ndarray | None = None
+    rna_low_excl = np.zeros(len(gene_names), dtype=bool)
     if min_group_mean > 0.0:
         # Group-blind pooled mean across contrasted donors (Bourgon independent filtering + permutation invariant).
         with np.errstate(invalid="ignore"):
             pooled_r = np.nanmean(rna_mat, axis=0)
-        rna_excl_mask = pooled_r < float(min_group_mean)
+        rna_low_excl = np.isfinite(pooled_r) & (pooled_r < float(min_group_mean))
+
+    with np.errstate(invalid="ignore"):
+        pooled_p = np.nanmean(prot_mat, axis=0)
+        pooled_fg = np.nanmean(prot_fg_mat, axis=0)
+    prot_low_excl = (
+        (
+            (np.isfinite(pooled_p) & (pooled_p < float(min_protein_mean)))
+            | (np.isfinite(pooled_fg) & (pooled_fg < float(min_protein_fg_prob)))
+        )
+        & (~prot_excl_mask)
+    )
+
     rna_df = _dirichlet_bootstrap_de_table(
         r_g1,
         r_g2,
@@ -2772,9 +4041,12 @@ def donor_bootstrapped_differential_expression(
         fdr_target=fdr_target,
         pseudocount=eff_pseudocount,
         rng=rng,
-        excluded_mask=rna_excl_mask,
+        excluded_mask=None,
+        low_expr_mask=rna_low_excl,
         paired=is_paired,
-        sort=sort_now,
+        glm_design=glm_design,
+        glm_contrast=glm_contrast,
+        sort=False,
     )
     prot_df = _dirichlet_bootstrap_de_table(
         p_g1,
@@ -2786,31 +4058,54 @@ def donor_bootstrapped_differential_expression(
         pseudocount=protein_pseudocount,
         rng=rng,
         excluded_mask=prot_excl_mask,
+        low_expr_mask=prot_low_excl,
         paired=is_paired,
-        sort=sort_now,
+        glm_design=glm_design,
+        glm_contrast=glm_contrast,
+        sort=False,
     )
+    for col, vals in rna_diag.items():
+        rna_df[col] = vals
+    prot_df["mean_fg_prob"] = pooled_fg
+    for col, vals in prot_diag.items():
+        prot_df[col] = vals
+
     permutation_attrs: dict[str, Any] = {}
     if n_permutations > 0:
         # Its own stream, so the default columns match a call without permutations.
         perm_rng = np.random.default_rng([int(random_state), 1])
         tables = []
         for frame, mat, pc, excl in (
-            (rna_df, rna_mat, eff_pseudocount, rna_excl_mask),
-            (prot_df, prot_mat, protein_pseudocount, prot_excl_mask),
+            (rna_df, rna_mat, eff_pseudocount, rna_low_excl),
+            (prot_df, prot_mat, protein_pseudocount, prot_excl_mask | prot_low_excl),
         ):
-            calib, n_done, exact = _permutation_calibration(
-                mat,
-                n1,
-                frame,
-                n_permutations=int(n_permutations),
-                n_bootstrap=n_bootstrap,
-                delta=delta,
-                fdr_target=fdr_target,
-                pseudocount=pc,
-                rng=perm_rng,
-                excluded_mask=excl,
-                paired=is_paired,
-            )
+            if glm_design is not None and glm_contrast is not None:
+                calib, n_done, exact = _freedman_lane_glm_permutation_calibration(
+                    mat,
+                    glm_design,
+                    glm_contrast,
+                    frame,
+                    n_permutations=int(n_permutations),
+                    delta=delta,
+                    fdr_target=fdr_target,
+                    pseudocount=pc,
+                    rng=perm_rng,
+                    excluded_mask=excl,
+                )
+            else:
+                calib, n_done, exact = _permutation_calibration(
+                    mat,
+                    n1,
+                    frame,
+                    n_permutations=int(n_permutations),
+                    n_bootstrap=n_bootstrap,
+                    delta=delta,
+                    fdr_target=fdr_target,
+                    pseudocount=pc,
+                    rng=perm_rng,
+                    excluded_mask=excl,
+                    paired=is_paired,
+                )
             for column in calib.columns:
                 frame[column] = calib[column].to_numpy()
             tables.append(_sort_de_table(frame))
@@ -2837,26 +4132,40 @@ def donor_bootstrapped_differential_expression(
         permutation_attrs = {
             "n_permutations": int(n_done),
             "permutation_scheme": (
-                ("every distinct donor sign-flip" if is_paired else "every distinct donor split")
-                if exact
-                else ("random donor sign-flips" if is_paired else "random donor relabellings, group sizes kept")
+                "freedman_lane_donor_residuals"
+                if glm_design is not None
+                else (
+                    ("every distinct donor sign-flip" if is_paired else "every distinct donor split")
+                    if exact
+                    else ("random donor sign-flips" if is_paired else "random donor relabellings, group sizes kept")
+                )
             ),
             "permutation_statistic": "eb_treat_t_stat" if delta > 0.0 else "eb_t_stat",
         }
+    elif sort_now:
+        rna_df = _sort_de_table(rna_df)
+        prot_df = _sort_de_table(prot_df)
+
     sup_frac = float(np.mean(target_counts["__all__"]) / max(counts["__all__"], 1))
-    for frame in (rna_df, prot_df):
+    for mod_name, frame in (("rna", rna_df), ("protein", prot_df)):
         frame.attrs.update(
             {
                 "group1_samples": g1_units,
                 "group2_samples": g2_units,
                 "donor_key": resolved_donor_key,
                 "paired_donors": bool(is_paired),
+                "covariates": cov_list,
+                **({"design_terms": glm_terms} if glm_terms is not None else {}),
                 "transform_batch": batch_attr,
                 "support_fraction": sup_frac,
                 "whole_transcriptome": wt_decoder is not None,
                 "n_bootstrap": int(n_bootstrap),
                 "delta": float(delta),
                 "fdr_target": float(fdr_target),
+                "normalize_size_factors": bool(use_sf) if mod_name == "rna" else False,
+                "pseudocount": float(eff_pseudocount) if mod_name == "rna" else float(protein_pseudocount),
+                "pseudocount_mode": pc_mode if mod_name == "rna" else "fixed",
+                "protein_mode": protein_mode if mod_name == "protein" else "counterfactual",
                 "calibration_scope": "donor_eb_moderated_t_and_dirichlet_bootstrap_on_counterfactual_means",
                 "expected_fdr_meaning": (
                     "running mean of 1 - prob_de over features ranked by prob_de; a per-feature bootstrap "
@@ -2864,6 +4173,7 @@ def donor_bootstrapped_differential_expression(
                 ),
                 "random_state": int(random_state),
                 "impute_unmeasured": bool(impute_unmeasured),
+                **({"rna_size_factors": rna_sf} if mod_name == "rna" else {}),
                 **permutation_attrs,
             }
         )

@@ -69,6 +69,10 @@ class DiagnosticThresholds:
     seed_protein_spearman_warn: float = 0.85
     seed_knn_overlap_warn: float = 0.50
 
+    # DRVI split-decoder posterior collapse
+    drvi_vanished_threshold: float = 0.5
+    drvi_max_vanished_fraction: float = 0.70
+
     def __post_init__(self) -> None:
         if (
             isinstance(self.ppc_min_cells_per_stratum, (bool, np.bool_))
@@ -105,6 +109,8 @@ class DiagnosticThresholds:
             "ppc_specificity_min_margin",
             "seed_protein_spearman_warn",
             "seed_knn_overlap_warn",
+            "drvi_vanished_threshold",
+            "drvi_max_vanished_fraction",
         )
         for name in float_fields:
             val = getattr(self, name)
@@ -120,6 +126,7 @@ class DiagnosticThresholds:
             "isotype_native_leak_tol",
             "concordance_drop_tol",
             "donor_leakage_ratio_warn",
+            "drvi_vanished_threshold",
         ):
             if float(getattr(self, name)) < 0.0:
                 raise ValueError(f"DiagnosticThresholds.{name} must be >= 0; got {getattr(self, name)!r}.")
@@ -144,6 +151,7 @@ class DiagnosticThresholds:
             "donor_leakage_acc_u_warn",
             "knn_sample_entropy_warn",
             "seed_knn_overlap_warn",
+            "drvi_max_vanished_fraction",
         ):
             val = float(getattr(self, name))
             if not (0.0 <= val <= 1.0):
@@ -511,7 +519,12 @@ def run_diagnostics(
     """
     from scvi import REGISTRY_KEYS
 
-    from ._latent import check_donor_ppc, check_latent_disentanglement, check_seed_stability
+    from ._latent import (
+        check_donor_ppc,
+        check_drvi_posterior_collapse,
+        check_latent_disentanglement,
+        check_seed_stability,
+    )
     from ._protein import (
         check_ambient_isotype_calibration,
         check_protein_collapse,
@@ -546,6 +559,7 @@ def run_diagnostics(
     tables: dict[str, pd.DataFrame] = {}
     metrics: dict[str, Any] = {
         "protein_noise_model": getattr(model.module, "protein_noise_model", "totalvi"),
+        "decoder_mode": getattr(model.module, "decoder_mode", "mlp"),
         "n_samples": n_adata_samples,
         "n_registered_samples": int(len(model.sample_order)),
         "n_cells": int(target.n_obs),
@@ -600,6 +614,17 @@ def run_diagnostics(
     flags.extend(l_dis.flags)
     tables.update(l_dis.tables)
     metrics.update(l_dis.metrics)
+
+    if getattr(model.module, "decoder_mode", "mlp") == "drvi":
+        drvi_rep = check_drvi_posterior_collapse(
+            model,
+            target,
+            thresholds=thr,
+            batch_size=batch_size,
+        )
+        flags.extend(drvi_rep.flags)
+        tables.update(drvi_rep.tables)
+        metrics.update(drvi_rep.metrics)
 
     if include_ppc:
         ppc = check_donor_ppc(

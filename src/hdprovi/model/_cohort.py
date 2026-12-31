@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import math
 import threading
 import warnings
+from collections.abc import Sequence
 from contextlib import contextmanager
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -13,6 +15,7 @@ import pandas as pd
 import torch
 import xarray as xr
 from scipy.special import logsumexp
+from scipy.stats import f as scipy_f
 from scvi import settings
 from threadpoolctl import threadpool_limits
 from torch.distributions import Categorical, Independent, MixtureSameFamily, Normal
@@ -719,6 +722,555 @@ def differential_abundance(
     return xr.Dataset(data_vars, coords=coords)
 
 
+MAX_GROUP_CELL_RATIO = 1.5
+
+
+def _tmm_edgeR_pooled(
+    counts: np.ndarray,
+    raw_lib: np.ndarray,
+    *,
+    logratio_trim: float = 0.30,
+    sum_trim: float = 0.05,
+    min_features: int = 4,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Robinson-Oshlack TMM effective library sizes against the pooled cohort reference.
+
+    Avoids zero-count filtering fallbacks on sparse/low-count donors while protecting
+    against compositional closure when a major lineage expands sharply.
+    """
+    K = np.asarray(counts, dtype=np.float64)
+    lib = np.asarray(raw_lib, dtype=np.float64)
+    n_units, n_types = K.shape
+    ref = K.sum(axis=0)
+    n_ref = float(ref.sum())
+    if n_ref <= 0.0 or n_types < min_features:
+        return lib.copy(), {"fallback_donors": n_units, "nf_min": 1.0, "nf_max": 1.0}
+    nf = np.ones(n_units, dtype=np.float64)
+    n_fallback = 0
+    for d in range(n_units):
+        obs = K[d]
+        n_obs = float(lib[d])
+        if n_obs <= 0.0:
+            n_fallback += 1
+            continue
+        fin = (obs > 0.0) & (ref > 0.0)
+        if int(fin.sum()) < min_features:
+            n_fallback += 1
+            continue
+        o_f, r_f = obs[fin], ref[fin]
+        m_val = np.log2((o_f / n_obs) / (r_f / n_ref))
+        a_val = 0.5 * (np.log2(o_f / n_obs) + np.log2(r_f / n_ref))
+        v_m = (n_obs - o_f) / (n_obs * o_f) + (n_ref - r_f) / (n_ref * r_f)
+        m_n = len(m_val)
+        lo_m = int(math.floor(m_n * logratio_trim))
+        hi_m = m_n - lo_m
+        lo_a = int(math.floor(m_n * sum_trim))
+        hi_a = m_n - lo_a
+        rank_m = np.argsort(np.argsort(m_val))
+        rank_a = np.argsort(np.argsort(a_val))
+        keep = (
+            (rank_m >= lo_m)
+            & (rank_m < hi_m)
+            & (rank_a >= lo_a)
+            & (rank_a < hi_a)
+            & np.isfinite(v_m)
+            & (v_m > 0.0)
+        )
+        if int(keep.sum()) == 0:
+            keep = np.isfinite(v_m) & (v_m > 0.0)
+        if int(keep.sum()) == 0:
+            n_fallback += 1
+            continue
+        w = 1.0 / np.maximum(v_m[keep], 1e-12)
+        f_val = 2.0 ** float(np.sum(w * m_val[keep]) / np.sum(w))
+        if np.isfinite(f_val) and 0.1 < f_val < 10.0:
+            nf[d] = f_val
+        else:
+            n_fallback += 1
+    nf = nf / float(np.exp(np.mean(np.log(nf))))
+    return lib * nf, {"fallback_donors": int(n_fallback), "nf_min": float(nf.min()), "nf_max": float(nf.max())}
+
+
+def _fit_nb_glm_irls(
+    counts: np.ndarray,
+    offset: np.ndarray,
+    design: np.ndarray,
+    phi: np.ndarray,
+    *,
+    max_iter: int = 25,
+    tol: float = 1e-7,
+    ridge: float = 1e-4,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Vectorized IRLS for Negative Binomial log-link GLM across M cell groups."""
+    K = np.asarray(counts, dtype=np.float64)
+    X = np.asarray(design, dtype=np.float64)
+    _, n_feat = K.shape
+    p = X.shape[1]
+    off = offset[:, None]
+    phi_row = np.maximum(phi[None, :], 0.0)
+
+    total_off = float(np.sum(np.exp(offset)))
+    rate0 = (K.sum(axis=0) + 0.05) / max(total_off, 1e-12)
+    B = np.zeros((p, n_feat), dtype=np.float64)
+    B[0] = np.log(np.maximum(rate0, 1e-10))
+
+    r_pen = np.eye(p, dtype=np.float64) * float(ridge)
+    r_pen[0, 0] = 0.0
+
+    eta = np.clip(off + X @ B, -25.0, 20.0)
+    mu = np.exp(eta)
+    for _ in range(max_iter):
+        denom = 1.0 + phi_row * mu
+        w_mat = np.clip(mu / denom, 1e-10, 1e10)
+        score_w = (K - mu) / denom
+        grad = X.T @ score_w - r_pen @ B
+        hess = np.einsum("di,dm,dj->mij", X, w_mat, X) + r_pen[None, :, :]
+        try:
+            step = np.linalg.solve(hess, grad.T[..., None])[..., 0].T
+        except np.linalg.LinAlgError:
+            step = np.einsum("mij,mj->mi", np.linalg.pinv(hess), grad.T).T
+        max_step = np.max(np.abs(step), axis=0, keepdims=True)
+        scale = np.where(max_step > 3.0, 3.0 / np.maximum(max_step, 1e-12), 1.0)
+        step = step * scale
+        B = B + step
+        eta = np.clip(off + X @ B, -25.0, 20.0)
+        mu = np.exp(eta)
+        if float(np.max(np.abs(step))) < tol:
+            break
+    return B, mu
+
+
+def _nb_deviance(counts: np.ndarray, mu: np.ndarray, phi: np.ndarray) -> np.ndarray:
+    """Negative Binomial (or exact Poisson when phi == 0) residual deviance per feature."""
+    mu_s = np.maximum(mu, 1e-12)
+    phi_row = np.maximum(phi[None, :], 0.0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t1 = np.where(counts > 0.0, counts * np.log(np.maximum(counts, 1e-300) / mu_s), 0.0)
+    pos_phi = phi_row > 1e-10
+    inv_phi = np.where(pos_phi, 1.0 / np.where(pos_phi, phi_row, 1.0), 0.0)
+    t2_nb = -(counts + inv_phi) * np.log((1.0 + phi_row * counts) / (1.0 + phi_row * mu_s))
+    t2_pois = -(counts - mu_s)
+    t2 = np.where(pos_phi, t2_nb, t2_pois)
+    return np.maximum(2.0 * np.sum(t1 + t2, axis=0), 0.0)
+
+
+def _qlf_nb_glm_da(
+    counts: np.ndarray,
+    raw_lib: np.ndarray,
+    design: np.ndarray,
+    contrast_idx: int,
+    *,
+    normalization: Literal["tmm", "libsize"] = "tmm",
+    prior_count_display: float = 0.125,
+    ridge: float = 1e-4,
+) -> dict[str, Any]:
+    """Contrast-blind Quasi-Likelihood NB GLM F-test with Smyth EB + Phipson guard + Kish df.
+
+    Dispersion ``phi_common`` is estimated strictly from the reduced null design ``X_null``
+    so strong true shifts cannot inflate common dispersion. Hypothesis tests (``F_stat``,
+    ``pvalue``) use exact zero-pseudocount NB deviance LRTs, while display ``log2fc`` uses
+    ``edgeR::predFC``-style ``prior_count_display`` shrinkage so complete-separation cell
+    types report finite, interpretable fold changes.
+    """
+    from hdprovi.model._v2_counterfactual import _benjamini_hochberg, _fit_smyth_eb_prior
+
+    K = np.asarray(counts, dtype=np.float64)
+    lib = np.asarray(raw_lib, dtype=np.float64)
+    X = np.asarray(design, dtype=np.float64)
+    n_units, n_types = K.shape
+    p = X.shape[1]
+    rank = int(np.linalg.matrix_rank(X))
+    df_resid = float(n_units - rank)
+    if df_resid <= 0.0:
+        raise ValueError(
+            f"Design matrix has insufficient residual degrees of freedom (n_units={n_units}, rank={rank}). "
+            "Reduce covariates or add donors."
+        )
+
+    if normalization == "tmm":
+        eff_lib, norm_info = _tmm_edgeR_pooled(K, lib)
+    elif normalization == "libsize":
+        eff_lib = lib.copy()
+        norm_info = {"fallback_donors": 0, "nf_min": 1.0, "nf_max": 1.0}
+    else:
+        raise ValueError(f"Unsupported normalization {normalization!r}; choose 'tmm' or 'libsize'.")
+
+    offset = np.log(np.maximum(eff_lib, 1.0))
+    active = K.sum(axis=0) > 0.0
+    beta_out = np.full(n_types, np.nan, dtype=np.float64)
+    lfc2_out = np.full(n_types, np.nan, dtype=np.float64)
+    f_out = np.full(n_types, np.nan, dtype=np.float64)
+    p_out = np.full(n_types, np.nan, dtype=np.float64)
+    s2_post_out = np.full(n_types, np.nan, dtype=np.float64)
+
+    if not active.any():
+        return {
+            "beta": beta_out,
+            "log2fc": lfc2_out,
+            "F_stat": f_out,
+            "pvalue": p_out,
+            "padj": _benjamini_hochberg(p_out),
+            "phi_common": 0.0,
+            "d0": 0.0,
+            "s0_sq": float("nan"),
+            "df_resid": df_resid,
+            "s2_post": s2_post_out,
+            "effective_libsize": eff_lib,
+            "norm_info": norm_info,
+        }
+
+    K_a = K[:, active]
+    m_a = K_a.shape[1]
+    keep_null = [j for j in range(p) if j != contrast_idx]
+    X_null = X[:, keep_null]
+    df_null = float(n_units - int(np.linalg.matrix_rank(X_null)))
+
+    # Contrast-blind NB common dispersion estimated strictly from X_null
+    _, mu_p0 = _fit_nb_glm_irls(K_a, offset, X_null, np.zeros(m_a, dtype=np.float64), max_iter=15, ridge=ridge)
+    num_phi = np.sum((K_a - mu_p0) ** 2 - mu_p0, axis=0) * (n_units / max(df_null, 1.0))
+    den_phi = np.sum(mu_p0 * mu_p0, axis=0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        phi_raw = np.where(den_phi > 1e-6, num_phi / den_phi, 0.0)
+    phi_raw = np.clip(np.nan_to_num(phi_raw, nan=0.0), 0.0, 5.0)
+    good = (mu_p0.mean(axis=0) >= 0.5) & np.isfinite(phi_raw)
+    phi_common = float(np.median(phi_raw[good])) if int(good.sum()) >= 3 else float(np.median(phi_raw))
+    phi_vec = np.full(m_a, max(phi_common, 0.0), dtype=np.float64)
+
+    # Zero-pseudocount NB GLM full vs null deviance LRT
+    B_full, mu_full = _fit_nb_glm_irls(K_a, offset, X, phi_vec, max_iter=25, ridge=ridge)
+    _, mu_null = _fit_nb_glm_irls(K_a, offset, X_null, phi_vec, max_iter=25, ridge=ridge)
+    dev_full = _nb_deviance(K_a, mu_full, phi_vec)
+    dev_null = _nb_deviance(K_a, mu_null, phi_vec)
+    delta_dev = np.maximum(dev_null - dev_full, 0.0)
+
+    # Kish Satterthwaite effective residual df under heterogeneous donor cell counts
+    w_null = mu_null / np.maximum(1.0 + phi_vec[None, :] * mu_null, 1e-10)
+    n_eff = (w_null.sum(axis=0) ** 2) / np.maximum(np.sum(w_null * w_null, axis=0), 1e-12)
+    df_floor = min(2.0, df_resid)
+    df_eff = np.clip(n_eff - float(rank), df_floor, df_resid)
+
+    # Pearson QL dispersion + Smyth EB + Phipson upper-tail outlier guard + unit variance floor
+    var_full = mu_full + phi_vec[None, :] * (mu_full * mu_full)
+    s2_ql = np.sum(((K_a - mu_full) ** 2) / np.maximum(var_full, 1e-10), axis=0) / df_resid
+    d0, s0_sq = _fit_smyth_eb_prior(np.where(s2_ql > 1e-6, s2_ql, np.nan), df_eff)
+    d0_use = 50.0 if (np.isinf(d0) or d0 > 50.0) else d0
+    if d0_use > 0.0 and np.isfinite(s0_sq) and s0_sq > 0.0:
+        d0_vec = np.full(m_a, d0_use, dtype=np.float64)
+        p_up = scipy_f.sf(s2_ql / max(s0_sq, 1e-12), df_eff, d0_use)
+        is_hi = (s2_ql > s0_sq) & (p_up < 0.05)
+        if is_hi.any():
+            d0_vec[is_hi] = d0_use * np.clip(p_up[is_hi] / 0.05, 0.0, 1.0)
+            d0_vec[(s2_ql > s0_sq) & (p_up < 0.005)] = 0.0
+        s2_post = (d0_vec * s0_sq + df_eff * s2_ql) / np.maximum(d0_vec + df_eff, 1e-12)
+        df_post = d0_vec + df_eff
+    else:
+        s2_post = np.maximum(s2_ql, 1e-6)
+        df_post = df_eff
+
+    s2_post = np.maximum(s2_post, 1.0)
+    f_stat = delta_dev / s2_post
+    pvals = scipy_f.sf(f_stat, 1.0, df_post)
+
+    # edgeR::predFC-style shrunken display log2fc (stabilizes complete separation; p-values stay 0-pc)
+    if prior_count_display > 0.0:
+        lib_scale = eff_lib / max(float(np.mean(eff_lib)), 1.0)
+        prior_vec = float(prior_count_display) * lib_scale[:, None]
+        K_disp = K_a + prior_vec
+        off_disp = np.log(np.maximum(eff_lib + float(prior_count_display) * float(m_a) * lib_scale, 1.0))
+        B_disp, _ = _fit_nb_glm_irls(K_disp, off_disp, X, phi_vec, max_iter=25, ridge=ridge)
+        beta_disp = B_disp[contrast_idx]
+    else:
+        beta_disp = B_full[contrast_idx]
+
+    beta_out[active] = beta_disp
+    lfc2_out[active] = beta_disp / math.log(2.0)
+    f_out[active] = f_stat
+    p_out[active] = np.clip(pvals, 0.0, 1.0)
+    s2_post_out[active] = s2_post
+    return {
+        "beta": beta_out,
+        "log2fc": lfc2_out,
+        "F_stat": f_out,
+        "pvalue": p_out,
+        "padj": _benjamini_hochberg(p_out),
+        "phi_common": float(phi_common),
+        "d0": float(d0),
+        "s0_sq": float(s0_sq),
+        "df_resid": df_resid,
+        "s2_post": s2_post_out,
+        "effective_libsize": eff_lib,
+        "norm_info": norm_info,
+    }
+
+
+def _build_da_design_matrix(
+    unit_meta: pd.DataFrame,
+    group_key: str,
+    cov_keys: list[str],
+    *,
+    is_continuous_group: bool,
+    level_a: Any | None = None,
+    paired_donor_col: str | None = None,
+) -> tuple[np.ndarray, list[str], int]:
+    """Build intercept + tested term + adjustment covariates (+ optional donor blocks) for QLF-NB DA."""
+    n_u = len(unit_meta)
+    cols: list[np.ndarray] = [np.ones(n_u, dtype=np.float64)]
+    names: list[str] = ["intercept"]
+
+    if is_continuous_group:
+        g_vals = unit_meta[group_key].to_numpy(dtype=np.float64)
+        if not np.isfinite(g_vals).all():
+            raise ValueError(f"Continuous group_key={group_key!r} contains non-finite values.")
+        if float(np.std(g_vals)) <= 1e-12:
+            raise ValueError(f"Continuous group_key={group_key!r} is constant across samples.")
+        cols.append(g_vals)
+        names.append(str(group_key))
+    else:
+        g_str = unit_meta[group_key].astype(str).to_numpy()
+        cols.append((g_str == str(level_a)).astype(np.float64))
+        names.append(f"{group_key}[{level_a}]")
+    contrast_idx = 1
+
+    # Add optional paired donor fixed effects first so donor-constant covariates are pruned cleanly.
+    nuisance_terms: list[str] = []
+    if paired_donor_col is not None:
+        nuisance_terms.append(paired_donor_col)
+    for c in cov_keys:
+        if c != group_key and c != paired_donor_col and c not in nuisance_terms:
+            nuisance_terms.append(c)
+
+    cur_mat = np.column_stack(cols)
+    cur_rank = int(np.linalg.matrix_rank(cur_mat))
+    for term in nuisance_terms:
+        s = unit_meta[term]
+        is_num = pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s)
+        cand_cols: list[tuple[str, np.ndarray]] = []
+        if is_num:
+            vals = s.to_numpy(dtype=np.float64)
+            if not np.isfinite(vals).all():
+                raise ValueError(f"Covariate {term!r} contains non-finite values.")
+            std = float(np.std(vals))
+            if std > 1e-12:
+                cand_cols.append((str(term), (vals - float(np.mean(vals))) / std))
+        else:
+            vals_str = s.astype(str).to_numpy()
+            levels = sorted(set(vals_str.tolist()))
+            if len(levels) >= 2:
+                for lv in levels[1:]:
+                    cand_cols.append((f"{term}[{lv}]", (vals_str == lv).astype(np.float64)))
+        for cname, cvec in cand_cols:
+            trial = np.column_stack([cur_mat, cvec])
+            new_rank = int(np.linalg.matrix_rank(trial))
+            if new_rank > cur_rank:
+                cols.append(cvec)
+                names.append(cname)
+                cur_mat = trial
+                cur_rank = new_rank
+
+    return cur_mat, names, contrast_idx
+
+
+def _differential_abundance_qlf_nb(
+    obs: pd.DataFrame,
+    *,
+    sample_key: str,
+    group_key: str,
+    cell_type_key: str,
+    samples: list[Any],
+    covariates: list[str],
+    normalization: Literal["tmm", "libsize"] = "tmm",
+    min_samples_per_group: int = 4,
+    donor_key: str | None = None,
+    strata_key: str | None = None,
+) -> pd.DataFrame:
+    """Donor-level Quasi-Likelihood NB GLM test of discrete cell-type differential abundance."""
+    from hdprovi._contracts import check_design, warn_if_samples_share_donors
+
+    in_subset = obs[sample_key].isin(samples).to_numpy()
+    if not in_subset.any():
+        raise ValueError("No cells belong to the selected samples.")
+    obs_sub = obs.loc[in_subset].copy()
+    if obs_sub[cell_type_key].isna().any():
+        raise ValueError(f"cell_type_key={cell_type_key!r} contains missing values.")
+
+    cov_list = list(dict.fromkeys([*covariates, *([strata_key] if strata_key is not None else [])]))
+    cov_list = [c for c in cov_list if c != group_key]
+    all_meta_cols = list(
+        dict.fromkeys([sample_key, group_key, *cov_list, *([donor_key] if donor_key is not None else [])])
+    )
+    missing_cols = [c for c in all_meta_cols if c not in obs_sub.columns]
+    if missing_cols:
+        raise KeyError(f"Column(s) {missing_cols} are not in adata.obs.")
+
+    sample_info = obs_sub[all_meta_cols].drop_duplicates(subset=sample_key).set_index(sample_key)
+    present_samples = [s for s in samples if s in sample_info.index]
+    sample_info = sample_info.loc[present_samples].copy()
+
+    g_series = sample_info[group_key]
+    is_cont = (
+        pd.api.types.is_numeric_dtype(g_series)
+        and not pd.api.types.is_bool_dtype(g_series)
+        and (len(pd.unique(g_series.dropna())) > 2)
+    )
+
+    level_a: Any | None = None
+    level_b: Any | None = None
+    design_type = "continuous"
+    n_a: int | None = None
+    n_b: int | None = None
+    n_donors: int
+
+    if is_cont:
+        if len(present_samples) < max(min_samples_per_group, 3):
+            raise ValueError(
+                f"Continuous DA test on {group_key!r} requires at least {max(min_samples_per_group, 3)} samples; "
+                f"found {len(present_samples)}."
+            )
+        if donor_key is not None and donor_key != sample_key:
+            n_donors = int(sample_info[donor_key].nunique())
+        else:
+            n_donors = len(present_samples)
+            if donor_key is None:
+                warn_if_samples_share_donors(obs_sub, sample_key=sample_key, samples=present_samples)
+    else:
+        levels = pd.unique(g_series)
+        if len(levels) != 2:
+            raise ValueError(
+                f"{group_key!r} must be numeric (continuous) or have exactly two levels across samples; "
+                f"found {len(levels)}."
+            )
+        level_a, level_b = sorted(levels, key=str)
+        design_df = check_design(
+            obs_sub,
+            sample_key=sample_key,
+            covariate_keys=[group_key],
+            donor_key=donor_key,
+            sample_subset=present_samples,
+        )
+        design_row = design_df.iloc[0]
+        design_type = str(design_row["design"])
+        if design_type == "mixed":
+            raise ValueError(
+                f"Mixed between/within-donor design for {group_key!r} with donor_key={donor_key!r} "
+                "is unsupported. Subset to a pure between-donor or paired longitudinal cohort."
+            )
+        labels = sample_info[group_key].to_numpy()
+        n_a, n_b = int((labels == level_a).sum()), int((labels == level_b).sum())
+        n_donors = int(design_row["n_donors"])
+        min_unit = int(design_row["min_donors_per_level"]) if donor_key is not None else min(n_a, n_b)
+        if min_unit < min_samples_per_group:
+            unit_name = "donors" if donor_key is not None else "samples"
+            raise ValueError(
+                f"Each group needs at least {min_samples_per_group} {unit_name}; "
+                f"found {level_a}={n_a}, {level_b}={n_b} (min {unit_name}={min_unit})."
+            )
+        if donor_key is None:
+            warn_if_samples_share_donors(obs_sub, sample_key=sample_key, samples=present_samples)
+
+    # Collapse technical replicate captures sharing (donor, group, covariates) by summing raw counts
+    obs_sub["_da_ct"] = obs_sub[cell_type_key].astype(str)
+    if donor_key is not None and donor_key != sample_key and design_type != "within_donor_paired":
+        key_cols = [donor_key, group_key, *cov_list]
+        unit_tuples: dict[Any, tuple[Any, ...]] = {}
+        for s in present_samples:
+            row = sample_info.loc[s]
+            unit_tuples[s] = tuple(
+                float(row[c])
+                if (pd.api.types.is_numeric_dtype(sample_info[c]) and not pd.api.types.is_bool_dtype(sample_info[c]))
+                else str(row[c])
+                for c in key_cols
+            )
+        unique_u = list(dict.fromkeys(unit_tuples.values()))
+        u_map = {t: f"u_{i}" for i, t in enumerate(unique_u)}
+        s_to_u = {s: u_map[t] for s, t in unit_tuples.items()}
+        obs_sub["_da_unit"] = obs_sub[sample_key].map(s_to_u)
+        rep_rows = []
+        rep_ids = []
+        seen: set[str] = set()
+        for s in present_samples:
+            uid = s_to_u[s]
+            if uid not in seen:
+                seen.add(uid)
+                rep_ids.append(uid)
+                rep_rows.append(sample_info.loc[s])
+        unit_meta = pd.DataFrame(rep_rows, index=pd.Index(rep_ids, name="_da_unit"))
+    else:
+        obs_sub["_da_unit"] = obs_sub[sample_key]
+        unit_meta = sample_info.loc[present_samples].copy()
+
+    ct_names = sorted(obs_sub["_da_ct"].unique().tolist())
+    counts_df = pd.crosstab(obs_sub["_da_unit"], obs_sub["_da_ct"]).reindex(
+        index=unit_meta.index, columns=ct_names, fill_value=0
+    )
+    K = counts_df.to_numpy(dtype=np.float64)
+    raw_lib = K.sum(axis=1)
+
+    paired_col = donor_key if (design_type == "within_donor_paired" and donor_key is not None) else None
+    X, term_names, contrast_idx = _build_da_design_matrix(
+        unit_meta,
+        group_key,
+        cov_list,
+        is_continuous_group=is_cont,
+        level_a=level_a,
+        paired_donor_col=paired_col,
+    )
+    res = _qlf_nb_glm_da(K, raw_lib, X, contrast_idx, normalization=normalization)
+
+    if is_cont:
+        sep_flag = np.zeros(len(ct_names), dtype=bool)
+    else:
+        in_a = unit_meta[group_key].astype(str).to_numpy() == str(level_a)
+        sum_a = K[in_a].sum(axis=0)
+        sum_b = K[~in_a].sum(axis=0)
+        sep_flag = ((sum_a == 0.0) & (sum_b > 0.0)) | ((sum_b == 0.0) & (sum_a > 0.0))
+
+    df = pd.DataFrame(
+        {
+            "log2fc": res["log2fc"],
+            "statistic": res["log2fc"],
+            "F_stat": res["F_stat"],
+            "n_cells": K.sum(axis=0).astype(int),
+            "pvalue": res["pvalue"],
+            "padj": res["padj"],
+            "is_complete_separation": sep_flag,
+        },
+        index=pd.Index(ct_names, name=cell_type_key),
+    )
+    if is_cont:
+        df = df.assign(
+            covariate=str(group_key),
+            n_samples=len(present_samples),
+            n_donors=int(n_donors),
+            design=design_type,
+            method="qlf_nb",
+        )
+    else:
+        df = df.assign(
+            group_a=str(level_a),
+            group_b=str(level_b),
+            n_samples_a=int(n_a),
+            n_samples_b=int(n_b),
+            n_donors=int(n_donors),
+            design=design_type,
+            method="qlf_nb",
+        )
+    df.attrs.update(
+        {
+            "method": "qlf_nb",
+            "normalization": normalization,
+            "phi_common": float(res["phi_common"]),
+            "eb_prior_df": float(res["d0"]),
+            "eb_prior_var": float(res["s0_sq"]),
+            "df_resid": float(res["df_resid"]),
+            "covariates": cov_list,
+            "design_terms": term_names,
+            "effective_libsize": pd.Series(res["effective_libsize"], index=unit_meta.index),
+            "norm_info": res["norm_info"],
+        }
+    )
+    return df
+
+
 def _label_permutations(n_a: int, n_total: int, max_exact: int, n_random: int, rng):
     """Group-A index sets: every combination when there are at most ``max_exact``, else random ones."""
     from itertools import combinations
@@ -737,36 +1289,84 @@ def differential_abundance_test(
     group_key: str,
     cell_type_key: str,
     validated_sample_order: list,
-    density_estimator: Literal["knn"] = "knn",
+    method: Literal["qlf_nb", "knn_permutation"] | None = None,
+    covariates: str | Sequence[str] | None = None,
+    normalization: Literal["tmm", "libsize"] = "tmm",
+    density_estimator: Literal["knn"] | None = None,
     k: int = 50,
     batch_size: int = 128,
-    min_samples_per_group: int = 8,
+    min_samples_per_group: int | None = None,
     max_exact: int = 10000,
     n_permutations: int = 9999,
     donor_key: str | None = None,
     strata_key: str | None = None,
     random_state: int | None = 0,
 ) -> pd.DataFrame:
-    """Donor-level permutation test of differential abundance per cell group.
+    """Donor-level test of differential abundance per discrete cell group.
 
-    Supports unblocked, stratified (``strata_key``), between-donor block (``donor_key``
-    constant per donor), and within-donor paired longitudinal (``donor_key`` with both
-    levels per donor) designs. Mixed designs are refused via :func:`~hdprovi.check_design`.
-    For paired longitudinal designs, per-donor x cell-group paired log-ratios are tested
-    via within-donor sign-flip permutations and attached in ``result.attrs["donor_log_ratios"]``.
+    By default (``method="qlf_nb"``), fits a contrast-blind Quasi-Likelihood Negative Binomial
+    GLM with Robinson-Oshlack pooled TMM effective library sizes, Smyth Empirical-Bayes
+    dispersion moderation with Phipson upper-tail outlier protection, Kish Satterthwaite
+    effective degrees of freedom, and exact zero-pseudocount deviance LRT F-tests. Supports
+    unblocked, multi-covariate (``covariates``), continuous (numeric ``group_key``),
+    between-donor, and within-donor paired longitudinal designs, and stays calibrated under
+    strong (10x) cell-count imbalance and compositional closure.
+
+    Legacy ``method="knn_permutation"`` retains donor-level kNN density-ratio permutations
+    (exact or random splits; paired sign-flip permutations attach ``donor_log_ratios``),
+    emitting a warning whenever group mean cell counts differ by more than ``1.5x``.
     """
     from scipy.stats import false_discovery_control
 
     from hdprovi._contracts import check_design, warn_if_samples_share_donors
     from hdprovi.model._cohort_v2 import generate_design_permutations
 
-    if density_estimator != "knn":
+    if density_estimator is not None and density_estimator != "knn":
         raise ValueError(
             "differential_abundance_test needs density_estimator='knn'; 'posterior' is not calibrated under a null."
         )
+    resolved_method: Literal["qlf_nb", "knn_permutation"]
+    if method is None:
+        resolved_method = "knn_permutation" if density_estimator == "knn" else "qlf_nb"
+    elif method in ("qlf_nb", "knn_permutation"):
+        resolved_method = method
+    else:
+        raise ValueError(f"Unsupported method {method!r}; choose 'qlf_nb' or 'knn_permutation'.")
+
+    cov_list = (
+        []
+        if covariates is None
+        else ([covariates] if isinstance(covariates, str) else [str(c) for c in covariates])
+    )
+    resolved_min_samples = (
+        int(min_samples_per_group)
+        if min_samples_per_group is not None
+        else (4 if resolved_method == "qlf_nb" else 8)
+    )
+
     if isinstance(n_permutations, bool) or not isinstance(n_permutations, (int, np.integer)) or int(n_permutations) < 1:
         raise ValueError(f"n_permutations must be an integer >= 1; got {n_permutations!r}.")
+
     obs = model._get_obs_df(adata) if hasattr(model, "_get_obs_df") else adata.obs
+    if resolved_method == "qlf_nb":
+        return _differential_abundance_qlf_nb(
+            obs,
+            sample_key=sample_key,
+            group_key=group_key,
+            cell_type_key=cell_type_key,
+            samples=list(validated_sample_order),
+            covariates=cov_list,
+            normalization=normalization,
+            min_samples_per_group=resolved_min_samples,
+            donor_key=donor_key,
+            strata_key=strata_key,
+        )
+
+    if cov_list:
+        raise ValueError(
+            "covariates is only supported with method='qlf_nb'. Use strata_key for blocked "
+            "permutations or switch to the default method='qlf_nb'."
+        )
     info_cols = list(dict.fromkeys(c for c in (sample_key, group_key, donor_key, strata_key) if c is not None))
     sample_info = obs[info_cols].drop_duplicates(subset=sample_key).set_index(sample_key)
     samples = [s for s in validated_sample_order if s in sample_info.index]
@@ -800,12 +1400,28 @@ def differential_abundance_test(
     n_a, n_b = int((labels == level_a).sum()), int((labels == level_b).sum())
     n_donors = int(design_row["n_donors"])
     min_unit = int(design_row["min_donors_per_level"]) if donor_key is not None else min(n_a, n_b)
-    if min_unit < min_samples_per_group:
+    if min_unit < resolved_min_samples:
         unit_name = "donors" if donor_key is not None else "samples"
         raise ValueError(
-            f"Each group needs at least {min_samples_per_group} {unit_name}; "
+            f"Each group needs at least {resolved_min_samples} {unit_name}; "
             f"found {level_a}={n_a}, {level_b}={n_b} (min {unit_name}={min_unit})."
         )
+
+    if design_type != "within_donor_paired":
+        cell_counts_s = obs[sample_key].value_counts().reindex(samples, fill_value=0).to_numpy(dtype=np.float64)
+        mean_a = float(np.mean(cell_counts_s[labels == level_a]))
+        mean_b = float(np.mean(cell_counts_s[labels == level_b]))
+        if min(mean_a, mean_b) > 0.0:
+            ratio = max(mean_a, mean_b) / min(mean_a, mean_b)
+            if ratio > MAX_GROUP_CELL_RATIO:
+                warnings.warn(
+                    f"Legacy unpaired method='knn_permutation' has a {ratio:.2f}x group cell-count "
+                    f"imbalance ({level_a} mean={mean_a:.0f}, {level_b} mean={mean_b:.0f}, limit "
+                    f"{MAX_GROUP_CELL_RATIO}x), which inflates false positives under the null. "
+                    "Use the default method='qlf_nb' instead.",
+                    UserWarning,
+                    stacklevel=3,
+                )
 
     if donor_key is None:
         warn_if_samples_share_donors(obs, sample_key=sample_key, samples=samples)
@@ -818,7 +1434,7 @@ def differential_abundance_test(
         omit_original_sample=True,
         batch_size=batch_size,
         validated_sample_order=samples,
-        density_estimator=density_estimator,
+        density_estimator="knn",
         k=k,
         _return_aggregator=True,
     )

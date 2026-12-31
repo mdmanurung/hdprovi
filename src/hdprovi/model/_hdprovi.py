@@ -290,6 +290,16 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         the opt-in RT-coupled ambient RNA mixture model (automatically projecting a
         whole-transcriptome profile onto the registered model genes). ``None`` (default) leaves
         the RNA likelihood as plain Negative Binomial.
+    decoder_mode
+        RNA decoder architecture: ``"mlp"`` (default, fastest and highest counterfactual LFC
+        fidelity) or ``"drvi"`` (opt-in experimental DRVI-style split-additive ``logsumexp`` RNA
+        decoder for sparse, disentangled gene-program discovery via :meth:`get_split_effects` and
+        :meth:`test_split_effects`, leaving the physical protein decoder untouched).
+    drvi_kwargs
+        Optional mapping of keyword overrides forwarded to
+        :class:`~hdprovi.module._drvi.SplitAdditiveRNADecoder` when ``decoder_mode="drvi"``
+        (defaults to ``n_split=n_latent``, ``reuse_weights="everywhere"``, ``n_hidden=128``).
+        Ignored when ``decoder_mode="mlp"``.
     **model_kwargs
         Additional keyword arguments forwarded to :class:`~hdprovi.HDProVAE`
         (and transitively to :class:`~scvi.module._totalvae.TOTALVAE`), such as
@@ -337,6 +347,8 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         measured_proteins_by_sample: Mapping[Any, Sequence[str]] | None = None,
         rna_dispersion_floor: float | None = None,
         rna_ambient_profile: RnaAmbientProfile | None = None,
+        decoder_mode: Literal["mlp", "drvi"] = "mlp",
+        drvi_kwargs: Mapping[str, Any] | None = None,
         **model_kwargs,
     ) -> None:
         loading = _LOADING_CHECKPOINT.get()
@@ -451,6 +463,16 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             if value not in supported:
                 raise ValueError(f"{axis}_dispersion must be one of {supported}; got {value!r}.")
 
+        if decoder_mode not in {"mlp", "drvi"}:
+            raise ValueError(f"decoder_mode must be 'mlp' or 'drvi'; got {decoder_mode!r}.")
+        resolved_drvi_kwargs = None if drvi_kwargs is None else dict(drvi_kwargs)
+        if decoder_mode == "mlp" and resolved_drvi_kwargs:
+            warnings.warn(
+                "drvi_kwargs was provided with decoder_mode='mlp' and will be ignored.",
+                UserWarning,
+                stacklevel=2,
+            )
+
         super().__init__(
             adata,
             n_latent=n_latent,
@@ -466,6 +488,8 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             rna_dispersion_floor=rna_dispersion_floor,
             efficiency_prior_mode=efficiency_prior_mode,
             fore_scale_min_margin=fore_scale_min_margin,
+            decoder_mode=decoder_mode,
+            drvi_kwargs=resolved_drvi_kwargs,
             **model_kwargs,
         )
 
@@ -611,6 +635,8 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         self.init_params_["non_kwargs"].update(
             {
                 "rna_ambient_profile": None,
+                "decoder_mode": str(decoder_mode),
+                "drvi_kwargs": resolved_drvi_kwargs,
                 "measured_proteins_by_sample": (
                     None
                     if measured_proteins_by_sample is None
@@ -724,13 +750,15 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
 
     def _refresh_model_summary(self) -> None:
         """Render the resolved scientific semantics."""
+        dec_mode = getattr(self.module, "decoder_mode", "mlp")
+        dec_line = f", decoder_mode: {dec_mode}" if dec_mode != "mlp" else ""
         self._model_summary_string = (
             "HDProVI Model\n"
             f"  n_latent: {self.module.n_latent}, "
             f"n_latent_u: {self.module.n_latent_u}, "
             f"n_latent_sample: {self.module._n_latent_sample}\n"
             f"  n_sample: {self.summary_stats.n_sample}, "
-            f"protein_noise_model: {self.module.protein_noise_model}\n"
+            f"protein_noise_model: {self.module.protein_noise_model}{dec_line}\n"
             f"  u_prior: {self.resolved_u_prior}, "
             f"u_prior_mixture_k: {self.module.resolved_u_prior_mixture_k}"
         )

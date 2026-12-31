@@ -34,6 +34,7 @@ from ._components import (
 from ._components import (
     kl_u as _kl_u,
 )
+from ._drvi import SplitAdditiveRNADecoder
 
 # Active-unit cut-off of Burda et al. (2016, ICLR): a latent dimension is active when the
 # variance of its posterior mean across cells exceeds 0.01.
@@ -75,12 +76,55 @@ class _HDProDecoderTOTALVI(DecoderTOTALVI):
 
     skip_unread = False
     skip_rna_decoder = False
+    # Annotation only (no class-level ``= None``) so ``nn.Module.__getattr__`` resolves ``_modules["drvi_rna"]``.
+    drvi_rna: SplitAdditiveRNADecoder | None
+    _drvi_n_latent: int = 0
+
+    def _decode_drvi_rna(
+        self,
+        z: torch.Tensor,
+        *cat_list: Any,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Decode RNA scale (and optional ZINB dropout logits) via ``SplitAdditiveRNADecoder``."""
+        drvi_rna = getattr(self, "drvi_rna", None)
+        assert drvi_rna is not None
+        n_lat = int(self._drvi_n_latent)
+        z_only = z[..., :n_lat]
+        cont = z[..., n_lat:] if z.shape[-1] > n_lat else None
+        px_logit, px_dropout, _ = drvi_rna(z_only, *cat_list, cont=cont)
+        return F.softmax(px_logit, dim=-1), px_dropout
 
     def forward(self, z: torch.Tensor, library_gene: torch.Tensor, *cat_list: int):
         if self.skip_rna_decoder:
             py_ = {}
             log_pro_back_mean = self._protein_heads_eval(py_, z, *cat_list)
             return ({}, py_, log_pro_back_mean)
+        if getattr(self, "drvi_rna", None) is not None:
+            px_ = {}
+            py_ = {}
+            px_scale, px_dropout = self._decode_drvi_rna(z, *cat_list)
+            px_["scale"] = px_scale
+            px_["rate"] = library_gene * px_scale
+            if px_dropout is not None:
+                px_["dropout"] = px_dropout
+            lean_prot = self.skip_unread and self.training
+            main = torch.cuda.current_stream(z.device) if z.is_cuda else None
+            if lean_prot and main is not None and torch.cuda.is_current_stream_capturing():
+                side = _cuda_stream("side", z.device)
+                side.wait_stream(main)
+                for operand in (z, *cat_list):
+                    if isinstance(operand, torch.Tensor):
+                        operand.record_stream(side)
+                with torch.cuda.stream(side):
+                    log_pro_back_mean = self._protein_heads(py_, z, *cat_list)
+                main.wait_stream(side)
+                for value in py_.values():
+                    value.record_stream(main)
+            elif lean_prot:
+                log_pro_back_mean = self._protein_heads(py_, z, *cat_list)
+            else:
+                log_pro_back_mean = self._protein_heads_eval(py_, z, *cat_list)
+            return (px_, py_, log_pro_back_mean)
         if not (self.skip_unread and self.training):
             return super().forward(z, library_gene, *cat_list)
         px_ = {}
@@ -239,6 +283,13 @@ class HDProVAE(TOTALVAE):
         or ``"independent"``).
     fore_scale_min_margin
         Minimum foreground-over-background fold-change margin added to ``fore_scale``.
+    decoder_mode
+        RNA decoder architecture: ``"mlp"`` (default TotalVI decoder) or ``"drvi"``
+        (experimental DRVI-style split-additive ``logsumexp`` RNA decoder; leaves the
+        physical protein decoder untouched).
+    drvi_kwargs
+        Optional keyword arguments forwarded to :class:`~hdprovi.module._drvi.SplitAdditiveRNADecoder`
+        when ``decoder_mode="drvi"`` (for example ``n_split``, ``reuse_weights``, ``n_hidden``).
     **kwargs
         All remaining keyword arguments forwarded verbatim to
         :class:`~scvi.module._totalvae.TOTALVAE`.
@@ -266,6 +317,8 @@ class HDProVAE(TOTALVAE):
         rna_dispersion_floor: float | None = None,
         efficiency_prior_mode: str = "hierarchical",
         fore_scale_min_margin: float = 0.3,
+        decoder_mode: str = "mlp",
+        drvi_kwargs: dict[str, Any] | None = None,
         **kwargs,
     ) -> None:
         if kwargs.get("latent_distribution", "normal") != "normal":
@@ -277,6 +330,8 @@ class HDProVAE(TOTALVAE):
         kwargs["latent_distribution"] = "normal"
         if u_prior not in {"standard", "mog"}:
             raise ValueError("u_prior must be exactly one of {'standard', 'mog'}.")
+        if decoder_mode not in {"mlp", "drvi"}:
+            raise ValueError(f"decoder_mode must be 'mlp' or 'drvi'; got {decoder_mode!r}.")
 
         n_continuous_cov = kwargs.get("n_continuous_cov", 0)
         n_cats_per_cov = kwargs.get("n_cats_per_cov", None)
@@ -287,6 +342,24 @@ class HDProVAE(TOTALVAE):
         super().__init__(n_input_genes, n_input_proteins, **kwargs)
         # Same layers and parameters; only adds the skip of unread outputs (see generative).
         self.decoder.__class__ = _HDProDecoderTOTALVI
+        self.decoder_mode = str(decoder_mode)
+        self.drvi_kwargs = dict(drvi_kwargs or {})
+        if self.decoder_mode == "drvi":
+            cat_cardinalities = [int(self.n_batch)] + [int(c) for c in (n_cats_per_cov or ())]
+            drvi_rna = SplitAdditiveRNADecoder(
+                n_input=int(self.n_latent),
+                n_output=int(n_input_genes),
+                n_cat_list=cat_cardinalities,
+                n_continuous_cov=int(n_continuous_cov),
+                model_zero_inflation=(self.gene_likelihood == "zinb"),
+                **self.drvi_kwargs,
+            )
+            self.decoder.drvi_rna = drvi_rna
+            self.decoder._drvi_n_latent = int(self.n_latent)
+            # Drop unused MLP RNA heads so checkpoints and query surgery stay clean.
+            self.decoder.px_decoder = None
+            self.decoder.px_scale_decoder = None
+            self.decoder.px_dropout_decoder_gene = None
         if not (np.isfinite(protein_dropout_rate) and 0.0 <= float(protein_dropout_rate) < 1.0):
             raise ValueError("protein_dropout_rate must be finite and in [0, 1).")
         self.protein_dropout_rate = float(protein_dropout_rate)
@@ -2526,14 +2599,18 @@ class HDProVAE(TOTALVAE):
             decoder = self.decoder
             conditioning = (batch_index, *categorical_input)
 
-            px = decoder.px_decoder(decoder_input, *conditioning)
-            px_cat_z = torch.cat([px, decoder_input], dim=-1)
-            rna_scale = decoder.px_scale_activation(
-                decoder.px_scale_decoder(
-                    px_cat_z,
-                    *conditioning,
+            drvi_dropout: torch.Tensor | None = None
+            if getattr(decoder, "drvi_rna", None) is not None:
+                rna_scale, drvi_dropout = decoder._decode_drvi_rna(decoder_input, *conditioning)
+            else:
+                px = decoder.px_decoder(decoder_input, *conditioning)
+                px_cat_z = torch.cat([px, decoder_input], dim=-1)
+                rna_scale = decoder.px_scale_activation(
+                    decoder.px_scale_decoder(
+                        px_cat_z,
+                        *conditioning,
+                    )
                 )
-            )
 
             py_back = decoder.py_back_decoder(
                 bg_decoder_input,
@@ -2622,8 +2699,11 @@ class HDProVAE(TOTALVAE):
             rna_extra = {}
             if self.gene_likelihood == "zinb":
                 # rna_rate stays the NB component mean; the expected count also needs the zero probability.
-                dropout_cat_z = torch.cat([mixing_hidden, decoder_input], dim=-1)
-                zero_probability = torch.sigmoid(decoder.px_dropout_decoder_gene(dropout_cat_z, *conditioning))
+                if drvi_dropout is not None:
+                    zero_probability = torch.sigmoid(drvi_dropout)
+                else:
+                    dropout_cat_z = torch.cat([mixing_hidden, decoder_input], dim=-1)
+                    zero_probability = torch.sigmoid(decoder.px_dropout_decoder_gene(dropout_cat_z, *conditioning))
                 rna_extra = {
                     "rna_zero_probability": zero_probability,
                     "rna_expected_count": (1.0 - zero_probability) * rna_rate,

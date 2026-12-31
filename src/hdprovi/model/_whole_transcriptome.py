@@ -26,6 +26,10 @@ from hdprovi._contracts import validate_count_matrix, validate_sample_metadata
 from hdprovi._exceptions import FeatureMismatchError
 from hdprovi.module._components import _eval_mode, _move_tensors_to_device
 from hdprovi.preprocessing._ambient import _coerce_row_key
+from hdprovi.preprocessing._normalization import (
+    SPARSE_NORMALIZATION_METHODS,
+    normalize_sparse_counts,
+)
 from hdprovi.preprocessing._rna_ambient import RnaAmbientProfile
 
 if TYPE_CHECKING:
@@ -984,6 +988,8 @@ class WholeTranscriptomeDecoder:
         return_sparse: bool = True,
         compute_batch_corrected: bool = False,
         ref_batch: Any | None = None,
+        normalization: Literal["counts", "scran_logcounts", "pf_log1p_pf", "log1p_cp10k"] = "counts",
+        normalization_kwargs: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Stream whole-transcriptome denoised RNA readouts while preserving sparsity.
 
@@ -1039,6 +1045,17 @@ class WholeTranscriptomeDecoder:
         ref_batch
             Reference batch category for batch correction. ``None`` (default) uses the
             geometric mean across all registered batches.
+        normalization
+            Optional exact zero-preserving post-hoc normalization applied to the sparse
+            count-scale readouts (``counts_denoised``, ``ambient_clean``, ``bc_ratio``):
+            ``"counts"`` (default, raw count scale), ``"scran_logcounts"``,
+            ``"pf_log1p_pf"``, or ``"log1p_cp10k"``. Raises ``ValueError`` if combined with
+            dense expectation readouts (``outputs="all"``, ``posterior``, ``scale``,
+            ``bc_decoder``).
+        normalization_kwargs
+            Optional keyword arguments forwarded to :func:`~hdprovi.normalize_sparse_counts`
+            when ``normalization != "counts"`` (for example ``clusters``, ``size_factors``,
+            ``target_sum``, or ``min_mean``).
 
         Returns
         -------
@@ -1051,6 +1068,10 @@ class WholeTranscriptomeDecoder:
         """
         if isinstance(batch_size, bool) or int(batch_size) < 1:
             raise ValueError(f"batch_size must be an integer >= 1; got {batch_size!r}.")
+        if normalization != "counts" and normalization not in SPARSE_NORMALIZATION_METHODS:
+            raise ValueError(
+                f"normalization must be 'counts' or one of {SPARSE_NORMALIZATION_METHODS}; got {normalization!r}."
+            )
         lo_c, hi_c = DEFAULT_BC_RATIO_CLIP
         gate_ambient = True
 
@@ -1076,6 +1097,24 @@ class WholeTranscriptomeDecoder:
         req_set = set(req_outputs)
         sparse_keys = [k for k in req_outputs if k in _SPARSE_WT_OUTPUTS]
         dense_keys = [k for k in req_outputs if k in _DENSE_WT_OUTPUTS]
+        if normalization != "counts" and dense_keys:
+            raise ValueError(
+                f"normalization={normalization!r} applies only to sparse count-scale outputs "
+                f"{sorted(_SPARSE_WT_OUTPUTS)}; remove dense outputs {dense_keys} or use normalization='counts'."
+            )
+        if (
+            normalization != "counts"
+            and genes is not None
+            and not (normalization_kwargs and normalization_kwargs.get("size_factors") is not None)
+        ):
+            genes = [str(g) for g in genes]
+            warnings.warn(
+                f"normalization={normalization!r} with a gene subset ({len(genes)} genes) estimates "
+                "cell library sums / size factors over the requested subset only; pass full-transcriptome "
+                "size_factors via normalization_kwargs={'size_factors': ...} for whole-transcriptome scaling.",
+                UserWarning,
+                stacklevel=2,
+            )
         need_bc_ratio = "bc_ratio" in req_set
         need_bc_decoder = "bc_decoder" in req_set
         need_any_bc = need_bc_ratio or need_bc_decoder
@@ -1253,6 +1292,8 @@ class WholeTranscriptomeDecoder:
             )
             raw_sub = x_csr[:, gene_idx].tocsr() if is_subset else x_csr.copy()
             raw_sub.eliminate_zeros()
+            if normalization != "counts":
+                raw_sub = normalize_sparse_counts(raw_sub, method=normalization, **(normalization_kwargs or {}))
             result_noop: dict[str, Any] = {}
             for k in sparse_keys:
                 if return_sparse:
@@ -1493,9 +1534,12 @@ class WholeTranscriptomeDecoder:
                     dense_buf["bc_decoder"].append(bc_dec.cpu().numpy())
 
         result: dict[str, Any] = {}
+        norm_kw = dict(normalization_kwargs or {})
         for k, blocks in sparse_buf.items():
             mat_csr = sp.vstack(blocks, format="csr")
             mat_csr.eliminate_zeros()
+            if normalization != "counts":
+                mat_csr = normalize_sparse_counts(mat_csr, method=normalization, **norm_kw)
             if return_sparse:
                 result[k] = mat_csr
             else:

@@ -1231,3 +1231,93 @@ def evaluate_modality_alignment(
                 out["knn_acc_b_to_a"] = float(accuracy_score(y_v, pred_a))
                 out["knn_macro_f1_b_to_a"] = float(f1_score(y_v, pred_a, average="macro", zero_division=0))
     return out
+
+
+def check_drvi_posterior_collapse(
+    model: HDProVI,
+    adata: AnnData | Any | None = None,
+    *,
+    thresholds: DiagnosticThresholds | None = None,
+    vanished_threshold: float | None = None,
+    batch_size: int = 256,
+) -> DiagnosticReport:
+    """Audit DRVI split posterior collapse (vanished dimensions) and active-dimension count.
+
+    Uses :meth:`~hdprovi.HDProVI.get_latent_dimension_stats` to identify vanished splits
+    (``max(|z_k|) < vanished_threshold``) and emits:
+
+    - ``FAIL`` (``DRVI_ALL_SPLITS_VANISHED``) when every split has collapsed,
+    - ``WARN`` (``DRVI_POSTERIOR_COLLAPSE``) when the vanished fraction exceeds
+      ``thresholds.drvi_max_vanished_fraction``.
+
+    Parameters
+    ----------
+    model
+        A trained :class:`~hdprovi.HDProVI` instance (typically with ``decoder_mode="drvi"``).
+    adata
+        Optional AnnData or MuData (defaults to ``model.adata``).
+    thresholds
+        Optional :class:`~hdprovi.DiagnosticThresholds` overriding defaults.
+    vanished_threshold
+        Optional override for ``thresholds.drvi_vanished_threshold``.
+    batch_size
+        Minibatch size for streaming evaluation.
+    """
+    thr = DiagnosticThresholds() if thresholds is None else thresholds
+    v_thr = float(thr.drvi_vanished_threshold if vanished_threshold is None else vanished_threshold)
+    stats_df = model.get_latent_dimension_stats(
+        adata=adata,
+        vanished_threshold=v_thr,
+        batch_size=batch_size,
+    )
+    n_total = int(stats_df.attrs["n_total_dims"])
+    n_active = int(stats_df.attrs["n_active_dims"])
+    n_vanished = int(stats_df.attrs["n_vanished_dims"])
+    van_frac = float(stats_df.attrs["vanished_fraction"])
+    eff_rank = float(stats_df.attrs["effective_rank"])
+
+    flags: list[DiagnosticFlag] = []
+    if n_active == 0:
+        flags.append(
+            DiagnosticFlag(
+                code="DRVI_ALL_SPLITS_VANISHED",
+                severity="FAIL",
+                scope="latent",
+                target="z",
+                value=van_frac,
+                threshold=thr.drvi_max_vanished_fraction,
+                message=(
+                    f"All {n_total} latent dimensions vanished (max(|z|) < {v_thr:.2f}); "
+                    "check KL warm-up or learning rate."
+                ),
+            )
+        )
+    elif van_frac > thr.drvi_max_vanished_fraction:
+        flags.append(
+            DiagnosticFlag(
+                code="DRVI_POSTERIOR_COLLAPSE",
+                severity="WARN",
+                scope="latent",
+                target="z",
+                value=van_frac,
+                threshold=thr.drvi_max_vanished_fraction,
+                message=(
+                    f"{n_vanished}/{n_total} ({100.0 * van_frac:.1f}%) latent splits vanished "
+                    f"(max(|z|) < {v_thr:.2f}), above drvi_max_vanished_fraction={thr.drvi_max_vanished_fraction:.2f}."
+                ),
+            )
+        )
+
+    metrics: dict[str, Any] = {
+        "drvi_n_total_dims": n_total,
+        "drvi_n_active_dims": n_active,
+        "drvi_n_vanished_dims": n_vanished,
+        "drvi_vanished_fraction": van_frac,
+        "drvi_effective_rank": eff_rank,
+    }
+    return DiagnosticReport(
+        flags=flags,
+        tables={"drvi_latent_dimension_stats": stats_df},
+        metrics=metrics,
+        thresholds=thr,
+    )

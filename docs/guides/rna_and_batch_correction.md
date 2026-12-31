@@ -88,13 +88,14 @@ wt_decoder = model.fit_whole_transcriptome_decoder(
 )
 ```
 
-Next, we run `.predict()` to stream sparse count-scale outputs in `O(nnz)` memory with exact zero preservation (`nnz <= nnz(X)`), and save the decoder independently of the parent model:
+Next, we run `.predict()` to stream sparse count-scale outputs in `O(nnz)` memory with exact zero preservation (`nnz <= nnz(X)`), optionally applying exact zero-preserving sparse normalization (`normalization="scran_logcounts"`, `"pf_log1p_pf"`, or `"log1p_cp10k"`), and save the decoder independently of the parent model:
 
 ```python
 wt_pred = wt_decoder.predict(
     adata_full,
     layer="counts",
     compute_batch_corrected=True,
+    normalization="scran_logcounts",  # or "counts" (default), "pf_log1p_pf", "log1p_cp10k"
 )
 rna_denoised_csr = wt_pred["counts_denoised"]  # scipy.sparse.csr_matrix, nnz <= nnz(X)
 rna_bc_csr = wt_pred["bc_ratio"]               # sparsity-preserving batch-corrected CSR
@@ -116,13 +117,32 @@ Two correction modes are available:
 - **`mode="decoder"`:** Returns smooth, dense counterfactual decoder expectations—best suited for visualizing small marker subsets.
 
 ```python
-# Sparsity- and variance-preserving correction (default)
+# Sparsity- and variance-preserving correction on count scale (default)
 bc = model.get_batch_corrected_counts(adata_hvg, mode="ratio", ref_batch=None)
 rna_bc_sparse = bc["rna"]  # scipy.sparse.csr_matrix, exact zeros preserved
-adt_bc = bc["protein"]     # cells x proteins DataFrame
+adt_bc = bc["protein"]     # cells x proteins DataFrame (decontaminated count scale)
+
+# Exact zero-preserving scran-style log-normalized batch-corrected RNA
+bc_scran = model.get_batch_corrected_counts(
+    adata_hvg,
+    mode="ratio",
+    normalization="scran_logcounts",  # or "pf_log1p_pf", "log1p_cp10k"
+)
 
 # Dense counterfactual decoder expectations for targeted visualization
 bc_dense = model.get_batch_corrected_counts(adata_hvg, mode="decoder", ref_batch=None)
+```
+
+### Choosing a sparsity-preserving RNA normalization
+
+Under `mode="ratio"` (and on sparse count readouts from {meth}`~hdprovi.WholeTranscriptomeDecoder.predict`), HDProVI also provides three exact zero-preserving (`O(nnz)`) RNA normalizations—also available directly via {func}`~hdprovi.compute_scran_size_factors` and {func}`~hdprovi.normalize_sparse_counts`:
+
+- **`"scran_logcounts"` (`log1p(X / sf)`):** Pure-Python Lun, Bach & Marioni (2016) pooling-deconvolution size factors. Strongly reduces PC1 library-size confounding (over 3-fold on human PBMCs compared with `log1p_cp10k`) while preserving unbiased expression magnitudes across cell types with asymmetric transcriptional bursts. Best default when comparing gene expression magnitudes across heterogeneous lineages.
+- **`"pf_log1p_pf"`:** Proportional fitting $\rightarrow$ `log1p` $\rightarrow$ proportional fitting (Booeshaghi et al. 2022 / `scclr`). Instant `O(nnz)` runtime with strong kNN separation and depth suppression, but double row-sum rescaling can distort null housekeeping fold-changes when one population undergoes a large expression burst—best reserved for fast embedding/kNN exploration.
+- **`"log1p_cp10k"`:** Standard library-size-scaled `log1p(1e4 * X / lib)` baseline.
+
+```{note}
+Apply `scran_logcounts` or `pf_log1p_pf` strictly **post-hoc** on count-scale readouts—do **not** pass scran size factors into `HDProVI.setup_anndata(size_factor_key=...)` during model training. Because HDProVI's Negative Binomial decoder uses simplex `softmax` gene scales, replacing observed cell library sizes with compositional size factors penalizes total-count reconstruction and degrades training ELBO and latent cell-type separation.
 ```
 
 ```{warning}

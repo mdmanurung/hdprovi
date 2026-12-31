@@ -3,6 +3,7 @@
 from ._latent import (
     audit_sample_effects,
     check_donor_ppc,
+    check_drvi_posterior_collapse,
     check_latent_disentanglement,
     check_seed_stability,
     evaluate_modality_alignment,
@@ -12,6 +13,7 @@ from ._latent import (
 from ._plots import (
     plot_decontamination_diff,
     plot_diagnostic_report,
+    plot_latent_dimension_stats,
 )
 from ._protein import (
     check_ambient_isotype_calibration,
@@ -35,6 +37,7 @@ __all__ = [
     "audit_sample_effects",
     "check_ambient_isotype_calibration",
     "check_donor_ppc",
+    "check_drvi_posterior_collapse",
     "check_latent_disentanglement",
     "check_protein_collapse",
     "check_rna_protein_concordance",
@@ -44,6 +47,7 @@ __all__ = [
     "latent_stability",
     "plot_decontamination_diff",
     "plot_diagnostic_report",
+    "plot_latent_dimension_stats",
     "protein_cell_diff",
     "protein_feature_diff",
     "run_diagnostics",

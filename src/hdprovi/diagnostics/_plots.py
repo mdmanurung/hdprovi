@@ -246,3 +246,108 @@ def plot_decontamination_diff(
     if save_path is not None:
         fig.savefig(save_path, dpi=150, bbox_inches="tight")
     return fig
+
+
+def plot_latent_dimension_stats(
+    stats_df: pd.DataFrame,
+    *,
+    remove_vanished: bool = False,
+    save_path: str | None = None,
+) -> Any:
+    """Plot DRVI latent-dimension activity, posterior collapse, and donor-variance share.
+
+    Renders a 2x2 diagnostic panel ordered by dimension rank:
+    (1) ``reconstruction_effect`` (or ``variance`` for MLP models),
+    (2) ``max_value`` with the vanished/collapse threshold dashed line,
+    (3) ``std`` and ``mean`` activation envelope, and
+    (4) HDProVI ``donor_var_fraction`` (``eps_var / (z_base_var + eps_var)``).
+
+    Parameters
+    ----------
+    stats_df
+        DataFrame returned by :meth:`~hdprovi.HDProVI.get_latent_dimension_stats`.
+    remove_vanished
+        If ``True``, omit dimensions flagged ``vanished=True``.
+    save_path
+        Optional path to save the figure at 150 dpi.
+
+    Returns
+    -------
+    :class:`matplotlib.figure.Figure`
+    """
+    plt = _require_pyplot()
+
+    required = {"order", "max_value", "std", "mean", "vanished"}
+    if not required.issubset(stats_df.columns):
+        missing = sorted(required - set(stats_df.columns))
+        raise ValueError(f"stats_df is missing required column(s): {missing}.")
+
+    df = stats_df.sort_values("order", kind="mergesort").copy()
+    if remove_vanished:
+        df = df.loc[~df["vanished"].to_numpy(dtype=bool)]
+
+    fig, axes = plt.subplots(2, 2, figsize=(11, 7.5))
+    if df.empty:
+        for ax in axes.ravel():
+            ax.text(0.5, 0.5, "No active dimensions", ha="center", va="center")
+            ax.set_axis_off()
+        fig.tight_layout()
+        if save_path is not None:
+            fig.savefig(save_path, dpi=150, bbox_inches="tight")
+        return fig
+
+    x = np.arange(1, len(df) + 1)
+    van = df["vanished"].to_numpy(dtype=bool)
+    colors = np.where(van, "#9e9e9e", "#2b6cb0")
+
+    # Panel 1: reconstruction_effect (or variance fallback)
+    ax0 = axes[0, 0]
+    has_recon = "reconstruction_effect" in df.columns and df["reconstruction_effect"].notna().any()
+    y0 = df["reconstruction_effect"].to_numpy(dtype=np.float64) if has_recon else df["variance"].to_numpy(dtype=np.float64)
+    ax0.plot(x, y0, color="#a0aec0", lw=1.0, zorder=1)
+    ax0.scatter(x[~van], y0[~van], s=28, color="#2b6cb0", label="Active", zorder=2)
+    if van.any():
+        ax0.scatter(x[van], y0[van], s=28, color="#9e9e9e", marker="x", label="Vanished", zorder=2)
+    ax0.set_xlabel("Dimension rank")
+    ax0.set_ylabel("Reconstruction effect" if has_recon else "Latent variance")
+    ax0.set_title("Ranked Split Activity")
+    ax0.legend(frameon=False, loc="upper right")
+
+    # Panel 2: max |z| vs vanished threshold
+    ax1 = axes[0, 1]
+    y1 = df["max_value"].to_numpy(dtype=np.float64)
+    ax1.bar(x, y1, color=colors, width=0.75)
+    v_thr = stats_df.attrs.get("vanished_threshold", 0.5)
+    ax1.axhline(float(v_thr), color="#d62728", linestyle="--", lw=1.0, label=f"vanished < {float(v_thr):.2f}")
+    ax1.set_xlabel("Dimension rank")
+    ax1.set_ylabel("max(|z|)")
+    ax1.set_title("Posterior Collapse Audit")
+    ax1.legend(frameon=False, loc="upper right")
+
+    # Panel 3: std and mean
+    ax2 = axes[1, 0]
+    ax2.plot(x, df["std"].to_numpy(dtype=np.float64), "-o", ms=4, color="#2f855a", label="std(z)")
+    ax2.plot(x, df["mean"].to_numpy(dtype=np.float64), "--s", ms=3.5, color="#dd6b20", label="mean(z)")
+    ax2.axhline(0.0, color="black", lw=0.7, alpha=0.5)
+    ax2.set_xlabel("Dimension rank")
+    ax2.set_ylabel("Latent statistic")
+    ax2.set_title("Activation Spread & Center")
+    ax2.legend(frameon=False, loc="upper right")
+
+    # Panel 4: HDProVI donor variance share (eps vs z_base)
+    ax3 = axes[1, 1]
+    if "donor_var_fraction" in df.columns:
+        y3 = df["donor_var_fraction"].to_numpy(dtype=np.float64)
+        ax3.bar(x, y3, color=colors, width=0.75)
+        ax3.set_ylim(0.0, 1.05)
+        ax3.set_ylabel("eps_var / (z_base_var + eps_var)")
+        ax3.set_title("Donor vs. Cell-State Variance Share")
+    else:
+        ax3.text(0.5, 0.5, "No donor_var_fraction column", ha="center", va="center")
+        ax3.set_axis_off()
+    ax3.set_xlabel("Dimension rank")
+
+    fig.tight_layout()
+    if save_path is not None:
+        fig.savefig(save_path, dpi=150, bbox_inches="tight")
+    return fig

@@ -28,11 +28,13 @@ This page documents all public classes, functions, and exceptions exported by **
     LaneAmbientInput
     RnaAmbientProfile
     compute_lane_rna_profiles
+    compute_scran_size_factors
     estimate_adt_ambient
     estimate_adt_ambient_per_sample
     estimate_rna_ambient
     estimate_rna_ambient_level
     estimate_rna_ambient_per_sample
+    normalize_sparse_counts
     DiagnosticFlag
     DiagnosticReport
     DiagnosticThresholds
@@ -43,6 +45,7 @@ This page documents all public classes, functions, and exceptions exported by **
     protein_feature_diff
     plot_decontamination_diff
     plot_diagnostic_report
+    plot_latent_dimension_stats
 ```
 
 ## Preprocessing
@@ -60,13 +63,16 @@ This page documents all public classes, functions, and exceptions exported by **
     DEFAULT_RNA_MIN_EMPTY_COUNTS
     DSB_PSEUDOCOUNT
     MIN_CELL_FREE_DROPLETS
+    SPARSE_NORMALIZATION_METHODS
     compute_lane_rna_profiles
+    compute_scran_size_factors
     estimate_adt_ambient
     estimate_adt_ambient_per_sample
     estimate_rna_ambient
     estimate_rna_ambient_level
     estimate_rna_ambient_per_sample
     feature_digest
+    normalize_sparse_counts
 ```
 
 ## Diagnostics
@@ -85,6 +91,7 @@ This page documents all public classes, functions, and exceptions exported by **
     check_ambient_isotype_calibration
     check_rna_protein_concordance
     check_latent_disentanglement
+    check_drvi_posterior_collapse
     check_donor_ppc
     check_seed_stability
     evaluate_modality_alignment
@@ -96,6 +103,7 @@ This page documents all public classes, functions, and exceptions exported by **
     summarize_cell_diff_by_sample
     plot_decontamination_diff
     plot_diagnostic_report
+    plot_latent_dimension_stats
 ```
 
 ## Model & cohort helpers
@@ -131,6 +139,7 @@ This page documents all public classes, functions, and exceptions exported by **
     AmbientNuisanceEncoder
     EncoderUZ
     EncoderXU_TotalVI
+    SplitAdditiveRNADecoder
 ```
 
 ## Exceptions

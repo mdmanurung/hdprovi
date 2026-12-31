@@ -116,8 +116,15 @@ def test_model_method_runs_end_to_end():
     HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein_expression", sample_key="sample")
     model = HDProVI(adata, sample_key="sample", n_latent=3, n_latent_u=2)
     model.train(max_epochs=1, accelerator="cpu", batch_size=40)
-    # Default density_estimator="knn" works without boilerplate while "posterior" remains rejected
-    result = model.differential_abundance_test("cond", "labels", k=5, min_samples_per_group=2)
+    # Default method="qlf_nb" runs without boilerplate, while legacy method="knn_permutation" remains available
+    qlf_res = model.differential_abundance_test("cond", "labels", min_samples_per_group=2)
+    assert set(qlf_res.index) == set(adata.obs["labels"].astype(str))
+    assert (qlf_res["method"] == "qlf_nb").all()
+    assert qlf_res["pvalue"].between(0, 1).all()
+
+    result = model.differential_abundance_test(
+        "cond", "labels", method="knn_permutation", k=5, min_samples_per_group=2
+    )
     assert set(result.index) == set(adata.obs["labels"].astype(str))
     assert result["exact"].all() and (result["n_permutations"] == comb(4, 2)).all()
     assert result["pvalue"].between(0, 1).all()

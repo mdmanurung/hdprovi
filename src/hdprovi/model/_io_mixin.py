@@ -31,6 +31,10 @@ from hdprovi._scvi_compat import (
 )
 from hdprovi.module._components import _eval_mode, _move_tensors_to_device
 from hdprovi.preprocessing._ambient import _coerce_row_key
+from hdprovi.preprocessing._normalization import (
+    SPARSE_NORMALIZATION_METHODS,
+    normalize_sparse_counts,
+)
 from hdprovi.preprocessing._rna_ambient import RnaAmbientProfile
 
 from ._arches import (
@@ -834,6 +838,8 @@ class _IOMixin:
         n_draws: int = 10,
         batch_size: int = 256,
         sparse_rna: bool | Literal["auto"] = "auto",
+        normalization: Literal["counts", "scran_logcounts", "pf_log1p_pf", "log1p_cp10k"] = "counts",
+        normalization_kwargs: dict[str, Any] | None = None,
         drop_isotypes: bool = True,
         impute_unmeasured: bool = False,
         random_state: int = 0,
@@ -850,7 +856,9 @@ class _IOMixin:
           is enabled because entries with ``native_share < 0.5`` are gated to ``0``), and
           with default ``sparse_rna="auto"`` the returned ``"rna"`` matrix is a
           :class:`scipy.sparse.csr_matrix` assembled in ``O(nnz)`` memory with
-          ``nnz(rna_bc) <= nnz(X)``.
+          ``nnz(rna_bc) <= nnz(X)``. Optional exact zero-preserving RNA normalization
+          (``"scran_logcounts"``, ``"pf_log1p_pf"``, or ``"log1p_cp10k"``) can be applied
+          via ``normalization`` while keeping ``"protein"`` on its decontaminated count scale.
         * ``mode="decoder"``: smooth counterfactual decoder expectation decoded in the
           reference batch (``lib * (1 - rho) * scale_ref`` for RNA, ``adt_ref`` for protein).
           Because decoder expectations are strictly positive everywhere, ``mode="decoder"``
@@ -889,6 +897,18 @@ class _IOMixin:
             (default) returns ``csr_matrix`` for ``mode="ratio"`` and a dense
             :class:`pandas.DataFrame` for ``mode="decoder"``. Passing ``True`` with
             ``mode="decoder"`` raises ``ValueError`` because decoder expectations are dense.
+        normalization
+            Optional exact zero-preserving post-hoc normalization applied to the ``"rna"``
+            output under ``mode="ratio"``: ``"counts"`` (default, library-preserved count
+            scale), ``"scran_logcounts"`` (``log1p(X / sf)`` with pooling-deconvolution size
+            factors — best for suppressing PC1 library-size confounding while preserving
+            gene magnitudes across cell types), ``"pf_log1p_pf"`` (proportional fitting ->
+            ``log1p`` -> proportional fitting), or ``"log1p_cp10k"``. Leaves ``"protein"``
+            on its decontaminated count scale. Raises ``ValueError`` under ``mode="decoder"``.
+        normalization_kwargs
+            Optional keyword arguments forwarded to :func:`~hdprovi.normalize_sparse_counts`
+            when ``normalization != "counts"`` (for example ``clusters``, ``size_factors``,
+            ``target_sum``, or ``min_mean``).
         drop_isotypes
             Drop isotype-control columns from the returned ``"protein"`` DataFrame.
         impute_unmeasured
@@ -908,6 +928,15 @@ class _IOMixin:
             raise ValueError(f"mode must be 'ratio' or 'decoder'; got {mode!r}.")
         if sparse_rna not in ("auto", True, False):
             raise ValueError(f"sparse_rna must be 'auto', True, or False; got {sparse_rna!r}.")
+        if normalization != "counts" and normalization not in SPARSE_NORMALIZATION_METHODS:
+            raise ValueError(
+                f"normalization must be 'counts' or one of {SPARSE_NORMALIZATION_METHODS}; got {normalization!r}."
+            )
+        if mode == "decoder" and normalization != "counts":
+            raise ValueError(
+                f"normalization={normalization!r} is only supported with mode='ratio' (count-scale sparse RNA); "
+                "mode='decoder' outputs dense counterfactual expectations."
+            )
         if mode == "decoder" and sparse_rna is True:
             raise ValueError(
                 "mode='decoder' outputs strictly positive counterfactual expectations and is inherently dense; "
@@ -1143,15 +1172,20 @@ class _IOMixin:
             prot_arr = prot_arr[inverse]
 
         row_idx = adata.obs_names[indices]
+        norm_kw = {"random_state": int(random_state), **(normalization_kwargs or {})}
         if emit_sparse_rna:
             rna_out: Any = sp.vstack(rna_chunks, format="csr")
             if inverse is not None:
                 rna_out = rna_out[inverse].tocsr()
             rna_out.eliminate_zeros()
+            if normalization != "counts":
+                rna_out = normalize_sparse_counts(rna_out, method=normalization, **norm_kw)
         else:
             rna_arr = np.concatenate(rna_chunks, axis=0)
             if inverse is not None:
                 rna_arr = rna_arr[inverse]
+            if normalization != "counts":
+                rna_arr = normalize_sparse_counts(rna_arr, method=normalization, **norm_kw).toarray()
             rna_out = pd.DataFrame(rna_arr, index=row_idx, columns=genes)
 
         prot_df = pd.DataFrame(prot_arr, index=row_idx, columns=prot_names)
