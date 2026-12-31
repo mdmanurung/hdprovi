@@ -532,9 +532,7 @@ def sample_group_test(
     unbalanced = len(set(group_sizes)) > 1
     # Standard PERMANOVA F loses type-I error control when unequal group sizes coincide with
     # heteroscedastic dispersions; fall back to Welch-style Wd* (Alekseyenko 2014) automatically.
-    if statistic == "Wd_star":
-        stat_used = "Wd_star"
-    elif statistic == "auto" and unbalanced and np.isfinite(wd_obs):
+    if statistic == "Wd_star" or (statistic == "auto" and unbalanced and np.isfinite(wd_obs)):
         stat_used = "Wd_star"
     else:
         stat_used = "F"

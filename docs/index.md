@@ -5,7 +5,8 @@
 - **`u` (cell-state space):** Reduces donor-specific shifts for UMAPs, clustering, and reference mapping.
 - **`z = z_base(u) + eps(u, sample)` (donor-aware space):** Adds a sample-specific attention residual for donor-level comparisons and counterfactual decoding.
 - **`ambient_isotype` (default):** Separates protein counts into `native` / `native_posterior`, `ambient`, and `nonspecific` parts with aggregate-robust Bayes foreground probabilities and optional unstained control anchoring.
-- **Whole-transcriptome RNA & batch correction:** Adds opt-in ambient RNA removal (`rna_ambient_profile`), a post-fit sparse {class}`~hdprovi.WholeTranscriptomeDecoder` (`O(nnz)` CSR), and sparsity-preserving batch correction.
+- **Whole-transcriptome RNA, sparse normalization & interpretability:** Adds opt-in ambient RNA removal (`rna_ambient_profile`), a post-fit sparse {class}`~hdprovi.WholeTranscriptomeDecoder` (`O(nnz)` CSR), sparsity-preserving batch correction with optional zero-preserving `scran_logcounts` / `pf_log1p_pf` normalization, and an opt-in split-additive RNA decoder (`decoder_mode="drvi"`).
+- **Replicate-honest cohort inference:** Provides QLF-NB + pooled TMM differential abundance (`differential_abundance_test`), covariate-adjusted donor Empirical-Bayes counterfactual DE (`differential_expression`), and raw pseudobulk export (`export_pseudobulk`).
 
 ## Minimal example
 

@@ -23,6 +23,8 @@ from tqdm import tqdm
 
 from hdprovi.module._components import _eval_mode
 
+from ._cohort_v2 import MAX_GROUP_CELL_RATIO
+
 
 def _validate_sample_level_covariates(obs, sample_key: str, cov_keys: list[str]) -> None:
     """Raise ValueError if any cov in cov_keys is not constant within sample_key."""
@@ -722,9 +724,6 @@ def differential_abundance(
     return xr.Dataset(data_vars, coords=coords)
 
 
-MAX_GROUP_CELL_RATIO = 1.5
-
-
 def _tmm_edgeR_pooled(
     counts: np.ndarray,
     raw_lib: np.ndarray,
@@ -1056,8 +1055,7 @@ def _build_da_design_matrix(
             vals_str = s.astype(str).to_numpy()
             levels = sorted(set(vals_str.tolist()))
             if len(levels) >= 2:
-                for lv in levels[1:]:
-                    cand_cols.append((f"{term}[{lv}]", (vals_str == lv).astype(np.float64)))
+                cand_cols.extend((f"{term}[{lv}]", (vals_str == lv).astype(np.float64)) for lv in levels[1:])
         for cname, cvec in cand_cols:
             trial = np.column_stack([cur_mat, cvec])
             new_rank = int(np.linalg.matrix_rank(trial))

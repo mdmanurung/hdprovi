@@ -145,9 +145,9 @@ Keep two practical points in mind when reviewing query diagnostics:
 
 ## Saving, reloading, and loading from `scvi.hub`
 
-{meth}`~hdprovi.HDProVI.save` writes v3.0 sidecar metadata (`hdprovi_meta.json`, `ambient_profile.json`, optional `rna_ambient_profile.json`, `sample_protein_mask.npz`, and `ref_u_posterior.npy`) alongside `model.pt`, and also mirrors those sidecars inside `model.pt` so query mapping and OOD diagnostics reproduce identically whether loaded from a local directory or from a Hugging Face Hub repository via `scvi.hub`.
+{meth}`~hdprovi.HDProVI.save` writes checkpoint sidecar metadata (`hdprovi_meta.json`, `ambient_profile.json`, optional `rna_ambient_profile.json`, `sample_protein_mask.npz`, and `ref_u_posterior.npy`) alongside `model.pt`, and also mirrors those sidecars inside `model.pt` so query mapping and OOD diagnostics reproduce identically whether loaded from a local directory or from a Hugging Face Hub repository via `scvi.hub`.
 
-Save and reload local checkpoints (standard v2.x and v3.0 checkpoints load directly, and {class}`~hdprovi.WholeTranscriptomeDecoder` saves/loads independently via `.save()` / `.load()`):
+Save and reload local checkpoints (earlier checkpoints load directly, and {class}`~hdprovi.WholeTranscriptomeDecoder` saves/loads independently via `.save()` / `.load()`):
 
 ```python
 model.save("my_hdprovi_model", overwrite=True, save_anndata=True)

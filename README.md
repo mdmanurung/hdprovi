@@ -11,7 +11,8 @@
 - **`u`** is the cell state with donor differences reduced (for UMAPs, clustering, and reference mapping). It can still carry some donor information.
 - **`z = z_base(u) + eps(u, sample)`** adds a sample-specific residual (for donor-level comparisons and counterfactual decoding).
 - **`ambient_isotype`** (default) decomposes expected protein counts into `native` / `native_posterior`, `ambient`, and `nonspecific` parts with aggregate-robust Bayes foreground probabilities and optional unstained control anchoring.
-- **Whole-transcriptome RNA denoising & batch correction** adds opt-in ambient RNA removal (`rna_ambient_profile`), a post-fit sparse `WholeTranscriptomeDecoder` for non-HVG genes (`O(nnz)` CSR), and sparsity-preserving `get_batch_corrected_counts()`.
+- **Whole-transcriptome RNA denoising & batch correction** adds opt-in ambient RNA removal (`rna_ambient_profile`), a post-fit sparse `WholeTranscriptomeDecoder` for non-HVG genes (`O(nnz)` CSR), sparsity-preserving `get_batch_corrected_counts()` (with optional exact zero-preserving `scran_logcounts`, `pf_log1p_pf`, or `log1p_cp10k` normalization), and an opt-in interpretable split-additive RNA decoder (`decoder_mode="drvi"`).
+- **Replicate-honest cohort inference** provides QLF-NB + pooled TMM differential abundance (`differential_abundance_test()`), covariate-adjusted donor-level Empirical-Bayes counterfactual DE (`differential_expression()`), and raw pseudobulk export (`export_pseudobulk()`).
 
 ## Installation
 

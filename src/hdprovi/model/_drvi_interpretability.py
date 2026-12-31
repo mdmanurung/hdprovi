@@ -423,6 +423,11 @@ def get_effect_of_splits_out_of_distribution(
         torch.zeros((int(n_steps), n_cont), dtype=torch.float32, device=model.device) if n_cont > 0 else None
     )
 
+    n_combos = len(sampled_combos)
+    n_steps_i = int(n_steps)
+    combos_per_chunk = max(1, max(1, int(batch_size)) // n_steps_i)
+    n_extra = len(cat_cards) - 1
+
     acc_min: torch.Tensor | None = None
     acc_max: torch.Tensor | None = None
     acc_comb: torch.Tensor | None = None
@@ -430,65 +435,77 @@ def get_effect_of_splits_out_of_distribution(
     drvi_rna.inspect_mode = True
     try:
         with _eval_mode(model.module):
-            for combo in sampled_combos:
-                b_val = combo[0]
-                extra_cats = combo[1:]
-                eff_chunks: list[torch.Tensor] = []
-                for s0 in range(0, int(n_steps), max(1, int(batch_size))):
-                    s1 = min(s0 + max(1, int(batch_size)), int(n_steps))
-                    bs = s1 - s0
-                    b_t = torch.full((bs, 1), b_val, dtype=torch.long, device=model.device)
-                    cat_ts = tuple(
-                        torch.full((bs, 1), cv, dtype=torch.long, device=model.device) for cv in extra_cats
-                    )
-                    cont_s = cont_zero[s0:s1] if cont_zero is not None else None
-                    _, _, per_split = drvi_rna(span_t[s0:s1], b_t, *cat_ts, cont=cont_s)
+            for c0 in range(0, n_combos, combos_per_chunk):
+                chunk_combos = sampled_combos[c0 : c0 + combos_per_chunk]
+                m_c = len(chunk_combos)
+                span_rep = span_t.unsqueeze(0).expand(m_c, n_steps_i, n_latent).reshape(m_c * n_steps_i, n_latent)
+                b_vals = torch.tensor([cb[0] for cb in chunk_combos], dtype=torch.long, device=model.device)
+                b_rep = b_vals.repeat_interleave(n_steps_i).unsqueeze(-1)
+                cat_reps = tuple(
+                    torch.tensor([cb[1 + j] for cb in chunk_combos], dtype=torch.long, device=model.device)
+                    .repeat_interleave(n_steps_i)
+                    .unsqueeze(-1)
+                    for j in range(n_extra)
+                )
+                cont_rep = (
+                    cont_zero.unsqueeze(0).expand(m_c, n_steps_i, n_cont).reshape(m_c * n_steps_i, n_cont)
+                    if cont_zero is not None
+                    else None
+                )
+                eff_parts: list[torch.Tensor] = []
+                total_rows = m_c * n_steps_i
+                step_bs = max(1, int(batch_size))
+                for r0 in range(0, total_rows, step_bs):
+                    r1 = min(r0 + step_bs, total_rows)
+                    cat_s = tuple(ct[r0:r1] for ct in cat_reps)
+                    cont_s = cont_rep[r0:r1] if cont_rep is not None else None
+                    _, _, per_split = drvi_rna(span_rep[r0:r1], b_rep[r0:r1], *cat_s, cont=cont_s)
                     assert per_split is not None
-                    eff_chunks.append(per_split.to(torch.float64))
-                eff_t = torch.cat(eff_chunks, dim=0).reshape(2, half, n_latent, -1)
+                    eff_parts.append(per_split.to(torch.float64))
+                eff_batch = torch.cat(eff_parts, dim=0).reshape(m_c, 2, half, n_latent, -1)
 
-                min_ps = eff_t.amin(dim=(0, 1))  # (K, G)
-                max_ps = eff_t.amax(dim=(0, 1))  # (K, G)
-                dir_max_ps = eff_t.amax(dim=1) if directional else max_ps  # (2, K, G) or (K, G)
+                for c_idx in range(m_c):
+                    eff_t = eff_batch[c_idx]
+                    min_ps = eff_t.amin(dim=(0, 1))  # (K, G)
+                    max_ps = eff_t.amax(dim=(0, 1))  # (K, G)
+                    dir_max_ps = eff_t.amax(dim=1) if directional else max_ps  # (2, K, G) or (K, G)
 
-                # Shift-stabilized log-space evaluation prevents float overflow at large logits
-                shift = max_ps.amax(dim=0, keepdim=True)  # (1, G)
-                min_s = min_ps - shift
-                max_s = max_ps - shift
-                dir_s = dir_max_ps - (shift.unsqueeze(0) if directional else shift)
+                    # Shift-stabilized log-space evaluation prevents float overflow at large logits
+                    shift = max_ps.amax(dim=0, keepdim=True)  # (1, G)
+                    min_s = min_ps - shift
+                    max_s = max_ps - shift
+                    dir_s = dir_max_ps - (shift.unsqueeze(0) if directional else shift)
 
-                log_add = torch.logsumexp(max_s, dim=(0, 1)) + math.log(float(add_to_counts) / 1e6)
-                add_row = log_add.reshape(1, 1).expand(1, min_s.shape[1])
-                lse_min = torch.logsumexp(torch.cat([min_s, add_row], dim=0), dim=0, keepdim=True)
-                lse_max = torch.logsumexp(torch.cat([max_s, add_row], dim=0), dim=0, keepdim=True)
+                    log_add = torch.logsumexp(max_s, dim=(0, 1)) + math.log(float(add_to_counts) / 1e6)
+                    add_row = log_add.reshape(1, 1).expand(1, min_s.shape[1])
+                    lse_min = torch.logsumexp(torch.cat([min_s, add_row], dim=0), dim=0, keepdim=True)
+                    lse_max = torch.logsumexp(torch.cat([max_s, add_row], dim=0), dim=0, keepdim=True)
 
-                if directional:
-                    exp_lse_min = torch.exp(lse_min).unsqueeze(0)
-                    exp_lse_max = torch.exp(lse_max).unsqueeze(0)
-                    exp_min = torch.exp(min_s).unsqueeze(0)
-                    exp_max = torch.exp(max_s).unsqueeze(0)
-                    exp_dir = torch.exp(dir_s)
-                    max_possible = torch.log((exp_lse_min - exp_min + exp_dir).clamp_min(1e-30)) - lse_min.unsqueeze(0)
-                    min_possible = torch.log((exp_lse_max - exp_max + exp_dir).clamp_min(1e-30)) - torch.log(
-                        (exp_lse_max - exp_max + exp_min).clamp_min(1e-30)
-                    )
-                else:
                     exp_lse_min = torch.exp(lse_min)
                     exp_lse_max = torch.exp(lse_max)
                     exp_min = torch.exp(min_s)
                     exp_max = torch.exp(max_s)
                     exp_dir = torch.exp(dir_s)
-                    max_possible = torch.log((exp_lse_min - exp_min + exp_dir).clamp_min(1e-30)) - lse_min
-                    min_possible = torch.log((exp_lse_max - exp_max + exp_dir).clamp_min(1e-30)) - torch.log(
-                        (exp_lse_max - exp_max + exp_min).clamp_min(1e-30)
-                    )
-                max_possible = max_possible.clamp_min(0.0)
-                min_possible = min_possible.clamp_min(0.0)
-                combined = max_possible * min_possible
+                    if directional:
+                        lse_min_b = lse_min.unsqueeze(0)
+                        exp_lse_min = exp_lse_min.unsqueeze(0)
+                        exp_lse_max = exp_lse_max.unsqueeze(0)
+                        exp_min = exp_min.unsqueeze(0)
+                        exp_max = exp_max.unsqueeze(0)
+                    else:
+                        lse_min_b = lse_min
+                    max_possible = (
+                        torch.log((exp_lse_min - exp_min + exp_dir).clamp_min(1e-30)) - lse_min_b
+                    ).clamp_min(0.0)
+                    min_possible = (
+                        torch.log((exp_lse_max - exp_max + exp_dir).clamp_min(1e-30))
+                        - torch.log((exp_lse_max - exp_max + exp_min).clamp_min(1e-30))
+                    ).clamp_min(0.0)
+                    combined = max_possible * min_possible
 
-                acc_min = min_possible if acc_min is None else (acc_min + min_possible)
-                acc_max = max_possible if acc_max is None else (acc_max + max_possible)
-                acc_comb = combined if acc_comb is None else (acc_comb + combined)
+                    acc_min = min_possible if acc_min is None else (acc_min + min_possible)
+                    acc_max = max_possible if acc_max is None else (acc_max + max_possible)
+                    acc_comb = combined if acc_comb is None else (acc_comb + combined)
     finally:
         drvi_rna.inspect_mode = prev_inspect
 

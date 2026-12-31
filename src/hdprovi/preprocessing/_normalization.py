@@ -19,7 +19,6 @@ from typing import Any, Literal
 
 import numpy as np
 import scipy.sparse as sp
-from scipy.sparse.linalg import lsqr
 from sklearn.cluster import MiniBatchKMeans
 from sklearn.decomposition import TruncatedSVD
 
@@ -290,10 +289,13 @@ def compute_scran_size_factors(
             cluster_profiles.append(np.asarray(csr_g[idx_c].T.dot(inv_sc)).ravel() / float(n_c))
             continue
 
-        u_dense = u_ring[:, ref_pos].toarray().astype(np.float64, copy=False)
+        # Pre-divide by ref_v once before prefix sums so every window avoids allocating a (n_c, n_g) ratio array.
         ref_v = ref_c[ref_pos]
-        u_dbl = np.vstack([u_dense, u_dense])
-        csum = np.vstack([np.zeros((1, u_dense.shape[1]), dtype=np.float64), np.cumsum(u_dbl, axis=0)])
+        u_scaled = u_ring[:, ref_pos].multiply(1.0 / ref_v[None, :]).toarray().astype(np.float64, copy=False)
+        csum = np.empty((2 * n_c + 1, u_scaled.shape[1]), dtype=np.float64)
+        csum[0] = 0.0
+        np.cumsum(u_scaled, axis=0, out=csum[1 : n_c + 1])
+        np.add(csum[1 : n_c + 1], csum[n_c : n_c + 1], out=csum[n_c + 1 :])
 
         valid_sizes = [w for w in sizes_clean if w < n_c]
         if not valid_sizes:
@@ -302,44 +304,21 @@ def compute_scran_size_factors(
         if not valid_sizes:
             valid_sizes = [max(2, n_c - 1)]
 
-        n_eq = len(valid_sizes) * n_c
-        b_list: list[np.ndarray] = []
-        w_list: list[np.ndarray] = []
-        rows_a: list[np.ndarray] = []
-        cols_a: list[np.ndarray] = []
-        eq_offset = 0
-
+        # Exact O(n_c log n_c) FFT solve for the circulant ridge system
+        # sum_w ||A_w (theta - 1) - (b_w - w)||^2 + damp^2 ||theta - 1||^2.
+        starts = np.arange(n_c, dtype=np.int64)
+        pools = np.empty_like(u_scaled)
+        num_fft = np.zeros(n_c // 2 + 1, dtype=np.complex128)
+        den_fft = np.full(n_c // 2 + 1, (float(ridge_damp) ** 2) * len(valid_sizes), dtype=np.float64)
         for w in valid_sizes:
-            starts = np.arange(n_c, dtype=np.int64)
-            pools = csum[starts + w] - csum[starts]
-            ratios = pools / ref_v[None, :]
-            b_list.append(np.median(ratios, axis=1))
-            w_list.append(np.full(n_c, float(w), dtype=np.float64))
-
-            r_idx = np.repeat(np.arange(eq_offset, eq_offset + n_c, dtype=np.int64), w)
-            c_idx = (starts[:, None] + np.arange(w, dtype=np.int64)[None, :]) % n_c
-            rows_a.append(r_idx)
-            cols_a.append(c_idx.ravel())
-            eq_offset += n_c
-
-        r_all = np.concatenate(rows_a)
-        c_all = np.concatenate(cols_a)
-        a_mat = sp.csr_matrix(
-            (np.ones(r_all.size, dtype=np.float64), (r_all, c_all)),
-            shape=(n_eq, n_c),
-        )
-        b_vec = np.concatenate(b_list)
-        w_vec = np.concatenate(w_list)
-
-        # Solve shifted system A @ (theta - 1) = b - w so L2 damping shrinks toward library size.
-        sol = lsqr(
-            a_mat,
-            b_vec - w_vec,
-            damp=float(ridge_damp) * math.sqrt(len(valid_sizes)),
-            atol=1e-6,
-            btol=1e-6,
-        )
-        theta = 1.0 + sol[0]
+            np.subtract(csum[starts + w], csum[starts], out=pools)
+            med_r = np.median(pools, axis=1)
+            h_w = np.zeros(n_c, dtype=np.float64)
+            h_w[:w] = 1.0
+            H_w = np.fft.rfft(h_w)
+            num_fft += H_w * np.fft.rfft(med_r - float(w))
+            den_fft += (H_w.real * H_w.real) + (H_w.imag * H_w.imag)
+        theta = 1.0 + np.fft.irfft(num_fft / np.maximum(den_fft, 1e-12), n=n_c)
 
         if np.any(theta <= 0.05):
             pos_th = theta[theta > 0.05]

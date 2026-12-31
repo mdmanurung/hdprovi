@@ -308,16 +308,6 @@ def _resolve_protein_batch_spec(
     return kept_batches, kept_mask
 
 
-def _resolve_protein_batch_indices(
-    model: HDProVI,
-    batch_indices: Sequence[int],
-    transform_batch: int | str | None,
-) -> list[int]:
-    """Resolve batches used for protein decoding, excluding unstained / RNA-only batches when ``transform_batch=None``."""
-    kept_batches, _ = _resolve_protein_batch_spec(model, batch_indices, transform_batch)
-    return kept_batches
-
-
 def _validate_wt_decoder(model: HDProVI, wt_decoder: WholeTranscriptomeDecoder | None) -> None:
     """Check that an optional :class:`~hdprovi.WholeTranscriptomeDecoder` matches ``model``."""
     if wt_decoder is None:
@@ -1402,45 +1392,54 @@ def _estimate_auto_pseudocount(
     return float(np.clip(pc, 1e-4, hi))
 
 
+def _nanmean_cols(arr: np.ndarray) -> np.ndarray:
+    """Column-wise NaN-aware mean returning NaN for all-NaN columns without RuntimeWarning."""
+    fin = np.isfinite(arr)
+    cnt = fin.sum(axis=0)
+    out = np.full(arr.shape[1], np.nan, dtype=np.float64)
+    ok = cnt > 0
+    if ok.any():
+        out[ok] = np.where(fin[:, ok], arr[:, ok], 0.0).sum(axis=0) / cnt[ok]
+    return out
+
+
 def _extract_raw_rna_slice(
     model: HDProVI,
     adata: Any,
     cell_idx: np.ndarray,
     gene_names: Sequence[str],
     wt_decoder: WholeTranscriptomeDecoder | None,
-) -> tuple[np.ndarray | None, np.ndarray | None]:
-    """Return ``(raw_rna_matrix_f64, cell_library_sizes_f64)`` aligned to ``gene_names``."""
+) -> tuple[Any | None, np.ndarray | None, np.ndarray | None]:
+    """Return ``(raw_rna_mat, cell_library_sizes_f64, valid_gene_mask)`` without densifying sparse inputs."""
     from scipy import sparse
 
     target_rna = adata.mod["rna"] if hasattr(adata, "mod") and "rna" in adata.mod else adata
     if wt_decoder is not None:
-        # Match WT genes against the source AnnData when available; otherwise return None gracefully
-        src = target_rna
         layer = getattr(wt_decoder, "_source_layer", None)
-        x_src = src.layers[layer] if (layer is not None and layer in src.layers) else src.X
-        var_pos = pd.Index(src.var_names.astype(str)).get_indexer([str(g) for g in gene_names])
-        if (var_pos < 0).all():
-            return None, None
+        x_src = target_rna.layers[layer] if (layer is not None and layer in target_rna.layers) else target_rna.X
+        var_pos = pd.Index(target_rna.var_names.astype(str)).get_indexer([str(g) for g in gene_names])
+        valid = var_pos >= 0
+        if not valid.any():
+            return None, None, None
         sub = x_src[cell_idx]
         if sparse.issparse(sub):
-            lib = np.asarray(sub.sum(axis=1), dtype=np.float64).ravel()
-            valid = var_pos >= 0
-            out = np.full((cell_idx.size, len(gene_names)), np.nan, dtype=np.float64)
-            out[:, valid] = sub[:, var_pos[valid]].toarray().astype(np.float64)
-        else:
-            arr = np.asarray(sub, dtype=np.float64)
-            lib = arr.sum(axis=1)
-            valid = var_pos >= 0
-            out = np.full((cell_idx.size, len(gene_names)), np.nan, dtype=np.float64)
-            out[:, valid] = arr[:, var_pos[valid]]
-        return out, np.maximum(lib, 1.0)
+            sub_csr = sub.tocsr()
+            lib = np.maximum(np.asarray(sub_csr.sum(axis=1), dtype=np.float64).ravel(), 1.0)
+            return sub_csr[:, var_pos[valid]].tocsr(), lib, valid
+        arr = np.asarray(sub, dtype=np.float64)
+        lib = np.maximum(arr.sum(axis=1), 1.0)
+        return arr[:, var_pos[valid]], lib, valid
 
     mgr = model.get_anndata_manager(adata, required=False)
     x_mat = mgr.get_from_registry(REGISTRY_KEYS.X_KEY) if mgr is not None else target_rna.X
     sub = x_mat[cell_idx]
-    arr = sub.toarray().astype(np.float64) if sparse.issparse(sub) else np.asarray(sub, dtype=np.float64)
+    if sparse.issparse(sub):
+        sub_csr = sub.tocsr()
+        lib = np.maximum(np.asarray(sub_csr.sum(axis=1), dtype=np.float64).ravel(), 1.0)
+        return sub_csr, lib, None
+    arr = np.asarray(sub, dtype=np.float64)
     lib = np.maximum(arr.sum(axis=1), 1.0)
-    return arr, lib
+    return arr, lib, None
 
 
 def _extract_raw_protein_slice(
@@ -1488,17 +1487,21 @@ def _compute_raw_pseudobulk_diagnostics(
     protein_pseudocount: float,
     wt_decoder: WholeTranscriptomeDecoder | None,
 ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], np.ndarray | None]:
-    """Compute group-blind and per-group observed raw pseudobulk diagnostics (D3).
+    """Compute group-blind and per-group observed raw pseudobulk diagnostics (D3) in ``O(nnz)`` for sparse RNA.
 
     Returns ``(rna_diag_cols, prot_diag_cols, rna_pct_nonzero_pooled)``.
     """
+    from scipy import sparse
+
     n_genes = len(gene_names)
     n_prots = len(prot_names)
     sample_col = obs_df[model.sample_key].iloc[cell_idx].astype(str).to_numpy()
-    active_set = {str(s) for s in sample_names}
-    in_active = np.isin(sample_col, list(active_set))
+    s_list = [str(s) for s in sample_names]
+    s_to_pos = {s: i for i, s in enumerate(s_list)}
+    s_codes = np.array([s_to_pos.get(s, -1) for s in sample_col], dtype=np.int64)
+    in_active = s_codes >= 0
 
-    rna_raw_mat, rna_lib = _extract_raw_rna_slice(model, adata, cell_idx, gene_names, wt_decoder)
+    rna_raw_mat, rna_lib, rna_valid_cols = _extract_raw_rna_slice(model, adata, cell_idx, gene_names, wt_decoder)
     prot_raw_mat = _extract_raw_protein_slice(model, adata, cell_idx, bio_prot_idx)
 
     # Mask unmeasured (sample, protein) entries to NaN
@@ -1516,11 +1519,12 @@ def _compute_raw_pseudobulk_diagnostics(
                 prot_raw_mat[unmeas] = np.nan
 
     def _summarize_modality(
-        mat: np.ndarray | None,
+        mat: Any | None,
         n_feat: int,
         pc: float,
         *,
         norm_lib: np.ndarray | None,
+        valid_cols: np.ndarray | None = None,
     ) -> tuple[dict[str, np.ndarray], np.ndarray | None]:
         nan_f = lambda: np.full(n_feat, np.nan, dtype=np.float64)
         if mat is None or not in_active.any():
@@ -1545,28 +1549,86 @@ def _compute_raw_pseudobulk_diagnostics(
                 None,
             )
 
-        vals = (mat / norm_lib[:, None]) * float(library_size) if norm_lib is not None else mat
-        active_vals = vals[in_active]
-        with np.errstate(invalid="ignore"):
+        n_s = len(s_list)
+        if sparse.issparse(mat):
+            csr = mat.tocsr()
+            n_cells_m = csr.shape[0]
+            act_idx = np.flatnonzero(in_active)
+            # O(nnz) sparse sample-averaging matrix W of shape (n_samples, n_cells)
+            s_counts = np.bincount(s_codes[act_idx], minlength=n_s).astype(np.float64)
+            cell_w = (
+                (float(library_size) / norm_lib[act_idx]) / np.maximum(s_counts[s_codes[act_idx]], 1.0)
+                if norm_lib is not None
+                else 1.0 / np.maximum(s_counts[s_codes[act_idx]], 1.0)
+            )
+            w_mat = sparse.csr_matrix(
+                (cell_w, (s_codes[act_idx], act_idx)),
+                shape=(n_s, n_cells_m),
+                dtype=np.float64,
+            )
+            s_means_sub = np.asarray((w_mat @ csr).toarray(), dtype=np.float64)
+            s_means_sub[s_counts == 0, :] = np.nan
+
+            csr_pos = csr.copy()
+            csr_pos.data = (csr_pos.data > 0.0).astype(np.float64)
+            pct_nz_sub = np.asarray(csr_pos[act_idx].sum(axis=0), dtype=np.float64).ravel() / float(act_idx.size)
+
+            def _sparse_pct_nz(mask_bool: np.ndarray) -> np.ndarray:
+                idx_m = np.flatnonzero(mask_bool)
+                if idx_m.size == 0:
+                    return nan_f()
+                p_sub = np.asarray(csr_pos[idx_m].sum(axis=0), dtype=np.float64).ravel() / float(idx_m.size)
+                if valid_cols is None:
+                    return p_sub
+                out_p = nan_f()
+                out_p[valid_cols] = p_sub
+                return out_p
+
+            if valid_cols is None:
+                s_means = s_means_sub
+                pct_nz_pool = pct_nz_sub
+            else:
+                s_means = np.full((n_s, n_feat), np.nan, dtype=np.float64)
+                s_means[:, valid_cols] = s_means_sub
+                pct_nz_pool = nan_f()
+                pct_nz_pool[valid_cols] = pct_nz_sub
+            pct_fn = _sparse_pct_nz
+        else:
+            vals = (mat / norm_lib[:, None]) * float(library_size) if norm_lib is not None else mat
+            active_vals = vals[in_active]
             fin_a = np.isfinite(active_vals)
             cnt_a = fin_a.sum(axis=0)
-            pct_nz_pool = np.where(cnt_a > 0, (fin_a & (active_vals > 0.0)).sum(axis=0) / np.maximum(cnt_a, 1), np.nan)
+            pct_nz_sub = np.where(cnt_a > 0, (fin_a & (active_vals > 0.0)).sum(axis=0) / np.maximum(cnt_a, 1), np.nan)
 
-        # Per-sample means then collapse to biological donor level
-        s_list = [str(s) for s in sample_names]
-        s_means = np.full((len(s_list), n_feat), np.nan, dtype=np.float64)
-        s_nz = np.zeros((len(s_list), n_feat), dtype=bool)
-        for s_i, s_name in enumerate(s_list):
-            m = sample_col == s_name
-            if not m.any():
-                continue
-            sub = vals[m]
-            fin = np.isfinite(sub)
-            cnt = fin.sum(axis=0)
-            ok = cnt > 0
-            if ok.any():
-                s_means[s_i, ok] = np.where(fin[:, ok], sub[:, ok], 0.0).sum(axis=0) / cnt[ok]
-                s_nz[s_i, ok] = (fin[:, ok] & (sub[:, ok] > 0.0)).any(axis=0)
+            s_means_sub = np.full((n_s, vals.shape[1]), np.nan, dtype=np.float64)
+            for s_i in range(n_s):
+                m = s_codes == s_i
+                if m.any():
+                    s_means_sub[s_i] = _nanmean_cols(vals[m])
+
+            if valid_cols is None:
+                s_means = s_means_sub
+                pct_nz_pool = pct_nz_sub
+            else:
+                s_means = np.full((n_s, n_feat), np.nan, dtype=np.float64)
+                s_means[:, valid_cols] = s_means_sub
+                pct_nz_pool = nan_f()
+                pct_nz_pool[valid_cols] = pct_nz_sub
+
+            def _dense_pct_nz(mask_bool: np.ndarray) -> np.ndarray:
+                if not mask_bool.any():
+                    return nan_f()
+                v_m = vals[mask_bool]
+                f_m = np.isfinite(v_m)
+                c_m = f_m.sum(axis=0)
+                p_sub = np.where(c_m > 0, (f_m & (v_m > 0.0)).sum(axis=0) / np.maximum(c_m, 1), np.nan)
+                if valid_cols is None:
+                    return p_sub
+                out_p = nan_f()
+                out_p[valid_cols] = p_sub
+                return out_p
+
+            pct_fn = _dense_pct_nz
 
         if g1_names is not None and g2_names is not None:
             n1_s = len(g1_names)
@@ -1579,26 +1641,12 @@ def _compute_raw_pseudobulk_diagnostics(
                 sample_key=model.sample_key,
                 donor_key=resolved_donor_key,
             )
+            raw_m1 = _nanmean_cols(m1_d)
+            raw_m2 = _nanmean_cols(m2_d)
             with np.errstate(invalid="ignore"):
-                raw_m1 = np.nanmean(m1_d, axis=0)
-                raw_m2 = np.nanmean(m2_d, axis=0)
                 raw_lfc = np.log2((raw_m1 + pc) / (raw_m2 + pc))
             in_g1 = np.isin(sample_col, [str(s) for s in g1_names])
             in_g2 = np.isin(sample_col, [str(s) for s in g2_names])
-            if in_g1.any():
-                v1 = vals[in_g1]
-                f1 = np.isfinite(v1)
-                c1 = f1.sum(axis=0)
-                pct1 = np.where(c1 > 0, (f1 & (v1 > 0.0)).sum(axis=0) / np.maximum(c1, 1), np.nan)
-            else:
-                pct1 = nan_f()
-            if in_g2.any():
-                v2 = vals[in_g2]
-                f2 = np.isfinite(v2)
-                c2 = f2.sum(axis=0)
-                pct2 = np.where(c2 > 0, (f2 & (v2 > 0.0)).sum(axis=0) / np.maximum(c2, 1), np.nan)
-            else:
-                pct2 = nan_f()
             m_all = np.vstack([m1_d, m2_d])
             n_donors_nz = (np.isfinite(m_all) & (m_all > 0.0)).sum(axis=0).astype(np.int64)
             return (
@@ -1606,14 +1654,13 @@ def _compute_raw_pseudobulk_diagnostics(
                     "raw_mean_g1": raw_m1,
                     "raw_mean_g2": raw_m2,
                     "raw_lfc": raw_lfc,
-                    "pct_nonzero_g1": pct1,
-                    "pct_nonzero_g2": pct2,
+                    "pct_nonzero_g1": pct_fn(in_g1),
+                    "pct_nonzero_g2": pct_fn(in_g2),
                     "n_donors_nonzero": n_donors_nz,
                 },
                 pct_nz_pool,
             )
 
-        # Continuous covariate mode: collapse across donors via donor_key if present
         if resolved_donor_key is not None and resolved_donor_key != model.sample_key:
             s2d = _sample_to_donor_map(
                 obs_df, sample_key=model.sample_key, donor_key=resolved_donor_key, sample_names=s_list
@@ -1621,8 +1668,7 @@ def _compute_raw_pseudobulk_diagnostics(
             d_means, _ = _collapse_rows_by_donor(s_means, s_list, s2d)
         else:
             d_means = s_means
-        with np.errstate(invalid="ignore"):
-            raw_pool = np.nanmean(d_means, axis=0)
+        raw_pool = _nanmean_cols(d_means)
         n_donors_nz = (np.isfinite(d_means) & (d_means > 0.0)).sum(axis=0).astype(np.int64)
         return (
             {
@@ -1633,7 +1679,9 @@ def _compute_raw_pseudobulk_diagnostics(
             pct_nz_pool,
         )
 
-    rna_diag, rna_pct_nz = _summarize_modality(rna_raw_mat, n_genes, rna_pseudocount, norm_lib=rna_lib)
+    rna_diag, rna_pct_nz = _summarize_modality(
+        rna_raw_mat, n_genes, rna_pseudocount, norm_lib=rna_lib, valid_cols=rna_valid_cols
+    )
     prot_diag, _ = _summarize_modality(prot_raw_mat, n_prots, protein_pseudocount, norm_lib=None)
     return rna_diag, prot_diag, rna_pct_nz
 
@@ -2593,26 +2641,35 @@ def _compute_eb_moderated_t_glm(
             s2[orig_idx] = np.sum(resid_full * resid_full, axis=0) / df_full
             v_unscaled[orig_idx] = v_full
 
+    # Group partial-NaN columns by identical finite-row mask so pinv(X_sub) runs once per panel pattern.
     partial_cols_rel = np.flatnonzero(~fin_act.all(axis=0))
-    for rel_j in partial_cols_rel:
-        orig_j = int(active_idx[rel_j])
-        ok_r = fin_act[:, rel_j]
-        if int(ok_r.sum()) < 2:
-            continue
-        X_sub = X[ok_r]
-        ok_sub, df_sub, X_pinv_sub, v_sub = _fit_design_subset(X_sub, c)
-        if not ok_sub:
-            continue
-        keep_cols = np.linalg.norm(X_sub, axis=0) > 1e-12
-        X_k = X_sub[:, keep_cols]
-        c_k = c[keep_cols]
-        y_sub = y_act[ok_r, rel_j]
-        b_sub = X_pinv_sub @ y_sub
-        r_sub = y_sub - X_k @ b_sub
-        lfc[orig_j] = float(c_k @ b_sub)
-        df[orig_j] = df_sub
-        s2[orig_j] = float(np.dot(r_sub, r_sub) / df_sub)
-        v_unscaled[orig_j] = v_sub
+    if partial_cols_rel.size > 0:
+        mask_groups: dict[bytes, tuple[np.ndarray, list[int]]] = {}
+        for rel_j in partial_cols_rel:
+            ok_r = fin_act[:, rel_j]
+            if int(ok_r.sum()) < 2:
+                continue
+            key = ok_r.tobytes()
+            if key not in mask_groups:
+                mask_groups[key] = (ok_r, [])
+            mask_groups[key][1].append(int(rel_j))
+        for ok_r, rel_list in mask_groups.values():
+            X_sub = X[ok_r]
+            ok_sub, df_sub, X_pinv_sub, v_sub = _fit_design_subset(X_sub, c)
+            if not ok_sub:
+                continue
+            keep_cols = np.linalg.norm(X_sub, axis=0) > 1e-12
+            X_k = X_sub[:, keep_cols]
+            c_k = c[keep_cols]
+            rel_arr = np.asarray(rel_list, dtype=np.int64)
+            orig_idx = active_idx[rel_arr]
+            y_sub = y_act[np.ix_(ok_r, rel_arr)]
+            b_sub = X_pinv_sub @ y_sub
+            r_sub = y_sub - X_k @ b_sub
+            lfc[orig_idx] = c_k @ b_sub
+            df[orig_idx] = df_sub
+            s2[orig_idx] = np.sum(r_sub * r_sub, axis=0) / df_sub
+            v_unscaled[orig_idx] = v_sub
 
     return _smyth_eb_treat_from_stats(lfc, s2, df, v_unscaled, delta=delta)
 
@@ -4021,9 +4078,8 @@ def donor_bootstrapped_differential_expression(
             pooled_r = np.nanmean(rna_mat, axis=0)
         rna_low_excl = np.isfinite(pooled_r) & (pooled_r < float(min_group_mean))
 
-    with np.errstate(invalid="ignore"):
-        pooled_p = np.nanmean(prot_mat, axis=0)
-        pooled_fg = np.nanmean(prot_fg_mat, axis=0)
+    pooled_p = _nanmean_cols(prot_mat)
+    pooled_fg = _nanmean_cols(prot_fg_mat)
     prot_low_excl = (
         (
             (np.isfinite(pooled_p) & (pooled_p < float(min_protein_mean)))

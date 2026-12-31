@@ -1539,7 +1539,7 @@ def load_query_data(
                         ref_mass_list.append(
                             float(ref_rna_ambient.mass_in_genes[ref_idx_map[sk]]) if sk in ref_idx_map else mean_mass
                         )
-                        ref_n_emp_map[sk] = ref_n_emp_raw[sk] if sk in ref_n_emp_raw else mean_ref_n_emp
+                        ref_n_emp_map[sk] = ref_n_emp_raw.get(sk, mean_ref_n_emp)
                 ref_emp = np.array(ref_emp_list, dtype=np.float64)
                 ref_mass = np.array(ref_mass_list, dtype=np.float64)
             elif saved_rna_prof.shape[0] == 1:
