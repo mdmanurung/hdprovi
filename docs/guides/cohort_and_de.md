@@ -217,26 +217,23 @@ de_age = model.differential_expression(
 
 ### Opt-in interpretable RNA programs (`decoder_mode="drvi"`)
 
-By default, HDProVI uses the standard MLP RNA decoder (`decoder_mode="mlp"`), which remains the recommended default for routine cohort integration and denoising. When you specifically want **disentangled, directly interpretable per-dimension RNA gene programs**, opt in to the experimental DRVI-style split-additive `logsumexp` RNA decoder (`decoder_mode="drvi"`, leaving the physical `ambient_isotype` protein decoder untouched):
+By default, HDProVI uses the standard MLP RNA decoder (`decoder_mode="mlp"`), which remains the recommended default for routine cohort integration and denoising. When you want **disentangled, directly interpretable RNA gene programs**, opt in to the DRVI-style split-additive `logsumexp` RNA decoder (`decoder_mode="drvi"`, leaving the physical `ambient_isotype` protein decoder untouched) and aggregate across 3–5 seeds with {func}`~hdprovi.consensus_drvi_programs`:
 
 ```python
+from hdprovi import HDProVI, consensus_drvi_programs
+
 model_drvi = HDProVI(
     adata,
     sample_key="sample",
     ambient_profile=ambient,
     isotype_names=isotype_names,
+    n_latent=30,
     decoder_mode="drvi",
-    drvi_kwargs={"n_split": 20, "reuse_weights": "everywhere"},
 )
 model_drvi.train()
 
-# Inspect per-split reconstruction effect, donor variance fraction, and vanished dimensions
-dim_stats = model_drvi.get_latent_dimension_stats(adata)
-
-# Score gene programs per split (out-of-distribution / within-distribution)
+# Single-seed split activity, gene scores, and donor EB-t split tests
 split_eff = model_drvi.get_split_effects(adata, method="both", top_n=15)
-
-# Test split activity across donor groups or covariates with Smyth EB-t + top OOD genes
 split_de = model_drvi.test_split_effects(
     adata,
     group1="old",
@@ -246,9 +243,13 @@ split_de = model_drvi.test_split_effects(
     cell_type_key="celltypist",
     cell_type="Tcm/Naive helper T cells",
 )
+
+# Multi-seed consensus across independently trained DRVI seeds (recommended)
+cons = consensus_drvi_programs(drvi_models_by_seed, adata)
+repro_programs = cons["programs"].query("tier == 'reproducible'")
 ```
 
-{meth}`~hdprovi.HDProVI.run_diagnostics` automatically runs {func}`~hdprovi.diagnostics.check_drvi_posterior_collapse` on DRVI-mode models to flag excessive vanished dimensions, and {func}`~hdprovi.plot_latent_dimension_stats` visualizes active versus vanished splits alongside their donor variance share. Note that `decoder_mode="drvi"` is opt-in and experimental: it supports `save()`/`load()`, Arches `load_query_data()`, `WholeTranscriptomeDecoder`, and `zinb`, while trading slightly different unsupervised embedding geometry for direct additive gene-program attribution.
+See [Interpretable gene programs (DRVI)](drvi_programs.md) for the complete single-seed and multi-seed consensus walkthrough, posterior-collapse diagnostics, sample-dominance audits, and guidance on when to prefer consensus DRVI over single-seed DRVI or MOFA-FLEX.
 
 ```{warning}
 Treat `differential_expression()` as exploratory screening rather than formal hypothesis testing:
@@ -282,11 +283,12 @@ ot_ite = model.ot_counterfactual_pairing(adata, group1="M", group2="F", group_ke
 
 ## Measuring multi-seed uncertainty and stability
 
-Because neural variational inference introduces run-to-run variability across random initializations, we recommend refitting at least two independent seeds before finalizing biological claims. HDProVI provides three helpers for cross-seed evaluation:
+Because neural variational inference introduces run-to-run variability across random initializations, we recommend refitting at least two independent seeds before finalizing biological claims (and 3–5 seeds for DRVI gene-program discovery). HDProVI provides four helpers for cross-seed evaluation:
 
 - {func}`~hdprovi.combine_hdprovi_seed_results`: Combines counterfactual draw `Dataset`s across seeds while reporting within-seed and between-seed SD separately and verifying matched estimands (`library_size`, `transform_batch`, `ambient_clean`, `impute_unmeasured`, and `protein_noise_model`).
 - {func}`~hdprovi.summarize_protein_seed_stability`: Computes cross-seed protein rank correlations on `native_posterior` (default) or `native`.
 - {func}`~hdprovi.latent_stability` and {func}`~hdprovi.diagnostics.check_seed_stability`: Quantify latent `u` kNN neighborhood preservation across seeds.
+- {func}`~hdprovi.consensus_drvi_programs`: Clusters minimum-energy knockout DRVI splits across seeds into `reproducible`, `partial`, and `singleton` gene programs with sample-dominance and batch diagnostics.
 
 ```python
 from hdprovi import latent_stability, summarize_protein_seed_stability
@@ -316,6 +318,7 @@ Left: exploratory counterfactual RNA DE in CD4 T cells comparing Male versus Fem
 
 ## Next steps
 
+- **[Interpretable gene programs (DRVI)](drvi_programs.md):** Discover reproducible multi-seed RNA programs with `decoder_mode="drvi"` and `consensus_drvi_programs()`.
 - **[MuData, partial panels & query mapping](mudata_and_query.md):** Map new query donors onto a trained reference and work natively with `MuData`.
 - **[Reading the outputs](outputs.md):** Check scales, units, and diagnostic flags for every cohort helper.
 - **[Scope and limits](../scope.md):** Review sample-size and design requirements for donor-level tests.

@@ -21,6 +21,7 @@ Use these guides for donor-level hypothesis testing, heterogeneous cohorts, refe
 | Guide | What you will learn |
 | --- | --- |
 | [Cohort statistics & DE](guides/cohort_and_de.md) | Audit study design with `check_design()`, run donor-aware differential abundance, sample-cloud MDS/PERMANOVA and null-floor checks, export `PyDESeq2`/`edgeR`-ready pseudobulk tables, run exploratory counterfactual DE, and measure multi-seed stability. |
+| [Interpretable gene programs (DRVI)](guides/drvi_programs.md) | Opt in to `decoder_mode="drvi"`, inspect split effects and posterior collapse, discover reproducible multi-seed gene programs with `consensus_drvi_programs()`, interpret batch/sample-dominance diagnostics, and compare against single-seed DRVI and MOFA-FLEX. |
 | [MuData, partial panels & query mapping](guides/mudata_and_query.md) | Build per-lane ambient profiles, work natively with `MuData` (including `LIANA+` / `scirpy` interop), handle partial antibody panels and RNA-only donors, map new query donors with `ArchesMixin` + OOD tiers, and save/load via checkpoints or `scvi.hub`. |
 | [Hyperparameter tuning](guides/autotune.md) | Run collapse-monitored Ray Tune sweeps with `run_autotune()` on both `AnnData` and `MuData`. |
 

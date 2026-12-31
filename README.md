@@ -11,7 +11,7 @@
 - **`u`** is the cell state with donor differences reduced (for UMAPs, clustering, and reference mapping). It can still carry some donor information.
 - **`z = z_base(u) + eps(u, sample)`** adds a sample-specific residual (for donor-level comparisons and counterfactual decoding).
 - **`ambient_isotype`** (default) decomposes expected protein counts into `native` / `native_posterior`, `ambient`, and `nonspecific` parts with aggregate-robust Bayes foreground probabilities and optional unstained control anchoring.
-- **Whole-transcriptome RNA denoising & batch correction** adds opt-in ambient RNA removal (`rna_ambient_profile`), a post-fit sparse `WholeTranscriptomeDecoder` for non-HVG genes (`O(nnz)` CSR), sparsity-preserving `get_batch_corrected_counts()` (with optional exact zero-preserving `scran_logcounts`, `pf_log1p_pf`, or `log1p_cp10k` normalization), and an opt-in interpretable split-additive RNA decoder (`decoder_mode="drvi"`).
+- **Whole-transcriptome RNA denoising & batch correction** adds opt-in ambient RNA removal (`rna_ambient_profile`), a post-fit sparse `WholeTranscriptomeDecoder` for non-HVG genes (`O(nnz)` CSR), sparsity-preserving `get_batch_corrected_counts()` (with optional exact zero-preserving `scran_logcounts`, `pf_log1p_pf`, or `log1p_cp10k` normalization), and an opt-in interpretable split-additive RNA decoder (`decoder_mode="drvi"`) with multi-seed `consensus_drvi_programs()`.
 - **Replicate-honest cohort inference** provides QLF-NB + pooled TMM differential abundance (`differential_abundance_test()`), covariate-adjusted donor-level Empirical-Bayes counterfactual DE (`differential_expression()`), and raw pseudobulk export (`export_pseudobulk()`).
 
 ## Installation
@@ -65,6 +65,7 @@ report = model.run_diagnostics(adata, marker_pairs={"CD3_PROT": "CD3D"})
 | [PBMC cohort showcase][pbmc] | End-to-end walkthrough on the public Mulè et al. (2022) human PBMC CITE-seq cohort (53,974 cells, 20 donors + unstained control, 87 proteins): denoising, Bayes gating, `run_diagnostics()`, and decontamination diffs. |
 | [RNA denoising & batch correction][rna-bc] | Whole-transcriptome ambient RNA profiling, post-fit sparse `WholeTranscriptomeDecoder`, sparsity-preserving `get_batch_corrected_counts()`, and `get_rna_dispersion_diagnostics()`. |
 | [Cohort statistics & DE][cohort] | Donor-aware differential abundance, sample-cloud MDS + PERMANOVA + null-floor audits, exploratory donor-bootstrapped DE, pseudobulk export, and multi-seed stability. |
+| [Interpretable gene programs (DRVI)][drvi] | Opt-in `decoder_mode="drvi"`, multi-seed `consensus_drvi_programs()` with minimum-energy knockout, batch/sample-dominance diagnostics, and comparison with single-seed DRVI and MOFA-FLEX. |
 | [MuData, partial panels & query mapping][query] | Multi-lane ambient profiling, native `MuData`, partial antibody panels / RNA-only donors, surgical query mapping (`ArchesMixin`), OOD diagnostics, and checkpoint save/load. |
 | [API reference][api reference] | Complete reference for all public classes, methods, and preprocessing/diagnostic helpers. |
 
@@ -100,5 +101,6 @@ HDProVI is released under the BSD 3-Clause license. Derived in part from scvi-to
 [pbmc]: https://hdprovi.readthedocs.io/en/latest/guides/pbmc_showcase.html
 [rna-bc]: https://hdprovi.readthedocs.io/en/latest/guides/rna_and_batch_correction.html
 [cohort]: https://hdprovi.readthedocs.io/en/latest/guides/cohort_and_de.html
+[drvi]: https://hdprovi.readthedocs.io/en/latest/guides/drvi_programs.html
 [query]: https://hdprovi.readthedocs.io/en/latest/guides/mudata_and_query.html
 [api reference]: https://hdprovi.readthedocs.io/en/latest/api.html

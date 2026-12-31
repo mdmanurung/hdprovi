@@ -1493,6 +1493,7 @@ def consensus_drvi_programs(
     -------
     dict[str, Any]
         Dictionary with keys:
+
         - ``"programs"``: per-program summary :class:`pandas.DataFrame` ordered by tier,
           supporting seed count, and mean usage.
         - ``"usage"``: ``(n_cells, n_programs)`` float32 :class:`pandas.DataFrame` of
