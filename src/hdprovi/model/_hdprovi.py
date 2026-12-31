@@ -22,11 +22,13 @@ from scvi.utils import setup_anndata_dsp
 
 from hdprovi._contracts import (
     authoritative_protein_names,
+    coerce_sparray_to_spmatrix,
     take_matrix_rows,
     validate_anndata_counts,
     validate_count_matrix,
     validate_sample_metadata,
     validate_u_prior,
+    warn_if_hto_proteins,
 )
 from hdprovi._exceptions import (
     AmbientProfileError,
@@ -56,13 +58,19 @@ from ._devicedata import DataSplitter
 from ._diagnostics_mixin import _DiagnosticsMixin
 from ._io_mixin import _IOMixin
 from ._migration import (
+    AMBIENT_FILENAME,
+    HUB_SIDECAR_ATTR,
     LOCKED_INTERNAL_INIT_DEFAULTS,
+    MASK_FILENAME,
+    META_FILENAME,
     REF_U_FILENAME,
+    RNA_AMBIENT_FILENAME,
     _parse_checkpoint_version,
     extract_locked_init_params,
     read_rna_ambient_sidecar,
     read_v2_sidecars,
     strip_removed_v2_init_params,
+    unpack_hub_sidecar_bundle,
 )
 from ._trainingplan import HDProVITrainingPlan, _BufferedSimpleLogger
 
@@ -923,6 +931,19 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         prot_mat = prot_adata.X if protein_layer is None else prot_adata.layers[protein_layer]
         validate_count_matrix(rna_mat, name=f"mdata[{rna_mod_name!r}] RNA")
         validate_count_matrix(prot_mat, name=f"mdata[{prot_mod_name!r}] protein")
+        coerced_rna = coerce_sparray_to_spmatrix(rna_mat)
+        if coerced_rna is not rna_mat:
+            if rna_layer is None:
+                rna_adata.X = coerced_rna
+            else:
+                rna_adata.layers[rna_layer] = coerced_rna
+        coerced_prot = coerce_sparray_to_spmatrix(prot_mat)
+        if coerced_prot is not prot_mat:
+            if protein_layer is None:
+                prot_adata.X = coerced_prot
+            else:
+                prot_adata.layers[protein_layer] = coerced_prot
+        warn_if_hto_proteins(prot_str)
 
         def _resolve_obs_mod(
             arg_name: str, col_name: str | list[str] | None, *, require_present: bool = False
@@ -1144,6 +1165,74 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         )
 
     @classmethod
+    def from_hub(
+        cls,
+        repo_id: str,
+        *,
+        adata: AnnData | MuData | None = None,
+        revision: str | None = None,
+        cache_dir: str | Path | None = None,
+        token: str | bool | None = None,
+        prefix: str | None = None,
+        **load_kwargs,
+    ) -> HDProVI:
+        """Download a checkpoint from Hugging Face Hub with all HDProVI sidecars and load it.
+
+        Unlike vanilla :meth:`scvi.hub.HubModel.pull_from_huggingface_hub`, this helper
+        explicitly includes HDProVI's metadata, ambient profiles, sample-protein mask, and
+        reference ``u`` posterior sidecars in ``allow_patterns`` so ambient/isotype calibration
+        and query OOD diagnostics stay intact.
+
+        Parameters
+        ----------
+        repo_id
+            Hugging Face Hub repository ID (for example ``"org/hdprovi-pbmc-ref"``).
+        adata
+            Optional AnnData or MuData to attach when loading the downloaded checkpoint.
+        revision
+            Optional git revision (branch, tag, or commit SHA) on Hugging Face Hub.
+        cache_dir
+            Optional local cache directory forwarded to ``huggingface_hub.snapshot_download``.
+        token
+            Optional Hugging Face authentication token (or ``True`` to use the cached login token).
+        prefix
+            Optional checkpoint filename prefix.
+        **load_kwargs
+            Additional keyword arguments forwarded to :meth:`~hdprovi.HDProVI.load`.
+
+        Returns
+        -------
+        :class:`~hdprovi.HDProVI`
+            The loaded model.
+        """
+        try:
+            from huggingface_hub import snapshot_download
+        except ImportError as exc:
+            raise ImportError(
+                "HDProVI.from_hub() requires huggingface_hub; install it with `pip install huggingface-hub`."
+            ) from exc
+        pfx = prefix or ""
+        allow_patterns = [
+            f"{pfx}model.pt",
+            f"{pfx}metadata.json",
+            f"{pfx}adata.h5ad",
+            f"{pfx}mdata.h5mu",
+            f"{pfx}{META_FILENAME}",
+            f"{pfx}{AMBIENT_FILENAME}",
+            f"{pfx}{RNA_AMBIENT_FILENAME}",
+            f"{pfx}{MASK_FILENAME}",
+            f"{pfx}{REF_U_FILENAME}",
+        ]
+        local_dir = snapshot_download(
+            repo_id=repo_id,
+            revision=revision,
+            cache_dir=None if cache_dir is None else str(cache_dir),
+            token=token,
+            allow_patterns=allow_patterns,
+        )
+        return cls.load(local_dir, adata=adata, prefix=prefix, **load_kwargs)
+
+    @classmethod
     def load(
         cls,
         dir_path,
@@ -1178,6 +1267,14 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             map_location="cpu",
             backup_url=bound.get("backup_url"),
         )
+        if v2_meta is None and isinstance(attr_dict, dict) and HUB_SIDECAR_ATTR in attr_dict:
+            v2_meta, emb_amb, emb_mask, emb_rna = unpack_hub_sidecar_bundle(attr_dict.get(HUB_SIDECAR_ATTR))
+            if v2_ambient is None:
+                v2_ambient = emb_amb
+            if v2_mask is None:
+                v2_mask = emb_mask
+            if rna_ambient_sidecar is None:
+                rna_ambient_sidecar = emb_rna
         is_pre_v3_ckpt = v2_meta is None or _parse_checkpoint_version(v2_meta.get("checkpoint_version"))[0] < 3
         saved_init = attr_dict.get("init_params_", {}) if isinstance(attr_dict, dict) else {}
         saved_prot_si = attr_dict.get("protein_ambient_is_sample_indexed_") if isinstance(attr_dict, dict) else None
@@ -1775,15 +1872,27 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
             layer=layer,
             protein_expression_obsm_key=protein_expression_obsm_key,
         )
+        rna_mat = adata.X if layer is None else adata.layers[layer]
+        coerced_rna = coerce_sparray_to_spmatrix(rna_mat)
+        if coerced_rna is not rna_mat:
+            if layer is None:
+                adata.X = coerced_rna
+            else:
+                adata.layers[layer] = coerced_rna
+        prot_mat = adata.obsm[protein_expression_obsm_key]
+        coerced_prot = coerce_sparray_to_spmatrix(prot_mat)
+        if coerced_prot is not prot_mat:
+            adata.obsm[protein_expression_obsm_key] = coerced_prot
         # Pure check: a DataFrame/uns conflict or duplicate names raise. Non-string labels
         # stay allowed here, as before; paths that need strings check them later.
-        authoritative_protein_names(
+        resolved_prot_names = authoritative_protein_names(
             adata,
             protein_expression_obsm_key=protein_expression_obsm_key,
             protein_names_uns_key=protein_names_uns_key,
             required=False,
             require_strings=False,
         )
+        warn_if_hto_proteins(resolved_prot_names)
         _check_numeric_obs(adata.obs, size_factor_key, continuous_covariate_keys)
         if donor_key is not None and donor_key not in adata.obs:
             raise KeyError(f"donor_key={donor_key!r} is not a column of adata.obs.")

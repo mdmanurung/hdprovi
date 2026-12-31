@@ -641,8 +641,11 @@ def test_rna_weighted_missing_lane_fallback_scale_and_float_keys():
     np.testing.assert_allclose(lp.loc["1"].to_numpy(), lp.loc["2"].to_numpy(), rtol=1e-6)
 
 
-def test_sparse_array_rejected_with_helpful_type_error():
-    adata, _, _ = _make_toy_adata(seed=9)
+def test_sparse_array_accepted_and_coerced_cleanly():
+    adata, amb, isos = _make_toy_adata(seed=9)
     adata.X = sp.csr_array(adata.X)
-    with pytest.raises(TypeError, match="csr_matrix"):
-        HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch")
+    HDProVI.setup_anndata(adata, protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch")
+    assert sp.isspmatrix_csr(adata.X)
+    model = HDProVI(adata, sample_key="sample", ambient_profile=amb, isotype_names=isos)
+    model.train(max_epochs=1, accelerator="cpu", enable_progress_bar=False)
+    assert model.is_trained_

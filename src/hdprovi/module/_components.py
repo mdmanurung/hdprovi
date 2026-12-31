@@ -548,6 +548,9 @@ class EncoderXU_TotalVI(nn.Module):
             ``(batch, n_latent)``.
         """
         if protein_mask is not None:
+            # Gate out the entire protein branch on RNA-only cells (has_prot=0) and optionally
+            # append binary measurement channels so partial-panel cells distinguish true zeros
+            # from unmeasured antibodies.
             m_bool = protein_mask.bool()
             m_float = m_bool.to(dtype=x_protein.dtype)
             has_prot = (m_bool.any(dim=-1, keepdim=True)).to(dtype=x_protein.dtype)
@@ -885,6 +888,8 @@ class EncoderUZ(nn.Module):
         del deterministic
         sample_covariate = sample_covariate.to(torch.int64).flatten()
         has_mc_samples = u.ndim == 3
+        # Detaching u before the sample attention residual prevents donor-specific gradients
+        # from pulling donor identity back into the cell-state representation u.
         u_stop = u if not self.stop_gradients else u.detach()
         u_ = self.layer_norm(u_stop)
 
@@ -958,6 +963,8 @@ class AmbientNuisanceEncoder(nn.Module):
             Optional boolean measurement mask of shape ``(batch, n_proteins)``.
         """
         if protein_mask is not None:
+            # Mask unmeasured antibodies to zero before log1p/summation so partial-panel
+            # samples do not leak NaN or unmeasured zeros into the ambient burden encoder.
             m_bool = protein_mask.bool()
             y_safe = torch.where(m_bool, y.clamp_min(0.0), torch.zeros_like(y))
         else:

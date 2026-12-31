@@ -5,6 +5,8 @@ from ._latent import (
     check_donor_ppc,
     check_latent_disentanglement,
     check_seed_stability,
+    evaluate_modality_alignment,
+    latent_active_units,
     latent_stability,
 )
 from ._plots import (
@@ -37,6 +39,8 @@ __all__ = [
     "check_protein_collapse",
     "check_rna_protein_concordance",
     "check_seed_stability",
+    "evaluate_modality_alignment",
+    "latent_active_units",
     "latent_stability",
     "plot_decontamination_diff",
     "plot_diagnostic_report",

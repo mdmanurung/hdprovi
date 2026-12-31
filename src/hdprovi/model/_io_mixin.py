@@ -16,7 +16,12 @@ import torch
 import xarray as xr
 from scvi import REGISTRY_KEYS
 
-from hdprovi._contracts import validate_count_matrix as _validate_count_matrix
+from hdprovi._contracts import (
+    coerce_sparray_to_spmatrix as _coerce_sparray_to_spmatrix,
+)
+from hdprovi._contracts import (
+    validate_count_matrix as _validate_count_matrix,
+)
 from hdprovi._exceptions import FeatureMismatchError
 from hdprovi._scvi_compat import (
     MODULE_KEYS,
@@ -43,10 +48,17 @@ from ._cohort import (
     _restore_request_order,
 )
 from ._migration import (
+    HUB_SIDECAR_ATTR,
     REF_U_FILENAME,
+    build_hub_sidecar_bundle,
     write_v2_sidecars,
 )
-from ._pseudobulk import export_pseudobulk as _export_pseudobulk
+from ._pseudobulk import (
+    _cell_nuisance_summaries,
+)
+from ._pseudobulk import (
+    export_pseudobulk as _export_pseudobulk,
+)
 
 if TYPE_CHECKING:
     from typing import Literal
@@ -214,6 +226,9 @@ class _IOMixin:
             "sample_protein_mask": self.module.sample_protein_mask.detach().cpu().numpy().astype(bool),
             "query_surgery": query_surgery_meta,
         }
+        # Mirror O(1) sidecars into model.pt attr_dict so vanilla scvi.hub pulls never
+        # silently drop ambient/isotype metadata or downgrade protein_noise_model.
+        setattr(self, HUB_SIDECAR_ATTR, build_hub_sidecar_bundle(**sidecars))
         super().save(
             dir_path,
             prefix=prefix,
@@ -251,6 +266,7 @@ class _IOMixin:
         batch_size: int = 256,
         drop_isotypes: bool = True,
         impute_unmeasured: bool = False,
+        write_obsm_proteins: bool = True,
         copy: bool = False,
     ) -> AnnData | MuData:
         """Write HDProVI latent embeddings and protein posteriors onto an AnnData or MuData object.
@@ -284,6 +300,10 @@ class _IOMixin:
             Return model predictions for proteins a sample did not measure. By default they are ``NaN``.
             When ``True``, unmeasured protein entries (where no count ``y`` was observed) are filled with
             their latent-conditioned prior predictions (``native`` and ``foreground_probability``).
+        write_obsm_proteins
+            When ``True`` (default), also write ``native_posterior`` and ``positive_probability``
+            DataFrames into ``obsm`` on ``MuData`` objects alongside the canonical protein modality
+            layers (``layers["hdprovi_native"]`` and ``layers["hdprovi_positive_prob"]``).
         copy
             When ``True``, write onto a copy of ``adata`` and return it instead of mutating in place.
 
@@ -327,8 +347,35 @@ class _IOMixin:
                 pos_df = pos_df.where(pos_keep, decomp["foreground_probability"])
         target.obsm[u_key] = u
         target.obsm[z_key] = z
-        target.obsm[native_key] = nat_df
-        target.obsm[pos_prob_key] = pos_df
+        if write_obsm_proteins or not hasattr(target, "mod"):
+            target.obsm[native_key] = nat_df
+            target.obsm[pos_prob_key] = pos_df
+        if hasattr(target, "mod"):
+            setup_args = self.adata_manager.registry.get("setup_args") or {}
+            mods = setup_args.get("modalities") or {}
+            prot_mod_name = mods.get("protein_layer")
+            if prot_mod_name is not None and prot_mod_name in target.mod:
+                prot_mod = target.mod[prot_mod_name]
+                prot_vars = pd.Index(prot_mod.var_names.astype(str))
+                full_nat = np.full((target.n_obs, len(prot_vars)), np.nan, dtype=np.float32)
+                full_pos = np.full((target.n_obs, len(prot_vars)), np.nan, dtype=np.float32)
+                col_pos = prot_vars.get_indexer(nat_df.columns.astype(str))
+                valid_cols = col_pos >= 0
+                if valid_cols.any():
+                    full_nat[:, col_pos[valid_cols]] = nat_df.to_numpy(dtype=np.float32)[:, valid_cols]
+                    full_pos[:, col_pos[valid_cols]] = pos_df.to_numpy(dtype=np.float32)[:, valid_cols]
+                prot_mod.layers["hdprovi_native"] = full_nat
+                prot_mod.layers["hdprovi_positive_prob"] = full_pos
+                iso_set = {str(x) for x in (getattr(self, "isotype_names", None) or ())}
+                prot_mod.var["hdprovi_is_isotype"] = np.asarray([p in iso_set for p in prot_vars], dtype=bool)
+                if getattr(self.module, "protein_noise_model", "totalvi") != "totalvi":
+                    nuis = _cell_nuisance_summaries(self, validated, batch_size=batch_size)
+                    if nuis["log_c"] is not None:
+                        target.obs["hdprovi_ambient_burden"] = np.asarray(nuis["log_c"], dtype=np.float32)
+                        prot_mod.obs["hdprovi_ambient_burden"] = np.asarray(nuis["log_c"], dtype=np.float32)
+                    if nuis["h"] is not None:
+                        target.obs["hdprovi_nonspecific_h"] = np.asarray(nuis["h"], dtype=np.float32)
+                        prot_mod.obs["hdprovi_nonspecific_h"] = np.asarray(nuis["h"], dtype=np.float32)
         if qc_key is not None:
             pos_arr = pos_df.to_numpy(dtype=np.float64)
             amb_arr = decomp["ambient"].to_numpy(dtype=np.float64)
@@ -1560,17 +1607,33 @@ class _IOMixin:
                 mod_name, layer = modalities.get(mod_arg), setup_args.get(layer_arg)
                 if mod_name in adata.mod and (layer is None or layer in adata.mod[mod_name].layers):
                     mod = adata.mod[mod_name]
-                    validate_count_matrix(
-                        mod.X if layer is None else mod.layers[layer], name=f"mdata[{mod_name!r}] {what}"
-                    )
+                    mat = mod.X if layer is None else mod.layers[layer]
+                    validate_count_matrix(mat, name=f"mdata[{mod_name!r}] {what}")
+                    coerced = _coerce_sparray_to_spmatrix(mat)
+                    if coerced is not mat:
+                        if layer is None:
+                            mod.X = coerced
+                        else:
+                            mod.layers[layer] = coerced
             return
         layer = setup_args.get("layer")
         if layer is None or layer in adata.layers:
             name = "adata.X RNA" if layer is None else f"adata.layers[{layer!r}] RNA"
-            validate_count_matrix(adata.X if layer is None else adata.layers[layer], name=name)
+            mat = adata.X if layer is None else adata.layers[layer]
+            validate_count_matrix(mat, name=name)
+            coerced = _coerce_sparray_to_spmatrix(mat)
+            if coerced is not mat:
+                if layer is None:
+                    adata.X = coerced
+                else:
+                    adata.layers[layer] = coerced
         key = setup_args.get("protein_expression_obsm_key")
         if key is not None and key in adata.obsm:
-            validate_count_matrix(adata.obsm[key], name=f"adata.obsm[{key!r}] protein")
+            pmat = adata.obsm[key]
+            validate_count_matrix(pmat, name=f"adata.obsm[{key!r}] protein")
+            coerced_p = _coerce_sparray_to_spmatrix(pmat)
+            if coerced_p is not pmat:
+                adata.obsm[key] = coerced_p
 
     def _code_registered_ids(self, adata) -> None:
         """Write sample, batch, and panel ids that match the registry only as strings (``5`` for ``"5"``) in registry form.

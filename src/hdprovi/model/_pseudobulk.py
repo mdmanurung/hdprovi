@@ -707,17 +707,31 @@ def export_pseudobulk(
         pb_rna.uns["whole_transcriptome"] = bool(use_wt)
 
         if as_mudata and mudata_mod is not None:
-            pb_prot = AnnData(
-                X=p_raw_df.to_numpy(dtype=np.float64),
-                obs=pb_obs.copy(),
-                var=pd.DataFrame(index=pd.Index(bio_prot_names, name="protein")),
+            p_raw_arr = p_raw_df.to_numpy(dtype=np.float64)
+            if p_raw_arr.size == 0:
+                p_raw_mat: np.ndarray = np.zeros(p_raw_arr.shape, dtype=np.int64)
+            elif np.all(np.isfinite(p_raw_arr)) and np.all(np.abs(p_raw_arr - np.rint(p_raw_arr)) <= 1e-6):
+                p_raw_mat = np.rint(p_raw_arr).astype(np.int64)
+            else:
+                p_raw_mat = p_raw_arr
+            p_ncells_arr = p_ncells_df.to_numpy(dtype=np.int64)
+            measured_mask = p_ncells_arr > 0
+            prot_var = pd.DataFrame(
+                {"n_measured_samples": measured_mask.sum(axis=0).astype(np.int64)},
+                index=pd.Index(bio_prot_names, name="protein"),
             )
-            pb_prot.layers["raw"] = p_raw_df.to_numpy(dtype=np.float64)
+            pb_prot = AnnData(
+                X=p_raw_mat.copy(),
+                obs=pb_obs.copy(),
+                var=prot_var,
+            )
+            pb_prot.layers["raw"] = p_raw_mat.copy()
             pb_prot.layers["native"] = p_nat_df.to_numpy(dtype=np.float64)
             pb_prot.layers["native_mean"] = p_nat_mean_df.to_numpy(dtype=np.float64)
             pb_prot.layers["background"] = p_bg_df.to_numpy(dtype=np.float64)
             pb_prot.layers["gated"] = p_gated_df.to_numpy(dtype=np.float64)
-            pb_prot.layers["n_cells"] = p_ncells_df.to_numpy(dtype=np.int64)
+            pb_prot.layers["n_cells"] = p_ncells_arr
+            pb_prot.layers["measured_mask"] = measured_mask
             mdata_pb = mudata_mod.MuData({"rna": pb_rna, "protein": pb_prot})
             mdata_pb.obs = pb_obs.copy()
             mdata_pb.uns["dropped_samples"] = dropped_samples

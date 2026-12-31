@@ -81,13 +81,18 @@ def _extract_reference_spec(reference_model: str | Path | HDProVI) -> dict[str, 
 
     _check_unprefixed_folder(reference_model)
     meta, _, _ = read_v2_sidecars(reference_model)
-    if meta is not None:
-        from hdprovi._scvi_compat import _load_saved_files
+    from hdprovi._scvi_compat import _load_saved_files
+    from hdprovi.model._migration import HUB_SIDECAR_ATTR, unpack_hub_sidecar_bundle
 
-        attr_dict, _, _, _ = _load_saved_files(str(reference_model), False, map_location="cpu")
+    attr_dict, _, _, _ = _load_saved_files(str(reference_model), False, map_location="cpu")
+    rna_prof = read_rna_ambient_sidecar(reference_model)
+    if meta is None and isinstance(attr_dict, dict) and HUB_SIDECAR_ATTR in attr_dict:
+        meta, _, _, embedded_rna = unpack_hub_sidecar_bundle(attr_dict.get(HUB_SIDECAR_ATTR))
+        if rna_prof is None:
+            rna_prof = embedded_rna
+    if meta is not None:
         setup_args = dict(attr_dict["registry_"]["setup_args"])
         genes = [str(g) for g in meta["gene_names"]]
-        rna_prof = read_rna_ambient_sidecar(reference_model)
         gene_ids = (
             [str(g) for g in rna_prof.gene_ids]
             if rna_prof is not None and rna_prof.gene_ids is not None and len(rna_prof.gene_ids) == len(genes)
@@ -830,10 +835,12 @@ def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
     from hdprovi._scvi_compat import _load_saved_files
     from hdprovi.model._hdprovi import HDProVI
     from hdprovi.model._migration import (
+        HUB_SIDECAR_ATTR,
         REF_U_FILENAME,
         _parse_checkpoint_version,
         read_rna_ambient_sidecar,
         read_v2_sidecars,
+        unpack_hub_sidecar_bundle,
     )
 
     if isinstance(reference_model, HDProVI):
@@ -844,8 +851,16 @@ def _reference_record(reference_model: str | Path | HDProVI) -> dict[str, Any]:
     _check_unprefixed_folder(reference_model)
     meta, ambient, mask = read_v2_sidecars(reference_model)
     rna_ambient = read_rna_ambient_sidecar(reference_model)
-    meta = meta or {}
     attrs, _, state, _ = _load_saved_files(str(reference_model), False, map_location="cpu")
+    if meta is None and isinstance(attrs, dict) and HUB_SIDECAR_ATTR in attrs:
+        meta, emb_amb, emb_mask, emb_rna = unpack_hub_sidecar_bundle(attrs.get(HUB_SIDECAR_ATTR))
+        if ambient is None:
+            ambient = emb_amb
+        if mask is None:
+            mask = emb_mask
+        if rna_ambient is None:
+            rna_ambient = emb_rna
+    meta = meta or {}
     if not attrs.get("is_trained_", True):
         raise RuntimeError("Query mapping onto an untrained model is not possible; train the reference first.")
     registry = attrs["registry_"]
@@ -1727,7 +1742,10 @@ def load_query_data(
         _LOADING_MISSING_V3_DEFAULTS.reset(v3_token)
         _LOADING_CHECKPOINT.reset(token)
 
-    # 9. Load reference state dict (surgically copying [:S_ref] into all expanded sample tables)
+    # 9. Load reference state dict (surgically copying [:S_ref] into all expanded sample tables).
+    # Layout invariant: rows [0..n_ref_samples-1] belong to frozen reference donors and rows
+    # [n_ref_samples..n_total_samples-1] hold trainable query donors; later gradient hooks and
+    # save()-time restoration pin the [:n_ref_samples] slice so query updates never drift reference OOD.
     q_state = query_model.module.state_dict()
     sample_table_keys = {
         "qu.sample_embed.weight",

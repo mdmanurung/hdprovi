@@ -14,9 +14,9 @@ from scipy.spatial import cKDTree
 from scipy.spatial.distance import pdist
 from scvi import REGISTRY_KEYS
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import balanced_accuracy_score, silhouette_score
+from sklearn.metrics import accuracy_score, balanced_accuracy_score, f1_score, silhouette_score
 from sklearn.model_selection import StratifiedKFold
-from sklearn.neighbors import NearestNeighbors
+from sklearn.neighbors import KNeighborsClassifier, NearestNeighbors
 
 from hdprovi._ensemble import _check_same_cells
 from hdprovi.model._cohort_v2 import audit_sample_effects as audit_sample_effects
@@ -1069,3 +1069,165 @@ def check_seed_stability(
         tables["seed_protein_stability"] = prot_table
 
     return DiagnosticReport(flags=flags, tables=tables, metrics=metrics, thresholds=thr)
+
+
+def latent_active_units(
+    latent: np.ndarray,
+    *,
+    threshold: float = 0.01,
+) -> dict[str, Any]:
+    """Measure active latent dimensions and variance spectrum (Burda et al. 2016 + participation ratio).
+
+    Parameters
+    ----------
+    latent
+        2D array of posterior latent means ``(n_cells, n_dims)`` (for example ``u`` or ``z``).
+    threshold
+        Minimum across-cell variance for a dimension to count as active.
+
+    Returns
+    -------
+    dict
+        ``n_active``, ``n_total``, ``active_fraction``, ``effective_rank``
+        (participation ratio ``(sum var)^2 / sum(var^2)``), ``min_var``, ``median_var``,
+        ``max_var``, and ``dim_variances`` (1D float64 array).
+    """
+    arr = np.asarray(latent, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[0] < 2 or arr.shape[1] == 0:
+        raise ValueError(f"latent must be a 2D array with >= 2 rows and >= 1 column; got shape {arr.shape}.")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("latent contains non-finite values.")
+    dim_vars = np.var(arr, axis=0, ddof=0)
+    n_total = int(arr.shape[1])
+    n_active = int(np.sum(dim_vars > float(threshold)))
+    var_sum = float(np.sum(dim_vars))
+    var_sq_sum = float(np.sum(dim_vars**2))
+    eff_rank = float((var_sum**2) / var_sq_sum) if var_sq_sum > 0.0 else 0.0
+    return {
+        "n_active": n_active,
+        "n_total": n_total,
+        "active_fraction": float(n_active / n_total),
+        "effective_rank": eff_rank,
+        "min_var": float(np.min(dim_vars)),
+        "median_var": float(np.median(dim_vars)),
+        "max_var": float(np.max(dim_vars)),
+        "dim_variances": dim_vars,
+    }
+
+
+def evaluate_modality_alignment(
+    u_a: np.ndarray,
+    u_b: np.ndarray,
+    *,
+    labels: Sequence[Any] | np.ndarray | None = None,
+    k: int = 15,
+    recall_k: int = 10,
+    max_cells: int = 5000,
+    random_state: int = 0,
+) -> dict[str, float]:
+    """Evaluate paired cross-modal alignment strictly in latent space (never UMAP).
+
+    Computes paired L2/cosine distance, **FOSCTTM** (Fraction of Samples Closer Than the
+    True Match, lower is better), **modality mixing** in the joint kNN graph (``0.5`` is ideal
+    opposite-modality neighbor fraction; ``modality_mixing`` is normalized to ``[0, 1]`` where
+    ``1.0`` is ideal), bidirectional **Recall@k**, and optional bidirectional cross-latent
+    kNN label transfer accuracy and Macro-F1 (UniVI-style alignment evaluation).
+
+    Parameters
+    ----------
+    u_a, u_b
+        Paired latent mean arrays ``(n_cells, n_dims)`` for the same cells in two views
+        (for example ``u_CITE`` vs. ``u_RNA_only``).
+    labels
+        Optional 1D cell-type labels aligned to the rows of ``u_a`` / ``u_b``.
+    k
+        Neighborhood size for modality mixing and cross-latent kNN label transfer.
+    recall_k
+        Neighborhood size for bidirectional true-match Recall@k.
+    max_cells
+        Subsample cap (seeded) for quadratic FOSCTTM / Recall@k distance matrices.
+    random_state
+        RNG seed for subsampling.
+    """
+    a = np.asarray(u_a, dtype=np.float64)
+    b = np.asarray(u_b, dtype=np.float64)
+    if a.ndim != 2 or b.ndim != 2 or a.shape != b.shape or a.shape[0] < 3:
+        raise ValueError(f"u_a and u_b must have matching 2D shape with >= 3 rows; got {a.shape} and {b.shape}.")
+    if not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
+        raise ValueError("u_a and u_b must contain finite values.")
+
+    n_all = int(a.shape[0])
+    diff = a - b
+    l2 = np.linalg.norm(diff, axis=1)
+    a_norm = np.linalg.norm(a, axis=1)
+    b_norm = np.linalg.norm(b, axis=1)
+    denom = np.maximum(a_norm * b_norm, 1e-12)
+    cos = np.sum(a * b, axis=1) / denom
+
+    if n_all > int(max_cells):
+        rng = np.random.default_rng(int(random_state))
+        idx = np.sort(rng.choice(n_all, size=int(max_cells), replace=False))
+    else:
+        idx = np.arange(n_all)
+
+    a_sub = a[idx]
+    b_sub = b[idx]
+    n_sub = int(a_sub.shape[0])
+
+    # Squared Euclidean cross-distance matrix D[i, j] = ||a_sub[i] - b_sub[j]||^2
+    aa = np.sum(a_sub * a_sub, axis=1, keepdims=True)
+    bb = np.sum(b_sub * b_sub, axis=1, keepdims=True)
+    dist_sq = np.maximum(aa + bb.T - 2.0 * (a_sub @ b_sub.T), 0.0)
+    diag = np.diag(dist_sq)
+    # FOSCTTM: average of a->b and b->a fraction strictly closer than the paired true match
+    foscttm_a2b = float(np.mean(np.sum(dist_sq < diag[:, None], axis=1) / max(n_sub - 1, 1)))
+    foscttm_b2a = float(np.mean(np.sum(dist_sq < diag[None, :], axis=0) / max(n_sub - 1, 1)))
+    foscttm = 0.5 * (foscttm_a2b + foscttm_b2a)
+
+    rk = min(int(recall_k), n_sub)
+    # Recall@k: fraction of cells whose paired match sits among the top-rk nearest cross-modality cells
+    rank_a2b = np.sum(dist_sq < diag[:, None], axis=1)
+    rank_b2a = np.sum(dist_sq < diag[None, :], axis=0)
+    recall_a2b = float(np.mean(rank_a2b < rk))
+    recall_b2a = float(np.mean(rank_b2a < rk))
+
+    # Modality mixing in joint [a_sub; b_sub] kNN graph (excluding self)
+    k_eff = min(int(k), 2 * n_sub - 1)
+    joint = np.vstack([a_sub, b_sub])
+    mod_ids = np.concatenate([np.zeros(n_sub, dtype=np.int8), np.ones(n_sub, dtype=np.int8)])
+    nn = NearestNeighbors(n_neighbors=k_eff + 1, metric="euclidean").fit(joint)
+    nbrs = nn.kneighbors(joint, return_distance=False)[:, 1:]
+    opp_frac = float(np.mean(mod_ids[nbrs] != mod_ids[:, None]))
+    mixing_norm = float(2.0 * min(opp_frac, 1.0 - opp_frac))
+
+    out: dict[str, float] = {
+        "n_cells": float(n_all),
+        "n_eval": float(n_sub),
+        "l2_mean": float(np.mean(l2)),
+        "l2_median": float(np.median(l2)),
+        "cosine_mean": float(np.mean(cos)),
+        "foscttm": foscttm,
+        "foscttm_a_to_b": foscttm_a2b,
+        "foscttm_b_to_a": foscttm_b2a,
+        "recall_at_k_a_to_b": recall_a2b,
+        "recall_at_k_b_to_a": recall_b2a,
+        "modality_mixing_opp_frac": opp_frac,
+        "modality_mixing": mixing_norm,
+    }
+
+    if labels is not None:
+        lbl = np.asarray(labels)[idx]
+        valid = pd.notna(lbl)
+        if int(valid.sum()) >= max(k_eff + 1, 5):
+            a_v, b_v, y_v = a_sub[valid], b_sub[valid], lbl[valid].astype(str)
+            if np.unique(y_v).size >= 2:
+                k_clf = min(int(k), len(y_v) - 1)
+                clf_a = KNeighborsClassifier(n_neighbors=k_clf, metric="euclidean").fit(a_v, y_v)
+                pred_b = clf_a.predict(b_v)
+                clf_b = KNeighborsClassifier(n_neighbors=k_clf, metric="euclidean").fit(b_v, y_v)
+                pred_a = clf_b.predict(a_v)
+                out["knn_acc_a_to_b"] = float(accuracy_score(y_v, pred_b))
+                out["knn_macro_f1_a_to_b"] = float(f1_score(y_v, pred_b, average="macro", zero_division=0))
+                out["knn_acc_b_to_a"] = float(accuracy_score(y_v, pred_a))
+                out["knn_macro_f1_b_to_a"] = float(f1_score(y_v, pred_a, average="macro", zero_division=0))
+    return out

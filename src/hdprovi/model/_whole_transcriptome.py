@@ -45,7 +45,12 @@ _ALL_WT_OUTPUTS = _SPARSE_WT_OUTPUTS | _DENSE_WT_OUTPUTS
 
 
 def _zero_skip_nb_nll(x: torch.Tensor, mu: torch.Tensor, theta: torch.Tensor) -> torch.Tensor:
-    """Exact Negative Binomial NLL summed over genes, evaluating ``lgamma`` only on ``x > 0``."""
+    """Exact Negative Binomial NLL summed over genes, evaluating ``lgamma`` only on ``x > 0``.
+
+    Exploits the identity that at ``x == 0``, NB NLL reduces to ``theta * log(1 + mu / theta)``;
+    accumulating the full-matrix zero term and adding the exact ``x > 0`` correction skips
+    ``lgamma`` on ~90%+ sparse entries with zero approximation error.
+    """
     mu_s = mu.clamp_min(1e-8)
     th_s = theta.unsqueeze(0)
     log1p_mu_th = torch.log1p(mu_s / th_s)
@@ -607,6 +612,8 @@ class WholeTranscriptomeDecoder:
                         )
                     m_hvg_cell = m_mass_rows[np.clip(model_amb_idx, 0, max(n_m_rows - 1, 0))]
                     m_full_cell = wt_mass_in_genes[np.clip(safe_g, 0, max(len(wt_mass_in_genes) - 1, 0))]
+                    # Rescale HVG-space ambient burden back to full-transcriptome count scale using
+                    # empty-droplet mass fractions (mass_HVG / mass_WT) so soup fractions stay calibrated.
                     mass_ratio = np.maximum(m_hvg_cell / np.maximum(m_full_cell, 1e-6), 1e-6)
                     c_full = c_hvg / mass_ratio
                 else:

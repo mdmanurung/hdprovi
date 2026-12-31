@@ -42,19 +42,25 @@ MAX_RNA_AMBIENT_RHO = 0.90
 MAX_RNA_BURDEN_FEATS = 1024
 
 
-def residual_collapse_metrics(eps: torch.Tensor, z: torch.Tensor) -> dict[str, torch.Tensor]:
-    """Minibatch collapse diagnostics of the donor residual ``eps``.
+def residual_collapse_metrics(
+    eps: torch.Tensor,
+    z: torch.Tensor,
+    u: torch.Tensor | None = None,
+) -> dict[str, torch.Tensor]:
+    """Minibatch collapse diagnostics of the donor residual ``eps`` and optional cell-state ``u``.
 
     ``residual_active_units`` counts the ``eps`` dimensions whose variance across the
     cells of the minibatch exceeds :data:`RESIDUAL_ACTIVE_THRESHOLD` (Burda et al. 2016).
-    ``residual_share`` is ``mean ||eps||^2 / mean ||z||^2``. Both fall to 0 when the
-    residual collapses and ``z`` carries no donor effect; the ELBO does not show this.
-    Lightning averages them over the minibatches of an epoch.
+    ``residual_share`` is ``mean ||eps||^2 / mean ||z||^2``. When ``u`` is supplied,
+    ``u_active_units`` counts the active dimensions of ``u`` under the same threshold.
     """
     with torch.no_grad():
         active = (eps.var(dim=0, unbiased=False) > RESIDUAL_ACTIVE_THRESHOLD).sum().to(eps.dtype)
         share = eps.pow(2).sum(-1).mean() / z.pow(2).sum(-1).mean().clamp_min(1e-12)
-    return {"residual_active_units": active, "residual_share": share}
+        out = {"residual_active_units": active, "residual_share": share}
+        if u is not None:
+            out["u_active_units"] = (u.var(dim=0, unbiased=False) > RESIDUAL_ACTIVE_THRESHOLD).sum().to(u.dtype)
+    return out
 
 
 class _HDProDecoderTOTALVI(DecoderTOTALVI):
@@ -738,6 +744,9 @@ class HDProVAE(TOTALVAE):
 
         # Pass technical covariates only when encode_covariates=True; sample conditioning
         # is handled by EncoderXU_TotalVI's conditional normalization layers.
+        # Modality dropout zeroes protein inputs ONLY for qu (never for nuisance_encoder or
+        # protein reconstruction) so RNA-only queries land on the same u manifold without
+        # biasing ambient/isotype calibration.
         y_qu = y_safe
         qu_protein_mask = cell_mask
         p_drop = float(getattr(self, "protein_dropout_rate", 0.0))
@@ -1343,18 +1352,21 @@ class HDProVAE(TOTALVAE):
         ).mean()
 
         eps, z = inference_outputs["eps"], inference_outputs[MODULE_KEYS.Z_KEY]
+        qu_loc = inference_outputs["qu"].loc if "qu" in inference_outputs else None
         if eps.ndim == 3:
             eps, z = eps[0], z[0]
         if eps.shape[0] >= 2:
             deferred = self._deferred_stream(eps)
             if deferred is None:
-                extra_metrics.update(residual_collapse_metrics(eps, z))
+                extra_metrics.update(residual_collapse_metrics(eps, z, qu_loc))
             else:
                 main = torch.cuda.current_stream(eps.device)
                 eps.record_stream(deferred)
                 z.record_stream(deferred)
+                if qu_loc is not None:
+                    qu_loc.record_stream(deferred)
                 with torch.cuda.stream(deferred):
-                    collapse = residual_collapse_metrics(eps, z)
+                    collapse = residual_collapse_metrics(eps, z, qu_loc)
                 for value in collapse.values():
                     value.record_stream(main)
                 extra_metrics.update(collapse)
@@ -1886,6 +1898,9 @@ class HDProVAE(TOTALVAE):
         """Per-batch log protein efficiency ``(P, B)``; zero-sum centered across measured batches."""
         raw = self.log_per_batch_efficiency
         if getattr(self, "efficiency_prior_mode", "independent") == "hierarchical":
+            # Centering log(e_{bp}) across measured batches fixes global scale (e_{0p}=1 on
+            # single-batch cohorts) so per-protein efficiency drift cannot distort empty-droplet
+            # soup ratios a_p / a_iso, while preserving relative multi-batch titration ratios.
             if self._all_batch_proteins_measured or getattr(self, "_batch_protein_mask", None) is None:
                 return raw - raw.mean(dim=1, keepdim=True)
             m = self._batch_protein_mask
@@ -1953,6 +1968,9 @@ class HDProVAE(TOTALVAE):
                     raw_idx = sample_index if self.rna_ambient_by_sample else b_idx
                     amb_idx = self._rna_group_index(raw_idx, z.shape[-2], z.device)
                 amb_b = self.rna_profile[amb_idx]
+                # Couple empty-droplet RNA burden to cell library size via learned RT-efficiency
+                # elasticity alpha in (0, 1); cap rho at MAX_RNA_AMBIENT_RHO so native gradients
+                # remain alive even in low-UMI cells.
                 alpha = torch.sigmoid(self.rna_rt_alpha_logit)
                 log_lib_ratio = torch.log(library_gene.clamp_min(1.0)) - self.rna_log_lib_med[amb_idx]
                 c_eff = torch.exp((log_c_rna + alpha * log_lib_ratio).clamp(max=20.0))
@@ -2038,10 +2056,15 @@ class HDProVAE(TOTALVAE):
                 eta_base = F.softplus(eta)
                 if nonspecific.ndim > eta_base.ndim:
                     eta_base = eta_base.unsqueeze(0)
+                # Target-only stained donors (no isotypes) fall back to the batch nonspecific
+                # baseline softplus(eta) (h=0) rather than hard-zeroing; RNA-only donors stay 0.
                 fallback_ns = torch.where(has_any_prot, eta_base.expand_as(nonspecific), zeros)
                 nonspecific = torch.where(has_iso, nonspecific, fallback_ns)
             raw_native = torch.exp(py_["back_alpha"].clamp(max=20.0)) * fore_scale
             if margin > 0.0:
+                # Floor foreground separation above background during training/decomposition to
+                # prevent flat foreground collapse; counterfactual _deterministic_decode omits
+                # both (A+N) and this floor to read pure ambient-free native rates.
                 raw_native = torch.maximum(raw_native, margin * (ambient + nonspecific))
             native = torch.where(self.target_mask.bool(), raw_native, zeros)
             if unst is not None:
@@ -2103,6 +2126,8 @@ class HDProVAE(TOTALVAE):
             log_pi_bg = torch.log(pi_safe)
             log_pi_fg = torch.log1p(-pi_safe)
         pos_prob = torch.sigmoid((log_pi_fg + log_nb_fg) - (log_pi_bg + log_nb_bg))
+        # Flat/isotype components (mu_fg == mu_bg) carry no foreground identifiability; return
+        # NaN rather than 0.5 so downstream gating never treats them as uncertain positives.
         flat = (mu_fg_safe - mu_bg_safe) <= 1e-7
         return torch.where(flat, torch.full_like(pos_prob, float("nan")), pos_prob)
 

@@ -58,13 +58,37 @@ def _iter_matrix_values(matrix: Any, *, chunk_size: int = 1024):
         yield _as_dense_block(block)
 
 
+def coerce_sparray_to_spmatrix(matrix: Any) -> Any:
+    """Convert ``scipy.sparse.sparray`` to a compatible ``spmatrix`` for scvi-tools, else return unchanged."""
+    if not (sparse.issparse(matrix) and not sparse.isspmatrix(matrix)):
+        return matrix
+    if isinstance(matrix, sparse.csc_array):
+        return sparse.csc_matrix(matrix)
+    return sparse.csr_matrix(matrix)
+
+
+_HTO_PATTERN = re.compile(r"(?i)(?:^|[^a-z0-9])(hto[\-_0-9]*|hashtag|hash[\-_]?tag)(?:$|[^a-z0-9])")
+
+
+def warn_if_hto_proteins(protein_names: Sequence[Any] | None) -> None:
+    """Emit a non-blocking warning if protein names look like hashtag oligos (HTOs)."""
+    if protein_names is None:
+        return
+    hits = [str(p) for p in protein_names if _HTO_PATTERN.search(str(p))]
+    if hits:
+        preview = ", ".join(repr(h) for h in hits[:5])
+        suffix = f" (+{len(hits) - 5} more)" if len(hits) > 5 else ""
+        warnings.warn(
+            f"Registered protein axis contains hashtag-like feature(s) ({preview}{suffix}). "
+            "Separate sample-demultiplexing HTOs from the surface-protein panel before fitting HDProVI "
+            "(see docs/scope.md).",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
 def validate_count_matrix(matrix: Any, *, name: str, chunk_size: int = 1024) -> None:
     """Exhaustively require finite, non-negative, integer-like count values."""
-    if sparse.issparse(matrix) and not sparse.isspmatrix(matrix):
-        raise TypeError(
-            f"{name} uses {type(matrix).__name__} (scipy sparse array), which is not supported by scvi-tools; "
-            "convert it to a scipy sparse matrix via scipy.sparse.csr_matrix(...) before calling setup_anndata()."
-        )
     shape = getattr(matrix, "shape", None)
     if shape is None or len(shape) != 2:
         raise ValueError(f"{name} must be a two-dimensional count matrix.")

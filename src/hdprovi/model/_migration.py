@@ -19,6 +19,7 @@ AMBIENT_FILENAME = "ambient_profile.json"
 RNA_AMBIENT_FILENAME = "rna_ambient_profile.json"
 MASK_FILENAME = "sample_protein_mask.npz"
 REF_U_FILENAME = "ref_u_posterior.npy"
+HUB_SIDECAR_ATTR = "hdprovi_hub_sidecars_"
 
 # Constructor kwargs removed in v3.0.0 and their accepted v2.x default values.
 # When loading a v2.x checkpoint, entries whose saved value matches one of these
@@ -319,17 +320,95 @@ def read_rna_ambient_sidecar(
     return RnaAmbientProfile.from_dict(raw_rna)
 
 
+def build_hub_sidecar_bundle(
+    *,
+    protein_names: list[str],
+    gene_names: list[str],
+    sample_names: list[str],
+    protein_noise_model: str,
+    isotype_names: list[str] | None,
+    ambient_profile: AmbientProfile | None,
+    sample_protein_mask: np.ndarray | None,
+    query_surgery: dict[str, Any] | None = None,
+    rna_ambient_profile: RnaAmbientProfile | None = None,
+) -> dict[str, Any]:
+    """Build an in-checkpoint sidecar mirror stored inside ``model.pt`` for ``scvi.hub`` safety."""
+    meta = {
+        "checkpoint_version": CHECKPOINT_VERSION,
+        "protein_names": list(protein_names),
+        "protein_feature_digest": feature_digest(protein_names),
+        "gene_names": list(gene_names),
+        "gene_feature_digest": feature_digest(gene_names),
+        "sample_names": list(sample_names),
+        "protein_noise_model": str(protein_noise_model),
+        "isotype_names": None if isotype_names is None else list(isotype_names),
+        "has_ambient_profile": ambient_profile is not None,
+        "ambient_index_key": None if ambient_profile is None else ambient_profile.index_key,
+        "has_rna_ambient_profile": rna_ambient_profile is not None,
+        "rna_ambient_index_key": None if rna_ambient_profile is None else rna_ambient_profile.index_key,
+        "query_surgery": query_surgery,
+    }
+    return {
+        "meta": meta,
+        "ambient_profile": None if ambient_profile is None else ambient_profile.to_dict(),
+        "rna_ambient_profile": None if rna_ambient_profile is None else rna_ambient_profile.to_dict(),
+        "sample_protein_mask": (
+            None if sample_protein_mask is None else np.asarray(sample_protein_mask, dtype=bool).copy()
+        ),
+    }
+
+
+def unpack_hub_sidecar_bundle(
+    bundle: Any,
+) -> tuple[dict[str, Any] | None, AmbientProfile | None, np.ndarray | None, RnaAmbientProfile | None]:
+    """Unpack and validate an in-checkpoint sidecar mirror created by :func:`build_hub_sidecar_bundle`."""
+    if not isinstance(bundle, dict) or not isinstance(bundle.get("meta"), dict):
+        return None, None, None, None
+    meta = dict(bundle["meta"])
+    ver_tuple = _parse_checkpoint_version(meta.get("checkpoint_version"))
+    if ver_tuple[0] not in (2, 3, 4):
+        raise ValueError(f"Unsupported embedded HDProVI checkpoint_version={meta.get('checkpoint_version')!r}.")
+    protein_names = [str(n) for n in meta.get("protein_names", [])]
+    expected_digest = meta.get("protein_feature_digest")
+    if expected_digest is not None and feature_digest(protein_names) != expected_digest:
+        raise FeatureMismatchError("Corrupted embedded sidecar: protein_feature_digest disagrees with protein_names.")
+    gene_names = [str(n) for n in meta.get("gene_names", [])]
+    expected_gene_digest = meta.get("gene_feature_digest")
+    if expected_gene_digest is not None and feature_digest(gene_names) != expected_gene_digest:
+        raise FeatureMismatchError("Corrupted embedded sidecar: gene_feature_digest disagrees with gene_names.")
+
+    raw_amb = bundle.get("ambient_profile")
+    ambient_profile = AmbientProfile.from_dict(raw_amb) if isinstance(raw_amb, dict) else None
+    raw_rna = bundle.get("rna_ambient_profile")
+    rna_ambient_profile = RnaAmbientProfile.from_dict(raw_rna) if isinstance(raw_rna, dict) else None
+
+    raw_mask = bundle.get("sample_protein_mask")
+    mask: np.ndarray | None = None
+    if raw_mask is not None:
+        meta_samples = [str(s) for s in meta.get("sample_names", [])]
+        expected_shape = (len(meta_samples), len(protein_names))
+        mask = np.asarray(raw_mask, dtype=bool)
+        if mask.ndim != 2 or mask.shape != expected_shape:
+            raise FeatureMismatchError(
+                f"Corrupted embedded sidecar mask shape {mask.shape}; expected {expected_shape}."
+            )
+    return meta, ambient_profile, mask, rna_ambient_profile
+
+
 __all__ = [
     "AMBIENT_FILENAME",
+    "HUB_SIDECAR_ATTR",
     "LOCKED_INTERNAL_INIT_DEFAULTS",
     "MASK_FILENAME",
     "META_FILENAME",
     "REF_U_FILENAME",
     "REMOVED_V2_INIT_DEFAULTS",
     "RNA_AMBIENT_FILENAME",
+    "build_hub_sidecar_bundle",
     "extract_locked_init_params",
     "read_rna_ambient_sidecar",
     "read_v2_sidecars",
     "strip_removed_v2_init_params",
+    "unpack_hub_sidecar_bundle",
     "write_v2_sidecars",
 ]
