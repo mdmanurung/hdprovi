@@ -1,87 +1,88 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 60 1240 460" font-family="Helvetica, Arial, sans-serif" font-size="14" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 55 1280 465" font-family="Helvetica, Arial, sans-serif" font-size="14" role="img" aria-labelledby="t d">
   <title id="t">HDProVI model architecture</title>
-  <desc id="d">RNA counts, protein counts (masked by M_sp) and the sample label enter an encoder with modality dropout (p_drop = 0.15) that gives the cell state u. A projection of u plus a sample-specific residual from an attention block gives z. The totalVI decoder reads z, batch and library size and gives a negative binomial for RNA and a negative binomial mixture for protein with ambient_isotype decomposition and Bayes native_posterior readout.</desc>
+  <desc id="d">RNA counts, protein counts (masked by M_sp) and the sample label enter an encoder with modality dropout (p_drop = 0.15) that gives the cell state u. A projection of u plus a sample-specific residual from an attention block gives z. The totalVI decoder reads z, batch and library size and outputs a negative binomial (plus opt-in ambient RNA) for RNA and a negative binomial mixture for protein with ambient_isotype decomposition and conjugate Gamma-Poisson native_posterior readout.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0 0L10 5L0 10z" fill="#333"/>
     </marker>
   </defs>
-  <rect y="60" width="1240" height="460" fill="#fff"/>
+  <rect y="55" width="1280" height="465" fill="#fff"/>
   <g fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#a)">
-    <path d="M150 130H190"/>
-    <path d="M150 180H190"/>
-    <path d="M85 300V250H255V190"/>
-    <path d="M150 320H280"/>
-    <path d="M320 155H360"/>
-    <path d="M390 135V110H460"/>
-    <path d="M390 175V230H460"/>
-    <path d="M460 320H525V260"/>
-    <path d="M590 110H640V141"/>
-    <path d="M590 230H640V169"/>
-    <path d="M654 155H680"/>
-    <path d="M740 155H780"/>
-    <path d="M150 420H845V190"/>
-    <path d="M910 140L950 115"/>
-    <path d="M910 170L950 203"/>
+    <path d="M180 130H218"/>
+    <path d="M180 180H218"/>
+    <path d="M100 300V250H285V192"/>
+    <path d="M180 320H305"/>
+    <path d="M352 155H388"/>
+    <path d="M418 135V110H485"/>
+    <path d="M418 175V230H485"/>
+    <path d="M485 320H550V262"/>
+    <path d="M615 110H665V141"/>
+    <path d="M615 230H665V169"/>
+    <path d="M679 155H705"/>
+    <path d="M765 155H802"/>
+    <path d="M180 420H868V192"/>
+    <path d="M934 140L972 115"/>
+    <path d="M934 170L972 203"/>
   </g>
-  <path d="M1070 236V270" fill="none" stroke="#333" stroke-width="1.5"/>
+  <path d="M1115 236V268" fill="none" stroke="#333" stroke-width="1.5"/>
   <g stroke="#333" stroke-width="1.5">
     <g fill="#e8eef7">
-      <rect x="20" y="110" width="130" height="40" rx="6"/>
-      <rect x="20" y="160" width="130" height="40" rx="6"/>
-      <rect x="20" y="300" width="130" height="40" rx="6"/>
-      <rect x="20" y="400" width="130" height="40" rx="6"/>
+      <rect x="20" y="110" width="160" height="40" rx="6"/>
+      <rect x="20" y="160" width="160" height="40" rx="6"/>
+      <rect x="20" y="300" width="160" height="40" rx="6"/>
+      <rect x="20" y="400" width="160" height="40" rx="6"/>
     </g>
     <g fill="#fdf1dc">
-      <rect x="190" y="120" width="130" height="70" rx="6"/>
-      <rect x="280" y="300" width="180" height="40" rx="6"/>
-      <rect x="460" y="90" width="130" height="40" rx="6"/>
-      <rect x="460" y="200" width="130" height="60" rx="6"/>
-      <rect x="780" y="120" width="130" height="70" rx="6"/>
+      <rect x="220" y="120" width="132" height="70" rx="6"/>
+      <rect x="307" y="300" width="178" height="40" rx="6"/>
+      <rect x="487" y="90" width="128" height="40" rx="6"/>
+      <rect x="487" y="200" width="128" height="60" rx="6"/>
+      <rect x="804" y="120" width="130" height="70" rx="6"/>
     </g>
     <g fill="#e3f3e6">
-      <rect x="360" y="135" width="60" height="40" rx="20"/>
-      <rect x="680" y="135" width="60" height="40" rx="20"/>
-      <circle cx="640" cy="155" r="14"/>
+      <rect x="390" y="135" width="56" height="40" rx="20"/>
+      <rect x="707" y="135" width="58" height="40" rx="20"/>
+      <circle cx="665" cy="155" r="14"/>
     </g>
     <g fill="#f3e8f5">
-      <rect x="950" y="90" width="260" height="50" rx="6"/>
-      <rect x="950" y="170" width="260" height="66" rx="6"/>
+      <rect x="974" y="88" width="286" height="54" rx="6"/>
+      <rect x="974" y="168" width="286" height="68" rx="6"/>
     </g>
-    <rect x="950" y="270" width="260" height="125" rx="6" fill="#fff"/>
+    <rect x="974" y="268" width="286" height="134" rx="6" fill="#fff"/>
   </g>
   <g fill="#111" text-anchor="middle">
-    <text x="85" y="135">RNA counts x</text>
-    <text x="85" y="185">Protein counts y · M_sp</text>
-    <text x="85" y="325">Sample s</text>
-    <text x="85" y="425">Batch / Lane b</text>
-    <text x="255" y="148" font-weight="bold">Encoder</text>
-    <text x="255" y="168" font-size="12">q(u | x, drop(y), s)</text>
-    <text x="255" y="183" font-size="11" fill="#555">p_drop = 0.15</text>
-    <text x="370" y="325">Sample embedding e_s</text>
-    <text x="390" y="160" font-weight="bold">u</text>
-    <text x="390" y="198" font-size="12" fill="#555" dx="62">cell state</text>
-    <text x="525" y="115">z_base(u)</text>
-    <text x="525" y="226" font-weight="bold">Attention</text>
-    <text x="525" y="246">over u and e_s</text>
-    <text x="640" y="160" font-weight="bold">+</text>
-    <text x="650" y="252" font-size="12" fill="#555" text-anchor="start">residual ε</text>
-    <text x="710" y="160" font-weight="bold">z</text>
-    <text x="710" y="198" font-size="12" fill="#555">sample-aware state</text>
-    <text x="845" y="143" font-weight="bold">totalVI decoder</text>
-    <text x="845" y="163" font-size="12">reads z, batch,</text>
-    <text x="845" y="179" font-size="12">library size</text>
-    <text x="1080" y="111" font-weight="bold">RNA</text>
-    <text x="1080" y="130" font-size="12">negative binomial</text>
-    <text x="1080" y="194" font-weight="bold">Protein</text>
-    <text x="1080" y="212" font-size="12">negative binomial mixture:</text>
-    <text x="1080" y="228" font-size="12">background and foreground</text>
-    <text x="1080" y="290" font-weight="bold">ambient_isotype (default)</text>
-    <text x="1080" y="310" font-size="12">mean = native + ambient + nonspecific</text>
-    <text x="1080" y="328" font-size="12">ambient: empty droplets + log-burden prior</text>
-    <text x="1080" y="346" font-size="12">nonspecific: factor h tied to isotype controls</text>
-    <text x="1080" y="364" font-size="12">readout: Bayes native_posterior &amp; gate_proteins</text>
-    <text x="1080" y="384" font-size="11" fill="#555">supports MuData &amp; partial panels (M_sp)</text>
-    <text x="620" y="490" font-size="13">Loss = reconstruction + KL(q(u) || p(u)) − log p(ε);  p(u) is a mixture of Gaussians by default, p(ε) is a zero-mean normal</text>
+    <text x="100" y="135">RNA counts x</text>
+    <text x="100" y="185" font-size="13">Protein counts y · M<tspan dy="3" font-size="9.5">sp</tspan></text>
+    <text x="100" y="325">Sample s</text>
+    <text x="100" y="425">Batch / Lane b</text>
+    <text x="286" y="146" font-weight="bold">Encoder</text>
+    <text x="286" y="166" font-size="12">q(u | x, drop(y), s)</text>
+    <text x="286" y="182" font-size="11" fill="#555">p_drop = 0.15</text>
+    <text x="396" y="325">Sample embedding e<tspan dy="3" font-size="10">s</tspan></text>
+    <text x="418" y="160" font-weight="bold">u</text>
+    <text x="424" y="198" font-size="12" fill="#555" text-anchor="start">cell state</text>
+    <text x="551" y="115">z<tspan dy="3" font-size="10">base</tspan><tspan dy="-3">(u)</tspan></text>
+    <text x="551" y="226" font-weight="bold">Attention</text>
+    <text x="551" y="246">over u and e<tspan dy="3" font-size="10">s</tspan></text>
+    <text x="665" y="160" font-weight="bold">+</text>
+    <text x="675" y="252" font-size="12" fill="#555" text-anchor="start">residual ε</text>
+    <text x="736" y="160" font-weight="bold">z</text>
+    <text x="736" y="198" font-size="12" fill="#555">sample-aware state</text>
+    <text x="869" y="143" font-weight="bold">totalVI decoder</text>
+    <text x="869" y="163" font-size="12">reads z, batch,</text>
+    <text x="869" y="179" font-size="12">library size</text>
+    <text x="1117" y="109" font-weight="bold">RNA</text>
+    <text x="1117" y="128" font-size="12">negative binomial (+ opt-in ambient RNA)</text>
+    <text x="1117" y="192" font-weight="bold">Protein</text>
+    <text x="1117" y="210" font-size="12">negative binomial mixture:</text>
+    <text x="1117" y="226" font-size="12">background and foreground</text>
+    <text x="1117" y="288" font-weight="bold">ambient_isotype (default)</text>
+    <text x="1117" y="308" font-size="12">mean = native + ambient + nonspecific</text>
+    <text x="1117" y="326" font-size="12">ambient: empty droplets + log-burden prior</text>
+    <text x="1117" y="344" font-size="12">nonspecific: factor h tied to isotype controls</text>
+    <text x="1117" y="362" font-size="12">readout: Gamma-Poisson native_posterior</text>
+    <text x="1117" y="378" font-size="12">&amp; gate_proteins() positivity calls</text>
+    <text x="1117" y="395" font-size="10.5" fill="#555">MuData, partial panels (M<tspan dy="2" font-size="8">sp</tspan><tspan dy="-2">), &amp; post-fit WT RNA</tspan></text>
+    <text x="640" y="488" font-size="12.5">ELBO = reconstruction − KL(q(u) || p(u)) + log p(ε) − KL(q(log c)) − KL(q(h));  p(u) = 20-comp. MoG, p(ε) = N(0, I)</text>
   </g>
 </svg>
