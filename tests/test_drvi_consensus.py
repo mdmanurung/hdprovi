@@ -46,6 +46,44 @@ def test_split_knockout_log_effect_exact_and_extreme_dominance():
     assert np.isclose(float(got[1, 3, 5]), 50.0, atol=1e-6)
 
 
+def test_split_knockout_log_effect_count_scale_damping():
+    # Construct 1 cell, 3 splits, 3 genes:
+    # - gene 0: high-expression housekeeping gene setting total rate scale (~0.98)
+    # - gene 1: genuine marker driven by split 0 (rate ~0.02 = 200 CP10K)
+    # - gene 2: ultra-sparse ghost gene jumping from 1e-9 to 1e-6 (~0.01 CP10K) in split 0
+    per_split = torch.tensor(
+        [[[0.0, 6.0, -4.0], [10.0, -4.0, -10.0], [0.0, -4.0, -10.0]]],
+        dtype=torch.float32,
+    )
+    null_split = torch.tensor(
+        [[[0.0, -4.0, -10.0], [10.0, -4.0, -10.0], [0.0, -4.0, -10.0]]],
+        dtype=torch.float32,
+    )
+
+    undamped = _split_knockout_log_effect(per_split, null_split, add_to_counts=0.0)
+    damped = _split_knockout_log_effect(per_split, null_split, add_to_counts=0.5, reference_library_size=1e4)
+
+    # Brute-force reference on CP10K count scale: log(S * rho + c0) - log(S * rho_ko + c0)
+    lo = per_split.to(torch.float64)
+    l0 = null_split.to(torch.float64)
+    total = torch.logsumexp(lo, dim=(-2, -1))
+    rho = torch.exp(torch.logsumexp(lo, dim=-2) - total[:, None])
+    rep0 = lo.clone()
+    rep0[:, 0, :] = l0[:, 0, :]
+    rho_ko0 = torch.exp(torch.logsumexp(rep0, dim=-2) - total[:, None])
+    expected_s0 = torch.log(1e4 * rho + 0.5) - torch.log(1e4 * rho_ko0 + 0.5)
+    torch.testing.assert_close(damped[:, 0, :], expected_s0, rtol=1e-12, atol=1e-12)
+
+    # Ghost gene (gene 2) had ~5.3 nat undamped swing, damped to near 0 (< 0.05 nats)
+    assert float(undamped[0, 0, 2]) > 4.0
+    assert 0.0 <= float(damped[0, 0, 2]) < 0.05
+    # Genuine marker (gene 1) retains large effect (> 4.5 nats)
+    assert float(damped[0, 0, 1]) > 4.5
+    # Exact tie entries stay identically 0.0
+    assert float(damped[0, 0, 0]) == 0.0
+    assert float(damped[0, 1, 1]) == 0.0
+
+
 def test_cluster_consensus_cannot_link_and_no_chaining():
     # 4 seeds:
     # - Program A present in all 4 seeds: indices 0(s0), 1(s1), 2(s2), 3(s3)
@@ -225,6 +263,10 @@ def test_consensus_drvi_programs_validation_and_warnings(three_seed_drvi_models)
 
     with pytest.raises(ValueError, match="usage_metric"):
         consensus_drvi_programs(models, ad, usage_metric="bad")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="add_to_counts"):
+        consensus_drvi_programs(models, ad, add_to_counts=-0.1)
+    with pytest.raises(ValueError, match="reference_library_size"):
+        consensus_drvi_programs(models, ad, reference_library_size=0.0)
 
     with pytest.warns(UserWarning, match="exact same model object"):
         consensus_drvi_programs(

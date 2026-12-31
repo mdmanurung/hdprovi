@@ -128,13 +128,23 @@ def _iter_drvi_split_effects(
         drvi_rna.inspect_mode = prev_inspect
 
 
-def _split_knockout_log_effect(per_split: torch.Tensor, null_split: torch.Tensor) -> torch.Tensor:
+def _split_knockout_log_effect(
+    per_split: torch.Tensor,
+    null_split: torch.Tensor,
+    *,
+    add_to_counts: float = 0.0,
+    reference_library_size: float = 1e4,
+) -> torch.Tensor:
     """Exact leave-one-split-out knockout log-effect ``ko`` with shape ``(B, K, G)``.
 
-    ``ko[b, k, g] = L - log(sum_{j != k} exp(l_j) + exp(l0_k))`` where ``L = logsumexp_j l_j``.
-    The ``- log(n_split)`` of the ``logsumexp`` aggregation cancels. Computed in float64 using
-    masked ``logsumexp`` at the per-gene argmax split (preventing cancellation when one split
-    dominates) and ``L + log1p(-exp(l_k - L))`` elsewhere. ``ko`` is zero where ``l_k == l0_k``.
+    When ``add_to_counts == 0.0``, computes raw log-rate differences
+    ``ko[b, k, g] = L - log(sum_{j != k} exp(l_j) + exp(l0_k))`` where ``L = logsumexp_j l_j``
+    (the ``- log(n_split)`` of ``logsumexp`` aggregation cancels). When ``add_to_counts > 0.0``,
+    adds a count-scale pseudocount floor at ``reference_library_size`` (``log_add =
+    logsumexp_{j,g}(l_jg) + log(add_to_counts / reference_library_size)``), yielding
+    ``log(S * rho + c0) - log(S * rho^{(-k)} + c0)`` so near-zero sparse genes do not produce
+    large log-ratio swings while active markers remain undamped. Computed in float64 using
+    masked ``logsumexp`` at the per-gene argmax split; ``ko`` is zero where ``l_k == l0_k``.
     """
     lo = per_split.to(torch.float64)
     l0 = null_split.to(torch.float64)
@@ -144,7 +154,13 @@ def _split_knockout_log_effect(per_split: torch.Tensor, null_split: torch.Tensor
     is_max = torch.zeros_like(lo, dtype=torch.bool).scatter_(-2, argmax_k, True)
     frac = torch.exp(lo - big_l).clamp(max=1.0)
     rest = torch.where(is_max, rest_at_max, big_l + torch.log1p(-frac))
-    ko = big_l - torch.logaddexp(rest, l0)
+    ko_base = torch.logaddexp(rest, l0)
+    if float(add_to_counts) > 0.0:
+        total_eff = torch.logsumexp(lo, dim=(-2, -1), keepdim=True)
+        log_add = total_eff + math.log(float(add_to_counts) / float(reference_library_size))
+        ko = torch.logaddexp(big_l, log_add) - torch.logaddexp(ko_base, log_add)
+    else:
+        ko = big_l - ko_base
     return torch.where(lo == l0, torch.zeros_like(ko), ko)
 
 
@@ -256,6 +272,8 @@ def _iter_drvi_knockout_effects(
     cell_idx: np.ndarray,
     usage_metric: str = "soft_threshold",
     ko_threshold: float = 0.1,
+    add_to_counts: float = 0.5,
+    reference_library_size: float = 1e4,
     batch_size: int = 256,
     z_off: torch.Tensor | None = None,
 ):
@@ -286,6 +304,10 @@ def _iter_drvi_knockout_effects(
         raise ValueError(f"usage_metric must be 'soft_threshold', 'l1' or 'l2'; got {usage_metric!r}.")
     if not (np.isfinite(ko_threshold) and float(ko_threshold) >= 0.0):
         raise ValueError(f"ko_threshold must be finite and >= 0; got {ko_threshold!r}.")
+    if not (np.isfinite(add_to_counts) and float(add_to_counts) >= 0.0):
+        raise ValueError(f"add_to_counts must be finite and >= 0; got {add_to_counts!r}.")
+    if not (np.isfinite(reference_library_size) and float(reference_library_size) > 0.0):
+        raise ValueError(f"reference_library_size must be finite and > 0; got {reference_library_size!r}.")
     loader_idx, _, weights = _loader_rows(adata, cell_idx)
     if z_off is None:
         z_off_t = _compute_drvi_split_off_baseline(model, adata, loader_idx=loader_idx, batch_size=batch_size)
@@ -312,7 +334,12 @@ def _iter_drvi_knockout_effects(
                 _, _, per_split = drvi_rna(z_loc, batch_idx, *cat_tuple, cont=cont_covs)
                 _, _, null_split = drvi_rna(z_null, batch_idx, *cat_tuple, cont=cont_covs)
                 assert per_split is not None and null_split is not None
-                ko = _split_knockout_log_effect(per_split, null_split)
+                ko = _split_knockout_log_effect(
+                    per_split,
+                    null_split,
+                    add_to_counts=add_to_counts,
+                    reference_library_size=reference_library_size,
+                )
                 pos_m = (z_loc > z_null).to(torch.float64)
                 neg_m = (z_loc < z_null).to(torch.float64)
                 ko_pos = ko.clamp_min(0.0)
@@ -354,6 +381,8 @@ def _collect_drvi_knockout_effects(
     cell_idx: np.ndarray,
     usage_metric: str = "soft_threshold",
     ko_threshold: float = 0.1,
+    add_to_counts: float = 0.5,
+    reference_library_size: float = 1e4,
     batch_size: int = 256,
 ) -> dict[str, np.ndarray]:
     """Run :func:`_iter_drvi_knockout_effects` and return per-cell arrays in ``cell_idx`` order."""
@@ -367,6 +396,8 @@ def _collect_drvi_knockout_effects(
         cell_idx=cell_idx,
         usage_metric=usage_metric,
         ko_threshold=ko_threshold,
+        add_to_counts=add_to_counts,
+        reference_library_size=reference_library_size,
         batch_size=batch_size,
         z_off=z_off_t,
     ):
@@ -1244,6 +1275,8 @@ def _extract_seed_drvi_programs(
     seed_label: Any,
     usage_metric: str = "soft_threshold",
     ko_threshold: float = 0.1,
+    add_to_counts: float = 0.5,
+    reference_library_size: float = 1e4,
     min_active_cells: int = 5,
     min_max_usage: float = 0.0,
     min_z_range: float = 0.5,
@@ -1256,6 +1289,8 @@ def _extract_seed_drvi_programs(
         cell_idx=cell_idx,
         usage_metric=usage_metric,
         ko_threshold=ko_threshold,
+        add_to_counts=add_to_counts,
+        reference_library_size=reference_library_size,
         batch_size=batch_size,
     )
     usage = raw["usage"]  # (N, 2K)
@@ -1414,6 +1449,8 @@ def consensus_drvi_programs(
     indices: Any | None = None,
     usage_metric: Literal["soft_threshold", "l1", "l2"] = "soft_threshold",
     ko_threshold: float = 0.1,
+    add_to_counts: float = 0.5,
+    reference_library_size: float = 1e4,
     min_active_cells: int = 5,
     min_max_usage: float = 0.0,
     min_z_range: float = 0.5,
@@ -1456,6 +1493,15 @@ def consensus_drvi_programs(
         ``max(|ko| - ko_threshold, 0)``), ``"l1"``, or ``"l2"``.
     ko_threshold
         Dead-zone threshold in nats for ``usage_metric="soft_threshold"`` (default ``0.1``).
+    add_to_counts
+        Count-scale pseudocount added at ``reference_library_size`` when computing knockout
+        log-effects ``log(S * rho + c0) - log(S * rho^{(-k)} + c0)`` (default ``0.5``, i.e.
+        50 CPM at ``1e4`` UMIs). Suppresses noisy log-rate swings on unexpressed genes in
+        sparse scRNA-seq while preserving active marker log-fold changes. Set ``0.0`` for
+        undamped log-rate differences.
+    reference_library_size
+        Fixed per-cell library size ``S`` on which ``add_to_counts`` is applied (default
+        ``1e4``, CP10K scale), keeping knockout usage invariant to per-cell sequencing depth.
     min_active_cells
         Minimum number of cells with positive knockout usage required for a seed's directional
         split to enter consensus matching.
@@ -1527,6 +1573,10 @@ def consensus_drvi_programs(
         raise ValueError(f"usage_metric must be 'soft_threshold', 'l1', or 'l2'; got {usage_metric!r}.")
     if not (np.isfinite(ko_threshold) and float(ko_threshold) >= 0.0):
         raise ValueError(f"ko_threshold must be finite and >= 0; got {ko_threshold!r}.")
+    if not (np.isfinite(add_to_counts) and float(add_to_counts) >= 0.0):
+        raise ValueError(f"add_to_counts must be finite and >= 0; got {add_to_counts!r}.")
+    if not (np.isfinite(reference_library_size) and float(reference_library_size) > 0.0):
+        raise ValueError(f"reference_library_size must be finite and > 0; got {reference_library_size!r}.")
     if int(min_active_cells) < 1:
         raise ValueError(f"min_active_cells must be >= 1; got {min_active_cells!r}.")
     if not (np.isfinite(min_max_usage) and float(min_max_usage) >= 0.0):
@@ -1625,6 +1675,8 @@ def consensus_drvi_programs(
                 seed_label=s_lbl,
                 usage_metric=usage_metric,
                 ko_threshold=ko_threshold,
+                add_to_counts=float(add_to_counts),
+                reference_library_size=float(reference_library_size),
                 min_active_cells=int(min_active_cells),
                 min_max_usage=float(min_max_usage),
                 min_z_range=float(min_z_range),
@@ -1699,6 +1751,8 @@ def consensus_drvi_programs(
                 "n_genes": n_genes,
                 "usage_metric": usage_metric,
                 "ko_threshold": float(ko_threshold),
+                "add_to_counts": float(add_to_counts),
+                "reference_library_size": float(reference_library_size),
                 "similarity_metric": similarity_metric,
                 "match_threshold": float(match_threshold),
                 "reproducible_fraction": float(reproducible_fraction),
@@ -1914,6 +1968,8 @@ def consensus_drvi_programs(
             "n_genes": n_genes,
             "usage_metric": usage_metric,
             "ko_threshold": float(ko_threshold),
+            "add_to_counts": float(add_to_counts),
+            "reference_library_size": float(reference_library_size),
             "similarity_metric": similarity_metric,
             "match_threshold": float(match_threshold),
             "reproducible_fraction": float(reproducible_fraction),

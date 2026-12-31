@@ -65,7 +65,7 @@ Unlike a flat VAE with a zero-centered standard normal prior on `z`, HDProVI cou
 
 {func}`~hdprovi.consensus_drvi_programs` resolves both issues in two steps:
 
-1. **Minimum-energy knockout usage:** For each split $k$ in each seed, HDProVI estimates the empirical off-state $z_{\text{off},k}$ that minimizes the split's decoder contribution across observed covariate combinations, then computes exact leave-one-split-out positive log-rate effects $[{\Delta \ell_k}]_+$ and soft-thresholded cell usage (`usage_metric="soft_threshold"`, `ko_threshold=0.1` nats) alongside usage-weighted positive gene scores.
+1. **Minimum-energy count-damped knockout usage:** For each split $k$ in each seed, HDProVI estimates the empirical off-state $z_{\text{off},k}$ that minimizes the split's decoder contribution across observed covariate combinations, then computes exact leave-one-split-out positive log-effects $[{\Delta \ell_k}]_+$ damped by a count-scale pseudocount (`add_to_counts=0.5` on `reference_library_size=1e4`, suppressing noisy log-rate swings on unexpressed genes while preserving true marker fold changes) and soft-thresholded cell usage (`usage_metric="soft_threshold"`, `ko_threshold=0.1` nats) alongside usage-weighted positive gene scores.
 2. **Disjoint-seed complete-linkage consensus:** Active directional splits (`+`/`-`, filtered by `min_z_range=0.5`, `min_active_cells=5`) are clustered across seeds so each cluster contains at most one split per seed and every member pair exceeds `match_threshold=0.5` on the geometric mean of non-negative $\log(1 + \text{usage})$ Pearson correlation and centered gene-score Pearson correlation. Member usages and gene scores are aggregated by median across seeds.
 
 ## Discovering reproducible programs across seeds
