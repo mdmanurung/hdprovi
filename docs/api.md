@@ -16,6 +16,7 @@ This page documents all public classes, functions, and exceptions exported by **
     WholeTranscriptomeDecoder
     check_design
     combine_hdprovi_seed_results
+    consensus_drvi_programs
     summarize_protein_seed_stability
     protein_native_intervals
     calibrate_protein_intervals
@@ -118,6 +119,7 @@ This page documents all public classes, functions, and exceptions exported by **
     :toctree: generated
 
     audit_sample_effects
+    consensus_drvi_programs
     decompose_sample_divergence
     export_pseudobulk
     generate_design_permutations

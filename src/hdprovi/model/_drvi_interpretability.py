@@ -10,13 +10,15 @@ from __future__ import annotations
 
 import itertools
 import math
-from collections.abc import Sequence
+import warnings
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pandas as pd
 import torch
 import torch.nn.functional as F
+from scipy.stats import rankdata
 from scvi import REGISTRY_KEYS
 
 from hdprovi._contracts import validate_sample_metadata, warn_if_samples_share_donors
@@ -124,6 +126,262 @@ def _iter_drvi_split_effects(
                 yield eff, z_loc, z_base, eps
     finally:
         drvi_rna.inspect_mode = prev_inspect
+
+
+def _split_knockout_log_effect(per_split: torch.Tensor, null_split: torch.Tensor) -> torch.Tensor:
+    """Exact leave-one-split-out knockout log-effect ``ko`` with shape ``(B, K, G)``.
+
+    ``ko[b, k, g] = L - log(sum_{j != k} exp(l_j) + exp(l0_k))`` where ``L = logsumexp_j l_j``.
+    The ``- log(n_split)`` of the ``logsumexp`` aggregation cancels. Computed in float64 using
+    masked ``logsumexp`` at the per-gene argmax split (preventing cancellation when one split
+    dominates) and ``L + log1p(-exp(l_k - L))`` elsewhere. ``ko`` is zero where ``l_k == l0_k``.
+    """
+    lo = per_split.to(torch.float64)
+    l0 = null_split.to(torch.float64)
+    big_l = torch.logsumexp(lo, dim=-2, keepdim=True)
+    argmax_k = lo.argmax(dim=-2, keepdim=True)
+    rest_at_max = torch.logsumexp(lo.scatter(-2, argmax_k, float("-inf")), dim=-2, keepdim=True)
+    is_max = torch.zeros_like(lo, dtype=torch.bool).scatter_(-2, argmax_k, True)
+    frac = torch.exp(lo - big_l).clamp(max=1.0)
+    rest = torch.where(is_max, rest_at_max, big_l + torch.log1p(-frac))
+    ko = big_l - torch.logaddexp(rest, l0)
+    return torch.where(lo == l0, torch.zeros_like(ko), ko)
+
+
+def _reduce_knockout_usage(ko: torch.Tensor, usage_metric: str, ko_threshold: float) -> torch.Tensor:
+    """Per-cell, per-split positive usage ``(B, K)`` in nats from knockout effects ``(B, K, G)``."""
+    ko_pos = ko.clamp_min(0.0)
+    if usage_metric == "soft_threshold":
+        return (ko_pos - float(ko_threshold)).clamp_min(0.0).sum(dim=-1)
+    if usage_metric == "l1":
+        return ko_pos.sum(dim=-1)
+    if usage_metric == "l2":
+        return torch.sqrt((ko_pos * ko_pos).sum(dim=-1))
+    raise ValueError(f"usage_metric must be 'soft_threshold', 'l1' or 'l2'; got {usage_metric!r}.")
+
+
+@torch.inference_mode()
+def _compute_drvi_split_off_baseline(
+    model: HDProVI,
+    adata: AnnData | MuData,
+    *,
+    loader_idx: np.ndarray,
+    n_grid: int = 21,
+    batch_size: int = 256,
+) -> torch.Tensor:
+    """Empirical per-split minimum-rate baseline ``z_off`` ``(n_latent,)`` in observed range.
+
+    HDProVI's hierarchical ``z = z_base(u) + eps`` with an ``MoG`` prior on ``u`` does not
+    force inactive splits to sit at ``z_k = 0``. Evaluating each split's total additive rate
+    energy ``logsumexp_g l_k(z_k, g)`` across observed quantiles (plus ``0`` clipped to the
+    observed range) locates each split's true minimum-activity point ``z_off[k]`` without
+    extrapolating out-of-distribution.
+    """
+    drvi_rna = _require_drvi_decoder(model, "consensus_drvi_programs")
+    loader = model._make_data_loader(adata=adata, indices=loader_idx, batch_size=batch_size, shuffle=False)
+    z_parts: list[np.ndarray] = []
+    combo_counts: dict[tuple[int, ...], int] = {}
+    cont_sum: np.ndarray | None = None
+    cont_n = 0
+
+    with _eval_mode(model.module):
+        for tensors in loader:
+            tensors = _move_tensors_to_device(tensors, model.device)
+            inf_out = model.module.inference(**model.module._get_inference_input(tensors))
+            z_base, eps, _ = model.module.qz(inf_out["qu"].loc, tensors[REGISTRY_KEYS.SAMPLE_KEY], deterministic=True)
+            z_loc = z_base + eps
+            z_parts.append(z_loc.detach().cpu().numpy().astype(np.float64))
+
+            b_np = tensors[REGISTRY_KEYS.BATCH_KEY].detach().reshape(-1, 1).cpu().numpy().astype(np.int64)
+            cat_covs = tensors.get(REGISTRY_KEYS.CAT_COVS_KEY)
+            if cat_covs is not None:
+                c_np = cat_covs.detach().cpu().numpy().astype(np.int64)
+                key_mat = np.concatenate([b_np, c_np], axis=1)
+            else:
+                key_mat = b_np
+            uniq, cnts = np.unique(key_mat, axis=0, return_counts=True)
+            for row, cnt in zip(uniq, cnts, strict=True):
+                k_tup = tuple(int(v) for v in row)
+                combo_counts[k_tup] = combo_counts.get(k_tup, 0) + int(cnt)
+
+            cont_covs = tensors.get(REGISTRY_KEYS.CONT_COVS_KEY)
+            if cont_covs is not None:
+                ct_np = cont_covs.detach().cpu().numpy().astype(np.float64)
+                cont_sum = ct_np.sum(axis=0) if cont_sum is None else (cont_sum + ct_np.sum(axis=0))
+                cont_n += int(ct_np.shape[0])
+
+        z_all = np.concatenate(z_parts, axis=0)
+        n_k = int(z_all.shape[1])
+        qgrid = np.quantile(z_all, np.linspace(0.01, 0.99, int(n_grid)), axis=0)
+        z_min = z_all.min(axis=0)
+        z_max = z_all.max(axis=0)
+        zero_clipped = np.clip(np.zeros((1, n_k), dtype=np.float64), z_min[None, :], z_max[None, :])
+        grid_np = np.concatenate([qgrid, zero_clipped], axis=0)
+        n_g = int(grid_np.shape[0])
+        z_grid_t = torch.as_tensor(grid_np, dtype=torch.float32, device=model.device)
+
+        top_combos = sorted(combo_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:16]
+        total_w = float(sum(cnt for _, cnt in top_combos))
+        cont_mean_t = (
+            torch.as_tensor((cont_sum / max(cont_n, 1)).astype(np.float32), device=model.device)
+            .unsqueeze(0)
+            .expand(n_g, -1)
+            if cont_sum is not None
+            else None
+        )
+
+        prev_inspect = drvi_rna.inspect_mode
+        drvi_rna.inspect_mode = True
+        energies = np.zeros((n_g, n_k), dtype=np.float64)
+        try:
+            for combo, cnt in top_combos:
+                b_t = torch.full((n_g, 1), combo[0], dtype=torch.long, device=model.device)
+                cat_t = tuple(torch.full((n_g, 1), c_val, dtype=torch.long, device=model.device) for c_val in combo[1:])
+                _, _, per_s = drvi_rna(z_grid_t, b_t, *cat_t, cont=cont_mean_t)
+                assert per_s is not None
+                energies += (float(cnt) / total_w) * torch.logsumexp(per_s.to(torch.float64), dim=-1).cpu().numpy()
+        finally:
+            drvi_rna.inspect_mode = prev_inspect
+
+    best_idx = np.argmin(energies, axis=0)
+    z_off_np = grid_np[best_idx, np.arange(n_k)].astype(np.float32)
+    return torch.as_tensor(z_off_np, dtype=torch.float32, device=model.device)
+
+
+@torch.inference_mode()
+def _iter_drvi_knockout_effects(
+    model: HDProVI,
+    adata: AnnData | MuData,
+    *,
+    cell_idx: np.ndarray,
+    usage_metric: str = "soft_threshold",
+    ko_threshold: float = 0.1,
+    batch_size: int = 256,
+    z_off: torch.Tensor | None = None,
+):
+    """Yield per-minibatch directional positive knockout usage and gene accumulators.
+
+    Each item is a dict of numpy arrays:
+
+    - ``usage`` ``(B, 2K)``: ``[s_+ | s_-]`` with ``s_±(c) = reduce_g [ko_kg(c)]_+ · 1[z_k ≷ z_off_k]``,
+      exactly 0 when ``z_k == z_off_k``.
+    - ``usage_l1`` ``(B, 2K)``: the same with the plain positive-L1 reducer (diagnostic only).
+    - ``gene_num`` ``(2K, G)``: ``Σ_c w_c · s_±(c) · [ko_kg(c)]_+`` for this minibatch.
+    - ``z``, ``z_base`` ``(B, K)``, ``u`` ``(B, n_latent_u)``, ``batch`` ``(B,)`` codes,
+      ``log_library`` ``(B,)`` (``log1p`` of the registered RNA counts).
+
+    ``w_c`` counts how often a loaded row was requested (backed data loads each row once).
+    The ``z_off`` null pass uses each cell's own covariates, so no ``reuse_weights``
+    assumption is made.
+    """
+    drvi_rna = _require_drvi_decoder(model, "consensus_drvi_programs")
+    if int(model.module.n_latent) != int(drvi_rna.n_split):
+        raise ValueError(
+            "DRVI consensus requires n_split == n_latent "
+            f"(got n_split={drvi_rna.n_split}, n_latent={model.module.n_latent})."
+        )
+    if str(drvi_rna.split_aggregation) != "logsumexp":
+        raise ValueError(f"DRVI consensus requires split_aggregation='logsumexp'; got {drvi_rna.split_aggregation!r}.")
+    if usage_metric not in ("soft_threshold", "l1", "l2"):
+        raise ValueError(f"usage_metric must be 'soft_threshold', 'l1' or 'l2'; got {usage_metric!r}.")
+    if not (np.isfinite(ko_threshold) and float(ko_threshold) >= 0.0):
+        raise ValueError(f"ko_threshold must be finite and >= 0; got {ko_threshold!r}.")
+    loader_idx, _, weights = _loader_rows(adata, cell_idx)
+    if z_off is None:
+        z_off_t = _compute_drvi_split_off_baseline(model, adata, loader_idx=loader_idx, batch_size=batch_size)
+    else:
+        z_off_t = z_off.to(device=model.device, dtype=torch.float32).reshape(-1)
+    loader = model._make_data_loader(adata=adata, indices=loader_idx, batch_size=batch_size, shuffle=False)
+    prev_inspect = drvi_rna.inspect_mode
+    drvi_rna.inspect_mode = True
+    cursor = 0
+    try:
+        with _eval_mode(model.module):
+            for tensors in loader:
+                tensors = _move_tensors_to_device(tensors, model.device)
+                inf_out = model.module.inference(**model.module._get_inference_input(tensors))
+                u_loc = inf_out["qu"].loc
+                sample_idx = tensors[REGISTRY_KEYS.SAMPLE_KEY]
+                z_base, eps, _ = model.module.qz(u_loc, sample_idx, deterministic=True)
+                z_loc = z_base + eps
+                batch_idx = tensors[REGISTRY_KEYS.BATCH_KEY]
+                cat_covs = tensors.get(REGISTRY_KEYS.CAT_COVS_KEY)
+                cont_covs = tensors.get(REGISTRY_KEYS.CONT_COVS_KEY)
+                cat_tuple = tuple(torch.split(cat_covs, 1, dim=1)) if cat_covs is not None else ()
+                z_null = z_off_t.unsqueeze(0).expand_as(z_loc)
+                _, _, per_split = drvi_rna(z_loc, batch_idx, *cat_tuple, cont=cont_covs)
+                _, _, null_split = drvi_rna(z_null, batch_idx, *cat_tuple, cont=cont_covs)
+                assert per_split is not None and null_split is not None
+                ko = _split_knockout_log_effect(per_split, null_split)
+                pos_m = (z_loc > z_null).to(torch.float64)
+                neg_m = (z_loc < z_null).to(torch.float64)
+                ko_pos = ko.clamp_min(0.0)
+                s_k = _reduce_knockout_usage(ko, usage_metric, ko_threshold)
+                l1_k = ko_pos.sum(dim=-1)
+                usage = torch.cat([s_k * pos_m, s_k * neg_m], dim=1)
+                usage_l1 = torch.cat([l1_k * pos_m, l1_k * neg_m], dim=1)
+                bsz = int(z_loc.shape[0])
+                if weights is None:
+                    w_row = torch.ones(bsz, dtype=torch.float64, device=ko.device)
+                else:
+                    w_row = torch.as_tensor(weights[cursor : cursor + bsz], dtype=torch.float64, device=ko.device)
+                cursor += bsz
+                w_pos = s_k * pos_m * w_row[:, None]
+                w_neg = s_k * neg_m * w_row[:, None]
+                gene_num = torch.cat(
+                    [torch.einsum("bk,bkg->kg", w_pos, ko_pos), torch.einsum("bk,bkg->kg", w_neg, ko_pos)], dim=0
+                )
+                x_counts = tensors[REGISTRY_KEYS.X_KEY]
+                log_lib = torch.log1p(x_counts.to(torch.float64).sum(dim=-1))
+                yield {
+                    "usage": usage.cpu().numpy(),
+                    "usage_l1": usage_l1.cpu().numpy(),
+                    "gene_num": gene_num.cpu().numpy(),
+                    "z": z_loc.detach().cpu().numpy().astype(np.float64),
+                    "z_base": z_base.detach().cpu().numpy().astype(np.float64),
+                    "u": u_loc.detach().cpu().numpy().astype(np.float64),
+                    "batch": batch_idx.detach().reshape(-1).cpu().numpy().astype(np.int64),
+                    "log_library": log_lib.reshape(-1).cpu().numpy(),
+                }
+    finally:
+        drvi_rna.inspect_mode = prev_inspect
+
+
+def _collect_drvi_knockout_effects(
+    model: HDProVI,
+    adata: AnnData | MuData,
+    *,
+    cell_idx: np.ndarray,
+    usage_metric: str = "soft_threshold",
+    ko_threshold: float = 0.1,
+    batch_size: int = 256,
+) -> dict[str, np.ndarray]:
+    """Run :func:`_iter_drvi_knockout_effects` and return per-cell arrays in ``cell_idx`` order."""
+    loader_idx, inverse, _ = _loader_rows(adata, cell_idx)
+    z_off_t = _compute_drvi_split_off_baseline(model, adata, loader_idx=loader_idx, batch_size=batch_size)
+    per_cell: dict[str, list[np.ndarray]] = {}
+    gene_num: np.ndarray | None = None
+    for item in _iter_drvi_knockout_effects(
+        model,
+        adata,
+        cell_idx=cell_idx,
+        usage_metric=usage_metric,
+        ko_threshold=ko_threshold,
+        batch_size=batch_size,
+        z_off=z_off_t,
+    ):
+        gene_num = item["gene_num"] if gene_num is None else gene_num + item["gene_num"]
+        for key, val in item.items():
+            if key != "gene_num":
+                per_cell.setdefault(key, []).append(val)
+    if gene_num is None:
+        raise ValueError("No cells were loaded for the knockout pass.")
+    out = {key: np.concatenate(parts, axis=0) for key, parts in per_cell.items()}
+    if inverse is not None:
+        out = {key: val[inverse] for key, val in out.items()}
+    out["gene_num"] = gene_num
+    out["z_off"] = z_off_t.detach().cpu().numpy().astype(np.float64)
+    return out
 
 
 @torch.inference_mode()
@@ -297,9 +555,7 @@ def get_effect_of_splits_within_distribution(
 
     if isinstance(aggregations, str):
         agg_list = (
-            ["max", "linear_weighted_mean", "exp_weighted_mean"]
-            if aggregations.lower() == "all"
-            else [aggregations]
+            ["max", "linear_weighted_mean", "exp_weighted_mean"] if aggregations.lower() == "all" else [aggregations]
         )
     else:
         agg_list = list(aggregations)
@@ -419,9 +675,7 @@ def get_effect_of_splits_out_of_distribution(
         np.float32
     )
     span_t = torch.as_tensor(span_np, dtype=torch.float32, device=model.device)
-    cont_zero = (
-        torch.zeros((int(n_steps), n_cont), dtype=torch.float32, device=model.device) if n_cont > 0 else None
-    )
+    cont_zero = torch.zeros((int(n_steps), n_cont), dtype=torch.float32, device=model.device) if n_cont > 0 else None
 
     n_combos = len(sampled_combos)
     n_steps_i = int(n_steps)
@@ -756,9 +1010,11 @@ def test_split_effects(
             raise ValueError("cell_type must be specified when cell_type_key is provided.")
         if cell_type_key not in obs_df.columns:
             raise KeyError(f"cell_type_key={cell_type_key!r} is absent from obs.")
-        allowed = {str(cell_type)} if isinstance(cell_type, (str, bytes, int, float, np.generic)) else {
-            str(v) for v in cell_type
-        }
+        allowed = (
+            {str(cell_type)}
+            if isinstance(cell_type, (str, bytes, int, float, np.generic))
+            else {str(v) for v in cell_type}
+        )
         cell_idx = cell_idx[np.isin(obs_df[cell_type_key].iloc[cell_idx].astype(str).to_numpy(), list(allowed))]
         if cell_idx.size == 0:
             raise ValueError(f"No cells match {cell_type_key}={cell_type!r}.")
@@ -803,7 +1059,9 @@ def test_split_effects(
         col_scales = _covariate_term_scales(all_covs, spec)
         contrast = np.zeros(design.shape[1], dtype=np.float64)
         contrast[1] = 1.0 / col_scales[0]
-        z_raw = _stream_counterfactual_z_means(model, target, cell_idx=cell_idx, target_idx=all_targets, batch_size=batch_size)
+        z_raw = _stream_counterfactual_z_means(
+            model, target, cell_idx=cell_idx, target_idx=all_targets, batch_size=batch_size
+        )
         z_u = _collapse_matrix_with_weights(z_raw, unit_weights)
         eb_eff, eb_t, eb_p, eb_d0, eb_s0, _ = _compute_eb_moderated_t_glm(
             z_u, design, contrast, excluded_mask=eb_excl, delta=delta
@@ -817,7 +1075,9 @@ def test_split_effects(
         _refuse_untrained_targets(model, all_targets)
         if resolved_donor_key is None:
             warn_if_samples_share_donors(obs_df, sample_key=model.sample_key, samples=[*g1_names, *g2_names])
-        z_raw = _stream_counterfactual_z_means(model, target, cell_idx=cell_idx, target_idx=all_targets, batch_size=batch_size)
+        z_raw = _stream_counterfactual_z_means(
+            model, target, cell_idx=cell_idx, target_idx=all_targets, batch_size=batch_size
+        )
         n1_raw = int(g1_idx.size)
         z_g1, z_g2, g1_units, g2_units, is_paired = _collapse_two_groups_by_donor(
             z_raw[:n1_raw],
@@ -891,3 +1151,792 @@ def test_split_effects(
         }
     )
     return out
+
+
+# --------------------------------------------------------------------------------------
+# Multi-seed consensus DRVI gene-program discovery
+# --------------------------------------------------------------------------------------
+
+
+def _anova_eta2(values: np.ndarray, codes: np.ndarray, n_groups: int) -> float:
+    """One-way ANOVA variance fraction (eta^2) explained by integer group codes."""
+    if n_groups < 2:
+        return 0.0
+    x = np.asarray(values, dtype=np.float64)
+    mean = float(x.mean())
+    tot = float(np.sum((x - mean) ** 2))
+    if tot <= 1e-30:
+        return 0.0
+    counts = np.bincount(codes, minlength=n_groups).astype(np.float64)
+    sums = np.bincount(codes, weights=x, minlength=n_groups)
+    valid = counts > 0.0
+    g_means = sums[valid] / counts[valid]
+    between = float(np.sum(counts[valid] * (g_means - mean) ** 2))
+    return float(np.clip(between / tot, 0.0, 1.0))
+
+
+def _spearman_vec(a: np.ndarray, b: np.ndarray) -> float:
+    """Fast Spearman correlation between two 1D finite arrays (0.0 if either is constant)."""
+    x = np.asarray(a, dtype=np.float64)
+    y = np.asarray(b, dtype=np.float64)
+    if x.size < 3 or np.ptp(x) <= 0.0 or np.ptp(y) <= 0.0:
+        return 0.0
+    rx = rankdata(x)
+    ry = rankdata(y)
+    rx -= rx.mean()
+    ry -= ry.mean()
+    denom = float(np.linalg.norm(rx) * np.linalg.norm(ry))
+    if denom <= 0.0:
+        return 0.0
+    return float(np.clip(np.dot(rx, ry) / denom, -1.0, 1.0))
+
+
+def _linear_r2_on_basis(y_mat: np.ndarray, basis: np.ndarray) -> np.ndarray:
+    """Per-column OLS R^2 of ``y_mat`` ``(N, M)`` regressed on ``[1, basis]`` ``(N, D)``."""
+    y_c = y_mat - y_mat.mean(axis=0, keepdims=True)
+    ss_tot = np.sum(y_c * y_c, axis=0)
+    out = np.zeros(y_mat.shape[1], dtype=np.float64)
+    if basis.size == 0 or y_mat.shape[0] <= 1:
+        return out
+    x_c = basis - basis.mean(axis=0, keepdims=True)
+    u_svd, s_svd, _ = np.linalg.svd(x_c, full_matrices=False)
+    if s_svd.size == 0 or s_svd[0] <= 1e-12:
+        return out
+    q_mat = u_svd[:, s_svd > 1e-10 * s_svd[0]]
+    if q_mat.shape[1] == 0:
+        return out
+    proj = q_mat.T @ y_c
+    ss_exp = np.sum(proj * proj, axis=0)
+    valid = ss_tot > 1e-30
+    out[valid] = np.clip(ss_exp[valid] / ss_tot[valid], 0.0, 1.0)
+    return out
+
+
+def _col_pearson_matrix(mat: np.ndarray) -> np.ndarray:
+    """Column-wise Pearson correlation matrix ``(M, M)`` with constant columns mapped to 0."""
+    xc = mat - mat.mean(axis=0, keepdims=True)
+    norms = np.linalg.norm(xc, axis=0)
+    safe = np.where(norms > 1e-12, norms, 1.0)
+    xn = xc / safe[None, :]
+    xn[:, norms <= 1e-12] = 0.0
+    corr = xn.T @ xn
+    corr = 0.5 * (corr + corr.T)
+    return np.clip(corr, -1.0, 1.0)
+
+
+def _row_cosine_matrix(mat: np.ndarray) -> np.ndarray:
+    """Row-wise cosine similarity matrix ``(M, M)`` with zero rows mapped to 0."""
+    norms = np.linalg.norm(mat, axis=1)
+    safe = np.where(norms > 1e-12, norms, 1.0)
+    xn = mat / safe[:, None]
+    xn[norms <= 1e-12, :] = 0.0
+    cos = xn @ xn.T
+    cos = 0.5 * (cos + cos.T)
+    return np.clip(cos, 0.0, 1.0)
+
+
+def _extract_seed_drvi_programs(
+    model: HDProVI,
+    adata: AnnData | MuData,
+    *,
+    cell_idx: np.ndarray,
+    sim_idx: np.ndarray,
+    seed_label: Any,
+    usage_metric: str = "soft_threshold",
+    ko_threshold: float = 0.1,
+    min_active_cells: int = 5,
+    min_max_usage: float = 0.0,
+    min_z_range: float = 0.5,
+    batch_size: int = 256,
+) -> dict[str, Any]:
+    """Extract active directional knockout programs and per-split diagnostics for one seed."""
+    raw = _collect_drvi_knockout_effects(
+        model,
+        adata,
+        cell_idx=cell_idx,
+        usage_metric=usage_metric,
+        ko_threshold=ko_threshold,
+        batch_size=batch_size,
+    )
+    usage = raw["usage"]  # (N, 2K)
+    usage_l1 = raw["usage_l1"]  # (N, 2K)
+    gene_num = raw["gene_num"]  # (2K, G)
+    z = raw["z"]  # (N, K)
+    z_off = raw["z_off"]  # (K,)
+    z_base = raw["z_base"]  # (N, K)
+    u = raw["u"]  # (N, n_latent_u)
+    n_k = int(z.shape[1])
+
+    eps = z - z_base
+    zb_var = np.var(z_base, axis=0)
+    eps_var = np.var(eps, axis=0)
+    tot_var = zb_var + eps_var
+    dvf_k = np.where(tot_var > 1e-12, eps_var / np.maximum(tot_var, 1e-12), 0.0)
+    z_range_k = np.ptp(z, axis=0) if z.shape[0] else np.zeros(n_k, dtype=np.float64)
+
+    active_cols: list[int] = []
+    meta_rows: list[dict[str, Any]] = []
+    gene_rows: list[np.ndarray] = []
+
+    u_sub = u[sim_idx]
+    usage_r2_all = _linear_r2_on_basis(np.log1p(usage[sim_idx]), u_sub)
+
+    for j in range(2 * n_k):
+        k = j % n_k
+        direction = "+" if j < n_k else "-"
+        if float(z_range_k[k]) < float(min_z_range):
+            continue
+        u_col = usage[:, j]
+        n_act = int((u_col > 0.0).sum())
+        u_sum = float(u_col.sum())
+        u_max = float(u_col.max()) if u_col.size else 0.0
+        if u_sum <= 0.0 or n_act < min_active_cells or u_max <= min_max_usage:
+            continue
+        z_dev = z[:, k] - float(z_off[k])
+        max_dir_z = (
+            float(np.max(np.clip(z_dev, 0.0, None))) if direction == "+" else float(np.max(np.clip(-z_dev, 0.0, None)))
+        )
+        active_cols.append(j)
+        gene_rows.append(gene_num[j] / u_sum)
+        meta_rows.append(
+            {
+                "seed": seed_label,
+                "original_dim_id": int(k),
+                "direction": direction,
+                "split_label": f"dim_{k}{direction}",
+                "active_cells": n_act,
+                "mean_usage": float(u_col.mean()),
+                "max_usage": u_max,
+                "max_abs_z": max_dir_z,
+                "z_range": float(z_range_k[k]),
+                "donor_var_fraction": float(dvf_k[k]),
+                "u_r2": float(usage_r2_all[j]),
+            }
+        )
+
+    n_genes = int(gene_num.shape[1])
+    if active_cols:
+        idx_arr = np.asarray(active_cols, dtype=np.int64)
+        usage_keep = usage[:, idx_arr]
+        usage_l1_keep = usage_l1[:, idx_arr]
+        gene_keep = np.stack(gene_rows, axis=0)
+    else:
+        usage_keep = np.zeros((usage.shape[0], 0), dtype=np.float64)
+        usage_l1_keep = np.zeros((usage.shape[0], 0), dtype=np.float64)
+        gene_keep = np.zeros((0, n_genes), dtype=np.float64)
+
+    return {
+        "usage": usage_keep,
+        "usage_l1": usage_l1_keep,
+        "gene_scores": gene_keep,
+        "meta": meta_rows,
+        "batch": raw["batch"],
+        "log_library": raw["log_library"],
+    }
+
+
+def _cluster_consensus_candidates(
+    sim_mat: np.ndarray,
+    seed_ids: np.ndarray,
+    *,
+    match_threshold: float,
+) -> list[list[int]]:
+    """Disjoint-seed complete-linkage agglomerative clustering of candidate programs.
+
+    Guarantees at most one candidate per seed in every cluster and requires every pair of
+    members inside a cluster to have pairwise similarity ``>= match_threshold``. Merges
+    greedily by highest average cross-cluster similarity (tie-breaking by minimum linkage
+    then smallest canonical member index) for deterministic, chain-free clusters.
+    """
+    n_cand = int(sim_mat.shape[0])
+    if n_cand == 0:
+        return []
+    clusters: dict[int, list[int]] = {i: [i] for i in range(n_cand)}
+    cluster_seeds: dict[int, set[int]] = {i: {int(seed_ids[i])} for i in range(n_cand)}
+    # Maintain pairwise min and sum cross-cluster similarities for O(M^2) updates.
+    min_link = sim_mat.astype(np.float64).copy()
+    sum_link = sim_mat.astype(np.float64).copy()
+    same_seed = seed_ids[:, None] == seed_ids[None, :]
+    min_link[same_seed] = -1.0
+    sum_link[same_seed] = -1.0
+    np.fill_diagonal(min_link, -1.0)
+    np.fill_diagonal(sum_link, -1.0)
+
+    active = list(range(n_cand))
+    thr = float(match_threshold)
+
+    while len(active) > 1:
+        best_pair: tuple[int, int] | None = None
+        best_key: tuple[float, float, int, int] = (-1.0, -1.0, 0, 0)
+        n_act = len(active)
+        for ia in range(n_act):
+            a = active[ia]
+            size_a = len(clusters[a])
+            for ib in range(ia + 1, n_act):
+                b = active[ib]
+                ml = float(min_link[a, b])
+                if ml < thr:
+                    continue
+                mean_sim = float(sum_link[a, b]) / float(size_a * len(clusters[b]))
+                key = (mean_sim, ml, -clusters[a][0], -clusters[b][0])
+                if key > best_key:
+                    best_key = key
+                    best_pair = (a, b)
+        if best_pair is None:
+            break
+        a, b = best_pair
+        clusters[a] = sorted(clusters[a] + clusters[b])
+        cluster_seeds[a] |= cluster_seeds[b]
+        del clusters[b]
+        del cluster_seeds[b]
+        active.remove(b)
+
+        seeds_a = cluster_seeds[a]
+        for c in active:
+            if c == a:
+                continue
+            if not seeds_a.isdisjoint(cluster_seeds[c]):
+                min_link[a, c] = min_link[c, a] = -1.0
+                sum_link[a, c] = sum_link[c, a] = -1.0
+            else:
+                new_min = min(float(min_link[a, c]), float(min_link[b, c]))
+                new_sum = float(sum_link[a, c]) + float(sum_link[b, c])
+                min_link[a, c] = min_link[c, a] = new_min
+                sum_link[a, c] = sum_link[c, a] = new_sum
+
+    return [clusters[cid] for cid in active]
+
+
+def consensus_drvi_programs(
+    models: Mapping[Any, HDProVI] | Sequence[HDProVI],
+    adata: AnnData | MuData | None = None,
+    *,
+    indices: Any | None = None,
+    usage_metric: Literal["soft_threshold", "l1", "l2"] = "soft_threshold",
+    ko_threshold: float = 0.1,
+    min_active_cells: int = 5,
+    min_max_usage: float = 0.0,
+    min_z_range: float = 0.5,
+    similarity_metric: Literal["combined", "usage", "gene"] = "combined",
+    match_threshold: float = 0.5,
+    reproducible_fraction: float = 0.75,
+    aggregation: Literal["median", "mean"] = "median",
+    max_cells_similarity: int = 20_000,
+    top_n_genes: int = 10,
+    batch_size: int = 256,
+    random_state: int = 0,
+) -> dict[str, Any]:
+    """Discover reproducible DRVI gene programs across multiple independently trained seeds.
+
+    For each seed model (trained with ``decoder_mode="drvi"``, ``n_split == n_latent``, and
+    ``split_aggregation="logsumexp"``), computes exact leave-one-split-out knockout log-effects
+    per cell and gene, splits them into directional ``+``/``-`` non-negative cell usage and
+    usage-weighted gene score vectors, and clusters active directional programs across seeds
+    using disjoint-seed complete-linkage clustering.
+
+    Each consensus program is classified as ``"reproducible"`` (supported by at least
+    ``ceil(reproducible_fraction * n_seeds)`` seeds, minimum 2), ``"partial"`` (at least 2
+    seeds but below the reproducible threshold), or ``"singleton"`` (1 seed only), and
+    annotated with hierarchical donor variance (``donor_var_fraction``), ``u``-manifold
+    alignment (``u_r2``), batch/sample variance fractions (``batch_eta2``, ``sample_eta2``,
+    ``max_sample_share``), and library-size correlation (``library_corr``).
+
+    Parameters
+    ----------
+    models
+        Mapping ``{seed: model}`` or sequence of at least two trained :class:`~hdprovi.HDProVI`
+        models initialized with ``decoder_mode="drvi"``.
+    adata
+        AnnData or MuData evaluated across all seeds. Defaults to the first model's training
+        data.
+    indices
+        Optional subset of cell positions. Defaults to all cells.
+    usage_metric
+        Per-cell knockout-effect reduction across genes: ``"soft_threshold"`` (default, sums
+        ``max(|ko| - ko_threshold, 0)``), ``"l1"``, or ``"l2"``.
+    ko_threshold
+        Dead-zone threshold in nats for ``usage_metric="soft_threshold"`` (default ``0.1``).
+    min_active_cells
+        Minimum number of cells with positive knockout usage required for a seed's directional
+        split to enter consensus matching.
+    min_max_usage
+        Minimum peak cell usage required for a seed's directional split to enter matching.
+    min_z_range
+        Minimum peak-to-peak latent range ``max(z_k) - min(z_k)`` across cells required for
+        a split to enter consensus matching (default ``0.5``). Filters collapsed constant-offset
+        splits even when their mean is non-zero under HDProVI's hierarchical ``MoG`` prior,
+        while preserving rare cell-state and single-donor programs.
+    similarity_metric
+        Cross-seed similarity used for clustering: ``"combined"`` (default, geometric mean of
+        non-negative ``log1p(usage)`` Pearson correlation and centered gene-score Pearson
+        correlation), ``"usage"``, or ``"gene"``.
+    match_threshold
+        Minimum pairwise similarity in ``(0, 1]`` required for every pair of seed members
+        within a consensus cluster (default ``0.5``).
+    reproducible_fraction
+        Minimum fraction of seeds in ``(0, 1]`` required to classify a consensus program as
+        ``"reproducible"`` (default ``0.75``, with a floor of 2 seeds).
+    aggregation
+        How member usage and gene-score vectors are combined across seeds within each cluster:
+        ``"median"`` (default, suppresses single-seed spikes) or ``"mean"``.
+    max_cells_similarity
+        Maximum number of cells subsampled (deterministically via ``random_state``) when
+        computing pairwise usage correlations, ``u_r2``, and ``library_corr``.
+    top_n_genes
+        Number of top driving genes listed in the ``top_genes`` summary column.
+    batch_size
+        Minibatch size for streaming knockout forward passes.
+    random_state
+        Local RNG seed for subsampling cells when ``n_cells > max_cells_similarity``.
+
+    Returns
+    -------
+    dict[str, Any]
+        Dictionary with keys:
+        - ``"programs"``: per-program summary :class:`pandas.DataFrame` ordered by tier,
+          supporting seed count, and mean usage.
+        - ``"usage"``: ``(n_cells, n_programs)`` float32 :class:`pandas.DataFrame` of
+          consensus per-cell program activity in nats.
+        - ``"gene_scores"``: ``(n_genes, n_programs)`` float32 :class:`pandas.DataFrame` of
+          consensus usage-weighted mean positive knockout log-effects per gene.
+        - ``"members"``: per-seed active candidate :class:`pandas.DataFrame` with cluster
+          assignment and per-seed diagnostics.
+        - ``"summary"``: high-level dictionary of consensus counts and median stability metrics.
+    """
+    if isinstance(models, (str, bytes)):
+        raise TypeError("models must be a mapping or sequence of trained HDProVI models.")
+    if isinstance(models, Mapping):
+        raw_keys = list(models.keys())
+        if any(isinstance(k, (bool, np.bool_)) for k in raw_keys):
+            raise TypeError("Seed keys must not be booleans.")
+        try:
+            seed_labels = sorted(raw_keys)
+        except TypeError:
+            seed_labels = sorted(raw_keys, key=str)
+        model_list = [models[k] for k in seed_labels]
+    else:
+        model_list = list(models)
+        seed_labels = list(range(len(model_list)))
+
+    n_seeds_total = len(model_list)
+    if n_seeds_total < 2:
+        raise ValueError(f"consensus_drvi_programs requires at least two trained DRVI models; got {n_seeds_total}.")
+
+    if usage_metric not in ("soft_threshold", "l1", "l2"):
+        raise ValueError(f"usage_metric must be 'soft_threshold', 'l1', or 'l2'; got {usage_metric!r}.")
+    if not (np.isfinite(ko_threshold) and float(ko_threshold) >= 0.0):
+        raise ValueError(f"ko_threshold must be finite and >= 0; got {ko_threshold!r}.")
+    if int(min_active_cells) < 1:
+        raise ValueError(f"min_active_cells must be >= 1; got {min_active_cells!r}.")
+    if not (np.isfinite(min_max_usage) and float(min_max_usage) >= 0.0):
+        raise ValueError(f"min_max_usage must be finite and >= 0; got {min_max_usage!r}.")
+    if not (np.isfinite(min_z_range) and float(min_z_range) >= 0.0):
+        raise ValueError(f"min_z_range must be finite and >= 0; got {min_z_range!r}.")
+    if similarity_metric not in ("combined", "usage", "gene"):
+        raise ValueError(f"similarity_metric must be 'combined', 'usage', or 'gene'; got {similarity_metric!r}.")
+    if not (np.isfinite(match_threshold) and 0.0 < float(match_threshold) <= 1.0):
+        raise ValueError(f"match_threshold must be in (0, 1]; got {match_threshold!r}.")
+    if not (np.isfinite(reproducible_fraction) and 0.0 < float(reproducible_fraction) <= 1.0):
+        raise ValueError(f"reproducible_fraction must be in (0, 1]; got {reproducible_fraction!r}.")
+    if aggregation not in ("median", "mean"):
+        raise ValueError(f"aggregation must be 'median' or 'mean'; got {aggregation!r}.")
+    if int(max_cells_similarity) < 2:
+        raise ValueError(f"max_cells_similarity must be >= 2; got {max_cells_similarity!r}.")
+    if int(top_n_genes) < 1:
+        raise ValueError(f"top_n_genes must be >= 1; got {top_n_genes!r}.")
+    if int(batch_size) < 1:
+        raise ValueError(f"batch_size must be >= 1; got {batch_size!r}.")
+
+    for i in range(n_seeds_total):
+        for j in range(i + 1, n_seeds_total):
+            if model_list[i] is model_list[j]:
+                warnings.warn(
+                    f"Seeds {seed_labels[i]!r} and {seed_labels[j]!r} reference the exact same model object; "
+                    "consensus reproducibility will be artificially inflated.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+
+    ref_genes: list[str] | None = None
+    for s_lbl, m in zip(seed_labels, model_list, strict=True):
+        m._check_if_trained(warn=False)
+        drvi_rna = _require_drvi_decoder(m, "consensus_drvi_programs")
+        if int(m.module.n_latent) != int(drvi_rna.n_split):
+            raise ValueError(
+                f"Seed {s_lbl!r} has n_split={drvi_rna.n_split} != n_latent={m.module.n_latent}; "
+                "consensus_drvi_programs requires n_split == n_latent."
+            )
+        if str(drvi_rna.split_aggregation) != "logsumexp":
+            raise ValueError(
+                f"Seed {s_lbl!r} uses split_aggregation={drvi_rna.split_aggregation!r}; "
+                "consensus_drvi_programs requires split_aggregation='logsumexp'."
+            )
+        genes_m = list(_gene_names(m))
+        if ref_genes is None:
+            ref_genes = genes_m
+        elif genes_m != ref_genes:
+            raise ValueError(f"Seed {s_lbl!r} gene order/names do not match seed {seed_labels[0]!r}.")
+
+    assert ref_genes is not None
+    # scvi's _validate_anndata / transfer_fields can advance global numpy RNG state; isolate it.
+    numpy_state = np.random.get_state()
+    try:
+        target = model_list[0]._validate_anndata(adata)
+        for m in model_list[1:]:
+            m._validate_anndata(target)
+
+        cell_idx = _resolve_cell_indices(target, indices)
+        if cell_idx.size == 0:
+            raise ValueError("No cells selected for consensus_drvi_programs().")
+
+        n_cells = int(cell_idx.size)
+        n_genes = len(ref_genes)
+        obs_df = model_list[0]._get_obs_df(target)
+        obs_names = pd.Index(obs_df.index[cell_idx], name="cell")
+        gene_index = pd.Index(ref_genes, name="gene")
+
+        sample_col = model_list[0].sample_key
+        sample_cat = pd.Categorical(obs_df[sample_col].iloc[cell_idx].astype(str))
+        sample_codes = sample_cat.codes.astype(np.int64)
+        sample_names = np.asarray(sample_cat.categories, dtype=str)
+        n_samples = int(len(sample_names))
+
+        if n_cells <= int(max_cells_similarity):
+            sim_idx = np.arange(n_cells, dtype=np.int64)
+        else:
+            rng = np.random.default_rng(int(random_state))
+            sim_idx = np.sort(rng.choice(n_cells, size=int(max_cells_similarity), replace=False))
+
+        usage_parts: list[np.ndarray] = []
+        usage_l1_parts: list[np.ndarray] = []
+        gene_parts: list[np.ndarray] = []
+        member_meta: list[dict[str, Any]] = []
+        seed_id_parts: list[np.ndarray] = []
+        batch_codes: np.ndarray | None = None
+        log_library: np.ndarray | None = None
+
+        for s_idx, (s_lbl, m) in enumerate(zip(seed_labels, model_list, strict=True)):
+            ext = _extract_seed_drvi_programs(
+                m,
+                target,
+                cell_idx=cell_idx,
+                sim_idx=sim_idx,
+                seed_label=s_lbl,
+                usage_metric=usage_metric,
+                ko_threshold=ko_threshold,
+                min_active_cells=int(min_active_cells),
+                min_max_usage=float(min_max_usage),
+                min_z_range=float(min_z_range),
+                batch_size=int(batch_size),
+            )
+            if batch_codes is None:
+                batch_codes = ext["batch"]
+                log_library = ext["log_library"]
+            n_m = len(ext["meta"])
+            if n_m > 0:
+                usage_parts.append(ext["usage"])
+                usage_l1_parts.append(ext["usage_l1"])
+                gene_parts.append(ext["gene_scores"])
+                member_meta.extend(ext["meta"])
+                seed_id_parts.append(np.full(n_m, s_idx, dtype=np.int64))
+    finally:
+        np.random.set_state(numpy_state)
+
+    assert batch_codes is not None and log_library is not None
+    batch_cat = pd.Categorical(batch_codes)
+    b_codes = batch_cat.codes.astype(np.int64)
+    n_batches = int(len(batch_cat.categories))
+
+    program_cols = [
+        "tier",
+        "n_seeds",
+        "n_seeds_total",
+        "seed_fraction",
+        "mean_usage",
+        "max_usage",
+        "active_cells",
+        "active_fraction",
+        "mean_usage_l1",
+        "soft_to_l1_ratio",
+        "mean_similarity",
+        "mean_usage_corr",
+        "mean_gene_corr",
+        "mean_gene_cos",
+        "usage_between_seed_sd",
+        "donor_var_fraction",
+        "u_r2",
+        "batch_eta2",
+        "sample_eta2",
+        "max_sample_share",
+        "top_sample",
+        "n_active_samples",
+        "library_corr",
+        "top_genes",
+        "members",
+    ]
+    member_cols = [
+        "seed",
+        "original_dim_id",
+        "direction",
+        "split_label",
+        "program",
+        "tier",
+        "active_cells",
+        "mean_usage",
+        "max_usage",
+        "max_abs_z",
+        "donor_var_fraction",
+        "u_r2",
+    ]
+
+    if not member_meta:
+        empty_prog = pd.DataFrame(columns=program_cols, index=pd.Index([], name="program"))
+        empty_prog.attrs.update(
+            {
+                "n_seeds": n_seeds_total,
+                "n_cells": n_cells,
+                "n_genes": n_genes,
+                "usage_metric": usage_metric,
+                "ko_threshold": float(ko_threshold),
+                "similarity_metric": similarity_metric,
+                "match_threshold": float(match_threshold),
+                "reproducible_fraction": float(reproducible_fraction),
+                "aggregation": aggregation,
+                "n_reproducible": 0,
+                "n_partial": 0,
+                "n_singleton": 0,
+            }
+        )
+        return {
+            "programs": empty_prog,
+            "usage": pd.DataFrame(index=obs_names, columns=pd.Index([], name="program"), dtype=np.float32),
+            "gene_scores": pd.DataFrame(index=gene_index, columns=pd.Index([], name="program"), dtype=np.float32),
+            "members": pd.DataFrame(columns=member_cols),
+            "summary": {
+                "n_seeds": n_seeds_total,
+                "n_candidates_total": 0,
+                "n_programs": 0,
+                "n_reproducible": 0,
+                "n_partial": 0,
+                "n_singleton": 0,
+                "reproducible_candidate_fraction": 0.0,
+                "median_reproducible_usage_corr": float("nan"),
+                "median_reproducible_gene_cos": float("nan"),
+            },
+        }
+
+    u_all = np.concatenate(usage_parts, axis=1)  # (N, M)
+    u_l1_all = np.concatenate(usage_l1_parts, axis=1)  # (N, M)
+    g_all = np.concatenate(gene_parts, axis=0)  # (M, G)
+    seed_ids = np.concatenate(seed_id_parts, axis=0)  # (M,)
+
+    usage_corr = _col_pearson_matrix(np.log1p(u_all[sim_idx]))
+    gene_corr = _col_pearson_matrix(g_all.T)
+    gene_cos = _row_cosine_matrix(g_all)
+    if similarity_metric == "combined":
+        sim_mat = np.sqrt(np.clip(usage_corr, 0.0, 1.0) * np.clip(gene_corr, 0.0, 1.0))
+    elif similarity_metric == "usage":
+        sim_mat = np.clip(usage_corr, 0.0, 1.0)
+    else:
+        sim_mat = np.clip(gene_corr, 0.0, 1.0)
+    sim_mat = 0.5 * (sim_mat + sim_mat.T)
+    np.fill_diagonal(sim_mat, 1.0)
+
+    clusters = _cluster_consensus_candidates(sim_mat, seed_ids, match_threshold=float(match_threshold))
+    min_rep_seeds = max(2, int(math.ceil(float(reproducible_fraction) * n_seeds_total)))
+    k_top = min(int(top_n_genes), n_genes)
+    agg_fn = np.median if aggregation == "median" else np.mean
+    log_lib_sub = log_library[sim_idx]
+
+    raw_records: list[dict[str, Any]] = []
+    for members in clusters:
+        n_s = len(members)
+        if n_s == 1:
+            tier = "singleton"
+        elif n_s >= min_rep_seeds:
+            tier = "reproducible"
+        else:
+            tier = "partial"
+
+        u_sub_mat = u_all[:, members]
+        u_l1_sub_mat = u_l1_all[:, members]
+        g_sub_mat = g_all[members, :]
+
+        cons_u = agg_fn(u_sub_mat, axis=1)
+        cons_u_l1 = agg_fn(u_l1_sub_mat, axis=1)
+        cons_g = agg_fn(g_sub_mat, axis=0)
+
+        active_mask = cons_u > 0.0
+        n_act_cells = int(active_mask.sum())
+        mean_u = float(cons_u.mean())
+        max_u = float(cons_u.max()) if n_cells else 0.0
+        mean_l1 = float(cons_u_l1.mean())
+        sum_l1 = float(cons_u_l1.sum())
+        soft_ratio = float(cons_u.sum() / sum_l1) if sum_l1 > 1e-12 else 0.0
+
+        if n_s >= 2:
+            iu, ju = np.triu_indices(n_s, k=1)
+            m_arr = np.asarray(members, dtype=np.int64)
+            mean_sim = float(np.mean(sim_mat[m_arr[iu], m_arr[ju]]))
+            mean_ucorr = float(np.mean(usage_corr[m_arr[iu], m_arr[ju]]))
+            mean_gcorr = float(np.mean(gene_corr[m_arr[iu], m_arr[ju]]))
+            mean_gcos = float(np.mean(gene_cos[m_arr[iu], m_arr[ju]]))
+            sd_cells = u_sub_mat[active_mask] if n_act_cells > 0 else u_sub_mat
+            between_sd = float(np.mean(np.std(sd_cells, axis=1, ddof=1)))
+        else:
+            mean_sim = float("nan")
+            mean_ucorr = float("nan")
+            mean_gcorr = float("nan")
+            mean_gcos = float("nan")
+            between_sd = float("nan")
+
+        dvf_mean = float(np.mean([member_meta[idx]["donor_var_fraction"] for idx in members]))
+        u_r2_mean = float(np.mean([member_meta[idx]["u_r2"] for idx in members]))
+        b_eta2 = _anova_eta2(cons_u, b_codes, n_batches)
+        s_eta2 = _anova_eta2(cons_u, sample_codes, n_samples)
+
+        s_sums = np.bincount(sample_codes, weights=cons_u, minlength=n_samples)
+        tot_u = float(s_sums.sum())
+        if tot_u > 1e-12 and n_samples > 0:
+            top_s_idx = int(np.argmax(s_sums))
+            max_s_share = float(s_sums[top_s_idx] / tot_u)
+            top_sample = str(sample_names[top_s_idx])
+            n_act_samples = int((s_sums > 0.01 * tot_u).sum())
+        else:
+            max_s_share = 0.0
+            top_sample = ""
+            n_act_samples = 0
+
+        lib_r = _spearman_vec(cons_u[sim_idx], log_lib_sub)
+        top_idx = np.argsort(-cons_g, kind="mergesort")[:k_top]
+        top_genes_str = ", ".join(ref_genes[i] for i in top_idx)
+        members_str = ", ".join(f"{member_meta[idx]['seed']}:{member_meta[idx]['split_label']}" for idx in members)
+
+        raw_records.append(
+            {
+                "members_idx": members,
+                "usage": cons_u.astype(np.float32),
+                "gene_scores": cons_g.astype(np.float32),
+                "row": {
+                    "tier": tier,
+                    "n_seeds": int(n_s),
+                    "n_seeds_total": int(n_seeds_total),
+                    "seed_fraction": float(n_s / n_seeds_total),
+                    "mean_usage": mean_u,
+                    "max_usage": max_u,
+                    "active_cells": n_act_cells,
+                    "active_fraction": float(n_act_cells / n_cells),
+                    "mean_usage_l1": mean_l1,
+                    "soft_to_l1_ratio": soft_ratio,
+                    "mean_similarity": mean_sim,
+                    "mean_usage_corr": mean_ucorr,
+                    "mean_gene_corr": mean_gcorr,
+                    "mean_gene_cos": mean_gcos,
+                    "usage_between_seed_sd": between_sd,
+                    "donor_var_fraction": dvf_mean,
+                    "u_r2": u_r2_mean,
+                    "batch_eta2": b_eta2,
+                    "sample_eta2": s_eta2,
+                    "max_sample_share": max_s_share,
+                    "top_sample": top_sample,
+                    "n_active_samples": n_act_samples,
+                    "library_corr": lib_r,
+                    "top_genes": top_genes_str,
+                    "members": members_str,
+                },
+            }
+        )
+
+    tier_rank = {"reproducible": 0, "partial": 1, "singleton": 2}
+    raw_records.sort(
+        key=lambda rec: (
+            tier_rank[rec["row"]["tier"]],
+            -rec["row"]["n_seeds"],
+            -rec["row"]["mean_usage"],
+            rec["row"]["members"],
+        )
+    )
+
+    prog_names = [f"P{i + 1}" for i in range(len(raw_records))]
+    prog_index = pd.Index(prog_names, name="program")
+    programs_df = pd.DataFrame([rec["row"] for rec in raw_records], index=prog_index)
+    usage_df = pd.DataFrame(
+        np.stack([rec["usage"] for rec in raw_records], axis=1),
+        index=obs_names,
+        columns=prog_index,
+    )
+    gene_scores_df = pd.DataFrame(
+        np.stack([rec["gene_scores"] for rec in raw_records], axis=1),
+        index=gene_index,
+        columns=prog_index,
+    )
+
+    cand_to_prog: dict[int, tuple[str, str]] = {}
+    for pname, rec in zip(prog_names, raw_records, strict=True):
+        tier = rec["row"]["tier"]
+        for c_idx in rec["members_idx"]:
+            cand_to_prog[c_idx] = (pname, tier)
+
+    member_rows_out: list[dict[str, Any]] = []
+    for c_idx, meta in enumerate(member_meta):
+        pname, tier = cand_to_prog[c_idx]
+        member_rows_out.append(
+            {
+                "seed": meta["seed"],
+                "original_dim_id": meta["original_dim_id"],
+                "direction": meta["direction"],
+                "split_label": meta["split_label"],
+                "program": pname,
+                "tier": tier,
+                "active_cells": meta["active_cells"],
+                "mean_usage": meta["mean_usage"],
+                "max_usage": meta["max_usage"],
+                "max_abs_z": meta["max_abs_z"],
+                "donor_var_fraction": meta["donor_var_fraction"],
+                "u_r2": meta["u_r2"],
+            }
+        )
+    members_df = pd.DataFrame(member_rows_out, columns=member_cols)
+
+    rep_mask = programs_df["tier"] == "reproducible"
+    n_rep = int(rep_mask.sum())
+    n_part = int((programs_df["tier"] == "partial").sum())
+    n_sing = int((programs_df["tier"] == "singleton").sum())
+    rep_cand_frac = float((members_df["tier"] == "reproducible").mean()) if len(members_df) else 0.0
+    med_rep_ucorr = float(programs_df.loc[rep_mask, "mean_usage_corr"].median()) if n_rep > 0 else float("nan")
+    med_rep_gcos = float(programs_df.loc[rep_mask, "mean_gene_cos"].median()) if n_rep > 0 else float("nan")
+
+    programs_df.attrs.update(
+        {
+            "n_seeds": n_seeds_total,
+            "n_cells": n_cells,
+            "n_genes": n_genes,
+            "usage_metric": usage_metric,
+            "ko_threshold": float(ko_threshold),
+            "similarity_metric": similarity_metric,
+            "match_threshold": float(match_threshold),
+            "reproducible_fraction": float(reproducible_fraction),
+            "aggregation": aggregation,
+            "n_reproducible": n_rep,
+            "n_partial": n_part,
+            "n_singleton": n_sing,
+        }
+    )
+
+    return {
+        "programs": programs_df,
+        "usage": usage_df,
+        "gene_scores": gene_scores_df,
+        "members": members_df,
+        "summary": {
+            "n_seeds": n_seeds_total,
+            "n_candidates_total": int(len(member_meta)),
+            "n_programs": int(len(raw_records)),
+            "n_reproducible": n_rep,
+            "n_partial": n_part,
+            "n_singleton": n_sing,
+            "reproducible_candidate_fraction": rep_cand_frac,
+            "median_reproducible_usage_corr": med_rep_ucorr,
+            "median_reproducible_gene_cos": med_rep_gcos,
+        },
+    }

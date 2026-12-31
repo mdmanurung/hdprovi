@@ -1,0 +1,239 @@
+"""Unit and integration tests for multi-seed consensus DRVI gene-program discovery."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+import scvi
+import torch
+
+from hdprovi import HDProVI, consensus_drvi_programs
+from hdprovi.model._drvi_interpretability import (
+    _cluster_consensus_candidates,
+    _collect_drvi_knockout_effects,
+    _split_knockout_log_effect,
+)
+
+
+def _brute_force_knockout(per_split: torch.Tensor, null_split: torch.Tensor) -> torch.Tensor:
+    lo = per_split.to(torch.float64)
+    l0 = null_split.to(torch.float64)
+    big_l = torch.logsumexp(lo, dim=-2)  # (B, G)
+    out = torch.empty_like(lo)
+    for k in range(lo.shape[-2]):
+        rep = lo.clone()
+        rep[:, k, :] = l0[:, k, :]
+        out[:, k, :] = big_l - torch.logsumexp(rep, dim=-2)
+    return out
+
+
+def test_split_knockout_log_effect_exact_and_extreme_dominance():
+    torch.manual_seed(7)
+    per_split = torch.randn(5, 6, 12, dtype=torch.float32) * 3.0
+    null_split = torch.randn(5, 6, 12, dtype=torch.float32) * 1.5
+    # Exact tie entries must yield exactly 0.0
+    per_split[0, 2, 4] = null_split[0, 2, 4]
+    # Extreme single-split dominance (+60 nats above all others, where naive exp/log1p cancels)
+    per_split[1, 3, 5] = 60.0
+    per_split[1, 0, 5] = 10.0
+    null_split[1, 3, 5] = -5.0
+
+    got = _split_knockout_log_effect(per_split, null_split)
+    ref = _brute_force_knockout(per_split, null_split)
+    torch.testing.assert_close(got, ref, rtol=1e-12, atol=1e-12)
+    assert float(got[0, 2, 4]) == 0.0
+    # At (1, 3, 5), split 3 is 60, second-largest split is 10, null is -5 -> ko = 60 - 10 = 50 (not 65)
+    assert np.isclose(float(got[1, 3, 5]), 50.0, atol=1e-6)
+
+
+def test_cluster_consensus_cannot_link_and_no_chaining():
+    # 4 seeds:
+    # - Program A present in all 4 seeds: indices 0(s0), 1(s1), 2(s2), 3(s3)
+    # - Redundant duplicate in seed 1: index 4(s1), high sim to 0,1,2,3 (must NOT merge with 1)
+    # - Chain test: 5(s0) <-> 6(s1) at 0.85, 6(s1) <-> 7(s2) at 0.80, but 5(s0) <-> 7(s2) at 0.10
+    n = 8
+    seed_ids = np.array([0, 1, 2, 3, 1, 0, 1, 2], dtype=np.int64)
+    sim = np.eye(n, dtype=np.float64)
+    for i in (0, 1, 2, 3):
+        for j in (0, 1, 2, 3):
+            if i != j:
+                sim[i, j] = 0.90
+    for i in (0, 1, 2, 3):
+        sim[4, i] = sim[i, 4] = 0.75
+    sim[5, 6] = sim[6, 5] = 0.85
+    sim[6, 7] = sim[7, 6] = 0.80
+    sim[5, 7] = sim[7, 5] = 0.10
+
+    clusters = [sorted(c) for c in _cluster_consensus_candidates(sim, seed_ids, match_threshold=0.5)]
+    # 0,1,2,3 form a 4-seed cluster; 4 stays singleton (cannot share seed 1 with 1);
+    # 5 & 6 merge (0.85 > 0.80), 7 stays singleton (cannot chain via 6 since sim[5,7]=0.10 < 0.5).
+    assert sorted(clusters) == [[0, 1, 2, 3], [4], [5, 6], [7]]
+
+    # Every cluster must have strictly unique seeds
+    for cl in clusters:
+        s_cl = seed_ids[cl]
+        assert len(s_cl) == len(set(s_cl.tolist()))
+
+
+@pytest.fixture(scope="module")
+def three_seed_drvi_models():
+    rng = np.random.default_rng(123)
+    ad = scvi.data.synthetic_iid(batch_size=48, n_genes=40, n_proteins=8, n_batches=2, n_labels=3)
+    # Assign 4 donors balanced across 2 batches and inject strong gene-program signal
+    n_obs = ad.n_obs
+    donors = np.array([f"d{i % 4}" for i in range(n_obs)])
+    ad.obs["sample"] = donors
+    ad.obs["batch"] = np.where(np.isin(donors, ["d0", "d1"]), "batch_0", "batch_1")
+    X = np.asarray(ad.X, dtype=np.float32).copy()
+    labels = ad.obs["labels"].astype("category").cat.codes.to_numpy()
+    for lbl in range(3):
+        mask = labels == lbl
+        X[mask, lbl * 10 : (lbl + 1) * 10] += rng.poisson(25.0, size=(int(mask.sum()), 10))
+    ad.X = X
+
+    HDProVI.setup_anndata(
+        ad,
+        protein_expression_obsm_key="protein_expression",
+        sample_key="sample",
+        batch_key="batch",
+    )
+
+    models: dict[int, HDProVI] = {}
+    for seed in (11, 22, 33):
+        scvi.settings.seed = seed
+        m = HDProVI(
+            ad,
+            sample_key="sample",
+            protein_noise_model="totalvi",
+            n_latent=6,
+            n_latent_u=4,
+            n_latent_sample=4,
+            decoder_mode="drvi",
+            drvi_kwargs={"n_split": 6, "reuse_weights": "everywhere", "n_hidden": 32},
+        )
+        m.train(max_epochs=15, accelerator="cpu", batch_size=48, n_epochs_kl_warmup=5, enable_progress_bar=False)
+        models[seed] = m
+    return {"adata": ad, "models": models}
+
+
+def test_consensus_drvi_programs_end_to_end_and_contracts(three_seed_drvi_models):
+    ad = three_seed_drvi_models["adata"]
+    models = three_seed_drvi_models["models"]
+
+    state_before = np.random.get_state()[1].copy()
+    res = consensus_drvi_programs(
+        models,
+        ad,
+        usage_metric="soft_threshold",
+        ko_threshold=0.05,
+        min_active_cells=3,
+        min_z_range=0.0,
+        match_threshold=0.4,
+        reproducible_fraction=0.66,
+        aggregation="median",
+        max_cells_similarity=64,
+        top_n_genes=5,
+        random_state=42,
+    )
+    np.testing.assert_array_equal(state_before, np.random.get_state()[1])
+
+    assert set(res.keys()) == {"programs", "usage", "gene_scores", "members", "summary"}
+    progs = res["programs"]
+    usage = res["usage"]
+    gscores = res["gene_scores"]
+    members = res["members"]
+    summary = res["summary"]
+
+    assert len(progs) > 0
+    assert usage.shape == (ad.n_obs, len(progs))
+    assert gscores.shape == (ad.n_vars, len(progs))
+    assert list(usage.index) == list(ad.obs_names)
+    assert list(gscores.index) == list(ad.var_names)
+    assert list(usage.columns) == list(progs.index)
+    assert list(gscores.columns) == list(progs.index)
+    assert (usage.to_numpy() >= 0.0).all()
+    assert (gscores.to_numpy() >= 0.0).all()
+    assert set(progs["tier"]).issubset({"reproducible", "partial", "singleton"})
+    assert summary["n_programs"] == len(progs)
+    assert summary["n_reproducible"] + summary["n_partial"] + summary["n_singleton"] == len(progs)
+    assert summary["n_candidates_total"] == len(members)
+    assert progs["n_seeds"].sum() == len(members)
+
+    # Diagnostic bounds
+    for col in ("donor_var_fraction", "u_r2", "batch_eta2", "sample_eta2", "max_sample_share", "soft_to_l1_ratio"):
+        vals = progs[col].to_numpy(dtype=np.float64)
+        assert np.isfinite(vals).all()
+        assert ((vals >= -1e-9) & (vals <= 1.0 + 1e-9)).all(), f"{col} out of [0,1]: {vals}"
+    assert np.isfinite(progs["library_corr"]).all()
+    assert ((progs["library_corr"] >= -1.0) & (progs["library_corr"] <= 1.0)).all()
+
+    # Sequence input produces identical programs as Mapping input (modulo seed labels)
+    res_seq = consensus_drvi_programs(
+        [models[11], models[22], models[33]],
+        ad,
+        ko_threshold=0.05,
+        min_active_cells=3,
+        min_z_range=0.0,
+        match_threshold=0.4,
+        reproducible_fraction=0.66,
+        max_cells_similarity=64,
+        random_state=42,
+    )
+    np.testing.assert_allclose(res_seq["usage"].to_numpy(), usage.to_numpy(), rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(res_seq["gene_scores"].to_numpy(), gscores.to_numpy(), rtol=1e-6, atol=1e-6)
+
+    # min_z_range filters collapsed constant-offset splits cleanly
+    res_strict = consensus_drvi_programs(models, ad, min_z_range=1e6, ko_threshold=0.05)
+    assert res_strict["summary"]["n_programs"] == 0
+    assert res_strict["usage"].shape == (ad.n_obs, 0)
+    assert res_strict["gene_scores"].shape == (ad.n_vars, 0)
+
+    # Alternative metrics / aggregations / subsets run cleanly
+    sub_idx = np.arange(0, ad.n_obs, 2)
+    res_alt = consensus_drvi_programs(
+        models,
+        ad,
+        indices=sub_idx,
+        usage_metric="l2",
+        similarity_metric="usage",
+        aggregation="mean",
+        min_active_cells=2,
+        min_z_range=0.0,
+    )
+    assert res_alt["usage"].shape[0] == sub_idx.size
+
+    # Duplicate-index weighting parity in _collect_drvi_knockout_effects
+    dup_idx = np.array([0, 0, 1, 2, 2, 2, 3], dtype=np.int64)
+    ko_dup = _collect_drvi_knockout_effects(models[11], ad, cell_idx=dup_idx, ko_threshold=0.05)
+    ko_uniq = _collect_drvi_knockout_effects(models[11], ad, cell_idx=np.array([0, 1, 2, 3]), ko_threshold=0.05)
+    np.testing.assert_allclose(ko_dup["usage"][0], ko_uniq["usage"][0], rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(ko_dup["usage"][3], ko_uniq["usage"][2], rtol=1e-6, atol=1e-6)
+
+
+def test_consensus_drvi_programs_validation_and_warnings(three_seed_drvi_models):
+    ad = three_seed_drvi_models["adata"]
+    models = three_seed_drvi_models["models"]
+
+    with pytest.raises(ValueError, match="at least two"):
+        consensus_drvi_programs({0: models[11]}, ad)
+
+    with pytest.raises(TypeError, match="booleans"):
+        consensus_drvi_programs({True: models[11], False: models[22]}, ad)
+
+    with pytest.raises(ValueError, match="match_threshold"):
+        consensus_drvi_programs(models, ad, match_threshold=0.0)
+
+    with pytest.raises(ValueError, match="usage_metric"):
+        consensus_drvi_programs(models, ad, usage_metric="bad")  # type: ignore[arg-type]
+
+    with pytest.warns(UserWarning, match="exact same model object"):
+        consensus_drvi_programs(
+            {0: models[11], 1: models[11]}, ad, ko_threshold=0.05, min_active_cells=2, min_z_range=0.0
+        )
+
+    # MLP model rejected cleanly
+    scvi.settings.seed = 0
+    m_mlp = HDProVI(ad, sample_key="sample", protein_noise_model="totalvi", n_latent=4, n_latent_u=4)
+    m_mlp.train(max_epochs=1, accelerator="cpu", batch_size=48, enable_progress_bar=False)
+    with pytest.raises(ValueError, match="decoder_mode='drvi'"):
+        consensus_drvi_programs({0: models[11], 1: m_mlp}, ad)

@@ -27,6 +27,7 @@ from .diagnostics import (
     run_diagnostics,
 )
 from .model._cohort_v2 import decompose_sample_divergence, sample_group_test
+from .model._drvi_interpretability import consensus_drvi_programs
 from .model._hdprovi import HDProVI
 from .model._protein_intervals import calibrate_protein_intervals, protein_native_intervals
 from .model._whole_transcriptome import WholeTranscriptomeDecoder
@@ -71,6 +72,7 @@ __all__ = [
     "combine_hdprovi_seed_results",
     "compute_lane_rna_profiles",
     "compute_scran_size_factors",
+    "consensus_drvi_programs",
     "decompose_sample_divergence",
     "estimate_adt_ambient",
     "estimate_adt_ambient_per_sample",
