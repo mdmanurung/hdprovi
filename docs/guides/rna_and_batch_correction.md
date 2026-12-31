@@ -1,10 +1,14 @@
 # RNA denoising, whole-transcriptome decoding & batch correction
 
-Train {class}`~hdprovi.HDProVI` on 4,000 highly variable genes (HVGs) to keep `u` batch mixing, cell-type purity, ADT quality, and GPU memory optimal. When you also need ambient RNA removal, denoised non-HVG genes, sparsity-preserving batch-corrected counts, or cell-level RNA dispersion QC, use the opt-in RNA workflow below.
+In this guide, we extend a standard HVG-based HDProVI fit to handle four RNA-focused tasks: ambient RNA removal, post-fit whole-transcriptome denoising of non-HVG genes, sparsity-preserving batch correction for both modalities, and gene-level dispersion QC.
 
-## 1. Whole-transcriptome ambient RNA estimation
+We recommend always training the core {class}`~hdprovi.HDProVI` model on **4,000 highly variable genes (HVGs)**. Training directly on 15,000–22,000 expressed genes degrades multi-batch `u` mixing (`-5.0 pp`), reduces cell-type purity (`-2.3 pp`), and increases GPU memory `5.3×` (see [Why each default](../defaults.md)). The opt-in modules below keep the 4,000-HVG latent space intact while still cleaning ambient RNA and decoding the entire transcriptome.
 
-Estimate an ambient RNA profile across the **full raw transcriptome** (~30k+ genes) using {func}`~hdprovi.preprocessing.estimate_rna_ambient` (single lane) or {func}`~hdprovi.preprocessing.estimate_rna_ambient_per_sample` (multi-batch / multi-lane). Estimating on the full transcriptome preserves exact soup mass scaling when {class}`~hdprovi.HDProVI` automatically projects the profile onto your 4,000 HVGs:
+## Estimating whole-transcriptome ambient RNA
+
+When raw unfiltered droplet matrices are available for each batch or capture lane, we estimate the ambient RNA profile across the **full raw transcriptome** (~30k+ genes) using {func}`~hdprovi.preprocessing.estimate_rna_ambient` (single lane) or {func}`~hdprovi.preprocessing.estimate_rna_ambient_per_sample` (multi-lane). Estimating across all genes preserves exact soup mass scaling when HDProVI projects the profile onto your 4,000 training HVGs.
+
+We start by assembling a per-lane dictionary of raw droplet counts, barcodes, and gene names (optionally including Ensembl `gene_ids` for cross-release matching) and estimating the ambient profile:
 
 ```python
 from hdprovi import HDProVI, estimate_rna_ambient_per_sample
@@ -15,7 +19,7 @@ rna_lanes = {
         "raw_barcodes": raw_b0.obs_names.to_numpy(),
         "cell_barcodes": cells_b0.obs_names.to_numpy(),
         "gene_names": raw_b0.var_names.tolist(),
-        "gene_ids": raw_b0.var["gene_ids"].tolist(),  # optional Ensembl IDs for cross-release matching
+        "gene_ids": raw_b0.var["gene_ids"].tolist(),
     },
     "batch_1": {
         "raw_counts": raw_b1.X,
@@ -34,9 +38,16 @@ rna_ambient = estimate_rna_ambient_per_sample(
 )
 ```
 
-Pass `rna_ambient_profile=rna_ambient` to {class}`~hdprovi.HDProVI` alongside your ADT `ambient_profile` and `isotype_names` to enable the opt-in RT-efficiency-coupled ambient RNA mixture:
+Next, we register `adata_hvg` with {meth}`~hdprovi.HDProVI.setup_anndata` and pass `rna_ambient_profile=rna_ambient` to {class}`~hdprovi.HDProVI` alongside our ADT `ambient_profile` and `isotype_names` to activate the RT-efficiency-coupled ambient RNA mixture:
 
 ```python
+HDProVI.setup_anndata(
+    adata_hvg,
+    layer="counts",
+    protein_expression_obsm_key="protein",
+    sample_key="donor",
+    batch_key="batch",
+)
 model = HDProVI(
     adata_hvg,
     sample_key="donor",
@@ -47,7 +58,11 @@ model = HDProVI(
 model.train()
 ```
 
-{meth}`~hdprovi.HDProVI.get_rna_posterior` then returns both native Gamma-Poisson rate intervals (`mean`, `lower`, `upper`, `log_mean`, `log_sd`, `prior_conflict`) and ambient-clean count readouts (`counts_denoised` gated at `native_share >= 0.5`, soft `ambient_clean`, `native_share`, `ambient_burden`, and `ambient_fraction`):
+With training complete, we call {meth}`~hdprovi.HDProVI.get_rna_posterior` to retrieve both native Gamma-Poisson rate intervals (`mean`, `lower`, `upper`, `log_mean`, `log_sd`, `prior_conflict`) and ambient-clean readouts:
+
+- **`counts_denoised`:** Observed RNA counts gated by `native_share >= 0.5`.
+- **`ambient_clean`:** Soft expected native RNA counts after subtracting the ambient component.
+- **`native_share`, `ambient_burden`, `ambient_fraction`:** Per-gene native share and per-cell soup summaries.
 
 ```python
 rna_post = model.get_rna_posterior(adata_hvg, gene_list=["CD3D", "MS4A1", "LYZ", "HBB"])
@@ -55,20 +70,27 @@ counts_denoised = rna_post["counts_denoised"]
 ambient_fraction = rna_post["ambient_fraction"]
 ```
 
-## 2. Post-fit whole-transcriptome RNA decoding (sparse CSR)
+As a quick sanity check on PBMCs, inspect `counts_denoised` on a classic ambient contaminant such as `HBB` (which should collapse near zero in lymphoid and myeloid cells) while verifying that lineage markers (`CD3D` in T cells, `MS4A1` in B cells, `LYZ` in monocytes) remain intact.
 
-To denoise **all expressed genes** (including non-HVGs) without retraining `HDProVI` on 20,000+ genes, fit a lightweight {class}`~hdprovi.WholeTranscriptomeDecoder` on the frozen `z` latent space via {meth}`~hdprovi.HDProVI.fit_whole_transcriptome_decoder` (trained with an exact zero-skip NB NLL, shuffled contiguous CSR minibatches, and 10% validation early stopping for ~2–4.5× faster convergence without overfitting):
+## Decoding all expressed genes post-fit
+
+Suppose we also want denoised counts for expressed genes outside the 4,000 training HVGs (for example, transcription factors, cytokines, or niche pathway genes). Rather than retraining `HDProVI` on the entire transcriptome, we fit a lightweight {class}`~hdprovi.WholeTranscriptomeDecoder` on the frozen donor-aware latent space `z`.
+
+Internally, {meth}`~hdprovi.HDProVI.fit_whole_transcriptome_decoder` trains with an exact zero-skip Negative Binomial loss, shuffled contiguous CSR minibatches, and 10% validation early stopping—achieving ~2–4.5× faster convergence while capturing 95–97% of direct all-gene denoising gains without disturbing `u` or ADT denoising:
 
 ```python
 wt_decoder = model.fit_whole_transcriptome_decoder(
     adata_full,  # full-transcriptome AnnData or MuData (never mutated)
     layer="counts",
-    rna_ambient_profile=rna_ambient,  # optional whole-transcriptome profile
+    rna_ambient_profile=rna_ambient,  # optional whole-transcriptome ambient profile
     min_cells=10,
     epochs=80,
 )
+```
 
-# Default outputs="sparse", return_sparse=True streams in O(nnz) RAM with exact zero preservation
+Next, we run `.predict()` to stream sparse count-scale outputs in `O(nnz)` memory with exact zero preservation (`nnz <= nnz(X)`), and save the decoder independently of the parent model:
+
+```python
 wt_pred = wt_decoder.predict(
     adata_full,
     layer="counts",
@@ -77,36 +99,63 @@ wt_pred = wt_decoder.predict(
 rna_denoised_csr = wt_pred["counts_denoised"]  # scipy.sparse.csr_matrix, nnz <= nnz(X)
 rna_bc_csr = wt_pred["bc_ratio"]               # sparsity-preserving batch-corrected CSR
 
-# Save and reload independently of the parent model
 wt_decoder.save("my_wt_decoder", overwrite=True)
 ```
 
-Pass `outputs="all"` (or an explicit list such as `outputs=["posterior", "bc_decoder"]`) with `genes=[...]` when you specifically want dense dropout-imputed decoder expectations for a target gene panel.
+```{tip}
+By default, `wt_decoder.predict()` sets `outputs="sparse", return_sparse=True` so whole-transcriptome matrices stay compact in RAM. When you specifically want dense dropout-imputed decoder expectations for a curated gene panel, pass `outputs="all"` (or `outputs=["posterior", "bc_decoder"]`) together with `genes=[...]`.
+```
 
-## 3. Sparsity-preserving batch-corrected RNA & protein counts
+## Computing sparsity-preserving batch-corrected counts
 
-{meth}`~hdprovi.HDProVI.get_batch_corrected_counts` corrects both modalities against the simplex-renormalized geometric-mean batch reference (default `ref_batch=None`, preserving library-size sums) or a named reference batch; protein `"ratio"` factors use conditional foreground native intensity computed strictly over batches that measure each protein so RNA-only batches never shift stained batches:
+To harmonize RNA and protein expression across batches for visualization or cross-batch exploration, we call {meth}`~hdprovi.HDProVI.get_batch_corrected_counts`. By default (`ref_batch=None`), HDProVI corrects each modality toward the simplex-renormalized geometric-mean batch reference (preserving total library-size sums), or toward a named reference batch when `ref_batch` is given. For proteins, `"ratio"` factors use conditional foreground native intensity computed strictly over batches that measured each antibody so RNA-only batches never shift stained batches.
+
+Two correction modes are available:
+
+- **`mode="ratio"` (default):** Rescales non-zero observed counts by learned batch ratios, preserving exact zeros and within-cell variance (returns a sparse `csr_matrix` for RNA and a `DataFrame` for proteins).
+- **`mode="decoder"`:** Returns smooth, dense counterfactual decoder expectations—best suited for visualizing small marker subsets.
 
 ```python
-# Default mode="ratio": variance- and sparsity-preserving (returns CSR RNA + DataFrame protein)
+# Sparsity- and variance-preserving correction (default)
 bc = model.get_batch_corrected_counts(adata_hvg, mode="ratio", ref_batch=None)
-rna_bc_sparse = bc["rna"]    # scipy.sparse.csr_matrix, exact zeros preserved
-adt_bc = bc["protein"]       # cells x proteins DataFrame
+rna_bc_sparse = bc["rna"]  # scipy.sparse.csr_matrix, exact zeros preserved
+adt_bc = bc["protein"]     # cells x proteins DataFrame
 
-# Smooth dense counterfactual decoder expectations (for visualization of small gene subsets)
+# Dense counterfactual decoder expectations for targeted visualization
 bc_dense = model.get_batch_corrected_counts(adata_hvg, mode="decoder", ref_batch=None)
 ```
 
-Use batch-corrected counts for cross-batch UMAPs, heatmaps, clustering, and RNA–ADT correlation. For **frequentist donor-level pseudobulk DE** (`edgeR` QL, `PyDESeq2`, `dreamlet`), test **raw integer RNA counts** (`.X` / `layers["counts"]`) with `~ batch + condition` via {meth}`~hdprovi.HDProVI.export_pseudobulk` (use `layers["rna_ambient_clean"]` for ambient-clean effect sizes and soup diagnostics rather than feeding float counts into NB GLMs; test raw ADT `obsm["protein_raw"]` with `~ batch + mean_log_ambient_burden + condition`).
+```{warning}
+Use batch-corrected counts for cross-batch UMAPs, heatmaps, clustering, and RNA–ADT visual checks—**not** for formal hypothesis testing or de novo gene–gene coexpression discovery.
 
-## 4. RNA dispersion heterogeneity diagnostics
+- **Formal donor-level DE (`edgeR` QL, `PyDESeq2`, `dreamlet`):** Test raw integer RNA counts (`.X` / `layers["counts"]`) with `~ batch + condition` via {meth}`~hdprovi.HDProVI.export_pseudobulk` (use `layers["rna_ambient_clean"]` for ambient-clean effect sizes and soup diagnostics rather than feeding float counts into NB GLMs; test raw ADT `obsm["protein_raw"]` with `~ batch + mean_log_ambient_burden + condition`).
+- **Gene–gene coexpression:** Dense VAE decoder expectations share a low-dimensional bottleneck (`z`), which can induce spurious correlations between independent genes; compute coexpression on raw counts or within-cell-type pseudobulk/metacell summaries instead.
+```
 
-{meth}`~hdprovi.HDProVI.get_rna_dispersion_diagnostics` summarizes each gene's learned cell-level Negative Binomial inverse dispersion `theta_cell` to surface bimodal, bursty, or sub-state-variable genes and quantify Gamma-Poisson posterior shrinkage:
+## Auditing cell-level RNA dispersion
+
+Finally, {meth}`~hdprovi.HDProVI.get_rna_dispersion_diagnostics` inspects each gene's learned cell-level Negative Binomial inverse dispersion to surface bimodal, bursty, or sub-state-variable transcripts. It returns a per-gene `DataFrame` with six columns:
+
+- **`theta_cell` & `overdispersion`:** Learned inverse dispersion $\theta_g$ and its reciprocal $1/\theta_g$ (smaller `theta_cell` indicates stronger cell-to-cell variance beyond Poisson noise).
+- **`mean_count` & `shrinkage_weight`:** Mean observed count and the typical Gamma-Poisson shrinkage factor toward the decoder prior.
+- **`bimodality_score` & `high_heterogeneity_flag`:** Rank score and boolean flag highlighting highly overdispersed genes worth checking alongside raw counts.
 
 ```python
 disp = model.get_rna_dispersion_diagnostics(adata_hvg, min_mean=0.05)
 high_het_genes = disp.index[disp["high_heterogeneity_flag"]].tolist()
 ```
 
-- **Clonal-spike protection**: On tissues with extreme single-clone RNA spikes (such as plasma-cell immunoglobulin genes), opt in to `HDProVI(..., rna_dispersion_floor=...)` to place a smooth lower bound on `theta_cell`, and always check `get_rna_posterior()["prior_conflict"]`.
-- **Do not substitute `theta_cell` into pseudobulk DE**: `theta_cell` measures residual within-state cell variance and excludes donor-to-donor biological variance; let `edgeR` QL or `PyDESeq2` estimate donor-level dispersion from sample replicates.
+Inspect `high_het_genes` to identify genes with strong sub-state heterogeneity or rare clonal spikes (such as plasma-cell immunoglobulin heavy/light chains) where raw counts should be viewed alongside shrunk posterior rates.
+
+```{warning}
+Keep two statistical limits in mind when interpreting `theta_cell`:
+
+- **Clonal expression spikes:** In tissues containing extreme single-clone spikes (such as plasma-cell immunoglobulin transcripts), Gamma-Poisson shrinkage can pull counts sharply downward. Opt in to `HDProVI(..., rna_dispersion_floor=...)` to place a smooth lower bound on `theta_cell`, and always check `get_rna_posterior()["prior_conflict"]` alongside raw counts.
+- **Not a substitute for donor-level dispersion:** `theta_cell` captures residual within-state cell variance and excludes donor-to-donor biological variance. Always let `edgeR` QL, `PyDESeq2`, or `dreamlet` estimate biological dispersion from donor replicates.
+```
+
+## Next steps
+
+- **[Cohort statistics & DE](cohort_and_de.md):** Pass `adata_full` and `wt_decoder` into {meth}`~hdprovi.HDProVI.export_pseudobulk` for whole-transcriptome donor-level DE.
+- **[MuData, partial panels & query mapping](mudata_and_query.md):** Apply a trained {class}`~hdprovi.WholeTranscriptomeDecoder` directly to mapped query donors.
+- **[Reading the outputs](outputs.md):** Review units, shapes, and flags across all RNA and protein outputs.

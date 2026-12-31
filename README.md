@@ -79,11 +79,11 @@ If you use the `ambient` or default `ambient_isotype` protein noise models, also
 - Sheng C, Lopes R, Li G, et al. Probabilistic machine learning ensures accurate ambient denoising in droplet-based single-cell omics. *bioRxiv* (2022). [doi:10.1101/2022.01.14.476312][scar]
 - Mulè MP, Martins AJ, Tsang JS. Normalizing and denoising protein expression data from droplet-based single cell profiling. *Nature Communications* 13, 2099 (2022). [doi:10.1038/s41467-022-29356-8][dsb]
 
-## License
+## Support & license
 
-BSD 3-Clause. Derived in part from scvi-tools TOTALVI and MrVI; see `LICENSE`.
+Report bugs or feature requests on the [issue tracker][].
 
-Report issues on the [issue tracker][].
+HDProVI is released under the BSD 3-Clause license. Derived in part from scvi-tools TOTALVI and MrVI; see `LICENSE`.
 
 [totalvi]: https://doi.org/10.1038/s41592-020-01050-x
 [mrvi]: https://doi.org/10.1038/s41592-025-02808-x

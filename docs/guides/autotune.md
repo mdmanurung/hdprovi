@@ -1,12 +1,14 @@
 # Hyperparameter tuning
 
-## When to use
+In this guide, we show how to tune HDProVI hyperparameters—such as latent dimensions (`n_latent`, `n_latent_u`), learning rate, or batch size—using {func}`~hdprovi.run_autotune` backed by Ray Tune.
 
-Use {func}`~hdprovi.run_autotune` to search latent dimensions, learning rates, or regularization weights with Ray Tune while forwarding `protein_noise_model`, `ambient_profile`, `rna_ambient_profile`, `isotype_names`, and `measured_proteins_by_sample` cleanly to every worker (for both `AnnData` and `MuData`).
+Unlike generic `scvi.autotune` calls, {func}`~hdprovi.run_autotune` automatically forwards HDProVI's physical priors and panel masks (`protein_noise_model`, `ambient_profile`, `rna_ambient_profile`, `isotype_names`, and `measured_proteins_by_sample`) to every Ray worker for both `AnnData` and `MuData` inputs, while protecting trials from premature ASHA pruning during KL warm-up.
 
-## Run a Ray Tune search
+## Prerequisites and Ray setup
 
-Install the optional `autotune` extra first ([installation](../installation.md); includes `muon` for `MuData` support). On a shared machine or HPC node, always initialize Ray with an explicit CPU cap and pass `ignore_reinit_error=True` so Ray does not claim every CPU on the node:
+First install the optional `autotune` extra (see [Installation](../installation.md); this bundles `ray[tune]`, `hyperopt`, `scib-metrics`, and `muon` for `MuData` tuning).
+
+We register our `AnnData` (or `MuData` via `HDProVI.setup_mudata()`) before launching Ray:
 
 ```python
 import ray
@@ -20,7 +22,17 @@ HDProVI.setup_anndata(
     sample_key="donor",
     batch_key="batch",
 )
+```
 
+```{warning}
+On shared workstations or HPC compute nodes, always initialize Ray with an explicit CPU budget (`ray.init(num_cpus=..., ignore_reinit_error=True, include_dashboard=False)`) before calling `run_autotune()`. Without a cap, Ray attempts to claim every core on the node and can stall at startup.
+```
+
+## Running a hyperparameter sweep
+
+Next, we define a `search_space` split into `model_params` and `train_params`, run the sweep inside a `try / finally` block so Ray shuts down cleanly, and forward our ambient profiles and panel controls:
+
+```python
 ray.init(num_cpus=4, ignore_reinit_error=True, include_dashboard=False)
 try:
     experiment = run_autotune(
@@ -51,9 +63,39 @@ finally:
     ray.shutdown()
 ```
 
-## Notes
+## Inspecting results and selecting a configuration
 
-- **Collapse monitoring**: Whenever the primary metric targets the validation or training stage (either suffix form such as `"elbo_validation"` or prefix form such as `"validation_loss"`), `run_autotune()` automatically appends `residual_active_units_<stage>` and `residual_share_<stage>` to track whether the donor residual `eps` collapsed across hyperparameter trials.
-- **Safe ASHA `grace_period` / `max_t` handling**: Under the default `scheduler="asha"`, if `scheduler_kwargs` omits `grace_period`, `run_autotune()` automatically injects safe `grace_period` and `max_t` defaults aligned to the KL warm-up length (emitting a warning) so trials are not pruned while `kl_weight < 1.0`. Pass explicit `scheduler_kwargs` or `scheduler="fifo"` to override; explicit `grace_period < kl_warmup` or `grace_period >= max_t` emits a warning.
-- **`rna_ambient_profile`**: Pass `rna_ambient_profile=...` (from {func}`~hdprovi.estimate_rna_ambient` or {func}`~hdprovi.estimate_rna_ambient_per_sample`) to forward the RNA ambient mixture prior to every Ray worker identically to `ambient_profile`.
-- **`MuData` support**: `run_autotune` accepts a `MuData` registered with `HDProVI.setup_mudata()` identically to `AnnData` (`scvi.autotune` requires `muon`, which is bundled in the `hdprovi[autotune]` extra).
+After the sweep completes, inspect the Ray Tune `result_grid` to compare validation ELBO alongside the automatically logged donor-residual collapse metrics (`residual_active_units_validation` and `residual_share_validation`), then refit with the winning non-collapsed configuration:
+
+```python
+results_df = experiment.result_grid.get_dataframe()
+cols = [
+    "elbo_validation",
+    "residual_active_units_validation",
+    "residual_share_validation",
+    "config/model_params/n_latent",
+    "config/model_params/n_latent_u",
+]
+print(results_df[[c for c in cols if c in results_df.columns]].sort_values("elbo_validation"))
+
+best = experiment.result_grid.get_best_result(metric="elbo_validation", mode="min")
+best_model_params = best.config["model_params"]
+```
+
+Reject any low-ELBO trial whose `residual_active_units_validation` drops to `0` or whose `residual_share_validation` collapses near zero, as that indicates donor variation was discarded from `z`.
+
+## Understanding collapse monitoring and ASHA warm-up safety
+
+HDProVI adds two safeguards tailored to hierarchical VAEs with KL warm-up:
+
+- **Automatic donor-residual collapse tracking:** Whenever the primary `metrics` targets the validation or training stage (either suffix form such as `"elbo_validation"` or prefix form such as `"validation_loss"`), `run_autotune()` automatically appends `residual_active_units_<stage>` and `residual_share_<stage>` so you can verify that donor residuals `eps` did not collapse in top-scoring trials.
+- **KL-warm-up-aligned ASHA scheduling:** Under the default `scheduler="asha"`, if `scheduler_kwargs` omits `grace_period`, `run_autotune()` injects safe `grace_period` and `max_t` defaults aligned to the KL warm-up schedule (with a warning) so promising trials are not terminated while `kl_weight < 1.0`. Pass explicit `scheduler_kwargs` or `scheduler="fifo"` to override; setting `grace_period < kl_warmup` or `grace_period >= max_t` emits a warning.
+
+```{tip}
+Both `rna_ambient_profile` (from {func}`~hdprovi.estimate_rna_ambient` or {func}`~hdprovi.estimate_rna_ambient_per_sample`) and `MuData` objects registered with `HDProVI.setup_mudata()` work identically in `run_autotune()`.
+```
+
+## Next steps
+
+- **[Why each default](../defaults.md):** See which hyperparameters are empirically locked versus tunable.
+- **[PBMC cohort showcase](pbmc_showcase.md):** Audit your selected fit with `run_diagnostics()` and `get_decontamination_diff()`.

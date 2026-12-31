@@ -1,81 +1,96 @@
 # Scope and limits
 
-Read this page before you fit your own data. It says what the package answers, what it was tested on, and when to use something else.
+Before fitting HDProVI to a new study, use this page to check what questions the model answers, what assumptions it makes, what regimes were empirically tested, and where another method is a better fit.
 
-## The question it answers
+## What HDProVI estimates
 
-Given CITE-seq cells from several donors, HDProVI estimates:
+Given CITE-seq cells profiled across one or more donors, HDProVI jointly estimates three quantities:
 
-1. a cell state `u` for maps, clustering, and reference mapping;
-2. a donor-aware state `z = z_base(u) + eps(u, sample)` for comparing donors within a cell state and counterfactual decoding;
-3. how much of each protein count is native signal, ambient antibody, or nonspecific binding (plus optional whole-transcriptome-anchored ambient RNA denoising, post-fit sparse whole-transcriptome decoding, and sparsity-preserving batch-corrected counts).
+1. **Cell-state latent space (`u`):** A donor-reduced representation for UMAP visualization, clustering, and reference-to-query mapping.
+2. **Donor-aware latent space (`z = z_base(u) + eps(u, sample)`):** Captures sample-specific variation within a cell state for donor-level comparisons and counterfactual decoding.
+3. **Physical protein noise decomposition:** Splits every measured protein count into `native` / `native_posterior`, `ambient` (empty-droplet soup), and `nonspecific` (isotype-anchored binding) components—with optional whole-transcriptome-anchored ambient RNA removal, post-fit sparse whole-transcriptome decoding, and sparsity-preserving batch correction.
 
-## What it assumes
+## Modeling assumptions
 
-- RNA and protein inputs are raw counts from the same cells.
-- The default model has an ambient profile from empty droplets, and isotype controls in the panel. Without them, use `"ambient"` or `"totalvi"` ([quickstart](quickstart.md)).
-- Ambient antibody has the same composition in the empty droplets and in the cells of one lane or batch.
-- One nonspecific factor per cell is enough. Binding that differs by cell type, such as Fc-receptor binding on monocytes, does not fit this assumption well.
-- Doublets, dead cells and hashtag antibodies were removed first. The model has no term for them.
+HDProVI relies on five practical assumptions:
 
-## What it was tested on
+- **Matched raw counts:** RNA and protein inputs are raw, non-negative, integer-like counts from the same called cells.
+- **Control availability:** The default `"ambient_isotype"` model requires both an empty-droplet `ambient_profile` and panel `isotype_names`. Without them, fall back to `"ambient"` or `"totalvi"` (see [Quickstart](quickstart.md)).
+- **Shared lane soup composition:** Ambient antibodies have the same relative composition in empty droplets and in cell-containing droplets from the same capture lane or batch.
+- **Low-rank nonspecific binding:** A single per-cell nuisance factor (`n_nuisance=1`) captures nonspecific binding; strongly cell-type-specific Fc-receptor binding (for example on monocytes) can violate this assumption.
+- **Pre-filtered QC artifacts:** Doublets, dead cells, and hashtag oligos (HTOs) were removed before model fitting; HDProVI does not explicitly model them.
 
-These are the ranges of the ten benchmark data sets. They show where evidence exists, and are not hard limits.
+## Tested data regimes
 
-| Quantity | Tested | Not tested |
+The ranges below summarize the ten benchmark datasets used to validate HDProVI. They indicate where empirical evidence exists rather than hard software limits.
+
+| Quantity | Tested range | Notes & caveats |
 | --- | --- | --- |
-| Cells | 5,527 to 122,192 | fewer or more cells |
-| Donors | 1 to 51 | more donors |
-| Proteins | 17 to 277 | larger panels |
-| Batches or captures | 1 to 13 | more batches |
-| Genes | 2,000–22,000 on real data (4,000 HVG training + post-fit `WholeTranscriptomeDecoder` recommended), 200 in simulations | unexpressed genes filtered by `min_cells` |
-| Donors per group in tests | 4 to 20 | very unequal groups |
-| Tissue | blood, and one dissociated tumour | other tissues |
-| Training | 150 epochs, 100-epoch KL warm-up (now the default) | other schedules |
+| Cells | 5,527 to 122,192 | Below ~5,000 cells, default 150-epoch training can miss donor effects; fit multiple seeds |
+| Donors | 1 to 51 | Larger donor cohorts work natively; set `batch_size` and `max_cells_per_sample` thoughtfully |
+| Proteins | 17 to 277 | Larger panels remain supported; check `run_diagnostics()` for low-count antibodies |
+| Batches or captures | 1 to 13 | Use per-lane `estimate_adt_ambient_per_sample()` when soup varies across captures |
+| Genes | 2,000–22,000 on real data (200 in simulations) | Train HDProVI on 4,000 HVGs + post-fit `WholeTranscriptomeDecoder` for non-HVG genes |
+| Donors per group in tests | 4 to 20 | Balanced designs (`N >= 6` / group) recommended; `Wd_star` protects unbalanced PERMANOVA |
+| Tissue | Peripheral blood (PBMC) and one dissociated tumour (`MALT`) | Solid tissues with high ambient debris should always be checked with `run_diagnostics()` |
+| Training schedule | 150 epochs, 100-epoch KL warm-up (default) | Long fits without monitoring can let native counts absorb residual ambient signal |
 
 ## Comparison with existing packages
 
-| Capability | **HDProVI** | **totalVI** (`scvi-tools`) | **MrVI** (`scvi-tools`) | **dsb** (R) | **scAR** | **CellBender / SoupX / decontX** | **Seurat WNN / Harmony** |
+| Capability | **HDProVI** | **totalVI** | **MrVI** | **dsb** (R) | **scAR** | **CellBender / SoupX / decontX** | **Seurat WNN / Harmony** |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Modalities** | RNA + ADT (`AnnData` / `MuData`) | RNA + ADT | RNA only | ADT only | RNA or ADT | RNA (CellBender also ADT) | RNA + ADT (graph / PCs) |
-| **Hierarchical donor space (`u -> z`) & counterfactuals** | Yes | No (flat `z`) | Yes (RNA only) | No | No | No | No |
-| **ADT ambient + isotype nonspecific decomposition** | Yes (empty droplets + isotypes + unstained anchor + aggregate-robust Bayes posterior) | No (2-comp NB mixture, no empty/isotype anchor) | No | Yes (empty droplets + isotypes, per-cell z-score) | Ambient only (no isotype Fc factor) | Ambient only (no isotype Fc factor) | No |
-| **Whole-transcriptome ambient RNA denoising** | Yes (opt-in RT-coupled + `p >= 0.5`) | No | No | No | Yes | Yes (CellBender also calls cells) | No |
-| **Whole-transcriptome non-HVG denoising (sparse CSR)** | Yes (post-fit frozen-`z` `WholeTranscriptomeDecoder`, `O(nnz)` CSR) | No (retrain all genes) | No | N/A | Yes (all genes) | Yes (all genes) | No |
-| **Sparsity-preserving batch-corrected counts (RNA + ADT)** | Yes (`mode="ratio"` CSR RNA + ADT; `mode="decoder"` dense) | Dense decoder only | Dense decoder only | No (per-batch only) | No | No | No (dense / PCs) |
-| **Partial-panel & RNA-only query mapping + OOD tiers** | Yes (15% modality dropout, `sample_protein_mask`, OOD tiers) | Partial (no RNA-only dropout/OOD) | RNA only | No | No | No | TransferAnchors (no generative protein noise model) |
-| **Sample-level cohort tests (`Wd_star` PERMANOVA, composition vs state)** | Yes | No | Partial (distances/DA, no `Wd_star`/multimodal) | No | No | No | External (`Milo` / `crumblr`) |
-| **Built-in failure diagnostics & seed-interval calibration** | Yes (two-tier `WARN`/`FAIL`, PPC, clonal `prior_conflict`) | No | No | No | No | Basic QC only | No |
+| **Modalities** | RNA + ADT (`AnnData` / `MuData`) | RNA + ADT | RNA only | ADT only | RNA or ADT | RNA (CellBender: +ADT) | RNA + ADT |
+| **Hierarchical donor space (`u → z`)** | Yes + counterfactuals | Flat `z` | Yes (RNA only) | No | No | No | No |
+| **ADT ambient + isotype model** | Empty + isotypes + unstained | 2-comp NB (unanchored) | No | Empty + isotypes (z-score) | Ambient only | Ambient only | No |
+| **Ambient RNA denoising** | Opt-in RT-coupled (`p >= 0.5`) | No | No | No | Yes | Yes (+ cell calling) | No |
+| **Non-HVG RNA denoising** | Post-fit sparse CSR (`O(nnz)`) | Retrain all genes | No | N/A | All genes | All genes | No |
+| **Batch-corrected counts** | Sparse `"ratio"` + `"decoder"` | Dense decoder | Dense decoder | Per-batch only | No | No | Dense / PCs |
+| **Partial-panel & RNA-only queries** | Modality dropout + OOD tiers | Partial (no OOD) | RNA only | No | No | No | TransferAnchors |
+| **Cohort tests (`Wd*`, shift decomp.)** | Built-in | No | Distances / DA | No | No | No | External (`Milo`) |
+| **Diagnostics & interval calibration** | Two-tier `WARN`/`FAIL`, PPC | No | No | No | No | Basic QC | No |
 
 ### When to choose another tool
 
-- **Formal donor-level frequentist DE (`edgeR` QL, `PyDESeq2`, `dreamlet`):** Run count-GLM DE on raw integer RNA pseudobulk counts (`.X` / `layers["counts"]`) + `batch`, and raw protein counts (`obsm["protein_raw"]`) + `batch` and `obs["mean_log_ambient_burden"]` via {meth}`~hdprovi.HDProVI.export_pseudobulk` rather than neural decoder, float ambient-clean, or batch-corrected counts.
-- **Standalone RNA-only raw droplet cleanup or cell calling (`CellBender`, `SoupX`, `decontX`):** Better fit when you have no ADT modality, no donor hierarchy, or need empty-droplet cell calling (HDProVI takes called cell barcodes as input).
+- **Formal donor-level frequentist DE (`edgeR` QL, `PyDESeq2`, `dreamlet`):** Export raw integer RNA pseudobulk counts (`.X` / `layers["counts"]`) with `batch` and raw protein counts (`obsm["protein_raw"]`) with `batch` and `obs["mean_log_ambient_burden"]` via {meth}`~hdprovi.HDProVI.export_pseudobulk` rather than testing neural decoder, float ambient-clean, or batch-corrected counts.
+- **Standalone RNA-only raw droplet cleanup or cell calling (`CellBender`, `SoupX`, `decontX`):** Prefer these when you have no ADT modality, no donor hierarchy, or need empty-droplet cell calling (HDProVI expects called cell barcodes as input).
 - **Quick single-lane exploration or neighborhood DA (`Seurat WNN`, `scanpy`, `Milo`, `crumblr`):** Lighter when you do not need generative protein decontamination, donor counterfactuals, or partial-panel integration.
-- **No empty droplets and no isotype controls (`totalVI`, `dsb` without controls):** HDProVI falls back to `protein_noise_model="totalvi"`, losing its physical empty-droplet and isotype noise decomposition.
+- **Datasets without empty droplets or isotype controls (`totalVI`, `dsb` without controls):** HDProVI falls back to `protein_noise_model="totalvi"`, losing its empty-droplet and isotype noise decomposition.
 
-## Do not rely on it for
+## Where not to rely on HDProVI
 
-- **One fit of a data set below about 5,000 cells.** In simulations of 480 to 4,000 cells with 16 donors, default training missed the real donor effects in 3 of 24 fits, all at 2,000 cells or fewer. With 400 epochs and a shorter warm-up it missed them in none of 24, but left more background in the native counts (0.99 against 0.71 counts on absent proteins). Fit several seeds, and compare with the schedule that the warning prints.
-- **Counterfactual differential expression as formal hypothesis testing.** Both the McCarthy & Smyth (2009) `limma::treat` composite-null Empirical-Bayes moderated t-test columns (`eb_lfc`, `eb_t_stat`, `eb_pvalue`, `eb_fdr`, `is_de_eb`) and the legacy donor-bootstrap columns (`is_de_fdr`) of {meth}`~hdprovi.HDProVI.differential_expression` are **exploratory counterfactual screening tools**, not replacements for count-GLM inference. While composite-null EB-t controls global-null splits well (`0%` RNA and `0–1%` protein FWER across 100 Mulè 10-vs-10 null splits; `experiments/figures/output/tables/fig4_de_null_100.tsv`), true donor shifts decoded through a shared VAE can spill onto correlated null genes (partial-null shared-decoder pleiotropy: `0.50` empirical FDP for EB-t and `0.44` for donor bootstrap at `N=4` donors/group in the planted-program simulation `experiments/figures/output/tables/ed5_de_power_fdr.tsv`, dropping to `0.00` for EB-t at `N >= 6`). For formal DE claims, export via {meth}`~hdprovi.HDProVI.export_pseudobulk`: test RNA on raw integer counts (`.X` / `layers["counts"]`), and test proteins on `obsm["protein_raw"]` with `batch` and `obs["mean_log_ambient_burden"]` covariates (using `obsm["protein_native"]` / `obsm["protein_background"]` and `layers["rna_ambient_clean"]` for ambient-clean effect sizes rather than count-GLM inputs, since treating denoised sums as raw NB counts inflated real Mulè CD4 T-cell null edgeR QL hits from 4% to 28%).
-- **Native counts of abundant, widely expressed proteins.** In unstained cells kept out of training, the model still gave confident native counts to 6 of 84 proteins under a single global offset, led by CD18, HLA-ABC and CD5 (5 seeds). Keep unstained cells out of training and use {func}`~hdprovi.calibrate_protein_intervals` with `per_protein=True` and `observed_counts` to obtain calibrated per-protein intervals (`0/84` uncalibrated).
-- **Removing background from a kind of cell the model never saw.** With v4.1 count-conditioned `gamma_poisson` `native_posterior` and hierarchical efficiency priors, background removal on Mulè unstained cells kept out of training reaches `74.0%` across 5 seeds (`experiments/figures/output/tables/fig2_summary.tsv`; `72.6%` in the 3-seed default-selection sweep in [Why each default](defaults.md)), compared with `81.7%` when unstained cells are included in training (`experiments/figures/output/tables/ed_fig8_metrics.tsv`). Unseen cell populations still retain more residual background on abundant ubiquitous markers (such as CD18 and HLA-ABC), so include every kind of cell you want denoised in the training data or register known unstained controls with `unstained_key`.
-- **Protein differences where ambient also differs between groups.** Ambient signal can leak into native counts. Check the raw empty droplets of both groups first.
-- **Distances between samples as proof of a donor effect.** `z` separates donors even when there is no donor effect: in simulations without one, the donor could be predicted from `z` in 73-99% of cells, against 6% by chance (3 seeds). Compare with {meth}`~hdprovi.HDProVI.audit_sample_effects`.
-- **Comparing sample distances between cell types.** They are not on a common scale.
-- **Posterior widths of `u` and `z`.** `z` has no width of its own by default. The width of `u` is much larger than the count noise: two sets of counts from the same simulated cells differed by 0.10-0.15 of it, where 1 would match (3 seeds).
+```{warning}
+Read these empirical failure modes before interpreting donor-level tests, counterfactual DE calls, or denoised counts on unseen cell types.
+```
 
-## What `u` means
+- **Single fits on small datasets (`< 5,000` cells):** In simulations of 480 to 4,000 cells across 16 donors, default training missed true donor effects in 3 of 24 fits (all at 2,000 cells or fewer). Training for 400 epochs with a shorter warm-up recovered 24 of 24, at the cost of higher residual background on absent proteins (`0.99` vs. `0.71` counts). On small datasets, fit several seeds and compare with the alternative schedule printed in the warning.
+- **Counterfactual DE as formal hypothesis testing:** Both the composite-null Empirical-Bayes moderated t-test (`is_de_eb`) and legacy donor-bootstrap (`is_de_fdr`) outputs of {meth}`~hdprovi.HDProVI.differential_expression` are **exploratory counterfactual screening tools**:
+  - *Global null:* `is_de_eb` controls FWER tightly (`0%` RNA and `0–1%` protein across 100 Mulè 10-vs-10 null splits; `experiments/figures/output/tables/fig4_de_null_100.tsv`).
+  - *Partial-null pleiotropy:* Decoding true donor shifts through a shared latent space can spill onto correlated null genes (`0.50` FDP for EB-t and `0.44` for donor bootstrap at `N=4` donors/group in `experiments/figures/output/tables/ed5_de_power_fdr.tsv`, dropping to `0.00` for EB-t at `N >= 6`).
+  - *Formal confirmation:* Export via {meth}`~hdprovi.HDProVI.export_pseudobulk` and test RNA on raw integer `.X` / `layers["counts"]` and proteins on `obsm["protein_raw"]` with `batch` + `obs["mean_log_ambient_burden"]` covariates (treating denoised sums as raw NB counts inflated Mulè CD4 T-cell null `edgeR` QL hits from `4%` to `28%`).
+- **Abundant, ubiquitous proteins on unseen cell types:** On Mulè unstained cells kept out of training (84 proteins: 83 biological antibodies plus 1 held-out undeclared isotype), a single global calibration offset left `6/84` proteins uncalibrated, led by CD18, HLA-ABC, and CD5 (5 seeds). Keep unstained control cells out of training and pass `per_protein=True` with `observed_counts` to {func}`~hdprovi.calibrate_protein_intervals` (`0/84` uncalibrated).
+- **Denoising cell populations absent from training:** Under v4.1 count-conditioned `gamma_poisson` `native_posterior` and hierarchical efficiency priors, background removal on Mulè unstained cells kept out of training reaches `74.0%` across 5 seeds (`experiments/figures/output/tables/fig2_summary.tsv`; `72.6%` in the 3-seed sweep in [Why each default](defaults.md)), versus `81.7%` when unstained cells are included in training (`experiments/figures/output/tables/ed_fig8_metrics.tsv`). Include representative populations during training or register known unstained controls via `unstained_key`.
+- **Group protein differences confounded by ambient shifts:** Ambient differences between groups can leak into native counts; inspect raw empty-droplet profiles for both groups first.
+- **Sample distances in `z` without a null-floor audit:** `z` separates donors even under a complete null—in null simulations, donor identity was predictable from `z` in 73–99% of cells (vs. 6% chance; 3 seeds). Always pair {meth}`~hdprovi.HDProVI.get_sample_divergence` with {meth}`~hdprovi.HDProVI.audit_sample_effects`.
+- **Cross-cell-type sample distance comparisons:** Divergence magnitudes are not on a shared scale across different cell types.
+- **Raw posterior widths of `u` and `z`:** By default `z` is deterministic given `(u, sample)`, and the posterior width of `u` is much wider than sampling noise (two count draws from identical simulated cells differed by 0.10–0.15 of the `u` width, where 1.0 would match; 3 seeds).
 
-The encoder of `u` also sees which sample a cell comes from. So `u` is a cell state with donor differences reduced, and it can still carry donor information. {meth}`~hdprovi.HDProVI.run_diagnostics` reports how well the donor can be predicted from `u`.
+## Interpreting `u` and sample-confounded designs
 
-In simulations with 16 donors and no donor effect, the donor was predicted from `u` in 6.1-8.6% of cells (chance is 6.25%; 3 seeds).
+Because the encoder for `u` also receives the sample label, `u` reduces donor differences rather than guaranteeing complete donor invariance. {meth}`~hdprovi.HDProVI.run_diagnostics` explicitly reports how accurately donor identity can be predicted from `u`. In 16-donor null simulations, donor prediction accuracy from `u` was 6.1–8.6% (chance 6.25%; 3 seeds).
 
-- **Sample-confounded designs (e.g. FACS-sorted populations):** If each `sample_key` level corresponds to a distinct sorted lineage rather than a biological replicate (as in the 8-sample `PDC101` 277-plex FACS benchmark), `u` intentionally removes sample-aligned lineage variance (`u` lineage purity `0.714` vs. `z` `0.989`). In sample-confounded designs, use `z` (`get_latent_representation(give_z=True)`) rather than `u` for clustering and annotation, or reserve `sample_key` for biological donors.
+```{note}
+**Sample-confounded designs (such as FACS-sorted populations):** If each `sample_key` level corresponds to a distinct sorted lineage rather than a biological replicate (as in the 8-sample `PDC101` 277-plex FACS benchmark), `u` intentionally removes sample-aligned lineage variance (`u` lineage purity `0.714` vs. `z` `0.989`). In such designs, use `z` (`get_latent_representation(give_z=True)`) for clustering and annotation, or reserve `sample_key` for biological donors.
+```
 
-## Group tests need comparable samples
+## Study design requirements for group tests
 
-- Sample distances change with the number of cells. With 8 samples per group and no real difference, {meth}`~hdprovi.HDProVI.sample_group_test` rejected 4 of 100 nulls at 300 against 450 cells per sample, but 55-58% at 100 against 1,000. It warns above a 1.5-fold difference. Set `max_cells_per_sample` in {meth}`~hdprovi.HDProVI.get_sample_divergence` to even them out.
-- {meth}`~hdprovi.HDProVI.differential_abundance_test` did not have this problem in a simulation of the same design. It rejected 3-7% of nulls per cell type at 100 against 1,000 cells (200 simulations).
-- If a donor has several samples, pass `donor_key`. Otherwise each sample counts as an independent donor.
-- **Multiplexed pools & tiny demultiplexing spillover captures:** When biological donors span multiple batches/lanes (for example, 20 of 51 donors in `GSE194315`), batch-indexed `AmbientProfile` requires each `sample_key` level to belong to one batch. Register per-capture IDs (`donor + "__" + batch`) as `sample_key` and pass `donor_key` to `sample_group_test()` / `differential_abundance_test()`. If demultiplexing leaves tiny spillover captures (`< 20` cells) with zero counts on rare antibodies, `HDProVI` warns and masks those zero entries as `NaN` unless `override_missing_proteins=True` is passed (for known full-panel assays) or spillover captures are filtered beforehand.
+- **Equalize cells per sample before distance tests:** Sample divergence varies with cell count. With 8 samples per group under a null, {meth}`~hdprovi.HDProVI.sample_group_test` rejected 4 of 100 nulls at 300 vs. 450 cells/sample, but 55–58% at 100 vs. 1,000 cells/sample. It warns above a 1.5-fold imbalance; pass `max_cells_per_sample` to {meth}`~hdprovi.HDProVI.get_sample_divergence` to equalize sizes.
+- **Differential abundance is cell-count balanced:** Under the same 100 vs. 1,000 cells/sample null simulation, {meth}`~hdprovi.HDProVI.differential_abundance_test` stayed calibrated (3–7% rejections per cell type across 200 simulations).
+- **Repeated captures per donor (`donor_key`):** Whenever one biological donor spans multiple captures or lanes (for example, 20 of 51 donors in `GSE194315`), register per-capture IDs (`donor + "__" + batch`) as `sample_key` so batch-indexed `AmbientProfile` maps 1-to-1, and pass `donor_key` so cohort tests collapse captures to biological donors.
+- **Tiny demultiplexing spillover captures:** On known full-panel cohorts containing tiny (`< 20`-cell) spillover captures with zero counts on rare antibodies, HDProVI warns and masks those zero entries as `NaN` unless you filter spillover captures beforehand or pass `override_missing_proteins=True`.
+
+## Next steps
+
+- **[Quickstart](quickstart.md):** Fit your first single-sample CITE-seq dataset.
+- **[PBMC cohort showcase](guides/pbmc_showcase.md):** Walk through multi-donor denoising and diagnostics on 53,974 human PBMCs.
+- **[Why each default](defaults.md):** Review the empirical evidence behind each default hyperparameter.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import time
@@ -19,7 +20,10 @@ import pandas as pd
 import scanpy as sc
 import scvi
 import torch
+from matplotlib.gridspec import GridSpec
+from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
+from scipy.ndimage import gaussian_filter1d
 from sklearn.decomposition import PCA
 
 from hdprovi import (
@@ -106,8 +110,275 @@ def _fit_full(adata_base: ad.AnnData, amb: AmbientProfile, seed: int) -> tuple[H
     return model, adata
 
 
+def _smooth_marginal_sqrt_density(
+    vals: np.ndarray,
+    hi: float,
+    *,
+    n_bins: int = 240,
+    sigma_bins: float = 2.6,
+    total_n: int | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute boundary-reflected smooth density on [0, hi] and return (centers, sqrt(density))."""
+    edges = np.linspace(0.0, hi, n_bins + 1)
+    centers = 0.5 * (edges[:-1] + edges[1:])
+    if vals.size == 0:
+        return centers, np.zeros_like(centers)
+    clipped = np.clip(vals, 0.0, hi)
+    counts, _ = np.histogram(clipped, bins=edges)
+    denom = float(total_n if total_n is not None else vals.size) * float(edges[1] - edges[0])
+    density = counts.astype(np.float64) / max(denom, 1e-12)
+    smooth = gaussian_filter1d(density, sigma=sigma_bins, mode="reflect")
+    return centers, np.sqrt(np.clip(smooth, 0.0, None))
+
+
+def plot_coexpression_figure(
+    raw_prot: pd.DataFrame,
+    tvi_native: pd.DataFrame,
+    nat_post: pd.DataFrame,
+    nat_gated: pd.DataFrame,
+    stained_mask: np.ndarray,
+    all_coarse: np.ndarray,
+    out_path: Path,
+    *,
+    scvi_version: str | None = None,
+    seed: int = 0,
+) -> dict[str, dict[str, dict[str, float]]]:
+    """Render 4x4 biaxial coexpression scatter grid with top & right sqrt-density marginals."""
+    rng = np.random.default_rng(seed)
+    stained_idx = np.flatnonzero(stained_mask)
+    coexp_sub_idx = np.sort(rng.choice(stained_idx, size=min(12_000, len(stained_idx)), replace=False))
+    coexp_lineage_all = all_coarse[stained_idx]
+    coexp_lineage_sub = all_coarse[coexp_sub_idx]
+    tcell_mask_stained = np.isin(coexp_lineage_all, ["CD4 T cells", "CD8 / MAIT T"])
+
+    ver = scvi_version or str(getattr(scvi, "__version__", "1.5.3"))
+    coexp_methods = [
+        ("Raw ADT", raw_prot),
+        (f"totalVI (scvi-tools {ver})", tvi_native),
+        ("HDProVI native_posterior", nat_post),
+        ("HDProVI compound-gated", nat_gated),
+    ]
+    coexp_pairs = [
+        ("CD4_PROT", "CD8_PROT", "CD4 × CD8\n(mutually exclusive)"),
+        ("CD3_PROT", "CD19_PROT", "CD3 × CD19\n(T vs. B)"),
+        ("CD19_PROT", "CD14_PROT", "CD19 × CD14\n(B vs. Mono)"),
+        ("CD19_PROT", "CD20_PROT", "CD19 × CD20\n(true B-cell pair)"),
+    ]
+    coexp_palette = {
+        "CD4 T cells": "#4e79a7",
+        "CD8 / MAIT T": "#59a14f",
+        "B cells": "#e15759",
+        "NK cells": "#f28e2b",
+        "Monocytes": "#b07aa1",
+        "Dendritic cells": "#76b7b2",
+        "Other": "#bab0ac",
+    }
+    draw_order = ["Other", "Dendritic cells", "NK cells", "Monocytes", "B cells", "CD8 / MAIT T", "CD4 T cells"]
+    thresh_log = float(np.log1p(3.0))
+
+    coexp_stats: dict[str, dict[str, dict[str, float]]] = {}
+    fig = plt.figure(figsize=(14.4, 13.0))
+    outer = GridSpec(4, 4, figure=fig, left=0.075, right=0.99, top=0.905, bottom=0.045, wspace=0.14, hspace=0.27)
+
+    for r_idx, (px, py, pair_label) in enumerate(coexp_pairs):
+        pair_key = f"{px.replace('_PROT', '')}_{py.replace('_PROT', '')}"
+        coexp_stats[pair_key] = {}
+        xmax = float(
+            max(
+                np.percentile(np.log1p(np.clip(raw_prot.iloc[stained_idx][px].to_numpy(dtype=float), 0.0, None)), 99.8),
+                np.percentile(np.log1p(np.clip(tvi_native.iloc[stained_idx][px].to_numpy(dtype=float), 0.0, None)), 99.8),
+            )
+        )
+        ymax = float(
+            max(
+                np.percentile(np.log1p(np.clip(raw_prot.iloc[stained_idx][py].to_numpy(dtype=float), 0.0, None)), 99.8),
+                np.percentile(np.log1p(np.clip(tvi_native.iloc[stained_idx][py].to_numpy(dtype=float), 0.0, None)), 99.8),
+            )
+        )
+        x_hi = xmax * 1.04
+        y_hi = ymax * 1.04
+
+        row_top_axes = []
+        row_right_axes = []
+        row_top_max = 0.0
+        row_right_max = 0.0
+
+        for c_idx, (m_name, df_m) in enumerate(coexp_methods):
+            inner = outer[r_idx, c_idx].subgridspec(
+                2, 2, height_ratios=[0.24, 1.0], width_ratios=[1.0, 0.24], hspace=0.04, wspace=0.04
+            )
+            ax = fig.add_subplot(inner[1, 0])
+            ax_top = fig.add_subplot(inner[0, 0], sharex=ax)
+            ax_right = fig.add_subplot(inner[1, 1], sharey=ax)
+
+            xv_all = df_m.iloc[stained_idx][px].to_numpy(dtype=float)
+            yv_all = df_m.iloc[stained_idx][py].to_numpy(dtype=float)
+            xv_log_all = np.log1p(np.clip(xv_all, 0.0, None))
+            yv_log_all = np.log1p(np.clip(yv_all, 0.0, None))
+
+            dual3 = 100.0 * float(np.mean((xv_all >= 3.0) & (yv_all >= 3.0)))
+            stat_entry: dict[str, float] = {"dual_ge3_pct": dual3}
+            xv_sub = np.log1p(np.clip(df_m.iloc[coexp_sub_idx][px].to_numpy(dtype=float), 0.0, None))
+            yv_sub = np.log1p(np.clip(df_m.iloc[coexp_sub_idx][py].to_numpy(dtype=float), 0.0, None))
+
+            ax.axvline(thresh_log, color="#7b8794", ls=":", lw=0.75, alpha=0.55, zorder=1)
+            ax.axhline(thresh_log, color="#7b8794", ls=":", lw=0.75, alpha=0.55, zorder=1)
+            for ct in draw_order:
+                m_ct = coexp_lineage_sub == ct
+                if m_ct.any():
+                    ax.scatter(
+                        xv_sub[m_ct],
+                        yv_sub[m_ct],
+                        s=1.9,
+                        alpha=0.52,
+                        c=coexp_palette[ct],
+                        edgecolors="none",
+                        rasterized=True,
+                        zorder=2,
+                    )
+
+            # Top marginal (x-marker): overall filled sqrt-density + lineage curves
+            gx, dx_all = _smooth_marginal_sqrt_density(xv_log_all, x_hi)
+            ax_top.axvline(thresh_log, color="#7b8794", ls=":", lw=0.7, alpha=0.55)
+            ax_top.fill_between(gx, 0.0, dx_all, facecolor="#d9e2ec", edgecolor="#486581", lw=0.8, alpha=0.72)
+            row_top_max = max(row_top_max, float(dx_all.max()))
+            n_total = len(xv_log_all)
+            for ct in draw_order:
+                m_ct_all = coexp_lineage_all == ct
+                if m_ct_all.any():
+                    _, dx_ct = _smooth_marginal_sqrt_density(xv_log_all[m_ct_all], x_hi, total_n=n_total)
+                    ax_top.plot(gx, dx_ct, color=coexp_palette[ct], lw=1.05, alpha=0.92)
+
+            # Right marginal (y-marker): overall filled sqrt-density + lineage curves
+            gy, dy_all = _smooth_marginal_sqrt_density(yv_log_all, y_hi)
+            ax_right.axhline(thresh_log, color="#7b8794", ls=":", lw=0.7, alpha=0.55)
+            ax_right.fill_betweenx(gy, 0.0, dy_all, facecolor="#d9e2ec", edgecolor="#486581", lw=0.8, alpha=0.72)
+            row_right_max = max(row_right_max, float(dy_all.max()))
+            for ct in draw_order:
+                m_ct_all = coexp_lineage_all == ct
+                if m_ct_all.any():
+                    _, dy_ct = _smooth_marginal_sqrt_density(yv_log_all[m_ct_all], y_hi, total_n=n_total)
+                    ax_right.plot(dy_ct, gy, color=coexp_palette[ct], lw=1.05, alpha=0.92)
+
+            row_top_axes.append(ax_top)
+            row_right_axes.append(ax_right)
+
+            badge = f"Dual+ ≥3: {dual3:.1f}%"
+            if pair_key == "CD4_CD8":
+                t_dp = 100.0 * float(np.mean((xv_all[tcell_mask_stained] >= 3.0) & (yv_all[tcell_mask_stained] >= 3.0)))
+                stat_entry["tcell_dp_ge3_pct"] = t_dp
+                badge += f"\nT-cell DP: {t_dp:.1f}%"
+            coexp_stats[pair_key][m_name] = stat_entry
+            ax.text(
+                0.97,
+                0.96,
+                badge,
+                transform=ax.transAxes,
+                ha="right",
+                va="top",
+                fontsize=7.6,
+                fontweight="bold",
+                bbox={"boxstyle": "round,pad=0.24", "facecolor": "white", "edgecolor": "#cbd2d9", "alpha": 0.92},
+                zorder=5,
+            )
+
+            ax.set_xlim(-0.18, x_hi)
+            ax.set_ylim(-0.18, y_hi)
+            ax.grid(alpha=0.18, ls="--")
+            ax.tick_params(labelsize=8.0)
+
+            for spine in ("top", "right", "left"):
+                ax_top.spines[spine].set_visible(False)
+            ax_top.spines["bottom"].set_color("#9fb3c8")
+            ax_top.spines["bottom"].set_linewidth(0.7)
+            ax_top.set_yticks([])
+            ax_top.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
+
+            for spine in ("top", "right", "bottom"):
+                ax_right.spines[spine].set_visible(False)
+            ax_right.spines["left"].set_color("#9fb3c8")
+            ax_right.spines["left"].set_linewidth(0.7)
+            ax_right.set_xticks([])
+            ax_right.tick_params(axis="y", which="both", left=False, labelleft=False)
+
+            if r_idx == 0:
+                ax_top.set_title(m_name, fontsize=10.2, fontweight="bold", pad=6)
+            if c_idx == 0:
+                ax.set_ylabel(f"{pair_label}\nlog1p({py.replace('_PROT', '')})", fontsize=8.4)
+            else:
+                ax.tick_params(labelleft=False)
+            ax.set_xlabel(f"log1p({px.replace('_PROT', '')})", fontsize=8.2, labelpad=2.5)
+
+        for ax_top in row_top_axes:
+            ax_top.set_ylim(0.0, max(row_top_max * 1.08, 1e-6))
+        for ax_right in row_right_axes:
+            ax_right.set_xlim(0.0, max(row_right_max * 1.08, 1e-6))
+
+    legend_handles = [
+        Patch(facecolor="#d9e2ec", edgecolor="#486581", lw=0.8, label="All stained cells (√density)"),
+        *[
+            Line2D([0], [0], marker="o", color=coexp_palette[ct], lw=1.4, markersize=4.8, label=ct)
+            for ct in reversed(draw_order)
+        ],
+        Line2D([0], [0], color="#7b8794", ls=":", lw=1.0, label="3-count cutoff (log1p 3)"),
+    ]
+    fig.legend(
+        handles=legend_handles,
+        loc="upper center",
+        bbox_to_anchor=(0.53, 0.962),
+        ncol=5,
+        fontsize=8.2,
+        frameon=False,
+        columnspacing=1.2,
+        handletextpad=0.5,
+    )
+    fig.suptitle(
+        "Mulè et al. (2022) PBMCs: False marker coexpression & marginal √-densities (stained cells)",
+        fontsize=11.4,
+        fontweight="bold",
+        y=0.992,
+    )
+    fig.savefig(out_path, bbox_inches="tight")
+    plt.close(fig)
+    return coexp_stats
+
+
+def _render_coexp_from_cache(cache_path: Path, out_path: Path) -> None:
+    """Render pbmc_coexpression.png directly from a cached 6-marker .npz archive."""
+    data = np.load(cache_path, allow_pickle=False)
+    markers = [str(m) for m in data["markers"].tolist()]
+    raw_df = pd.DataFrame(data["raw"], columns=markers)
+    tvi_df = pd.DataFrame(data["tvi"], columns=markers)
+    nat_df = pd.DataFrame(data["nat_post"], columns=markers)
+    gated_df = pd.DataFrame(data["nat_gated"], columns=markers)
+    scvi_ver = str(data["scvi_version"].item()) if "scvi_version" in data else None
+    stats = plot_coexpression_figure(
+        raw_df,
+        tvi_df,
+        nat_df,
+        gated_df,
+        data["stained_mask"].astype(bool),
+        data["all_coarse"].astype(str),
+        out_path,
+        scvi_version=scvi_ver,
+        seed=0,
+    )
+    print(json.dumps(stats, indent=2), flush=True)
+
+
 def main() -> None:
     """Refit Mulè PBMC showcase models and regenerate user-guide figures."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--coexp-cache",
+        type=Path,
+        default=None,
+        help="Optional cached 6-marker .npz archive to regenerate only pbmc_coexpression.png without refitting.",
+    )
+    args, _ = parser.parse_known_args()
+    if args.coexp_cache is not None:
+        _render_coexp_from_cache(args.coexp_cache, OUT / "pbmc_coexpression.png")
+        return
     adata_base = ad.read_h5ad(MULE_H5AD)
     amb = AmbientProfile.from_dict(json.loads(MULE_AMBIENT.read_text()))
 
@@ -274,83 +545,17 @@ def main() -> None:
         batch_size=512,
     )
     nat_gated = nat_post * gated_mask.loc[nat_post.index, nat_post.columns].fillna(False).to_numpy(dtype=float)
-
-    stained_idx = np.flatnonzero(stained_mask)
-    coexp_sub_idx = np.sort(rng.choice(stained_idx, size=min(12_000, len(stained_idx)), replace=False))
-    coexp_lineage_all = all_coarse[stained_idx]
-    coexp_lineage_sub = all_coarse[coexp_sub_idx]
-    tcell_mask_stained = np.isin(coexp_lineage_all, ["CD4 T cells", "CD8 / MAIT T"])
-
-    coexp_methods = [
-        ("Raw ADT", raw_prot),
-        ("totalVI (scvi-tools 1.5.2)", tvi_native),
-        ("HDProVI native_posterior", nat_post),
-        ("HDProVI compound-gated", nat_gated),
-    ]
-    coexp_pairs = [
-        ("CD4_PROT", "CD8_PROT", "CD4 × CD8 (mutually exclusive)"),
-        ("CD3_PROT", "CD19_PROT", "CD3 × CD19 (T vs. B)"),
-        ("CD19_PROT", "CD14_PROT", "CD19 × CD14 (B vs. Mono)"),
-        ("CD19_PROT", "CD20_PROT", "CD19 × CD20 (true B-cell pair)"),
-    ]
-    coexp_palette = {
-        "CD4 T cells": "#4e79a7",
-        "CD8 / MAIT T": "#59a14f",
-        "B cells": "#e15759",
-        "NK cells": "#f28e2b",
-        "Monocytes": "#b07aa1",
-        "Dendritic cells": "#76b7b2",
-        "Other": "#bab0ac",
-    }
-    coexp_stats: dict[str, dict[str, dict[str, float]]] = {}
-    fig, axes = plt.subplots(4, 4, figsize=(13.2, 11.2), sharex="row", sharey="row", constrained_layout=True)
-    for r_idx, (px, py, pair_label) in enumerate(coexp_pairs):
-        pair_key = f"{px.replace('_PROT', '')}_{py.replace('_PROT', '')}"
-        coexp_stats[pair_key] = {}
-        xmax = float(max(np.percentile(np.log1p(raw_prot.iloc[stained_idx][px].to_numpy()), 99.8), np.percentile(np.log1p(tvi_native.iloc[stained_idx][px].to_numpy()), 99.8)))
-        ymax = float(max(np.percentile(np.log1p(raw_prot.iloc[stained_idx][py].to_numpy()), 99.8), np.percentile(np.log1p(tvi_native.iloc[stained_idx][py].to_numpy()), 99.8)))
-        for c_idx, (m_name, df_m) in enumerate(coexp_methods):
-            ax = axes[r_idx, c_idx]
-            xv_all = df_m.iloc[stained_idx][px].to_numpy(dtype=float)
-            yv_all = df_m.iloc[stained_idx][py].to_numpy(dtype=float)
-            dual3 = 100.0 * float(np.mean((xv_all >= 3.0) & (yv_all >= 3.0)))
-            stat_entry: dict[str, float] = {"dual_ge3_pct": dual3}
-            xv_sub = np.log1p(np.clip(df_m.iloc[coexp_sub_idx][px].to_numpy(dtype=float), 0.0, None))
-            yv_sub = np.log1p(np.clip(df_m.iloc[coexp_sub_idx][py].to_numpy(dtype=float), 0.0, None))
-            for ct in ["Other", "Dendritic cells", "NK cells", "Monocytes", "B cells", "CD8 / MAIT T", "CD4 T cells"]:
-                m_ct = coexp_lineage_sub == ct
-                if m_ct.any():
-                    ax.scatter(xv_sub[m_ct], yv_sub[m_ct], s=2.0, alpha=0.55, c=coexp_palette[ct], label=ct if (r_idx == 0 and c_idx == 3) else None, rasterized=True)
-            badge = f"Dual+ ≥3: {dual3:.1f}%"
-            if pair_key == "CD4_CD8":
-                t_dp = 100.0 * float(np.mean((xv_all[tcell_mask_stained] >= 3.0) & (yv_all[tcell_mask_stained] >= 3.0)))
-                stat_entry["tcell_dp_ge3_pct"] = t_dp
-                badge += f"\nT-cell DP: {t_dp:.1f}%"
-            coexp_stats[pair_key][m_name] = stat_entry
-            ax.text(
-                0.97,
-                0.96,
-                badge,
-                transform=ax.transAxes,
-                ha="right",
-                va="top",
-                fontsize=7.6,
-                fontweight="bold",
-                bbox={"boxstyle": "round,pad=0.24", "facecolor": "white", "edgecolor": "#cccccc", "alpha": 0.9},
-            )
-            ax.set_xlim(-0.15, xmax * 1.04)
-            ax.set_ylim(-0.15, ymax * 1.04)
-            ax.grid(alpha=0.2, ls="--")
-            if r_idx == 0:
-                ax.set_title(m_name, fontsize=10.0)
-            if c_idx == 0:
-                ax.set_ylabel(f"{pair_label}\nlog1p({py.replace('_PROT', '')})", fontsize=8.6)
-            if r_idx == 3:
-                ax.set_xlabel(f"log1p({px.replace('_PROT', '')})", fontsize=8.6)
-    axes[0, 3].legend(markerscale=3.2, fontsize=7.6, loc="center right", bbox_to_anchor=(1.0, 0.52), frameon=True, facecolor="white", framealpha=0.9)
-    fig.suptitle("Mulè et al. (2022) PBMCs: False marker coexpression in totalVI vs. HDProVI (stained cells)", fontsize=11.0)
-    fig.savefig(OUT / "pbmc_coexpression.png", bbox_inches="tight")
-    plt.close(fig)
+    coexp_stats = plot_coexpression_figure(
+        raw_prot,
+        tvi_native,
+        nat_post,
+        nat_gated,
+        stained_mask,
+        all_coarse,
+        OUT / "pbmc_coexpression.png",
+        scvi_version=str(scvi.__version__),
+        seed=0,
+    )
     metrics_out["coexpression"] = coexp_stats
 
     # 4. Diagnostics (with new rare_marker_fg_p995=0.50 default!)
@@ -494,7 +699,7 @@ def main() -> None:
         ha = "left" if row["statistic"] >= 0 else "right"
         ax1.text(row["statistic"] + offset, i, f"p={row['pvalue']:.3f}", va="center", ha=ha, fontsize=8.0, fontweight="bold" if row["pvalue"] < 0.05 else "normal")
     ax1.grid(axis="x", alpha=0.25, ls="--")
-    ax1.set_xlabel("Differential abundance score (young vs. old)")
+    ax1.set_xlabel("Differential abundance score (old vs. young)")
     ax1.set_title("Donor-aware DA across age groups (n = 20 donors)")
     ax1.set_xlim(da_plot["statistic"].min() - 0.36, da_plot["statistic"].max() + 0.36)
 

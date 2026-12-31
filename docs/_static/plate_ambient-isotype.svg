@@ -20,7 +20,7 @@
   <circle cx="115" cy="565" r="24" fill="#e8eef7" stroke="#222" stroke-width="1.6"/>
   <text x="115" y="570" font-size="15" text-anchor="middle" fill="#222" font-style="italic">e<tspan dy="4" font-size="11">bp</tspan></text>
   <text x="115" y="603" font-size="11" text-anchor="middle" fill="#555" font-weight="normal">efficiency</text>
-  <text x="115" y="616" font-size="11" text-anchor="middle" fill="#7a3d00" font-weight="normal">penalty: LogNormal(0, 1)</text>
+  <text x="115" y="616" font-size="11" text-anchor="middle" fill="#7a3d00" font-weight="normal">zero-sum N(0, 0.5²)</text>
   <circle cx="360" cy="100" r="24" fill="#e8eef7" stroke="#222" stroke-width="1.6"/>
   <text x="360" y="105" font-size="15" text-anchor="middle" fill="#222" font-style="italic">Λ<tspan dy="4" font-size="11">p</tspan></text>
   <text x="360" y="68" font-size="11" text-anchor="middle" fill="#555" font-weight="normal">loading</text>
@@ -58,7 +58,7 @@
   <circle cx="800" cy="410" r="24" fill="#fff" stroke="#222" stroke-width="1.6" stroke-dasharray="5 3"/>
   <text x="800" y="415" font-size="15" text-anchor="middle" fill="#222" font-style="italic">S<tspan dy="4" font-size="11">cp</tspan></text>
   <text x="831" y="401" font-size="11" text-anchor="start" fill="#555" font-weight="normal">native signal</text>
-  <text x="831" y="415" font-size="11" text-anchor="start" fill="#7a3d00" font-weight="normal">m · exp(α) · f</text>
+  <text x="831" y="415" font-size="10.5" text-anchor="start" fill="#7a3d00" font-weight="normal">m·1_st·max(e^α·f, 0.3(A+N))</text>
   <circle cx="480" cy="545" r="28" fill="#d9d9d9" stroke="#222" stroke-width="1.6"/>
   <text x="480" y="550" font-size="15" text-anchor="middle" fill="#222" font-style="italic">y<tspan dy="4" font-size="11">cp</tspan></text>
   <text x="480" y="587" font-size="11" text-anchor="middle" fill="#555" font-weight="normal">count</text>
@@ -92,7 +92,7 @@
   <text x="117" y="205" font-size="11" text-anchor="middle" fill="#444" font-weight="normal">b(c) or lane/sample s(c)</text>
   <text x="500" y="700" font-size="14" text-anchor="middle" fill="#222" font-weight="normal">y ~ π · NB(e·(A + N), θ)  +  (1 − π) · NB(e·(A + N + S), θ)</text>
   <text x="500" y="718" font-size="11" text-anchor="middle" fill="#555" font-weight="normal">decoder: π, α, f from z and batch;  b = b(c) selects the batch-protein entries</text>
-  <text x="500" y="734" font-size="11" text-anchor="middle" fill="#555" font-weight="normal">Bayes readout: native_posterior = e · P(fg | y, z, c, h) · S;  partial panels masked by M_sp</text>
+  <text x="500" y="734" font-size="10.5" text-anchor="middle" fill="#555" font-weight="normal">Gamma-Poisson readout: native_posterior = P(fg | y, z, c, h) · [S/(A+N+S)] · (θ + y)/(θ/μ_fg + 1); masked by M_sp</text>
   <text x="20" y="755" font-size="13" text-anchor="start" fill="#222" font-weight="bold">Inference (encoders)</text>
   <rect x="80" y="766" width="200" height="26" rx="5" fill="#fff" stroke="#444"/>
   <text x="180" y="783" font-size="12" text-anchor="middle" fill="#222" font-weight="normal">x, drop(y)·M_sp, s (p=0.15)</text>

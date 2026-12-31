@@ -1,88 +1,116 @@
 # Reading the outputs
 
-This page says which output to use, what scale it is on, and what to do when a diagnostic fails.
+Use this reference guide to choose the right HDProVI output for each downstream task, verify its units and array shape, interpret every diagnostic flag, and troubleshoot common runtime warnings.
 
-## Which output to use
+## Choosing the right output
 
-| You want | Use | Scale |
+| Downstream goal | Recommended method / output | Scale |
 | --- | --- | --- |
-| A map or clusters | `get_latent_representation()` | latent `u` |
-| Donor-aware cell state | `get_latent_representation(give_z=True)` | latent `z` |
-| Denoised protein for plots and ranking | `get_protein_noise_decomposition()["native_posterior"]` | counts |
-| RNA expression with error bars (and ambient removal) | `get_rna_posterior()` (`counts_denoised` / `ambient_clean` when `rna_ambient_profile` is set) | counts, or per `library_size` |
-| Whole-transcriptome (non-HVG) denoised RNA | `fit_whole_transcriptome_decoder(adata_full).predict(adata_full, ...)` | sparse CSR counts (`outputs="sparse"` default); dense posteriors via `outputs="all"` |
-| Batch-corrected RNA and protein counts (for UMAPs, heatmaps, correlation) | `get_batch_corrected_counts(mode="ratio")` (default, sparse CSR RNA) or `mode="decoder"` (dense) | counts |
-| Bimodal / bursty RNA gene heterogeneity QC | `get_rna_dispersion_diagnostics()` | `theta_cell`, `bimodality_score` |
-| Positive or negative cells | `gate_proteins()` | true, false or missing |
-| Uncertainty of native counts | `protein_native_intervals()` on several seeds | counts |
-| Exploratory counterfactual DE screening | `differential_expression()` (`eb_lfc`, `eb_t_stat`, `eb_pvalue`, `eb_fdr`, `is_de_eb`; exploratory only) | log2 fold change / moderated t & FDR |
-| Counterfactual predictions for unseen/target covariates | `predict_covariate_counterfactual()` (`z_cf`, `rna_rate`, `protein_native`, `leverage`, `is_extrapolation`, `is_unseen_combination`) | latent / library-scaled counts / leverage |
-| Per-cell paired treatment effects across groups | `ot_counterfactual_pairing()` (`coupling`, `ite_rna`, `ite_protein_native`, `group1_cells` [with `low_support` column], `group2_cells`, `summary`) | transport mass / paired `log1p` differences |
-| Formal tests between donor groups | `export_pseudobulk()` (raw integer `.X` / `layers["counts"]` + `batch` for RNA, using `layers["rna_ambient_clean"]` for effect sizes / soup diagnostics; `obsm["protein_raw"]` + `batch`/`mean_log_ambient_burden` covariates for formal protein NB tests, `obsm["protein_native"]` for effect sizes) | raw integer counts |
+| UMAP, clustering, or reference mapping | {meth}`~hdprovi.HDProVI.get_latent_representation` | Latent `u` |
+| Donor-aware cell state | {meth}`~hdprovi.HDProVI.get_latent_representation` (`give_z=True`) | Latent `z` |
+| Denoised protein counts for plots & ranking | {meth}`~hdprovi.HDProVI.get_protein_noise_decomposition` (`["native_posterior"]`) | Counts |
+| RNA expression with intervals & ambient removal | {meth}`~hdprovi.HDProVI.get_rna_posterior` (`counts_denoised` / `ambient_clean`) | Counts, or per `library_size` |
+| Whole-transcriptome (non-HVG) denoised RNA | {meth}`~hdprovi.HDProVI.fit_whole_transcriptome_decoder` → `.predict()` | Sparse CSR counts (`outputs="sparse"` default); dense via `outputs="all"` |
+| Batch-corrected RNA & protein counts (UMAPs, heatmaps) | {meth}`~hdprovi.HDProVI.get_batch_corrected_counts` (`mode="ratio"` default, or `"decoder"`) | Counts |
+| Bimodal / bursty RNA gene heterogeneity QC | {meth}`~hdprovi.HDProVI.get_rna_dispersion_diagnostics` | `theta_cell`, `bimodality_score` |
+| Binary positive / negative protein gating | {meth}`~hdprovi.HDProVI.gate_proteins` | Nullable boolean (`True`, `False`, `NA`) |
+| Calibrated native-count uncertainty intervals | {func}`~hdprovi.protein_native_intervals` + {func}`~hdprovi.calibrate_protein_intervals` | Counts |
+| Exploratory counterfactual DE screening | {meth}`~hdprovi.HDProVI.differential_expression` (`eb_lfc`, `eb_fdr`, `is_de_eb`) | `log2` fold change / moderated `t` & FDR |
+| Counterfactual prediction for unseen covariates | {meth}`~hdprovi.HDProVI.predict_covariate_counterfactual` | Latent / library-scaled counts / leverage |
+| Paired per-cell treatment effects across groups | {meth}`~hdprovi.HDProVI.ot_counterfactual_pairing` | Transport mass / paired `log1p` diffs |
+| Formal donor-level differential expression | {meth}`~hdprovi.HDProVI.export_pseudobulk` (`as_mudata=True` adds `int64` `protein` modality + `measured_mask`; see [Cohort statistics & DE](cohort_and_de.md)) | Raw integer counts |
+| Paired CITE-seq vs. RNA-only latent alignment QC | {func}`~hdprovi.evaluate_modality_alignment` & {func}`~hdprovi.latent_active_units` | FOSCTTM, L2, cosine, effective rank / active units |
 
-## Scale of each output
+## Output scales, units, and shapes
 
-`C` is cells, `G` genes, `P` registered proteins (`P_bio` biological proteins excluding isotype controls when `drop_isotypes=True`), `S` samples, `L` latent dimensions.
+In the table below, `C` is cells, `G` is training genes (`G_all` for whole-transcriptome decoding), `P` is registered proteins (`P_bio` biological proteins excluding isotype controls when `drop_isotypes=True`), `S` is samples, and `L` is latent dimensions.
 
-| Output | What it holds | Units | Shape |
+| Output | Contents | Units | Shape |
 | --- | --- | --- | --- |
-| `get_latent_representation` | `u`, or `z` with `give_z=True` | latent | `C x L` |
-| `get_normalized_expression`, RNA | decoded expression | share of the total, times `library_size` | `C x G` |
-| `get_rna_posterior` | `mean`, `lower`, `upper`, `log_mean`, `log_sd` of each cell's realized Gamma-Poisson rate given its own count, plus boolean `prior_conflict`; when `rna_ambient_profile` is set, also `counts_denoised` (`p >= 0.5` gated), `ambient_clean`, `native_share`, `ambient_burden`, `ambient_fraction` | counts, or per `library_size` | `C x G` (`C x 1` for burden/fraction) |
-| `get_batch_corrected_counts` | batch-corrected `rna` (`csr_matrix` by default in `"ratio"` mode with `nnz <= nnz(X)`, or dense DataFrame in `"decoder"` mode) and `protein` counts | counts | `C x G`, `C x P_bio` (`C x P` when `drop_isotypes=False`) |
-| `fit_whole_transcriptome_decoder` | post-fit frozen-`z` decoder; `.predict()` defaults to sparse CSR `counts_denoised`, `ambient_clean`, and optional `bc_ratio` (`O(nnz)` memory, `nnz <= nnz(X)`), with dense `posterior`, `posterior_total`, `scale`, `bc_decoder` opt-in via `outputs="all"` | sparse counts / scale | `C x G_all` |
-| `get_rna_dispersion_diagnostics` | cell-level `theta_cell`, `overdispersion`, `mean_count`, `shrinkage_weight`, `bimodality_score`, `high_heterogeneity_flag` | dispersion / rank | `G x 6` |
-| `get_normalized_expression`, protein | `native` under the ambient models | counts | `C x P` |
-| `get_protein_noise_decomposition` | `native`, `native_posterior`, `ambient`, `nonspecific`, and their sum `observed`, a fitted mean | counts | `C x P_bio` each (`C x P` when `drop_isotypes=False`) |
-| the same, `foreground_probability` | probability of signal before seeing the count | probability | `C x P_bio` (`C x P` when `drop_isotypes=False`) |
-| the same, `positive_probability` | probability of signal given the count | probability | `C x P_bio` (`C x P` when `drop_isotypes=False`) |
-| `differential_abundance_test` | mean log enrichment per cell type, with `pvalue` and `padj` | log ratio | one row per cell type |
-| `differential_expression` | `limma::treat` composite-null EB-t columns (`eb_lfc`, `eb_t_stat`, `eb_pvalue`, `eb_fdr`, `is_de_eb`, exploratory screening), legacy donor-bootstrap (`lfc_mean`, `prob_de`, `expected_fdr`, `is_de_fdr`), and optional permutation columns (`permutation_pvalue`, `permutation_fdr`, `is_de_permutation`) | log2 fold change; moderated t, p-value, FDR | one row per feature |
-| `predict_covariate_counterfactual` | `xarray.Dataset` with `z_cf`, `rna_rate`, `protein_native`, `protein_foreground_probability`, plus per-profile `leverage`, `is_extrapolation`, and `is_unseen_combination` | latent / library-scaled counts / leverage | `C x profile x ...` (`profile` for leverage/flags) |
-| `ot_counterfactual_pairing` | dict with `coupling` transport plan, `group1_cells` (including `low_support` boolean column), `group2_cells`, `ite_rna`, `ite_protein_native` (with `low_support` cells masked to `NaN`), and `summary` | transport mass / paired `log1p` differences | dict of arrays & DataFrames |
-| `get_sample_divergence` | distance between two samples' cell clouds | nats | `S x S` |
-| `get_sample_embedding` | map of those distances | arbitrary axes | one row per sample |
-| `get_feature_correlation_matrix` | correlation of sampled denoised values | none | `(G+P) x (G+P)` |
+| `get_latent_representation` | Cell-state `u`, or donor-aware `z` (`give_z=True`) | Latent | `C x L` |
+| `get_normalized_expression` (RNA) | Decoded RNA expression | Share of total × `library_size` | `C x G` |
+| `get_normalized_expression` (protein) | Expected `native` signal under ambient models | Counts | `C x P` |
+| `get_rna_posterior` | `mean`, `lower`, `upper`, `log_mean`, `log_sd`, `prior_conflict`; plus `counts_denoised` (`p >= 0.5`), `ambient_clean`, `native_share`, `ambient_burden`, `ambient_fraction` when `rna_ambient_profile` is set | Counts, or per `library_size` | `C x G` (`C x 1` for burden/fraction) |
+| `get_batch_corrected_counts` | Batch-corrected `rna` (`csr_matrix` in `"ratio"` mode with `nnz <= nnz(X)`, or dense DataFrame in `"decoder"` mode) and `protein` counts | Counts | `C x G`, `C x P_bio` (`C x P` if `drop_isotypes=False`) |
+| `fit_whole_transcriptome_decoder` | Frozen-`z` post-fit decoder; `.predict()` defaults to sparse CSR `counts_denoised`, `ambient_clean`, and optional `bc_ratio` (`O(nnz)` memory); dense `posterior`, `posterior_total`, `scale`, `bc_decoder` via `outputs="all"` | Sparse counts / scale | `C x G_all` |
+| `get_rna_dispersion_diagnostics` | Cell-level `theta_cell`, `overdispersion`, `mean_count`, `shrinkage_weight`, `bimodality_score`, `high_heterogeneity_flag` | Dispersion / rank | `G x 6` |
+| `get_protein_noise_decomposition` | `native`, `native_posterior`, `ambient`, `nonspecific`, and fitted total mean `observed` | Counts | `C x P_bio` each (`C x P` if `drop_isotypes=False`) |
+| `get_protein_noise_decomposition` (probabilities) | `foreground_probability` (prior $1 - \pi_{cp}$) and `positive_probability` (count-conditioned Bayes posterior) | Probability | `C x P_bio` (`C x P` if `drop_isotypes=False`) |
+| `differential_abundance_test` | Donor-level mean log enrichment per cell type, with `pvalue` and `padj` | Log ratio | 1 row per cell type |
+| `differential_expression` | `limma::treat` composite-null EB-t (`eb_lfc`, `eb_t_stat`, `eb_pvalue`, `eb_fdr`, `is_de_eb`), legacy donor-bootstrap (`lfc_mean`, `prob_de`, `expected_fdr`, `is_de_fdr`), and optional permutation p-values/FDR | `log2` fold change; moderated `t`, p-value, FDR | 1 row per feature |
+| `predict_covariate_counterfactual` | `xarray.Dataset` with `z_cf`, `rna_rate`, `protein_native`, `protein_foreground_probability`, plus `leverage`, `is_extrapolation`, and `is_unseen_combination` | Latent / library-scaled counts / leverage | `C x profile x ...` (`profile` for leverage/flags) |
+| `ot_counterfactual_pairing` | `coupling`, `group1_cells` (with `low_support`), `group2_cells`, `ite_rna`, `ite_protein_native` (`low_support` masked to `NaN`), and `summary` | Transport mass / paired `log1p` diffs | Dict of arrays & DataFrames |
+| `get_sample_divergence` | Pairwise kNN divergence between donor cell clouds | Nats | `S x S` |
+| `get_sample_embedding` | Classical MDS embedding of sample divergences (`attrs["variance_share"]`) | Arbitrary axes | 1 row per sample |
+| `get_feature_correlation_matrix` | Posterior-sample correlation across genes and proteins | Correlation (`[-1, 1]`) | `(G+P) x (G+P)` |
 
-Do not use `get_rna_posterior()` for a gene that is very high in a few cells only, such as the antibody genes of a plasma cell clone. It can be far too low there; inspect the boolean `prior_conflict` indicator alongside raw counts on known immunoglobulin/TCR genes.
+```{warning}
+Keep two important edge cases in mind when reading outputs:
 
-Proteins a donor did not measure are missing (`NaN`), unless you pass `impute_unmeasured=True`. Isotype controls have no native count.
+- **Clonal RNA spikes:** Do not rely on `get_rna_posterior()` alone for genes expressed at extreme levels in a rare clone (such as plasma-cell immunoglobulin transcripts), where shrinkage can pull counts sharply downward; inspect the boolean `prior_conflict` indicator alongside raw counts.
+- **Unmeasured proteins & isotypes:** Proteins unmeasured in a donor are `NaN` unless `impute_unmeasured=True`. Isotype controls carry zero native signal and are omitted when `drop_isotypes=True`.
+```
 
-## What a diagnostic flag means
+## Evaluating latent utilization and modality alignment
 
-`run_diagnostics()` uses a two-tier status in `report.model_status`: isolated `PROTEIN_SWITCHED_OFF` flags yield `"WARN"` (listing affected features in `report.flagged_proteins` and healthy ones in `report.passing_proteins`), while global/latent/isotype/ambient-alignment failures or collapse affecting `>= 25%` (`model_collapse_fail_fraction`) of measured proteins yield `"FAIL"`.
+Beyond the built-in checks in {meth}`~hdprovi.HDProVI.run_diagnostics`, two standalone diagnostic helpers audit latent-space utilization and cross-modality query alignment directly:
 
-| Flag | Meaning | What to do |
+- **{func}`~hdprovi.latent_active_units`:** Returns `n_active`, `n_total`, `active_fraction`, `effective_rank` (variance participation ratio), `min_var`, `median_var`, `max_var`, and `dim_variances`.
+- **{func}`~hdprovi.evaluate_modality_alignment`:** Returns `l2_mean`, `l2_median`, `cosine_mean`, `foscttm` (lower is better), bidirectional `recall_at_k_a_to_b` / `recall_at_k_b_to_a`, `modality_mixing` (`1.0` ideal), plus `knn_acc_a_to_b` / `knn_macro_f1_a_to_b` when `labels` are passed.
+
+```python
+from hdprovi import evaluate_modality_alignment, latent_active_units
+
+u_health = latent_active_units(u_cite)
+align = evaluate_modality_alignment(u_cite, u_rna_only, labels=cell_types)
+```
+
+## Understanding diagnostic flags
+
+{meth}`~hdprovi.HDProVI.run_diagnostics` assigns a two-tier status in `report.model_status`: isolated `PROTEIN_SWITCHED_OFF` markers keep `report.model_status == "WARN"` (listing affected markers in `report.flagged_proteins` and healthy markers in `report.passing_proteins`), whereas global, numerical, latent, isotype, or ambient-alignment failures—or collapse affecting `>= 25%` (`model_collapse_fail_fraction`) of measured proteins—escalate to `"FAIL"`.
+
+| Flag | Meaning | Recommended action |
 | --- | --- | --- |
-| `PROTEIN_SWITCHED_OFF` | almost no count was called native | Plot raw counts. If a known population is positive, do not use the denoised values of this protein |
-| `PROTEIN_LOW_SIGNAL` | little native signal, or a rare positive population | Check that the positive cells are the expected type |
-| `ISOTYPE_LEAKAGE` | an isotype control has native signal | Check `isotype_names` |
-| `ISOTYPE_CALIBRATION_DRIFT` | fitted isotype background/nonspecific expectation deviates substantially from observed isotype counts | Inspect observed vs. predicted isotype counts, verify `isotype_names`, and check ambient/nuisance calibration before trusting nonspecific subtraction |
-| `AMBIENT_DOMINANCE` | most of a protein's counts were called ambient | Compare with its count in empty droplets |
-| `AMBIENT_CALIBRATION_DRIFT` | fitted total expected count (`observed`) drifts from the raw cell mean (`\|log2(mean_obs / mean_raw)\| > 1.5`) | Inspect observed vs. fitted protein means and check that each lane has an accurate ambient profile |
-| `AMBIENT_COLLAPSE` | median ambient protein fraction collapsed (`< 0.05` `WARN`, `< 0.01` `FAIL`) | Check the ambient burden scale and empty-droplet profile quality |
-| `AMBIENT_PROFILE_MISALIGNED` | ambient profile has near-zero/negative Spearman rank correlation (`< 0.10`) with mean cell protein counts, or weak correlation (`< 0.20`) paired with collapsed `median_ambient_fraction < 0.05` | Check that `ambient_profile` protein ordering matches the registered panel and empty droplets are valid |
-| `AMBIENT_PROFILE_WEAK_ALIGNMENT` | ambient profile has weak Spearman rank correlation (`< 0.20`) with mean cell protein counts | Inspect empty-droplet quality and verify protein ordering |
-| `MARKER_CONCORDANCE_DROP` | a protein agrees less with its gene after denoising | Look at that marker before using it |
-| `RESIDUAL_COLLAPSE` | `z` holds almost no donor signal | Do not read donor comparisons from this fit |
-| `DONOR_LEAKAGE_IN_U` | the donor can be predicted from `u` | Check that clusters are not single donors |
-| `DONOR_PPC_LOW_CORRELATION`, `DONOR_PPC_NONSPECIFIC` | simulated donor averages do not match the data | Check sample labels and cells per donor |
-| `DONOR_PPC_NOT_TESTED` | every group had too few cells, so this check tested nothing | Pass `thresholds=DiagnosticThresholds(ppc_min_cells_per_stratum=...)` to `run_diagnostics()` (or lower `min_cells` in `check_donor_ppc()`), or use broader cell types |
-| `SEED_INSTABILITY`, `SEED_LATENT_INSTABILITY` | results change with the training seed | Report only what holds across seeds |
+| `NUMERICAL_NONFINITE` | `NaN` or `Inf` appeared in decomposition outputs on measured cells (`FAIL`) | Inspect input counts for extreme/corrupt entries and refit with a fresh seed |
+| `NO_MEASURED_PROTEINS` | Dataset has no measured biological proteins for protein-collapse checks (`WARN`) | Expected on RNA-only subsets; otherwise verify `measured_proteins_by_sample` |
+| `PROTEIN_SWITCHED_OFF` | Almost no counts were attributed to native signal | Plot raw counts. If a known positive population exists, do not use denoised values for this protein |
+| `PROTEIN_LOW_SIGNAL` | Low overall native signal, or a rare positive subpopulation | Verify that gated positive cells match the expected cell type |
+| `ISOTYPE_LEAKAGE` | An isotype control received native signal | Verify `isotype_names` matches panel feature names exactly |
+| `ISOTYPE_CALIBRATION_DRIFT` | Fitted isotype expectation deviates substantially from observed isotype counts | Compare observed vs. fitted isotype counts, confirm `isotype_names`, and inspect nuisance calibration |
+| `AMBIENT_DOMINANCE` | Most of a protein's counts were assigned to ambient soup | Compare against empty-droplet counts for that antibody |
+| `AMBIENT_CALIBRATION_DRIFT` | Fitted total mean (`observed`) drifts from raw cell mean (`\|log2(mean_obs / mean_raw)\| > 1.5`) | Inspect observed vs. fitted means and verify per-lane ambient profiles |
+| `AMBIENT_COLLAPSE` | Median ambient protein fraction collapsed (`< 0.05` `WARN`, `< 0.01` `FAIL`) | Check empty-droplet profile quality and ambient burden anchoring |
+| `AMBIENT_PROFILE_MISALIGNED` | Near-zero/negative Spearman correlation (`< 0.10`) between ambient profile and mean cell counts, or `< 0.20` paired with `median_ambient_fraction < 0.05` | Check antibody ordering in `ambient_profile` and empty-droplet filtering |
+| `AMBIENT_PROFILE_WEAK_ALIGNMENT` | Weak Spearman correlation (`< 0.20`) between ambient profile and mean cell counts | Inspect empty-droplet quality and verify protein ordering |
+| `MARKER_CONCORDANCE_DROP` | Denoised protein agrees less with its paired gene than raw counts | Inspect that marker pair visually before trusting denoised values |
+| `RESIDUAL_COLLAPSE` | Donor residual `eps` carries almost no signal (`z ≈ z_base(u)`) | Do not interpret donor-level comparisons from this fit |
+| `BIOLOGICAL_LATENT_COLLAPSE` | Shared biological base `z_base(u)` collapsed (`z_base_var < 1e-6` or residual share `> 0.999`, `FAIL`) | Check training convergence, KL warm-up, and sample/batch metadata before trusting `u` |
+| `DONOR_LEAKAGE_IN_U` | Donor identity remains strongly predictable from `u` | Check whether clusters reflect single donors rather than shared cell states |
+| `LOW_SAMPLE_MIXING_IN_U` | Low kNN sample entropy in `u` (`knn_sample_entropy_u < 0.25`, `WARN`) | Verify donors share overlapping cell types rather than sample-confounded lineages |
+| `DONOR_PPC_LOW_CORRELATION`, `DONOR_PPC_NONSPECIFIC` | Simulated donor averages diverge from observed donor means | Verify sample labels and cell counts per donor |
+| `DONOR_PPC_LARGE_RESIDUAL` | Large log-scale donor PPC residual (`>= 2.0` `WARN`, `>= 3.0` `FAIL`) | Inspect per-donor fitted vs. observed means for outlier captures or lane mismatches |
+| `DONOR_PPC_NOT_TESTED` | Every stratum had too few cells to evaluate PPC | Lower `DiagnosticThresholds(ppc_min_cells_per_stratum=...)` or use broader cell-type labels |
+| `SEED_INSTABILITY`, `SEED_LATENT_INSTABILITY` | Estimates vary substantially across random training seeds | Report only biological findings that hold across seeds |
 
-## Common failures and what you see
+```{note}
+Two diagnostic subtleties are easy to misread:
 
-Common runtime errors and warnings when inputs, study designs, or cohort sizes violate model assumptions:
+- **Weakly reversed panels:** Reversing a largely symmetric antibody panel can still yield a small positive Spearman correlation (e.g., `0.178` on reversed Mulè PBMCs). `AMBIENT_PROFILE_WEAK_ALIGNMENT` (`WARN`, `< 0.20`) catches this band and escalates to `AMBIENT_PROFILE_MISALIGNED` (`FAIL`) if `median_ambient_fraction < 0.05`. Always inspect `ambient_profile_spearman` and compare the top empty-droplet antibodies against your panel.
+- **`report.has_failures` vs. `report.model_status`:** `report.has_failures` becomes `True` for even a single switched-off protein, whereas `report.model_status` stays `"WARN"` unless global checks fail or `>= 25%` of measured proteins collapse.
+```
 
-| Problem | What the package says | What to do |
+## Common runtime errors and warnings
+
+| Situation | Message raised | How to resolve |
 | --- | --- | --- |
-| Donors were removed by subsetting | `No ambient profile rows for sample keys ['D_6', 'D_7']` | Call `.cat.remove_unused_categories()` on the sample column |
-| Too few cells | `The default schedule was tested on data sets above 5000 cells` | Fit several seeds, and compare with the schedule in the warning |
-| The batch equals the group | `PERMANOVA cannot separate group effects from batch effects` | No analysis can fix this design. Do not report the group effect |
-| One donor gave several samples | `Pass donor_key='donor' if this column names the donors` | Pass `donor_key` |
-| Every group was too small for the donor check | `The donor check tested nothing` | Pass `thresholds=DiagnosticThresholds(ppc_min_cells_per_stratum=...)` to `run_diagnostics()` (or lower `min_cells` in `check_donor_ppc()`), or use broader cell types |
+| Subsetted `AnnData` still carries unused donor categories | `No ambient profile rows for sample keys ['D_6', 'D_7']` | Call `.cat.remove_unused_categories()` on the sample column |
+| Small dataset (`< 5,000` cells) | `The default schedule was tested on data sets above 5000 cells` | Fit multiple seeds and compare against the longer schedule suggested in the warning |
+| Group completely confounded with batch | `PERMANOVA cannot separate group effects from batch effects` | No statistical model can separate fully confounded batch and group; do not report the group effect |
+| Multiple captures per biological donor | `Pass donor_key='donor' if this column names the donors` | Pass `donor_key` so cohort tests collapse captures to biological donors |
+| All cell-type × donor strata below PPC cutoff | `The donor check tested nothing` | Pass a lower `DiagnosticThresholds(ppc_min_cells_per_stratum=...)` to `run_diagnostics()` or aggregate into broader cell types |
 
-Two failures are easy to misread:
+## Next steps
 
-- **Weakly reversed panels can still look near-zero positive.** Reversing a largely symmetric panel can leave Spearman correlation slightly above `0.10` (e.g. `0.178` on reversed Mulè PBMCs); `AMBIENT_PROFILE_WEAK_ALIGNMENT` (`WARN`, `< 0.20`) catches that band, and when paired with collapsed `median_ambient_fraction < 0.05` it escalates to `AMBIENT_PROFILE_MISALIGNED` (`FAIL`). Always inspect `ambient_profile_spearman` and compare top empty-droplet proteins with the panel.
-- **Check `report.model_status` and `report.flagged_proteins`.** `report.has_failures` is `True` even for a single switched-off protein, whereas `report.model_status` stays `"WARN"` unless global checks fail or `>= 25%` of measured proteins collapse.
+- **[PBMC cohort showcase](pbmc_showcase.md):** See `run_diagnostics()` and `plot_diagnostic_report()` on real human PBMCs.
+- **[How the ambient-isotype model works](../ambient_isotype.md):** Read the equations behind `native_posterior`, `positive_probability`, and calibrated intervals.
+- **[API reference](../api.md):** Browse complete signatures for every helper listed above.

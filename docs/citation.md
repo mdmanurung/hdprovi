@@ -2,7 +2,7 @@
 
 ```{include} ../README.md
 :start-after: "## Citation"
-:end-before: "## License"
+:end-before: "## Support & license"
 ```
 
 [totalvi]: https://doi.org/10.1038/s41592-020-01050-x

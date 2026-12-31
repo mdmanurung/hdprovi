@@ -1,47 +1,48 @@
 # Quickstart
 
-HDProVI models CITE-seq RNA and protein counts jointly in a two-level sample-aware latent space combining the totalVI likelihood {cite:p}`Gayoso_2021` with the MrVI sample hierarchy {cite:p}`Boyeau_2025`:
+In this tutorial, we walk through a first end-to-end **HDProVI** fit on CITE-seq data—from estimating an empty-droplet ambient profile to training the model and extracting denoised surface-protein counts and cell-state representations.
 
-- **`u`** is the cell state with donor differences reduced. Use it for UMAPs, clustering, and reference mapping. It can still carry some donor information ([scope](scope.md)).
-- **`z = z_base(u) + eps(u, sample)`** adds a sample-specific residual. Use it for donor-level comparisons and counterfactual decoding.
+Multi-donor CITE-seq studies present two intertwined challenges: surface-protein (ADT) counts are contaminated by ambient antibody soup and nonspecific binding, while biological differences across donors mix with cell-state identity in a single flat latent space. HDProVI addresses both jointly by combining the totalVI multimodal likelihood {cite:p}`Gayoso_2021` with the MrVI sample hierarchy {cite:p}`Boyeau_2025`, producing two latent representations:
+
+- **`u` (cell-state space):** A low-dimensional representation with donor differences reduced. Use `u` for UMAP visualization, clustering, and reference mapping (note that `u` can still retain residual donor signal; see [Scope and limits](scope.md)).
+- **`z = z_base(u) + eps(u, sample)` (donor-aware space):** Adds a sample-specific attention residual `eps` on top of `u`. Use `z` for donor-level comparisons and counterfactual decoding.
 
 ```{figure} _static/architecture.svg
 :alt: Schematic of the HDProVI architecture, from counts and sample label through u and z to the RNA and protein likelihoods.
 :width: 100%
 
-The encoder reads RNA counts, protein counts (masked by `M_{s,p}` for partial panels/`MuData` and trained with 15% modality dropout), and the sample label to produce `u`. An attention block over `u` and a learned sample embedding gives the residual `eps`. The totalVI decoder reads `z`, batch, and library size. The default protein model is `ambient_isotype`, returning conjugate Gamma-Poisson `native_posterior` counts and `gate_proteins()` positivity calls.
+Overview of the HDProVI architecture. RNA and protein counts pass through a sample-conditioned encoder to produce cell-state `u` and sample residual `eps`, while the default `ambient_isotype` decoder separates ambient soup, nonspecific binding, and native surface-protein signal.
 ```
 
-## Choose your protein noise model
+## Choosing a protein noise model
 
-All RNA and protein inputs must be raw, non-negative, integer-like counts.
+Before loading data, choose the protein noise model that matches the experimental controls in your dataset:
 
-| What you have | Constructor arguments |
-| --- | --- |
-| Empty droplets and isotype controls | `ambient_profile=..., isotype_names=...` (default `ambient_isotype`) |
-| Empty droplets, no isotype controls | `protein_noise_model="ambient", ambient_profile=...` |
-| Neither | `protein_noise_model="totalvi"` |
+| Noise model | Available controls | Constructor arguments |
+| --- | --- | --- |
+| `ambient_isotype` *(default)* | Empty droplets and isotype controls | `ambient_profile=..., isotype_names=...` |
+| `ambient` | Empty droplets, no isotype controls | `protein_noise_model="ambient", ambient_profile=...` |
+| `totalvi` | Neither (two-component NB mixture) | `protein_noise_model="totalvi"` |
 
-## Try it without a download
-
-From a clone of the repository, this script simulates 8 donors with empty droplets and isotype controls, then runs every main step on the CPU:
-
-```bash
-OMP_NUM_THREADS=1 python docs/examples/v2_multidonor_workflow.py --accelerator cpu
+```{note}
+All RNA and protein inputs passed to HDProVI must be **raw, non-negative, integer-like counts**—do not pass log-normalized, `dsb`-denoised, or `scAR`-subtracted matrices. Both `scipy.sparse.spmatrix` and `sparray` formats are accepted.
 ```
 
-It takes about 2 minutes on one CPU thread. The data are very small, so expect warnings about cells and donors. On a busy shared machine, more threads made it much slower.
+```{tip}
+**Quick no-download check:** From a repository clone, run `OMP_NUM_THREADS=1 python docs/examples/v2_multidonor_workflow.py --accelerator cpu` (~2 minutes on one CPU thread) to simulate 8 donors with empty droplets and isotypes and exercise the full multi-donor workflow. Because the synthetic cohort is intentionally small, expect informational warnings about cell and donor counts; pinning `OMP_NUM_THREADS=1` avoids thread contention on shared machines.
+```
 
-## Fit the 10x 5k PBMC data
+## Imports and loading data
 
-Download the filtered and raw `.h5` matrices of the public 10x Genomics dataset *"5k PBMCs from a healthy donor with cell surface proteins (Next GEM)"* (32 antibodies including 3 isotype controls).
+For a real-data fit, we use the public 10x Genomics dataset *"5k PBMCs from a healthy donor with cell surface proteins (Next GEM)"* (32 antibodies including 3 isotype controls). Download both the **filtered** (called cells) and **raw** (all droplets, including empty droplets) `.h5` feature-barcode matrices into `data/`.
+
+We start by importing `scanpy` and `hdprovi`, then loading both matrices and separating Antibody Capture features and isotype controls from RNA genes:
 
 ```python
 import scanpy as sc
 from hdprovi import HDProVI
 from hdprovi.preprocessing import estimate_adt_ambient
 
-# 1. Load called cells (filtered) and all droplets (raw)
 prefix = "data/5k_pbmc_protein_v3_nextgem"
 filtered = sc.read_10x_h5(f"{prefix}_filtered_feature_bc_matrix.h5", gex_only=False)
 raw = sc.read_10x_h5(f"{prefix}_raw_feature_bc_matrix.h5", gex_only=False)
@@ -51,8 +52,13 @@ raw.var_names_make_unique()
 is_prot = (filtered.var["feature_types"] == "Antibody Capture").to_numpy()
 proteins = filtered.var_names[is_prot].tolist()
 isotypes = [p for p in proteins if "control" in p]
+```
 
-# 2. Estimate ambient protein profile from empty droplets
+## Estimating the ambient profile and preprocessing
+
+Next, we estimate the ambient surface-protein composition from empty droplets using {func}`~hdprovi.preprocessing.estimate_adt_ambient`. Passing both the unfiltered `raw` droplet matrix and called `cell_barcodes` lets HDProVI identify cell-free droplets and compute the empty-droplet antibody mix and per-droplet UMI burden:
+
+```python
 ambient = estimate_adt_ambient(
     raw.X,
     raw_barcodes=raw.obs_names.to_numpy(),
@@ -60,16 +66,35 @@ ambient = estimate_adt_ambient(
     feature_names=raw.var_names.tolist(),
     adt_features=proteins,
 )
+```
 
-# 3. Prepare AnnData (raw RNA counts in a layer, protein counts in obsm)
+We now assemble an `AnnData` object storing raw RNA counts in `.layers["counts"]` and raw protein counts in `.obsm["protein"]` (for two-modality `MuData`, see [MuData, partial panels & query mapping](guides/mudata_and_query.md)). Here we select **2,000 HVGs** with `flavor="seurat_v3"` for a fast single-donor fit; for multi-donor cohorts we recommend **4,000 HVGs** (paired with {class}`~hdprovi.WholeTranscriptomeDecoder` if you later need denoised non-HVG genes, and optional upstream batch-aware HVG selection tools such as `scFair` before calling `HDProVI.setup_anndata()`):
+
+```python
 adata = filtered[:, ~is_prot].copy()
 adata.layers["counts"] = adata.X.copy()
 adata.obsm["protein"] = filtered[:, is_prot].to_df()
 adata.obs["sample"] = "pbmc_5k"
 adata.obs["batch"] = "pbmc_5k"
-sc.pp.highly_variable_genes(adata, n_top_genes=2000, flavor="seurat_v3", layer="counts", subset=True)
 
-# 4. Fit HDProVI
+sc.pp.highly_variable_genes(
+    adata,
+    n_top_genes=2000,
+    flavor="seurat_v3",
+    layer="counts",
+    subset=True,
+)
+```
+
+```{warning}
+Remove hashtag oligos (HTOs), doublets, and dead cells before fitting HDProVI. Because hashtag counts reflect demultiplexing barcoding rather than surface-marker abundance, leaving HTOs inside the protein matrix can distort the ambient burden encoder (HDProVI emits a warning if feature names match common HTO patterns).
+```
+
+## Model setup and training
+
+Just as in `scvi-tools`, we first register the data fields with {meth}`~hdprovi.HDProVI.setup_anndata`, pointing `layer` to raw integer RNA counts, `protein_expression_obsm_key` to raw protein counts, and specifying `sample_key` and `batch_key`:
+
+```python
 HDProVI.setup_anndata(
     adata,
     layer="counts",
@@ -77,23 +102,55 @@ HDProVI.setup_anndata(
     sample_key="sample",
     batch_key="batch",
 )
-model = HDProVI(adata, sample_key="sample", ambient_profile=ambient, isotype_names=isotypes)
-model.train()  # 150 epochs, KL warm-up over the first 100
-
-# 5. Populate latents & denoised protein posteriors (or fetch individually)
-model.populate_adata(adata)  # writes X_hdprovi_u, X_hdprovi_z, native_posterior, positive_probability
-u = adata.obsm["X_hdprovi_u"]  # cell state
-z = adata.obsm["X_hdprovi_z"]  # donor-aware
-native_posterior = adata.obsm["native_posterior"]
 ```
 
-On this dataset, denoised `native_posterior` counts stay high in RNA-positive cells (median 505 for CD3 and 404 for CD19) and drop near zero in RNA-negative cells (8 for CD3 and 0 for CD19). Those reference medians were measured with a fixed `scvi.settings.seed` on GPU (two runs on the same GPU type gave identical medians; other seeds gave 497 and 542 for CD3, and 385 and 519 for CD19). The standalone script `python docs/examples/first_fit.py data/` passes `accelerator="cpu"` so it runs without a GPU (~10 minutes on one CPU thread; change `accelerator` to `"gpu"` when a GPU is available).
+We then instantiate {class}`~hdprovi.HDProVI` with our empty-droplet `ambient_profile` and `isotype_names`, and call {meth}`~hdprovi.HDProVI.train`. By default, training runs for up to 150 epochs with linear KL warm-up over the first 100 epochs and early stopping enabled after warm-up:
+
+```python
+model = HDProVI(
+    adata,
+    sample_key="sample",
+    ambient_profile=ambient,
+    isotype_names=isotypes,
+)
+model.train()
+```
+
+```{tip}
+The standalone script `python docs/examples/first_fit.py data/` runs this entire workflow with `accelerator="cpu"` (~10 minutes on a single CPU thread). Switch to `accelerator="gpu"` when a CUDA GPU is available (~12 seconds for 5,000 cells; see [Installation](installation.md) for scaling benchmarks).
+```
+
+## Inspecting the outputs
+
+Once training finishes, {meth}`~hdprovi.HDProVI.populate_adata` writes the most commonly used outputs directly onto `adata` in one call—`X_hdprovi_u`, `X_hdprovi_z`, `native_posterior`, and `positive_probability` (or fetch each individually via {meth}`~hdprovi.HDProVI.get_latent_representation` and {meth}`~hdprovi.HDProVI.get_protein_noise_decomposition`):
+
+```python
+model.populate_adata(adata)
+
+u = adata.obsm["X_hdprovi_u"]                    # cell-state representation (UMAP / clustering)
+z = adata.obsm["X_hdprovi_z"]                    # donor-aware representation
+native_posterior = adata.obsm["native_posterior"]  # denoised protein counts
+```
+
+Next, run {meth}`~hdprovi.HDProVI.run_diagnostics` with a few canonical protein–gene pairs to check `report.model_status`, protein health, ambient/isotype calibration, and RNA–protein marker concordance (see [Reading the outputs](guides/outputs.md) for every flag code):
+
+```python
+report = model.run_diagnostics(
+    adata,
+    marker_pairs={"CD3_TotalSeqB": "CD3E", "CD19_TotalSeqB": "MS4A1"},
+)
+print(report.to_markdown())
+```
+
+### What we observe on 10x 5k PBMCs
+
+In illustrative GPU runs on this dataset (`docs/examples/first_fit.py`), denoised `native_posterior` counts stay high in RNA-positive populations—around median **505** counts for CD3 in T cells and **404** for CD19 in B cells—while dropping near zero in RNA-negative cells (**8** for CD3 and **0** for CD19). Two runs with the same fixed `scvi.settings.seed` on the same GPU type reproduced identical medians, whereas other random seeds varied modestly (497–542 for CD3 and 385–519 for CD19; exact count scales also shift slightly across releases as priors evolve).
 
 ## Next steps
 
-- **[Scope and limits](scope.md)**: The data the package was tested on, package comparisons, and when not to use it.
-- **[Reading the outputs](guides/outputs.md)**: Which output to use, and what to do when a diagnostic fails.
-- **[PBMC cohort showcase](guides/pbmc_showcase.md)**: Multi-donor denoising, Bayes gating, and diagnostics on the 53,974-cell Mulè et al. (2022) PBMC cohort.
-- **[RNA denoising & batch correction](guides/rna_and_batch_correction.md)**: Whole-transcriptome ambient RNA removal, sparse `WholeTranscriptomeDecoder`, sparsity-preserving batch correction, and RNA dispersion diagnostics.
-- **[Cohort statistics & DE](guides/cohort_and_de.md)**: Donor-aware differential abundance, sample-cloud MDS, counterfactual DE, and multi-seed stability.
-- **[MuData, partial panels & query mapping](guides/mudata_and_query.md)**: Multi-lane ambient profiling, `MuData`, RNA-only donors, and surgical query mapping.
+- **[Scope and limits](scope.md):** Review tested data regimes, package comparisons, and where HDProVI should not be relied on.
+- **[PBMC cohort showcase](guides/pbmc_showcase.md):** Walk through multi-donor denoising, false-coexpression checks, Bayes gating, and executable diagnostics on 53,974 human PBMCs.
+- **[RNA denoising & batch correction](guides/rna_and_batch_correction.md):** Add whole-transcriptome ambient RNA removal, sparse post-fit non-HVG decoding, and sparsity-preserving batch correction.
+- **[Reading the outputs](guides/outputs.md):** Quick lookup table for every output scale and every diagnostic flag.
+- **[Cohort statistics & DE](guides/cohort_and_de.md):** Run donor-aware differential abundance, sample-cloud MDS/PERMANOVA, `PyDESeq2` pseudobulk DE, and exploratory counterfactual DE.
+- **[MuData, partial panels & query mapping](guides/mudata_and_query.md):** Combine multi-lane ambient profiles, native `MuData`, partial antibody panels, RNA-only donors, `scvi.hub`, and surgical query mapping.

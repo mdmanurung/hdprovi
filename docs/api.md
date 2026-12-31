@@ -1,6 +1,8 @@
-# API
+# API reference
 
-## Core Model & Utilities
+This page documents all public classes, functions, and exceptions exported by **HDProVI** (check `hdprovi.__version__` for the installed release string).
+
+## Core model & utilities
 
 ```{eval-rst}
 .. module:: hdprovi
@@ -35,13 +37,13 @@
     DiagnosticReport
     DiagnosticThresholds
     run_diagnostics
+    evaluate_modality_alignment
+    latent_active_units
     protein_cell_diff
     protein_feature_diff
     plot_decontamination_diff
     plot_diagnostic_report
 ```
-
-`hdprovi.__version__` holds the installed version string.
 
 ## Preprocessing
 
@@ -69,7 +71,7 @@
 
 ## Diagnostics
 
-{class}`~hdprovi.DiagnosticFlag`, {class}`~hdprovi.DiagnosticReport` and {class}`~hdprovi.DiagnosticThresholds` can also be imported from here.
+{class}`~hdprovi.DiagnosticFlag`, {class}`~hdprovi.DiagnosticReport`, and {class}`~hdprovi.DiagnosticThresholds` can also be imported from here.
 
 ```{eval-rst}
 .. module:: hdprovi.diagnostics
@@ -85,6 +87,8 @@
     check_latent_disentanglement
     check_donor_ppc
     check_seed_stability
+    evaluate_modality_alignment
+    latent_active_units
     latent_stability
     audit_sample_effects
     protein_cell_diff
@@ -94,7 +98,7 @@
     plot_diagnostic_report
 ```
 
-## Model & Cohort Helpers
+## Model & cohort helpers
 
 {class}`~hdprovi.HDProVI` and {class}`~hdprovi.WholeTranscriptomeDecoder` can also be imported from here.
 
@@ -113,7 +117,7 @@
     sample_group_test
 ```
 
-## Module Helpers
+## Module helpers
 
 {class}`~hdprovi.HDProVAE` can also be imported from here.
 
