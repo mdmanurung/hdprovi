@@ -12,7 +12,7 @@
 - **`z = z_base(u) + eps(u, sample)`** adds a sample-specific residual (for donor-level comparisons and counterfactual decoding).
 - **`ambient_isotype`** (default) decomposes expected protein counts into `native` / `native_posterior`, `ambient`, and `nonspecific` parts with aggregate-robust Bayes foreground probabilities and optional unstained control anchoring.
 - **Whole-transcriptome RNA denoising & batch correction** adds opt-in ambient RNA removal (`rna_ambient_profile`), a post-fit sparse `WholeTranscriptomeDecoder` for non-HVG genes (`O(nnz)` CSR), sparsity-preserving `get_batch_corrected_counts()` (with optional exact zero-preserving `scran_logcounts`, `pf_log1p_pf`, or `log1p_cp10k` normalization), and an opt-in interpretable split-additive RNA decoder (`decoder_mode="drvi"`) with multi-seed `consensus_drvi_programs()`.
-- **Replicate-honest cohort inference** provides QLF-NB + pooled TMM differential abundance (`differential_abundance_test()`), covariate-adjusted donor-level Empirical-Bayes counterfactual DE (`differential_expression()`), and raw pseudobulk export (`export_pseudobulk()`).
+- **Cohort inference** provides QLF-NB + pooled TMM differential abundance (`differential_abundance_test()`), exploratory covariate-adjusted donor-level Empirical-Bayes counterfactual DE (`differential_expression()`), and raw pseudobulk export (`export_pseudobulk()`).
 
 ## Installation
 
@@ -39,11 +39,8 @@ ambient = estimate_adt_ambient(
 
 # 2. Register raw RNA counts (layer) and protein counts (obsm) — or use HDProVI.setup_mudata()
 HDProVI.setup_anndata(
-    adata,
-    layer="counts",
-    protein_expression_obsm_key="protein",
-    sample_key="donor",
-    batch_key="batch",
+    adata, layer="counts", protein_expression_obsm_key="protein",
+    sample_key="donor", batch_key="batch",
 )
 
 # 3. Fit the model (use protein_noise_model="totalvi" if you have neither empty droplets nor isotypes)
@@ -62,10 +59,10 @@ report = model.run_diagnostics(adata, marker_pairs={"CD3_PROT": "CD3D"})
 | --- | --- |
 | [Quickstart][quickstart] | A no-download example (about 2 minutes), a single-sample fit on 10x 5k PBMCs, and choosing a protein noise model (`ambient_isotype`, `ambient`, `totalvi`). |
 | [Scope and limits][scope] | What the package answers, modeling assumptions, when to choose another tool, and empirical limits. |
-| [PBMC cohort showcase][pbmc] | End-to-end walkthrough on the public Mulè et al. (2022) human PBMC CITE-seq cohort (53,974 cells, 20 donors + unstained control, 87 proteins): denoising, Bayes gating, `run_diagnostics()`, and decontamination diffs. |
+| [PBMC cohort showcase][pbmc] | End-to-end multi-donor PBMC walkthrough: `ambient_isotype` denoising, Bayes gating, `run_diagnostics()`, and decontamination diffs. |
 | [RNA denoising & batch correction][rna-bc] | Whole-transcriptome ambient RNA profiling, post-fit sparse `WholeTranscriptomeDecoder`, sparsity-preserving `get_batch_corrected_counts()`, and `get_rna_dispersion_diagnostics()`. |
-| [Cohort statistics & DE][cohort] | Donor-aware differential abundance, sample-cloud MDS + PERMANOVA + null-floor audits, exploratory donor-bootstrapped DE, pseudobulk export, and multi-seed stability. |
-| [Interpretable gene programs (DRVI)][drvi] | Opt-in `decoder_mode="drvi"`, multi-seed `consensus_drvi_programs()` with minimum-energy knockout, batch/sample-dominance diagnostics, and comparison with single-seed DRVI and MOFA-FLEX. |
+| [Cohort statistics & DE][cohort] | Donor-aware differential abundance, sample-cloud MDS + PERMANOVA + null-floor audits, exploratory counterfactual DE, pseudobulk export, and multi-seed stability. |
+| [Interpretable gene programs (DRVI)][drvi] | Opt-in `decoder_mode="drvi"`, multi-seed `consensus_drvi_programs()` with minimum-energy knockout, and batch/sample-dominance diagnostics. |
 | [MuData, partial panels & query mapping][query] | Multi-lane ambient profiling, native `MuData`, partial antibody panels / RNA-only donors, surgical query mapping (`ArchesMixin`), OOD diagnostics, and checkpoint save/load. |
 | [API reference][api reference] | Complete reference for all public classes, methods, and preprocessing/diagnostic helpers. |
 
