@@ -1,14 +1,14 @@
 # Hyperparameter tuning
 
-In this guide, we show how to tune HDProVI hyperparameters—such as latent dimensions (`n_latent`, `n_latent_u`), learning rate, or batch size—using {func}`~hdprovi.run_autotune` backed by Ray Tune.
+In this guide, we show how to tune HDProVI hyperparameters, including latent dimensions (`n_latent`, `n_latent_u`), learning rate, and batch size, using {func}`~hdprovi.run_autotune` with Ray Tune.
 
-Unlike generic `scvi.autotune` calls, {func}`~hdprovi.run_autotune` automatically forwards HDProVI's physical priors and panel masks (`protein_noise_model`, `ambient_profile`, `rna_ambient_profile`, `isotype_names`, and `measured_proteins_by_sample`) to every Ray worker for both `AnnData` and `MuData` inputs, while protecting trials from premature ASHA pruning during KL warm-up.
+Unlike generic `scvi.autotune` calls, {func}`~hdprovi.run_autotune` automatically forwards HDProVI's physical priors and panel masks (`protein_noise_model`, `ambient_profile`, `rna_ambient_profile`, `isotype_names`, and `measured_proteins_by_sample`) to every Ray worker for both `AnnData` and `MuData` inputs. It also prevents premature ASHA pruning of trials during KL warm-up.
 
 ## Prerequisites and Ray setup
 
-First install the optional `autotune` extra (see [Installation](../installation.md); this bundles `ray[tune]`, `hyperopt`, `scib-metrics`, and `muon` for `MuData` tuning).
+First, install the optional `autotune` extra (see [Installation](../installation.md)), which bundles `ray[tune]`, `hyperopt`, `scib-metrics`, and `muon` for `MuData` tuning.
 
-We register our `AnnData` (or `MuData` via `HDProVI.setup_mudata()`) before launching Ray:
+Register your `AnnData` object with `HDProVI.setup_anndata()` (or a `MuData` object with `HDProVI.setup_mudata()`) before launching Ray:
 
 ```python
 import ray
@@ -30,7 +30,7 @@ On shared workstations or HPC compute nodes, always initialize Ray with an expli
 
 ## Tunable defaults
 
-The core protein-noise and regularization constants (`fore_scale_min_margin`, `outlier_bg_prob`, hierarchical efficiency priors, and modality dropout) are locked internally to prevent collapse. Focus sweeps on the public model and training parameters below:
+Core protein-noise and regularization constants (`fore_scale_min_margin`, `outlier_bg_prob`, hierarchical efficiency priors, and modality dropout) are locked internally to prevent collapse. Focus sweeps on the public model and training parameters below:
 
 | Parameter | Default | Role |
 | --- | --- | --- |
@@ -40,7 +40,7 @@ The core protein-noise and regularization constants (`fore_scale_min_margin`, `o
 
 ## Running a hyperparameter sweep
 
-Next, we define a `search_space` split into `model_params` and `train_params`, run the sweep inside a `try / finally` block so Ray shuts down cleanly, and forward our ambient profiles and panel controls:
+Next, we define a `search_space` with separate `model_params` and `train_params` entries, pass our ambient profiles and panel controls, and run the sweep inside a `try / finally` block so Ray shuts down cleanly:
 
 ```python
 ray.init(num_cpus=4, ignore_reinit_error=True, include_dashboard=False)
@@ -75,7 +75,7 @@ finally:
 
 ## Inspecting results and selecting a configuration
 
-After the sweep completes, inspect the Ray Tune `result_grid` to compare validation ELBO alongside the automatically logged donor-residual collapse metrics (`residual_active_units_validation` and `residual_share_validation`), then refit with the winning non-collapsed configuration:
+After the sweep completes, inspect the Ray Tune `result_grid` to evaluate validation ELBO alongside the automatically logged donor-residual collapse metrics (`residual_active_units_validation` and `residual_share_validation`), then refit the model with the best non-collapsed configuration:
 
 ```python
 results_df = experiment.result_grid.get_dataframe()
@@ -92,17 +92,17 @@ best = experiment.result_grid.get_best_result(metric="elbo_validation", mode="mi
 best_model_params = best.config["model_params"]
 ```
 
-Reject any low-ELBO trial whose `residual_active_units_validation` drops to `0` or whose `residual_share_validation` collapses near zero, as that indicates donor variation was discarded from `z`.
+Reject any low-ELBO trial whose `residual_active_units_validation` drops to `0` or whose `residual_share_validation` collapses near zero, because this indicates that donor variation was discarded from `z`.
 
 ## Understanding collapse monitoring and ASHA warm-up safety
 
 HDProVI adds two safeguards tailored to hierarchical VAEs with KL warm-up:
 
-- **Automatic donor-residual collapse tracking:** Whenever the primary `metrics` targets the validation or training stage (either suffix form such as `"elbo_validation"` or prefix form such as `"validation_loss"`), `run_autotune()` automatically appends `residual_active_units_<stage>` and `residual_share_<stage>` so you can verify that donor residuals `eps` did not collapse in top-scoring trials.
-- **KL-warm-up-aligned ASHA scheduling:** Under the default `scheduler="asha"`, if `scheduler_kwargs` omits `grace_period`, `run_autotune()` injects safe `grace_period` and `max_t` defaults aligned to the KL warm-up schedule (with a warning) so promising trials are not terminated while `kl_weight < 1.0`. Pass explicit `scheduler_kwargs` or `scheduler="fifo"` to override; setting `grace_period < kl_warmup` or `grace_period >= max_t` emits a warning.
+- **Automatic donor-residual collapse tracking:** Whenever the primary `metrics` target the validation or training stage (using either suffix names such as `"elbo_validation"` or prefix names such as `"validation_loss"`), `run_autotune()` automatically appends `residual_active_units_<stage>` and `residual_share_<stage>`. You can then verify that donor residuals `eps` did not collapse in top-scoring trials.
+- **ASHA scheduling aligned to KL warm-up:** Under the default `scheduler="asha"`, if `scheduler_kwargs` omits `grace_period`, `run_autotune()` warns and sets `grace_period` and `max_t` defaults aligned with the KL warm-up schedule so promising trials are not stopped while `kl_weight < 1.0`. Pass explicit `scheduler_kwargs` or `scheduler="fifo"` to override this behavior; setting `grace_period < kl_warmup` or `grace_period >= max_t` also emits a warning.
 
 ```{tip}
-Both `rna_ambient_profile` (from {func}`~hdprovi.estimate_rna_ambient` or {func}`~hdprovi.estimate_rna_ambient_per_sample`) and `MuData` objects registered with `HDProVI.setup_mudata()` work identically in `run_autotune()`.
+Both `rna_ambient_profile` (estimated with {func}`~hdprovi.estimate_rna_ambient` or {func}`~hdprovi.estimate_rna_ambient_per_sample`) and `MuData` objects registered via `HDProVI.setup_mudata()` work identically in `run_autotune()`.
 ```
 
 ## Next steps
