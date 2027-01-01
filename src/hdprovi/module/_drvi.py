@@ -304,22 +304,14 @@ class SplitAdditiveRNADecoder(nn.Module):
         self.px_scale_decoder = _make_head(self.n_output)
         self.px_dropout_decoder = _make_head(self.n_output) if model_zero_inflation else None
 
-    def _filter_cats(self, cat_list: Sequence[torch.Tensor]) -> list[torch.Tensor]:
-        if not cat_list or not self._raw_cat_cardinalities:
-            return []
-        kept: list[torch.Tensor] = []
-        for cat, n_cat in zip(cat_list, self._raw_cat_cardinalities, strict=False):
-            if n_cat > 1:
-                kept.append(cat)
-        return kept
-
     def _apply_split(self, z: torch.Tensor) -> torch.Tensor:
         *lead_shape, n_latent = z.shape
         if self.split_method == "split_mask":
             zt = z.reshape(*lead_shape, self.n_split, n_latent // self.n_split).transpose(-2, -1)
             blocks = torch.diag_embed(zt)
-            return blocks.reshape(*lead_shape, self.n_split, n_latent)
-        assert self.split_transform is not None
+            return blocks.movedim(-3, -1).reshape(*lead_shape, self.n_split, n_latent)
+        if self.split_transform is None:
+            raise RuntimeError("split_transform is uninitialized for split_method='split_map'.")
         z_chunks = z.reshape(*lead_shape, self.n_split, n_latent // self.n_split)
         return self.split_transform(z_chunks)
 
@@ -353,8 +345,7 @@ class SplitAdditiveRNADecoder(nn.Module):
             ``self.inspect_mode`` is ``True`` and ``None`` otherwise.
         """
         z_split = self._apply_split(z)
-        cats = self._filter_cats(cat_list)
-        h = self.px_decoder(z_split, *cats, cont=cont)
+        h = self.px_decoder(z_split, *cat_list, cont=cont)
         per_split = self.px_scale_decoder(h)
         px_scale_logit = self._aggregate(per_split)
         px_dropout_logit = (

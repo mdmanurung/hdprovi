@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 import pytest
 import scvi
 import torch
@@ -10,6 +11,7 @@ import torch
 from hdprovi import HDProVI, consensus_drvi_programs
 from hdprovi.model._drvi_interpretability import (
     _chunked_col_pearson_log1p,
+    _chunked_linear_r2_log1p,
     _cluster_consensus_candidates,
     _col_pearson_matrix,
     _collect_drvi_knockout_effects,
@@ -173,6 +175,50 @@ def test_chunked_col_pearson_log1p_parity_and_stability():
     np.testing.assert_allclose(_chunked_col_pearson_log1p(mat_f32, chunk_size=29), ref_f32, rtol=1e-12, atol=1e-12)
 
 
+def test_chunked_linear_r2_log1p_parity_and_stability():
+    def _svd_r2_ref(usage: np.ndarray, basis: np.ndarray) -> np.ndarray:
+        y = np.log1p(usage.astype(np.float64))
+        yc = y - y.mean(axis=0, keepdims=True)
+        ss_tot = np.sum(yc * yc, axis=0)
+        out = np.zeros(usage.shape[1], dtype=np.float64)
+        if basis.size == 0 or usage.shape[0] <= 1:
+            return out
+        xc = basis.astype(np.float64) - basis.astype(np.float64).mean(axis=0, keepdims=True)
+        u_svd, s_svd, _ = np.linalg.svd(xc, full_matrices=False)
+        if s_svd.size == 0 or s_svd[0] <= 1e-12:
+            return out
+        q = u_svd[:, s_svd > 1e-10 * s_svd[0]]
+        proj = q.T @ yc
+        ss_exp = np.sum(proj * proj, axis=0)
+        valid = ss_tot > 1e-30
+        out[valid] = np.clip(ss_exp[valid] / ss_tot[valid], 0.0, 1.0)
+        return out
+
+    rng = np.random.default_rng(77)
+    n_cells = 211
+    u_base = rng.normal(size=(n_cells, 4))
+    # Include a collinear column and a zero column to test rank-deficient basis handling
+    u_mat = np.column_stack([u_base, 2.0 * u_base[:, 0] - u_base[:, 1], np.zeros(n_cells)])
+    rare = np.zeros(n_cells)
+    rare[[5, 99, 200]] = [3.0, 4.0, 5.0]
+    usage = np.column_stack(
+        [
+            np.expm1(np.clip(1.5 * u_base[:, 0] - 0.7 * u_base[:, 2] + 3.0, 0.0, None)),
+            np.zeros(n_cells),
+            np.full(n_cells, 2.5),
+            rare,
+            rng.exponential(1.2, size=n_cells),
+        ]
+    )
+    ref = _svd_r2_ref(usage, u_mat)
+    for chunk_size in (1, 19, 500):
+        got = _chunked_linear_r2_log1p(usage, u_mat, chunk_size=chunk_size)
+        np.testing.assert_allclose(got, ref, rtol=1e-11, atol=1e-11)
+        assert got[1] == 0.0 and got[2] == 0.0
+    assert _chunked_linear_r2_log1p(np.zeros((0, 3)), np.zeros((0, 2))).shape == (3,)
+    assert _chunked_linear_r2_log1p(usage[:1], u_mat[:1]).tolist() == [0.0] * 5
+
+
 @pytest.fixture(scope="module")
 def three_seed_drvi_models():
     rng = np.random.default_rng(123)
@@ -271,6 +317,11 @@ def test_consensus_drvi_programs_end_to_end_and_contracts(three_seed_drvi_models
         assert ((vals >= -1e-9) & (vals <= 1.0 + 1e-9)).all(), f"{col} out of [0,1]: {vals}"
     assert np.isfinite(progs["library_corr"]).all()
     assert ((progs["library_corr"] >= -1.0) & (progs["library_corr"] <= 1.0)).all()
+    if len(progs) >= 2:
+        for col in ("max_peer_usage_corr", "max_peer_gene_corr"):
+            vals = progs[col].to_numpy(dtype=np.float64)
+            assert np.isfinite(vals).all()
+            assert ((vals >= -1.0 - 1e-9) & (vals <= 1.0 + 1e-9)).all()
 
     # Sequence input produces identical programs as Mapping input (modulo seed labels)
     res_seq = consensus_drvi_programs(
@@ -347,6 +398,34 @@ def test_consensus_drvi_programs_validation_and_warnings(three_seed_drvi_models)
     with pytest.raises(ValueError, match="decoder_mode='drvi'"):
         consensus_drvi_programs({0: models[11], 1: m_mlp}, ad)
 
+    # Mismatched sample_order / batch registry across seeds rejected before _validate_anndata
+    ad_reord = ad.copy()
+    ad_reord.uns.pop("_scvi_uuid", None)
+    ad_reord.obs["sample"] = pd.Categorical(
+        ad_reord.obs["sample"].astype(str),
+        categories=["d3", "d2", "d1", "d0"],
+    )
+    HDProVI.setup_anndata(
+        ad_reord,
+        protein_expression_obsm_key="protein_expression",
+        sample_key="sample",
+        batch_key="batch",
+    )
+    scvi.settings.seed = 99
+    m_reord = HDProVI(
+        ad_reord,
+        sample_key="sample",
+        protein_noise_model="totalvi",
+        n_latent=6,
+        n_latent_u=4,
+        n_latent_sample=4,
+        decoder_mode="drvi",
+        drvi_kwargs={"n_split": 6, "reuse_weights": "everywhere", "n_hidden": 32},
+    )
+    m_reord.train(max_epochs=1, accelerator="cpu", batch_size=48, enable_progress_bar=False)
+    with pytest.raises(ValueError, match="data registry"):
+        consensus_drvi_programs({0: models[11], 1: m_reord}, ad)
+
 
 def test_consensus_drvi_programs_usage_corr_invariant_to_max_cells_similarity(three_seed_drvi_models):
     ad = three_seed_drvi_models["adata"]
@@ -382,6 +461,20 @@ def test_consensus_drvi_programs_usage_corr_invariant_to_max_cells_similarity(th
         np.testing.assert_allclose(
             res_sub["programs"]["mean_similarity"].to_numpy(dtype=np.float64),
             res_full["programs"]["mean_similarity"].to_numpy(dtype=np.float64),
+            rtol=1e-12,
+            atol=1e-12,
+            equal_nan=True,
+        )
+        np.testing.assert_allclose(
+            res_sub["programs"]["u_r2"].to_numpy(dtype=np.float64),
+            res_full["programs"]["u_r2"].to_numpy(dtype=np.float64),
+            rtol=1e-12,
+            atol=1e-12,
+            equal_nan=True,
+        )
+        np.testing.assert_allclose(
+            res_sub["programs"]["library_corr"].to_numpy(dtype=np.float64),
+            res_full["programs"]["library_corr"].to_numpy(dtype=np.float64),
             rtol=1e-12,
             atol=1e-12,
             equal_nan=True,

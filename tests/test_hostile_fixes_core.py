@@ -801,7 +801,11 @@ def test_p1_trainingplan_sync_mode_klw_validation_skip_and_adversarial_out_of_pl
     plan._val_graph = False
     with (
         patch.object(mod.encoder, "forward", side_effect=AssertionError("dead encoder must be skipped in val")),
-        patch.object(type(plan), "trainer", new=SimpleNamespace(world_size=1, precision="32-true", strategy=None)),
+        patch.object(
+            type(plan),
+            "trainer",
+            new=SimpleNamespace(world_size=1, precision="32-true", strategy=None, callbacks=[]),
+        ),
     ):
         plan.validation_step(tensors, 0)
     assert plan._elbo_updated["validation"] is True

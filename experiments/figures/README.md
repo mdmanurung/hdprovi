@@ -20,5 +20,5 @@ This directory organizes all benchmark runners, evaluation tables, and publicati
 | `fig5_mudata_and_query/` | Native `MuData` partial panels, modality-dropout alignment, 10x cross-chemistry & `MALT` OOD query mapping (Figure 5). |
 | `fig6_clinical_gse194315/` | End-to-end 239-plex GSE194315 PSO vs. Healthy clinical showcase (Figure 6). |
 | `supp/` | Extended Data Figures 1–8 and Supplementary Tables S1–S5. |
-| `pbmc_showcase_refit.py` | Regenerates the 8 user-guide figures in `docs/_static/user_guide/`. |
+| `pbmc_showcase_refit.py` | Regenerates the 8 Mulè PBMC showcase figures in `docs/_static/user_guide/` (the DRVI consensus guide figure is generated separately by `experiments/2026-12-31-drvi-mofaflex-bench/plot_drvi_figures.py`). |
 | `output/` | Generated publication outputs: `png/`, `pdf/`, and `tables/`. |

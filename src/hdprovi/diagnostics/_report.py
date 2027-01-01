@@ -1,4 +1,4 @@
-"""Unified diagnostic report data structures and orchestrator for HDProVI v2.0."""
+"""Unified diagnostic report data structures and orchestrator for HDProVI."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ Scope = Literal["global", "protein", "sample", "latent"]
 
 @dataclass(frozen=True)
 class DiagnosticThresholds:
-    """Configurable thresholds for the HDProVI v2.0 executable diagnostics suite.
+    """Configurable thresholds for the HDProVI executable diagnostics suite.
 
     ``donor_leakage_acc_u_warn`` is evaluated on chance-normalized excess balanced
     accuracy ``(acc_u - chance) / (1 - chance)`` with ``chance = 1 / n_samples``,
@@ -488,7 +488,7 @@ def run_diagnostics(
     batch_size: int = 256,
     include_ppc: bool = True,
 ) -> DiagnosticReport:
-    """Run the unified HDProVI v2.0 diagnostic suite and return a :class:`~hdprovi.DiagnosticReport`.
+    """Run the unified HDProVI diagnostic suite and return a :class:`~hdprovi.DiagnosticReport`.
 
     Parameters
     ----------

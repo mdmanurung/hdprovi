@@ -352,7 +352,7 @@ class _DiagnosticsMixin:
         batch_size: int = 256,
         include_ppc: bool = True,
     ) -> DiagnosticReport:
-        """Run the unified HDProVI v2.0 diagnostic suite and return a :class:`~hdprovi.DiagnosticReport`.
+        """Run the unified HDProVI diagnostic suite and return a :class:`~hdprovi.DiagnosticReport`.
 
         Parameters
         ----------

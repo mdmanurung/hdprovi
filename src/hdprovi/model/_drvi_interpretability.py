@@ -92,17 +92,18 @@ def _iter_drvi_split_effects(
     directional: bool = False,
     batch_size: int = 256,
 ):
-    """Yield ``(effect_tensor, z_loc, z_base, eps)`` per minibatch in ``loader_idx`` order."""
+    """Yield ``(effect_tensor, z_loc, z_base, eps, row_weights)`` per minibatch in ``loader_idx`` order."""
     drvi_rna = _require_drvi_decoder(model, "get_split_effects")
     if directional and int(model.module.n_latent) != int(drvi_rna.n_split):
         raise ValueError(
             "Directional split interpretability requires n_split == n_latent "
             f"(got n_split={drvi_rna.n_split}, n_latent={model.module.n_latent})."
         )
-    loader_idx, _, _ = _loader_rows(adata, cell_idx)
+    loader_idx, _, weights = _loader_rows(adata, cell_idx)
     loader = model._make_data_loader(adata=adata, indices=loader_idx, batch_size=batch_size, shuffle=False)
     prev_inspect = drvi_rna.inspect_mode
     drvi_rna.inspect_mode = True
+    cursor = 0
     try:
         with _eval_mode(model.module):
             for tensors in loader:
@@ -117,13 +118,21 @@ def _iter_drvi_split_effects(
                 cont_covs = tensors.get(REGISTRY_KEYS.CONT_COVS_KEY)
                 cat_tuple = tuple(torch.split(cat_covs, 1, dim=1)) if cat_covs is not None else ()
                 _, _, per_split = drvi_rna(z_loc, batch_idx, *cat_tuple, cont=cont_covs)
-                assert per_split is not None
+                if per_split is None:
+                    raise RuntimeError("drvi_rna did not return per-split logits with inspect_mode=True.")
                 eff = get_direct_effect_of_latent_splits(per_split, drvi_rna.split_aggregation, add_to_counts)
                 if directional:
                     pos_m = (z_loc > 0).to(eff.dtype).unsqueeze(-1)
                     neg_m = (z_loc < 0).to(eff.dtype).unsqueeze(-1)
                     eff = torch.stack([eff * pos_m, eff * neg_m], dim=1)
-                yield eff, z_loc, z_base, eps
+                bsz = int(z_loc.shape[0])
+                w_row = (
+                    None
+                    if weights is None
+                    else torch.as_tensor(weights[cursor : cursor + bsz], dtype=torch.float64, device=eff.device)
+                )
+                cursor += bsz
+                yield eff, z_loc, z_base, eps, w_row
     finally:
         drvi_rna.inspect_mode = prev_inspect
 
@@ -140,10 +149,12 @@ def _split_knockout_log_effect(
     When ``add_to_counts == 0.0``, computes raw log-rate differences
     ``ko[b, k, g] = L - log(sum_{j != k} exp(l_j) + exp(l0_k))`` where ``L = logsumexp_j l_j``
     (the ``- log(n_split)`` of ``logsumexp`` aggregation cancels). When ``add_to_counts > 0.0``,
-    adds a count-scale pseudocount floor at ``reference_library_size`` (``log_add =
-    logsumexp_{j,g}(l_jg) + log(add_to_counts / reference_library_size)``), yielding
-    ``log(S * rho + c0) - log(S * rho^{(-k)} + c0)`` so near-zero sparse genes do not produce
-    large log-ratio swings while active markers remain undamped. Computed in float64 using
+    adds a count-scale pseudocount floor anchored at the intact cell's total rate
+    ``Z = sum_{j,g} exp(l_jg)`` and ``reference_library_size`` (``log_add = log(Z) +
+    log(add_to_counts / reference_library_size)``), yielding
+    ``log(S * rho + c0) - log(S * (Z^{(-k)} / Z) * rho^{(-k)} + c0)`` — holding ``Z`` fixed
+    so knocking out one split does not create simplex compositional spillover onto unaffected
+    genes while suppressing near-zero sparse-gene noise swings. Computed in float64 using
     masked ``logsumexp`` at the per-gene argmax split; ``ko`` is zero where ``l_k == l0_k``.
     """
     lo = per_split.to(torch.float64)
@@ -335,7 +346,8 @@ def _iter_drvi_knockout_effects(
                 z_null = z_off_t.unsqueeze(0).expand_as(z_loc)
                 _, _, per_split = drvi_rna(z_loc, batch_idx, *cat_tuple, cont=cont_covs)
                 _, _, null_split = drvi_rna(z_null, batch_idx, *cat_tuple, cont=cont_covs)
-                assert per_split is not None and null_split is not None
+                if per_split is None or null_split is None:
+                    raise RuntimeError("drvi_rna did not return per-split logits with inspect_mode=True.")
                 ko = _split_knockout_log_effect(
                     per_split,
                     null_split,
@@ -459,13 +471,16 @@ def get_latent_dimension_stats(
     recon_pos_acc: np.ndarray | None = None
     recon_neg_acc: np.ndarray | None = None
 
+    _, inverse, _ = _loader_rows(target, cell_idx)
     if has_drvi:
         n_split = int(drvi_rna.n_split)
         can_dir = n_split == n_latent
-        for eff, z_loc, z_base, eps in _iter_drvi_split_effects(
+        for eff, z_loc, z_base, eps, w_row in _iter_drvi_split_effects(
             model, target, cell_idx=cell_idx, add_to_counts=add_to_counts, directional=False, batch_size=batch_size
         ):
-            share = eff.sum(dim=-1)  # (B, n_split)
+            share = eff.sum(dim=-1).to(torch.float64)  # (B, n_split)
+            if w_row is not None:
+                share = share * w_row[:, None]
             s_tot = share.sum(dim=0).detach().cpu().numpy().astype(np.float64)
             recon_acc = s_tot if recon_acc is None else (recon_acc + s_tot)
             if can_dir:
@@ -480,7 +495,7 @@ def get_latent_dimension_stats(
         recon_pos_dim = recon_pos_acc if can_dir and recon_pos_acc is not None else np.full(n_latent, np.nan)
         recon_neg_dim = recon_neg_acc if can_dir and recon_neg_acc is not None else np.full(n_latent, np.nan)
     else:
-        loader_idx, _, _ = _loader_rows(target, cell_idx)
+        loader_idx, inverse, _ = _loader_rows(target, cell_idx)
         loader = model._make_data_loader(adata=target, indices=loader_idx, batch_size=batch_size, shuffle=False)
         with _eval_mode(model.module):
             for tensors in loader:
@@ -499,6 +514,10 @@ def get_latent_dimension_stats(
     z_all = np.concatenate(z_parts, axis=0)
     zb_all = np.concatenate(zb_parts, axis=0)
     eps_all = np.concatenate(eps_parts, axis=0)
+    if inverse is not None:
+        z_all = z_all[inverse]
+        zb_all = zb_all[inverse]
+        eps_all = eps_all[inverse]
 
     abs_z = np.abs(z_all)
     max_val = abs_z.max(axis=0)
@@ -600,7 +619,7 @@ def get_effect_of_splits_within_distribution(
     n_split = int(drvi_rna.n_split)
     n_latent = int(model.module.n_latent)
     store: dict[str, dict[str, np.ndarray]] = {}
-    for step_i, (eff, z_loc, _, _) in enumerate(
+    for step_i, (eff, z_loc, _, _, w_row) in enumerate(
         _iter_drvi_split_effects(
             model,
             target,
@@ -631,7 +650,9 @@ def get_effect_of_splits_within_distribution(
                     w = (norms.clamp(min=float(skip_threshold)) - float(skip_threshold)).unsqueeze(-1)
                 if agg == "exp_weighted_mean":
                     w = torch.exp(w.clamp(max=20.0)) - 1.0
-                num = (eff * w).sum(dim=0).detach().cpu().numpy().astype(np.float64)
+                if w_row is not None:
+                    w = w.to(torch.float64) * w_row.reshape(w_row.shape[0], *([1] * (w.ndim - 1)))
+                num = (eff.to(w.dtype) * w).sum(dim=0).detach().cpu().numpy().astype(np.float64)
                 den = w.sum(dim=0).detach().cpu().numpy().astype(np.float64)
                 if step_i == 0:
                     store[agg] = {"result": num, "sum_w": den}
@@ -1208,41 +1229,84 @@ def _anova_eta2(values: np.ndarray, codes: np.ndarray, n_groups: int) -> float:
     return float(np.clip(between / tot, 0.0, 1.0))
 
 
-def _spearman_vec(a: np.ndarray, b: np.ndarray) -> float:
-    """Fast Spearman correlation between two 1D finite arrays (0.0 if either is constant)."""
-    x = np.asarray(a, dtype=np.float64)
-    y = np.asarray(b, dtype=np.float64)
-    if x.size < 3 or np.ptp(x) <= 0.0 or np.ptp(y) <= 0.0:
-        return 0.0
-    rx = rankdata(x)
-    ry = rankdata(y)
-    rx -= rx.mean()
-    ry -= ry.mean()
-    denom = float(np.linalg.norm(rx) * np.linalg.norm(ry))
-    if denom <= 0.0:
-        return 0.0
-    return float(np.clip(np.dot(rx, ry) / denom, -1.0, 1.0))
+def _chunked_linear_r2_log1p(
+    usage: np.ndarray,
+    basis: np.ndarray,
+    *,
+    chunk_size: int = 16_384,
+) -> np.ndarray:
+    """Exact two-pass chunked OLS R^2 of ``log1p(usage)`` ``(N, M)`` regressed on ``[1, basis]`` ``(N, D)``."""
+    n_cells, n_cols = usage.shape
+    out = np.zeros(n_cols, dtype=np.float64)
+    if basis.size == 0 or n_cells <= 1 or n_cols == 0:
+        return out
+    n_dim = int(basis.shape[1])
+    step = max(1, int(chunk_size))
 
+    u_sum = np.zeros(n_dim, dtype=np.float64)
+    y_sum = np.zeros(n_cols, dtype=np.float64)
+    for start in range(0, n_cells, step):
+        end = min(start + step, n_cells)
+        u_sum += np.asarray(basis[start:end], dtype=np.float64).sum(axis=0)
+        y_sum += np.log1p(np.asarray(usage[start:end], dtype=np.float64)).sum(axis=0)
+    u_mean = u_sum / float(n_cells)
+    y_mean = y_sum / float(n_cells)
 
-def _linear_r2_on_basis(y_mat: np.ndarray, basis: np.ndarray) -> np.ndarray:
-    """Per-column OLS R^2 of ``y_mat`` ``(N, M)`` regressed on ``[1, basis]`` ``(N, D)``."""
-    y_c = y_mat - y_mat.mean(axis=0, keepdims=True)
-    ss_tot = np.sum(y_c * y_c, axis=0)
-    out = np.zeros(y_mat.shape[1], dtype=np.float64)
-    if basis.size == 0 or y_mat.shape[0] <= 1:
+    xtx = np.zeros((n_dim, n_dim), dtype=np.float64)
+    xty = np.zeros((n_dim, n_cols), dtype=np.float64)
+    ss_tot = np.zeros(n_cols, dtype=np.float64)
+    for start in range(0, n_cells, step):
+        end = min(start + step, n_cells)
+        xc = np.asarray(basis[start:end], dtype=np.float64) - u_mean[None, :]
+        yc = np.log1p(np.asarray(usage[start:end], dtype=np.float64)) - y_mean[None, :]
+        xtx += xc.T @ xc
+        xty += xc.T @ yc
+        ss_tot += np.sum(yc * yc, axis=0)
+
+    xtx = 0.5 * (xtx + xtx.T)
+    eigvals, eigvecs = np.linalg.eigh(xtx)
+    max_eig = float(eigvals[-1]) if eigvals.size else 0.0
+    if max_eig <= 1e-24:
         return out
-    x_c = basis - basis.mean(axis=0, keepdims=True)
-    u_svd, s_svd, _ = np.linalg.svd(x_c, full_matrices=False)
-    if s_svd.size == 0 or s_svd[0] <= 1e-12:
+    keep = eigvals > (1e-20 * max_eig)
+    if not np.any(keep):
         return out
-    q_mat = u_svd[:, s_svd > 1e-10 * s_svd[0]]
-    if q_mat.shape[1] == 0:
-        return out
-    proj = q_mat.T @ y_c
-    ss_exp = np.sum(proj * proj, axis=0)
-    valid = ss_tot > 1e-30
+    proj = eigvecs[:, keep].T @ xty
+    ss_exp = np.sum((proj * proj) / eigvals[keep, None], axis=0)
+    ss_floor = np.maximum(1e-24, float(n_cells) * (y_mean * y_mean) * 1e-24)
+    valid = ss_tot > ss_floor
     out[valid] = np.clip(ss_exp[valid] / ss_tot[valid], 0.0, 1.0)
     return out
+
+
+def _consensus_registry_signature(model: HDProVI) -> dict[str, Any]:
+    """Extract sample, batch, and covariate registry signature for cross-seed parity checks."""
+    mgr = model.adata_manager
+    data_reg = mgr.data_registry
+    sig: dict[str, Any] = {
+        "sample_key": str(model.sample_key),
+        "sample_order": [str(s) for s in model.sample_order],
+    }
+    if REGISTRY_KEYS.BATCH_KEY in data_reg:
+        b_reg = mgr.get_state_registry(REGISTRY_KEYS.BATCH_KEY)
+        sig["batch_key"] = str(getattr(b_reg, "original_key", ""))
+        sig["batch_mapping"] = [str(x) for x in getattr(b_reg, "categorical_mapping", ())]
+    else:
+        sig["batch_key"] = None
+        sig["batch_mapping"] = []
+    if REGISTRY_KEYS.CAT_COVS_KEY in data_reg:
+        c_reg = mgr.get_state_registry(REGISTRY_KEYS.CAT_COVS_KEY)
+        field_keys = [str(k) for k in getattr(c_reg, "field_keys", ())]
+        raw_maps = getattr(c_reg, "mappings", {}) or {}
+        sig["cat_covs"] = {k: [str(v) for v in raw_maps.get(k, ())] for k in field_keys}
+    else:
+        sig["cat_covs"] = {}
+    if REGISTRY_KEYS.CONT_COVS_KEY in data_reg:
+        cont_reg = mgr.get_state_registry(REGISTRY_KEYS.CONT_COVS_KEY)
+        sig["cont_covs"] = [str(k) for k in getattr(cont_reg, "columns", ())]
+    else:
+        sig["cont_covs"] = []
+    return sig
 
 
 def _col_pearson_matrix(mat: np.ndarray) -> np.ndarray:
@@ -1309,7 +1373,7 @@ def _extract_seed_drvi_programs(
     adata: AnnData | MuData,
     *,
     cell_idx: np.ndarray,
-    sim_idx: np.ndarray,
+    sim_idx: np.ndarray | None = None,
     seed_label: Any,
     usage_metric: str = "soft_threshold",
     ko_threshold: float = 0.1,
@@ -1351,8 +1415,8 @@ def _extract_seed_drvi_programs(
     meta_rows: list[dict[str, Any]] = []
     gene_rows: list[np.ndarray] = []
 
-    u_sub = u[sim_idx]
-    usage_r2_all = _linear_r2_on_basis(np.log1p(usage[sim_idx]), u_sub)
+    _ = sim_idx  # retained for call-site compatibility; u_r2 is always computed over all cells
+    usage_r2_all = _chunked_linear_r2_log1p(usage, u)
 
     for j in range(2 * n_k):
         k = j % n_k
@@ -1528,15 +1592,19 @@ def consensus_drvi_programs(
         Optional subset of cell positions. Defaults to all cells.
     usage_metric
         Per-cell knockout-effect reduction across genes: ``"soft_threshold"`` (default, sums
-        ``max(|ko| - ko_threshold, 0)``), ``"l1"``, or ``"l2"``.
+        positive effects ``max(max(ko, 0) - ko_threshold, 0)``), ``"l1"`` (sums
+        ``max(ko, 0)``), or ``"l2"`` (Euclidean norm of ``max(ko, 0)``). Note that
+        ``soft_to_l1_ratio`` in the returned ``programs`` table is always the ratio of total
+        consensus usage under ``usage_metric`` to total raw positive ``L1`` usage.
     ko_threshold
         Dead-zone threshold in nats for ``usage_metric="soft_threshold"`` (default ``0.1``).
     add_to_counts
-        Count-scale pseudocount added at ``reference_library_size`` when computing knockout
-        log-effects ``log(S * rho + c0) - log(S * rho^{(-k)} + c0)`` (default ``0.5``, i.e.
-        50 CPM at ``1e4`` UMIs). Suppresses noisy log-rate swings on unexpressed genes in
-        sparse scRNA-seq while preserving active marker log-fold changes. Set ``0.0`` for
-        undamped log-rate differences.
+        Count-scale pseudocount added at ``reference_library_size`` anchored at the intact
+        cell's total rate ``Z = sum_{j,g} exp(l_jg)`` when computing knockout log-effects
+        ``log(S * rho + c0) - log(S * (Z^{(-k)} / Z) * rho^{(-k)} + c0)`` (default ``0.5``,
+        i.e. 50 CPM at ``1e4`` UMIs). Holding ``Z`` fixed avoids simplex compositional
+        spillover onto unaffected genes while suppressing noisy log-rate swings on unexpressed
+        genes in sparse scRNA-seq. Set ``0.0`` for undamped log-rate differences.
     reference_library_size
         Fixed per-cell library size ``S`` on which ``add_to_counts`` is applied (default
         ``1e4``, CP10K scale), keeping knockout usage invariant to per-cell sequencing depth.
@@ -1564,17 +1632,18 @@ def consensus_drvi_programs(
         How member usage and gene-score vectors are combined across seeds within each cluster:
         ``"median"`` (default, suppresses single-seed spikes) or ``"mean"``.
     max_cells_similarity
-        Maximum number of cells subsampled (deterministically via ``random_state``) when
-        computing the secondary ``u_r2`` and ``library_corr`` diagnostics. Cross-seed
-        pairwise usage correlations (``usage_corr``) are always computed exactly across
-        all cells via chunked BLAS so rare populations are never dropped by subsampling.
+        Retained for backwards compatibility (must be ``>= 2``). Cross-seed ``usage_corr``,
+        ``u_r2`` (chunked two-pass linear OLS ``R^2`` on ``u``; note that global linear ``R^2``
+        is mathematically bounded by program prevalence for very rare populations), and
+        ``library_corr`` are all computed exactly across all cells so ultra-rare populations
+        are never dropped by subsampling.
     top_n_genes
         Number of top driving genes listed in the ``top_genes`` summary column.
     batch_size
         Minibatch size for streaming knockout forward passes.
     random_state
-        Local RNG seed for subsampling cells for ``u_r2`` and ``library_corr`` when
-        ``n_cells > max_cells_similarity``.
+        Retained for backwards compatibility (exact full-dataset computations are deterministic
+        and do not subsample cells).
 
     Returns
     -------
@@ -1582,7 +1651,11 @@ def consensus_drvi_programs(
         Dictionary with keys:
 
         - ``"programs"``: per-program summary :class:`pandas.DataFrame` ordered by tier,
-          supporting seed count, and mean usage.
+          supporting seed count, and mean usage. Includes ``donor_var_fraction`` (computed per
+          undirected split axis ``k``), ``u_r2`` (prevalence-dependent global linear ``R^2`` on
+          ``u``), ``max_peer_usage_corr`` and ``max_peer_gene_corr`` (highest correlation with
+          any other consensus program, flagging redundant splits), ``batch_eta2``,
+          ``sample_eta2``, ``max_sample_share``, ``library_corr``, and ``top_genes``.
         - ``"usage"``: ``(n_cells, n_programs)`` float32 :class:`pandas.DataFrame` of
           consensus per-cell program activity in nats.
         - ``"gene_scores"``: ``(n_genes, n_programs)`` float32 :class:`pandas.DataFrame` of
@@ -1650,6 +1723,7 @@ def consensus_drvi_programs(
                 )
 
     ref_genes: list[str] | None = None
+    ref_reg_sig: dict[str, Any] | None = None
     for s_lbl, m in zip(seed_labels, model_list, strict=True):
         m._check_if_trained(warn=False)
         drvi_rna = _require_drvi_decoder(m, "consensus_drvi_programs")
@@ -1668,8 +1742,18 @@ def consensus_drvi_programs(
             ref_genes = genes_m
         elif genes_m != ref_genes:
             raise ValueError(f"Seed {s_lbl!r} gene order/names do not match seed {seed_labels[0]!r}.")
+        sig_m = _consensus_registry_signature(m)
+        if ref_reg_sig is None:
+            ref_reg_sig = sig_m
+        elif sig_m != ref_reg_sig:
+            diffs = [k for k in ref_reg_sig if sig_m.get(k) != ref_reg_sig.get(k)]
+            raise ValueError(
+                f"Seed {s_lbl!r} data registry does not match seed {seed_labels[0]!r} on field(s) {diffs}; "
+                "all consensus seeds must share identical sample_key, sample_order, batch, and covariate registries."
+            )
 
-    assert ref_genes is not None
+    if ref_genes is None:
+        raise RuntimeError("No reference gene names were collected across consensus seeds.")
     # scvi's _validate_anndata / transfer_fields can advance global numpy RNG state; isolate it.
     numpy_state = np.random.get_state()
     try:
@@ -1693,11 +1777,7 @@ def consensus_drvi_programs(
         sample_names = np.asarray(sample_cat.categories, dtype=str)
         n_samples = int(len(sample_names))
 
-        if n_cells <= int(max_cells_similarity):
-            sim_idx = np.arange(n_cells, dtype=np.int64)
-        else:
-            rng = np.random.default_rng(int(random_state))
-            sim_idx = np.sort(rng.choice(n_cells, size=int(max_cells_similarity), replace=False))
+        sim_idx = np.arange(n_cells, dtype=np.int64)
 
         usage_parts: list[np.ndarray] = []
         usage_l1_parts: list[np.ndarray] = []
@@ -1736,7 +1816,8 @@ def consensus_drvi_programs(
     finally:
         np.random.set_state(numpy_state)
 
-    assert batch_codes is not None and log_library is not None
+    if batch_codes is None or log_library is None:
+        raise RuntimeError("No batch or library metadata was extracted across consensus seeds.")
     batch_cat = pd.Categorical(batch_codes)
     b_codes = batch_cat.codes.astype(np.int64)
     n_batches = int(len(batch_cat.categories))
@@ -1757,6 +1838,8 @@ def consensus_drvi_programs(
         "mean_gene_corr",
         "mean_gene_cos",
         "usage_between_seed_sd",
+        "max_peer_usage_corr",
+        "max_peer_gene_corr",
         "donor_var_fraction",
         "u_r2",
         "batch_eta2",
@@ -1842,7 +1925,13 @@ def consensus_drvi_programs(
     min_rep_seeds = max(2, int(math.ceil(float(reproducible_fraction) * n_seeds_total)))
     k_top = min(int(top_n_genes), n_genes)
     agg_fn = np.median if aggregation == "median" else np.mean
-    log_lib_sub = log_library[sim_idx]
+    if n_cells >= 3 and float(np.ptp(log_library)) > 0.0:
+        lib_ranks = rankdata(log_library)
+        lib_ranks -= lib_ranks.mean()
+        lib_rank_norm = float(np.linalg.norm(lib_ranks))
+    else:
+        lib_ranks = np.empty(0, dtype=np.float64)
+        lib_rank_norm = 0.0
 
     raw_records: list[dict[str, Any]] = []
     for members in clusters:
@@ -1903,7 +1992,17 @@ def consensus_drvi_programs(
             top_sample = ""
             n_act_samples = 0
 
-        lib_r = _spearman_vec(cons_u[sim_idx], log_lib_sub)
+        if lib_rank_norm > 0.0 and float(np.ptp(cons_u)) > 0.0:
+            u_ranks = rankdata(cons_u)
+            u_ranks -= u_ranks.mean()
+            u_rank_norm = float(np.linalg.norm(u_ranks))
+            lib_r = (
+                float(np.clip(np.dot(u_ranks, lib_ranks) / (u_rank_norm * lib_rank_norm), -1.0, 1.0))
+                if u_rank_norm > 0.0
+                else 0.0
+            )
+        else:
+            lib_r = 0.0
         top_idx = np.argsort(-cons_g, kind="mergesort")[:k_top]
         top_genes_str = ", ".join(ref_genes[i] for i in top_idx)
         members_str = ", ".join(f"{member_meta[idx]['seed']}:{member_meta[idx]['split_label']}" for idx in members)
@@ -1929,6 +2028,8 @@ def consensus_drvi_programs(
                     "mean_gene_corr": mean_gcorr,
                     "mean_gene_cos": mean_gcos,
                     "usage_between_seed_sd": between_sd,
+                    "max_peer_usage_corr": float("nan"),
+                    "max_peer_gene_corr": float("nan"),
                     "donor_var_fraction": dvf_mean,
                     "u_r2": u_r2_mean,
                     "batch_eta2": b_eta2,
@@ -1955,17 +2056,22 @@ def consensus_drvi_programs(
 
     prog_names = [f"P{i + 1}" for i in range(len(raw_records))]
     prog_index = pd.Index(prog_names, name="program")
+    usage_mat = np.stack([rec["usage"] for rec in raw_records], axis=1)
+    gene_mat = np.stack([rec["gene_scores"] for rec in raw_records], axis=1)
+    if len(raw_records) >= 2:
+        peer_u = _chunked_col_pearson_log1p(usage_mat)
+        np.fill_diagonal(peer_u, -np.inf)
+        max_peer_u = np.max(peer_u, axis=1)
+        peer_g = _col_pearson_matrix(gene_mat.astype(np.float64, copy=False))
+        np.fill_diagonal(peer_g, -np.inf)
+        max_peer_g = np.max(peer_g, axis=1)
+        for rec, pu, pg in zip(raw_records, max_peer_u, max_peer_g, strict=True):
+            rec["row"]["max_peer_usage_corr"] = float(pu)
+            rec["row"]["max_peer_gene_corr"] = float(pg)
+
     programs_df = pd.DataFrame([rec["row"] for rec in raw_records], index=prog_index)
-    usage_df = pd.DataFrame(
-        np.stack([rec["usage"] for rec in raw_records], axis=1),
-        index=obs_names,
-        columns=prog_index,
-    )
-    gene_scores_df = pd.DataFrame(
-        np.stack([rec["gene_scores"] for rec in raw_records], axis=1),
-        index=gene_index,
-        columns=prog_index,
-    )
+    usage_df = pd.DataFrame(usage_mat, index=obs_names, columns=prog_index)
+    gene_scores_df = pd.DataFrame(gene_mat, index=gene_index, columns=prog_index)
 
     cand_to_prog: dict[int, tuple[str, str]] = {}
     for pname, rec in zip(prog_names, raw_records, strict=True):

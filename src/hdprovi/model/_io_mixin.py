@@ -161,7 +161,7 @@ class _IOMixin:
         save_anndata: bool = False,
         **anndata_write_kwargs,
     ) -> None:
-        """Save the model checkpoint plus v2.0 metadata, ambient profile, and protein mask sidecars.
+        """Save the model checkpoint plus metadata, ambient profile, and protein mask sidecars.
 
         With ``save_anndata=False`` an ``adata.h5ad`` or ``mdata.h5mu`` left in the folder by an
         earlier save is removed, so a later :meth:`load` cannot attach it to these weights.

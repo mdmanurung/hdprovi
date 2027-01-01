@@ -1,4 +1,4 @@
-"""Unified executable diagnostics suite for HDProVI v2.0."""
+"""Unified executable diagnostics suite for HDProVI."""
 
 from ._latent import (
     audit_sample_effects,

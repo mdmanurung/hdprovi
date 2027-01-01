@@ -1168,7 +1168,7 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         raise NotImplementedError(
             "HDProVI does not support minify_adata: the minified-data path needs "
             "the TOTALVI latent posterior keys, which HDProVI does not store. "
-            "See docs/user_guide.md (ArchesMixin / scArches surgery)."
+            "See docs/guides/mudata_and_query.md (ArchesMixin / scArches surgery)."
         )
 
     def minify_mudata(self, *args, **kwargs):

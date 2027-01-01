@@ -1,4 +1,4 @@
-"""Surgical query-to-reference mapping (ArchesMixin-style) for HDProVI v2.0."""
+"""Surgical query-to-reference mapping (ArchesMixin-style) for HDProVI."""
 
 from __future__ import annotations
 

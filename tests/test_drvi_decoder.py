@@ -80,6 +80,78 @@ def test_split_additive_rna_decoder_shapes_modes_and_mc_broadcasting():
                 assert per3 is not None and per3.shape == (4, 5, 6, 12)
 
 
+def test_split_additive_rna_decoder_single_batch_covariates_and_split_mask_blocks():
+    torch.manual_seed(11)
+    # 1. Single-batch (n_cat=1) followed by multi-level categorical covariates must not double-filter
+    for n_cat_list in ([1, 2], [1, 2, 1, 3]):
+        for split_method in ("split_map", "split_mask"):
+            dec = SplitAdditiveRNADecoder(
+                n_input=6,
+                n_output=10,
+                n_split=3,
+                split_method=split_method,
+                n_cat_list=n_cat_list,
+                n_continuous_cov=1,
+                n_hidden=16,
+            )
+            z = torch.randn(4, 6)
+            cats_a = [torch.zeros((4, 1), dtype=torch.long) for _ in n_cat_list]
+            cats_b = [torch.full((4, 1), c - 1, dtype=torch.long) for c in n_cat_list]
+            cont = torch.randn(4, 1)
+            out_a, _, _ = dec(z, *cats_a, cont=cont)
+            out_b, _, _ = dec(z, *cats_b, cont=cont)
+            assert out_a.shape == (4, 10)
+            assert not torch.allclose(out_a, out_b)
+
+    # 2. split_mask with 1 < n_split < n_latent (d = 2) must keep each split strictly block-diagonal
+    dec_mask = SplitAdditiveRNADecoder(
+        n_input=6,
+        n_output=8,
+        n_split=3,
+        split_method="split_mask",
+        n_hidden=16,
+    )
+    z_vec = torch.tensor([[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]])
+    expected = torch.tensor(
+        [
+            [
+                [1.0, 2.0, 0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 3.0, 4.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0, 5.0, 6.0],
+            ]
+        ]
+    )
+    torch.testing.assert_close(dec_mask._apply_split(z_vec), expected)
+    z_3d = z_vec.unsqueeze(0).expand(2, 1, 6)
+    torch.testing.assert_close(dec_mask._apply_split(z_3d), expected.unsqueeze(0).expand(2, 1, 3, 6))
+
+
+def test_drvi_split_stats_and_ind_backed_duplicate_index_parity(fitted_drvi_model, tmp_path):
+    model = fitted_drvi_model["model"]
+    adata = fitted_drvi_model["adata"]
+    h5_path = tmp_path / "backed_drvi.h5ad"
+    adata.write_h5ad(h5_path)
+    backed = ad.read_h5ad(h5_path, backed="r")
+    try:
+        dup_idx = np.array([0, 0, 1, 2, 2, 2, 3, 4], dtype=np.int64)
+        st_mem = model.get_latent_dimension_stats(adata, indices=dup_idx)
+        st_bak = model.get_latent_dimension_stats(backed, indices=dup_idx)
+        for col in (
+            "reconstruction_effect",
+            "reconstruction_effect_pos",
+            "reconstruction_effect_neg",
+            "mean",
+            "variance",
+        ):
+            np.testing.assert_allclose(st_bak[col].to_numpy(), st_mem[col].to_numpy(), rtol=1e-5, atol=1e-5)
+
+        ind_mem = model.get_split_effects(adata, indices=dup_idx, method="ind", hide_vanished=False, top_n=5)
+        ind_bak = model.get_split_effects(backed, indices=dup_idx, method="ind", hide_vanished=False, top_n=5)
+        np.testing.assert_allclose(ind_bak["scores"].to_numpy(), ind_mem["scores"].to_numpy(), rtol=1e-5, atol=1e-5)
+    finally:
+        backed.file.close()
+
+
 @pytest.fixture(scope="module")
 def fitted_drvi_model(tmp_path_factory):
     scvi.settings.seed = 0
