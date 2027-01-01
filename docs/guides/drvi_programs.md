@@ -176,6 +176,13 @@ HDProVI's DRVI consensus workflow complements RNA-only matrix and VAE factorizat
 
 ### What to expect in practice
 
+```{figure} ../_static/user_guide/drvi_consensus_benchmark.png
+:alt: Two-panel benchmark comparing HDProVI DRVI consensus against single-seed DRVI, Vanilla DRVI, GPU cNMF, SPECTRA, MOFA-FLEX, and Mowgli on planted-truth recovery and five real CITE-seq cohorts.
+:width: 100%
+
+**a**, Planted-truth program recovery on a 9,600-cell, 16-donor CITE-seq simulation comparing single-seed DRVI (`raw z` and knockout), multi-seed `consensus_drvi_programs()`, and external baselines across precision, biological activity correlation, gene-set AUPRC, single-donor outlier recovery (`Donor P7 r`), and surface-protein coherence. **b**, Median surface-protein coherence versus maximum batch leakage ($\eta^2$, lower is better) across five real multi-donor CITE-seq cohorts (large outlined markers show medians across $n = 5$ cohorts; faint markers show individual cohorts). Strict `repro` consensus maximizes precision and protein coherence with fewer programs (`9–15` under `n_latent=32`), whereas `repro+partial` expands lineage coverage and yields the highest cell-type silhouette (`median +0.094`, `mean +0.083`).
+```
+
 In multi-donor CITE-seq simulations (covering planted lineage, continuous pathway, condition-shifted, single-donor outlier, and lane-artifact programs) and five real multi-donor CITE-seq cohorts (mouse spleen/lymph node, human PBMCs, psoriatic/SpA PBMCs, NeurIPS bone marrow, and longitudinal PBMCs), three patterns stand out:
 
 - **Consensus vs. single-seed DRVI:** Replacing raw single-seed `z` coordinates with minimum-energy, count-damped knockout prevents gene-ranking collapse on poor seeds and cuts spurious donor-condition hits. Adding multi-seed {func}`~hdprovi.consensus_drvi_programs` removes redundant splits, raises planted-truth precision on reproducible programs to `1.00`, and cleanly isolates single-donor (`max_sample_share ≈ 1.0`) and lane-artifact programs.

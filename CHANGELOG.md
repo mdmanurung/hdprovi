@@ -4,17 +4,35 @@ Changes that affect how you use the package.
 
 ## [Unreleased]
 
+## 4.2.0 (2027-01-01)
+
+### Breaking
+
+- **Default differential abundance method (`qlf_nb` + `tmm`):** `HDProVI.differential_abundance_test()` now defaults to `method="qlf_nb"` with Robinson–Oshlack pooled TMM effective library sizes (`normalization="tmm"`) and Kish effective degrees of freedom, supporting multi-covariate (`covariates=`) and continuous (`group_key=`) designs while remaining calibrated under 10-fold cell-count imbalance and major-lineage compositional shifts. The previous `method="knn_permutation"` path remains opt-in and emits an imbalance warning above 1.5-fold group cell-count differences.
+
+### Added
+
+- **Opt-in DRVI split-additive RNA decoder & multi-seed consensus gene programs:**
+  - Added self-contained `SplitAdditiveRNADecoder` (`decoder_mode="drvi"`) preserving HDProVI's physical `ambient_isotype` protein decoder, `u -> z` donor hierarchy, checkpoint `save()`/`load()`, `ArchesMixin` query surgery, and `WholeTranscriptomeDecoder` parity.
+  - Added `consensus_drvi_programs()` for multi-seed de novo gene-program discovery with minimum-energy split off-baselines (`z_off`), count-scale pseudocount knockout damping (`add_to_counts=0.5` at `reference_library_size=1e4`), exact two-pass chunked full-dataset BLAS `usage_corr` (eliminating rare-cell subsampling loss), disjoint-seed complete-linkage clustering, and sample-dominance / batch / donor-variance diagnostics.
+  - Added single-seed interpretability and collapse tools: `HDProVI.get_latent_dimension_stats()`, `HDProVI.get_split_effects()`, `HDProVI.test_split_effects()`, `check_drvi_posterior_collapse()` (integrated into `run_diagnostics()`), and `plot_latent_dimension_stats()`.
+- **Exact zero-preserving sparse RNA normalization:** Added `compute_scran_size_factors()` (pure-Python Lun–Bach–Marioni pooling deconvolution with FFT-accelerated solver) and `normalize_sparse_counts()` (`scran_logcounts`, `pf_log1p_pf`, `log1p_cp10k`), integrated into `get_batch_corrected_counts(mode="ratio", normalization=...)` and `WholeTranscriptomeDecoder.predict(normalization=...)`.
+- **Differential expression upgrades:** Added DESeq2 median-of-ratios counterfactual RNA size-factor normalization, general donor OLS + `limma::treat` covariate adjustment (`covariates=`) in `differential_expression()` and `get_sample_covariate_effects()`, group-blind protein low-expression/foreground filtering before Smyth EB variance pooling, raw pseudobulk diagnostic columns (`raw_lfc`, `raw_mean_g1`, `raw_mean_g2`, `raw_pct_nz_*`), opt-in `pseudocount="auto"`, and opt-in efficiency-harmonized observed-cell `protein_mode="native_posterior"`.
+- **scverse interoperability & alignment diagnostics:** Added `scvi.hub` ambient/metadata sidecar mirroring, canonical `MuData` / `LIANA+` / `scirpy` / pseudobulk interoperability, `evaluate_modality_alignment()`, and `latent_active_units()`.
+
+### Changed
+
+- **Documentation restructuring & prose overhaul:** Reorganized user documentation to `scvi-tools` / `scverse` guide cadence (including the new `docs/guides/drvi_programs.md` guide with rare-cell and 6-method workflow guidance), refreshed architecture and ambient-isotype plate SVGs, updated install pins to `@v4.2.0`, and polished prose across all 13 user-facing docs.
+
 ### Fixed
 
-- **Bright-expresser posterior tail inversion:** Fixed `HDProVAE._bayes_posterior_positivity()` so high-count positive cells retain high `positive_probability` under `outlier_bg_prob > 0` while preserving aggregate spike suppression on negative cells.
-- **Composite-null `limma::treat` EB-t DE & counterfactual hardening:** Upgraded `HDProVI.differential_expression()` to exact McCarthy & Smyth (2009) `limma::treat` composite-null testing (`H0: |LFC| <= delta`, reducing to Smyth 2004 when `delta=0`), ordered DE tables by kept status and `eb_pvalue`, intersected `admissibility` support masks across contrasted donors/groups, excluded unstained/RNA-only batches from multi-batch protein averaging (`transform_batch=None`), and documented counterfactual DE honestly as exploratory screening (recommending raw pseudobulk count GLMs from `export_pseudobulk()` for formal DE claims).
-- **Sparse `MuData` zero-count batch protein indexing:** Fixed initialization and inference when `setup_mudata()` uses a sparse protein matrix with a zero-count protein in one batch.
-- **Combined RNA+ADT ambient soup extraction & lane fallback:** `estimate_rna_ambient_per_sample()` now strips `adt_features` from combined RNA+ADT `LaneAmbientInput` inputs, preserves `gene_ids` alignment across lanes, and adds opt-in `missing_lane_fallback="pooled"`.
-- **Installation tag & documentation alignment:** Updated stale `@v3.0.0` installation tag references to `@v4.1.0`, synced user-guide captions and metrics with the v4.1 cold-rebuild outputs and `gamma_poisson` `native_posterior` numbers, updated package author metadata in `pyproject.toml`, and extended CI `twine check --strict` to verify both wheels and sdists (`dist/*`).
+- **Bright-expresser posterior tail inversion & core model hardening:** Fixed `HDProVAE._bayes_posterior_positivity()` so high-count positive cells retain high `positive_probability` under `outlier_bg_prob > 0`, fixed `EncoderUZ` gradients, sample ambient prior scaling, CUDA stream safety, early-stopping KL warm-up gating, and `WholeTranscriptomeDecoder` determinism.
+- **Composite-null `limma::treat` EB-t DE & counterfactual hardening:** Upgraded `HDProVI.differential_expression()` to exact McCarthy & Smyth (2009) `limma::treat` composite-null testing (`H0: |LFC| <= delta`), intersected `admissibility` support masks across contrasted groups, excluded unstained/RNA-only batches from multi-batch protein averaging (`transform_batch=None`), fixed OT mass scaling and multi-panel DE, and documented counterfactual DE explicitly as exploratory screening (recommending raw pseudobulk count GLMs from `export_pseudobulk()` for formal DE).
+- **Sparse `MuData` & ambient RNA preprocessing:** Fixed sparse `MuData` zero-count batch protein indexing, stripped `adt_features` from combined RNA+ADT `LaneAmbientInput` inputs in `estimate_rna_ambient_per_sample()` with `gene_ids` alignment and opt-in `missing_lane_fallback="pooled"`, and hardened scAR initialization and sparse log statistics.
 - **Checkpoint persistence, query mapping, diagnostics & statistical hardening:**
-  - Persisted `_batch_protein_mask` and `n_obs_per_batch` in `HDProVAE` checkpoints while keeping strict backward compatibility with legacy state dicts, and hardened `load_query_data()`, `WholeTranscriptomeDecoder`, and ambient/isotype calibration diagnostics (adding `ISOTYPE_CALIBRATION_DRIFT`).
-  - Fixed paired within-donor `differential_abundance_test()` double-zero count artifacts and guarded `n_cells < k`; added Wang et al. (2009) leave-one-out kNN KL bias correction and removed rare-type mass extrapolation in `decompose_sample_divergence()`; tightened extrapolation and partial-panel support masks in `predict_covariate_counterfactual()` and `ot_counterfactual_pairing()`.
-  - Restored `torch.distributions.Distribution._validate_args` after failed `train()` calls, supported `scipy.sparse.csr_array` in `estimate_adt_ambient()`, clarified raw integer count-GLM guidance and multi-capture `donor_key` warnings in `export_pseudobulk()`, and removed obsolete internal benchmark, review, ADR, and legacy-oracle directories alongside hardcoded cluster paths.
+  - Persisted `_batch_protein_mask` and `n_obs_per_batch` in `HDProVAE` checkpoints with full legacy compatibility, preserved query ambient/metadata sidecars across `load_query_data()`, and added `ISOTYPE_CALIBRATION_DRIFT` and ASHA warm-up alignment.
+  - Fixed paired within-donor `differential_abundance_test()` double-zero artifacts, added Wang et al. (2009) leave-one-out kNN KL bias correction in `decompose_sample_divergence()`, tightened extrapolation support masks in `predict_covariate_counterfactual()` and `ot_counterfactual_pairing()`, and deduplicated `cell_idx` in `_compute_drvi_split_off_baseline()` for exact backed vs. in-memory parity.
+  - Restored `torch.distributions.Distribution._validate_args` after failed `train()` calls, supported `scipy.sparse.csr_array` in `estimate_adt_ambient()`, removed hardcoded private cluster paths from tests, fixed `SplitAdditiveRNADecoder` Sphinx autosummary inherited-member filtering, and extended CI `twine check --strict` to verify both wheels and sdists (`dist/*`).
 
 ## 4.1.0 (2026-12-29)
 

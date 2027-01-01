@@ -1,7 +1,7 @@
 # Single source of truth for HDProVI manuscript evaluations and figures
 manuscript:
   package: hdprovi
-  version: "4.1.0"
+  version: "4.2.0"
   training_seeds: [20261107, 20261108, 20261109, 20261110, 20261111]
   mc_samples_eval: 25
   metric_ddof: 1

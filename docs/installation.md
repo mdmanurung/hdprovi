@@ -4,14 +4,14 @@ HDProVI requires **Python 3.12 or newer**. We recommend [uv][], which manages Py
 
 ## Release version
 
-HDProVI is not on PyPI yet. Install the `v4.1.0` release directly from its GitHub tag:
+HDProVI is not on PyPI yet. Install the `v4.2.0` release directly from its GitHub tag:
 
 :::::{tab-set}
 ::::{tab-item} uv
 :sync: uv
 
 ```bash
-uv add git+https://github.com/mdmanurung/hdprovi.git@v4.1.0
+uv add git+https://github.com/mdmanurung/hdprovi.git@v4.2.0
 ```
 ::::
 
@@ -19,7 +19,7 @@ uv add git+https://github.com/mdmanurung/hdprovi.git@v4.1.0
 :sync: pip
 
 ```bash
-pip install git+https://github.com/mdmanurung/hdprovi.git@v4.1.0
+pip install git+https://github.com/mdmanurung/hdprovi.git@v4.2.0
 ```
 ::::
 :::::
@@ -57,7 +57,7 @@ Install optional extras when you need Ray Tune hyperparameter search or built-in
 | Extra | Adds | Install (`pip` / `uv`) |
 | --- | --- | --- |
 | `autotune` | Hyperparameter search with {func}`~hdprovi.run_autotune` (Ray Tune, hyperopt, `scib-metrics` via `scvi-tools[autotune]`, plus `muon` for `MuData`) | `pip install "hdprovi[autotune] @ git+https://github.com/mdmanurung/hdprovi.git"` |
-| `plots` | Diagnostic and decontamination figures with {func}`~hdprovi.diagnostics.plot_diagnostic_report` and {func}`~hdprovi.diagnostics.plot_decontamination_diff` (`matplotlib`) | `pip install "hdprovi[plots] @ git+https://github.com/mdmanurung/hdprovi.git"` |
+| `plots` | Diagnostic, decontamination, and DRVI split-activity figures with {func}`~hdprovi.diagnostics.plot_diagnostic_report`, {func}`~hdprovi.diagnostics.plot_decontamination_diff`, and {func}`~hdprovi.diagnostics.plot_latent_dimension_stats` (`matplotlib`) | `pip install "hdprovi[plots] @ git+https://github.com/mdmanurung/hdprovi.git"` |
 
 With `uv`, specify the extra in brackets, for example: `uv add "hdprovi[autotune] @ git+https://github.com/mdmanurung/hdprovi.git"`.
 
