@@ -12,6 +12,7 @@ Covers:
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import anndata as ad
@@ -30,7 +31,8 @@ from hdprovi.diagnostics import check_drvi_posterior_collapse
 from hdprovi.module import SplitAdditiveRNADecoder
 from tests.conftest import _build_multidonor_citeseq
 
-MULE_H5AD = Path("/exports/para-lipg-hpc/mdmanurung/hdprovi/experiments/2026-12-14-public-data-function-tests/rest_unchecked/backed_copy.h5ad")
+_MULE_H5AD_ENV = os.environ.get("HDPROVI_MULE_H5AD", "")
+MULE_H5AD = Path(_MULE_H5AD_ENV) if _MULE_H5AD_ENV else None
 
 matplotlib.use("Agg")
 
@@ -85,7 +87,9 @@ def fitted_drvi_model(tmp_path_factory):
     adata = fx["adata"].copy()
     samples = sorted(adata.obs["sample"].astype(str).unique().tolist())
     adata.obs["age"] = adata.obs["sample"].astype(str).map({s: float(25 + 5 * i) for i, s in enumerate(samples)})
-    adata.obs["sex"] = adata.obs["sample"].astype(str).map({s: ("F" if i % 2 == 0 else "M") for i, s in enumerate(samples)})
+    adata.obs["sex"] = (
+        adata.obs["sample"].astype(str).map({s: ("F" if i % 2 == 0 else "M") for i, s in enumerate(samples)})
+    )
 
     ambient = estimate_adt_ambient_per_sample(
         {sid: fx["lanes"][sid] for sid in samples},
@@ -200,10 +204,22 @@ def test_drvi_end_to_end_interpretability_diagnostics_and_plotting(fitted_drvi_m
 
     # 4. Differential expression auto DESeq2 size-factor guard on DRVI (off at delta=0.1, on at delta=0.2)
     de_d01 = model.differential_expression(
-        adata, group1="treated", group2="control", group_key="condition", delta=0.1, n_bootstrap=20, switched_off_proteins=[]
+        adata,
+        group1="treated",
+        group2="control",
+        group_key="condition",
+        delta=0.1,
+        n_bootstrap=20,
+        switched_off_proteins=[],
     )
     de_d02 = model.differential_expression(
-        adata, group1="treated", group2="control", group_key="condition", delta=0.2, n_bootstrap=20, switched_off_proteins=[]
+        adata,
+        group1="treated",
+        group2="control",
+        group_key="condition",
+        delta=0.2,
+        n_bootstrap=20,
+        switched_off_proteins=[],
     )
     assert de_d01["rna"].attrs["normalize_size_factors"] is False
     assert de_d02["rna"].attrs["normalize_size_factors"] is True
@@ -244,8 +260,12 @@ def test_drvi_save_load_arches_wt_and_zinb_parity(fitted_drvi_model, tmp_path):
         rtol=1e-5,
         atol=1e-5,
     )
-    cf_orig = model.sample_counterfactual_expression(adata, indices=np.arange(8), target_samples=["S_0", "S_4"], n_draws=2, random_state=0)
-    cf_load = loaded.sample_counterfactual_expression(adata, indices=np.arange(8), target_samples=["S_0", "S_4"], n_draws=2, random_state=0)
+    cf_orig = model.sample_counterfactual_expression(
+        adata, indices=np.arange(8), target_samples=["S_0", "S_4"], n_draws=2, random_state=0
+    )
+    cf_load = loaded.sample_counterfactual_expression(
+        adata, indices=np.arange(8), target_samples=["S_0", "S_4"], n_draws=2, random_state=0
+    )
     np.testing.assert_allclose(cf_load["rna_rate"].values, cf_orig["rna_rate"].values, rtol=1e-5, atol=1e-5)
 
     # 2. Arches load_query_data parity (reference DRVI decoder stays frozen)
@@ -266,7 +286,9 @@ def test_drvi_save_load_arches_wt_and_zinb_parity(fitted_drvi_model, tmp_path):
     torch.testing.assert_close(q_model.module.decoder.drvi_rna.px_scale_decoder.weight.detach(), ref_w)
 
     # 3. WholeTranscriptomeDecoder parity on DRVI model
-    wt = model.fit_whole_transcriptome_decoder(adata, layer="counts", min_cells=1, epochs=2, batch_size=64, accelerator="cpu")
+    wt = model.fit_whole_transcriptome_decoder(
+        adata, layer="counts", min_cells=1, epochs=2, batch_size=64, accelerator="cpu"
+    )
     wt_pred = wt.predict(adata, layer="counts", outputs=["counts_denoised"])
     assert wt_pred["counts_denoised"].shape == adata.shape
 
@@ -274,7 +296,9 @@ def test_drvi_save_load_arches_wt_and_zinb_parity(fitted_drvi_model, tmp_path):
     scvi.settings.seed = 0
     ad_tiny = scvi.data.synthetic_iid(batch_size=32, n_genes=10, n_proteins=4, n_batches=2, n_labels=2)
     ad_tiny.obs["sample"] = np.asarray([f"s{i % 4}" for i in range(ad_tiny.n_obs)])
-    HDProVI.setup_anndata(ad_tiny, protein_expression_obsm_key="protein_expression", sample_key="sample", batch_key="batch")
+    HDProVI.setup_anndata(
+        ad_tiny, protein_expression_obsm_key="protein_expression", sample_key="sample", batch_key="batch"
+    )
 
     m_zinb = HDProVI(
         ad_tiny,
@@ -286,7 +310,9 @@ def test_drvi_save_load_arches_wt_and_zinb_parity(fitted_drvi_model, tmp_path):
         decoder_mode="drvi",
     )
     m_zinb.train(max_epochs=2, accelerator="cpu", batch_size=32)
-    cf_z = m_zinb.sample_counterfactual_expression(ad_tiny, indices=np.arange(6), target_samples=["s0", "s1"], n_draws=2)
+    cf_z = m_zinb.sample_counterfactual_expression(
+        ad_tiny, indices=np.arange(6), target_samples=["s0", "s1"], n_draws=2
+    )
     assert np.isfinite(cf_z["rna_rate"].values).all()
 
     # MLP model rejects DRVI-only methods cleanly while still supporting get_latent_dimension_stats
@@ -300,9 +326,13 @@ def test_drvi_save_load_arches_wt_and_zinb_parity(fitted_drvi_model, tmp_path):
         m_mlp.test_split_effects(ad_tiny, group1=["s0", "s1"], group2=["s2", "s3"])
 
 
-@pytest.mark.skipif(not MULE_H5AD.exists(), reason="Real Mulè PBMC h5ad not present on this machine")
+@pytest.mark.skipif(
+    MULE_H5AD is None or not MULE_H5AD.exists(),
+    reason="Set HDPROVI_MULE_H5AD to run real Mulè PBMC test",
+)
 def test_drvi_real_mule_pbmc_subset_interpretability_and_split_tests():
     """Real public PBMC arm: verify DRVI decoder + split effects + donor split test end-to-end."""
+    assert MULE_H5AD is not None
     full = ad.read_h5ad(MULE_H5AD, backed="r")
     obs = full.obs[["sample", "batch", "sex", "age_group"]].copy()
     for c in obs.columns:

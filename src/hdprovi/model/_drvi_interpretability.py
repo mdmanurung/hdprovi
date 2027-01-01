@@ -194,7 +194,9 @@ def _compute_drvi_split_off_baseline(
     extrapolating out-of-distribution.
     """
     drvi_rna = _require_drvi_decoder(model, "consensus_drvi_programs")
-    loader = model._make_data_loader(adata=adata, indices=loader_idx, batch_size=batch_size, shuffle=False)
+    # Deduplicate indices so z_off is identical for backed and in-memory data when cell_idx has duplicates.
+    uniq_idx = np.unique(loader_idx)
+    loader = model._make_data_loader(adata=adata, indices=uniq_idx, batch_size=batch_size, shuffle=False)
     z_parts: list[np.ndarray] = []
     combo_counts: dict[tuple[int, ...], int] = {}
     cont_sum: np.ndarray | None = None

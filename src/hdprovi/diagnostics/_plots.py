@@ -303,7 +303,11 @@ def plot_latent_dimension_stats(
     # Panel 1: reconstruction_effect (or variance fallback)
     ax0 = axes[0, 0]
     has_recon = "reconstruction_effect" in df.columns and df["reconstruction_effect"].notna().any()
-    y0 = df["reconstruction_effect"].to_numpy(dtype=np.float64) if has_recon else df["variance"].to_numpy(dtype=np.float64)
+    y0 = (
+        df["reconstruction_effect"].to_numpy(dtype=np.float64)
+        if has_recon
+        else df["variance"].to_numpy(dtype=np.float64)
+    )
     ax0.plot(x, y0, color="#a0aec0", lw=1.0, zorder=1)
     ax0.scatter(x[~van], y0[~van], s=28, color="#2b6cb0", label="Active", zorder=2)
     if van.any():

@@ -7,6 +7,7 @@ import pytest
 
 import hdprovi
 import hdprovi.diagnostics
+import hdprovi.model
 import hdprovi.preprocessing
 from hdprovi import (
     AmbientProfile,
@@ -15,6 +16,7 @@ from hdprovi import (
     RnaAmbientProfile,
     WholeTranscriptomeDecoder,
 )
+from hdprovi.module import SplitAdditiveRNADecoder
 
 # These always raise, whatever the arguments.
 UNSUPPORTED = {"get_likelihood_parameters", "minify_adata"}
@@ -24,6 +26,7 @@ PUBLIC_CLASSES = (
     AmbientProfile,
     RnaAmbientProfile,
     DiagnosticReport,
+    SplitAdditiveRNADecoder,
 )
 
 
@@ -57,7 +60,7 @@ def _public_callables() -> dict[str, object]:
                 attr = getattr(pub_cls, name)
                 if callable(attr):
                     found[f"{pub_cls.__name__}.{name}"] = inspect.unwrap(getattr(attr, "__func__", attr))
-    for module in (hdprovi, hdprovi.diagnostics, hdprovi.preprocessing):
+    for module in (hdprovi, hdprovi.diagnostics, hdprovi.model, hdprovi.preprocessing):
         for name in module.__all__:
             if inspect.isfunction(getattr(module, name)):
                 found[f"{module.__name__}.{name}"] = getattr(module, name)

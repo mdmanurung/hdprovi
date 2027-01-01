@@ -138,12 +138,12 @@ class _CohortMixin:
             MC draws from ``q(u|x)``; ``> 1`` scores ``log E_q[p(u)]``, a smoothed
             alternative to the plug-in ``log p(E[u])``, not a bias correction.
             Outputs from ``1`` and ``> 1`` sit on different scales; do not mix them.
-            See :func:`~hdprovi._stats.differential_abundance`.
+            See :func:`~hdprovi.model._cohort.differential_abundance`.
             Default ``1`` is deterministic.
         density_estimator
             ``"posterior"`` (default, unchanged MrVI aggregated posterior), ``"knn"``
             (neighbour-count density ratio in ``u``). ``"knn"`` is an opt-in
-            calibration for the noise of per-cell posterior scales; see :func:`~hdprovi._stats.differential_abundance` for how each
+            calibration for the noise of per-cell posterior scales; see :func:`~hdprovi.model._cohort.differential_abundance` for how each
             maps onto ``log_probs`` and the covariate outputs.
         k
             Neighbours per query cell for ``"knn"``.

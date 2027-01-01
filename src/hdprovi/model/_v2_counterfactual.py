@@ -2199,11 +2199,7 @@ def get_sample_covariate_effects(
     if eff_pseudocount <= 0 or protein_pseudocount <= 0:
         raise ValueError("pseudocount and protein_pseudocount must be positive.")
     if normalize_size_factors == "auto":
-        use_sf = (
-            float(delta) >= 0.2
-            if getattr(model.module, "decoder_mode", "mlp") == "drvi"
-            else float(delta) > 0.0
-        )
+        use_sf = float(delta) >= 0.2 if getattr(model.module, "decoder_mode", "mlp") == "drvi" else float(delta) > 0.0
     elif isinstance(normalize_size_factors, bool):
         use_sf = normalize_size_factors
     else:
@@ -3557,11 +3553,7 @@ def donor_bootstrapped_differential_expression(
     if protein_mode not in ("counterfactual", "native_posterior"):
         raise ValueError(f"protein_mode must be 'counterfactual' or 'native_posterior'; got {protein_mode!r}.")
     if normalize_size_factors == "auto":
-        use_sf = (
-            float(delta) >= 0.2
-            if getattr(model.module, "decoder_mode", "mlp") == "drvi"
-            else float(delta) > 0.0
-        )
+        use_sf = float(delta) >= 0.2 if getattr(model.module, "decoder_mode", "mlp") == "drvi" else float(delta) > 0.0
     elif isinstance(normalize_size_factors, bool):
         use_sf = normalize_size_factors
     else:
@@ -3790,12 +3782,9 @@ def donor_bootstrapped_differential_expression(
             else np.zeros(len(gene_names), dtype=bool)
         )
         prot_low_excl = (
-            (
-                (np.isfinite(pooled_p) & (pooled_p < float(min_protein_mean)))
-                | (np.isfinite(pooled_fg) & (pooled_fg < float(min_protein_fg_prob)))
-            )
-            & (~prot_excl_mask)
-        )
+            (np.isfinite(pooled_p) & (pooled_p < float(min_protein_mean)))
+            | (np.isfinite(pooled_fg) & (pooled_fg < float(min_protein_fg_prob)))
+        ) & (~prot_excl_mask)
 
         def _build_cov_table(
             mat_u: np.ndarray,
@@ -3840,9 +3829,7 @@ def donor_bootstrapped_differential_expression(
         rna_df = _build_cov_table(
             rna_mat, gene_names, eff_pseudocount, np.zeros(len(gene_names), dtype=bool), rna_low_excl, rna_diag
         )
-        prot_df = _build_cov_table(
-            prot_mat, prot_names, protein_pseudocount, prot_excl_mask, prot_low_excl, prot_diag
-        )
+        prot_df = _build_cov_table(prot_mat, prot_names, protein_pseudocount, prot_excl_mask, prot_low_excl, prot_diag)
         prot_df["mean_fg_prob"] = pooled_fg
         permutation_attrs: dict[str, Any] = {}
         if n_permutations > 0:
@@ -4081,12 +4068,9 @@ def donor_bootstrapped_differential_expression(
     pooled_p = _nanmean_cols(prot_mat)
     pooled_fg = _nanmean_cols(prot_fg_mat)
     prot_low_excl = (
-        (
-            (np.isfinite(pooled_p) & (pooled_p < float(min_protein_mean)))
-            | (np.isfinite(pooled_fg) & (pooled_fg < float(min_protein_fg_prob)))
-        )
-        & (~prot_excl_mask)
-    )
+        (np.isfinite(pooled_p) & (pooled_p < float(min_protein_mean)))
+        | (np.isfinite(pooled_fg) & (pooled_fg < float(min_protein_fg_prob)))
+    ) & (~prot_excl_mask)
 
     rna_df = _dirichlet_bootstrap_de_table(
         r_g1,

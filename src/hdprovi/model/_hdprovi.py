@@ -292,9 +292,10 @@ class HDProVI(_DiagnosticsMixin, _CounterfactualMixin, _CohortMixin, _IOMixin, T
         the RNA likelihood as plain Negative Binomial.
     decoder_mode
         RNA decoder architecture: ``"mlp"`` (default, fastest and highest counterfactual LFC
-        fidelity) or ``"drvi"`` (opt-in experimental DRVI-style split-additive ``logsumexp`` RNA
-        decoder for sparse, disentangled gene-program discovery via :meth:`get_split_effects` and
-        :meth:`test_split_effects`, leaving the physical protein decoder untouched).
+        fidelity) or ``"drvi"`` (opt-in DRVI-style split-additive ``logsumexp`` RNA decoder for
+        sparse, disentangled gene-program discovery via :func:`~hdprovi.consensus_drvi_programs`,
+        :meth:`get_split_effects`, and :meth:`test_split_effects`, leaving the physical protein
+        decoder untouched).
     drvi_kwargs
         Optional mapping of keyword overrides forwarded to
         :class:`~hdprovi.module._drvi.SplitAdditiveRNADecoder` when ``decoder_mode="drvi"``

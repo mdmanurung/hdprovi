@@ -151,8 +151,11 @@ def test_de_min_group_mean_filters_sparse_genes(fit):
         min_group_mean=1e6,
         switched_off_proteins=[],
     )
+    assert res_high["rna"]["excluded_low_expression"].all()
     assert res_high["rna"]["is_de_fdr"].sum() == 0
-    assert res_high["rna"]["lfc_mean"].isna().all()
+    assert res_high["rna"]["is_de_eb"].sum() == 0
+    assert res_high["rna"]["eb_pvalue"].isna().all()
+    assert res_high["rna"]["expected_fdr"].isna().all()
 
 
 def test_concordance_flag_reports_the_drop_threshold(fit):

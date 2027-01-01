@@ -767,14 +767,7 @@ def _tmm_edgeR_pooled(
         hi_a = m_n - lo_a
         rank_m = np.argsort(np.argsort(m_val))
         rank_a = np.argsort(np.argsort(a_val))
-        keep = (
-            (rank_m >= lo_m)
-            & (rank_m < hi_m)
-            & (rank_a >= lo_a)
-            & (rank_a < hi_a)
-            & np.isfinite(v_m)
-            & (v_m > 0.0)
-        )
+        keep = (rank_m >= lo_m) & (rank_m < hi_m) & (rank_a >= lo_a) & (rank_a < hi_a) & np.isfinite(v_m) & (v_m > 0.0)
         if int(keep.sum()) == 0:
             keep = np.isfinite(v_m) & (v_m > 0.0)
         if int(keep.sum()) == 0:
@@ -1332,14 +1325,10 @@ def differential_abundance_test(
         raise ValueError(f"Unsupported method {method!r}; choose 'qlf_nb' or 'knn_permutation'.")
 
     cov_list = (
-        []
-        if covariates is None
-        else ([covariates] if isinstance(covariates, str) else [str(c) for c in covariates])
+        [] if covariates is None else ([covariates] if isinstance(covariates, str) else [str(c) for c in covariates])
     )
     resolved_min_samples = (
-        int(min_samples_per_group)
-        if min_samples_per_group is not None
-        else (4 if resolved_method == "qlf_nb" else 8)
+        int(min_samples_per_group) if min_samples_per_group is not None else (4 if resolved_method == "qlf_nb" else 8)
     )
 
     if isinstance(n_permutations, bool) or not isinstance(n_permutations, (int, np.integer)) or int(n_permutations) < 1:

@@ -12,6 +12,7 @@ Covers:
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -34,7 +35,8 @@ from hdprovi.model._v2_counterfactual import (
 )
 from tests.conftest import _build_multidonor_citeseq
 
-MULE_H5AD = Path("/exports/para-lipg-hpc/mdmanurung/hdprovi/experiments/2026-12-14-public-data-function-tests/rest_unchecked/backed_copy.h5ad")
+_MULE_H5AD_ENV = os.environ.get("HDPROVI_MULE_H5AD", "")
+MULE_H5AD = Path(_MULE_H5AD_ENV) if _MULE_H5AD_ENV else None
 
 
 @pytest.fixture(scope="module")
@@ -448,8 +450,12 @@ def test_tmm_edgeR_pooled_zero_fallbacks_on_low_count_matrix():
     assert np.isfinite(eff_lib).all() and (eff_lib > 0).all()
 
 
-@pytest.mark.skipif(not MULE_H5AD.exists(), reason="Real Mulè PBMC h5ad not present on this machine")
+@pytest.mark.skipif(
+    MULE_H5AD is None or not MULE_H5AD.exists(),
+    reason="Set HDPROVI_MULE_H5AD to run real Mulè PBMC test",
+)
 def test_real_mule_pbmc_da2c_recovers_mait_aging_and_controls_sex_and_10x_imbalance():
+    assert MULE_H5AD is not None
     a = ad.read_h5ad(MULE_H5AD, backed="r")
     obs = a.obs[["sample", "batch", "celltypist", "sex", "age", "age_group"]].copy()
     a.file.close()

@@ -11,6 +11,7 @@ Covers:
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import anndata as ad
@@ -27,8 +28,10 @@ from hdprovi import (
     normalize_sparse_counts,
 )
 
-MULE_H5AD = Path("/exports/para-lipg-hpc/mdmanurung/hdprovi/experiments/2026-12-14-public-data-function-tests/rest_unchecked/backed_copy.h5ad")
-MULE_MODEL_DIR = Path("/exports/para-lipg-hpc/mdmanurung/hdprovi/experiments/2026-12-29-v41-refresh/e2e_v41/mule_ref_model")
+_MULE_H5AD_ENV = os.environ.get("HDPROVI_MULE_H5AD", "")
+_MULE_MODEL_ENV = os.environ.get("HDPROVI_MULE_MODEL_DIR", "")
+MULE_H5AD = Path(_MULE_H5AD_ENV) if _MULE_H5AD_ENV else None
+MULE_MODEL_DIR = Path(_MULE_MODEL_ENV) if _MULE_MODEL_ENV else None
 
 
 def _simulate_asymmetric_comp_counts(seed: int = 301) -> dict[str, object]:
@@ -184,15 +187,20 @@ def test_hdprovi_batch_corrected_and_wt_decoder_sparse_normalization_integration
 
     # Warns when normalizing a gene subset without precomputed full-transcriptome size_factors
     with pytest.warns(UserWarning, match="gene subset"):
-        wt.predict(ad_tiny, genes=list(ad_tiny.var_names[:5]), compute_batch_corrected=True, normalization="pf_log1p_pf")
+        wt.predict(
+            ad_tiny, genes=list(ad_tiny.var_names[:5]), compute_batch_corrected=True, normalization="pf_log1p_pf"
+        )
 
 
 @pytest.mark.skipif(
-    not (MULE_H5AD.exists() and (MULE_MODEL_DIR / "hdprovi_meta.json").exists()),
-    reason="Real Mulè PBMC h5ad or cached v4.1 mule_ref_model not present on this machine",
+    MULE_H5AD is None
+    or MULE_MODEL_DIR is None
+    or not (MULE_H5AD.exists() and (MULE_MODEL_DIR / "hdprovi_meta.json").exists()),
+    reason="Set HDPROVI_MULE_H5AD and HDPROVI_MULE_MODEL_DIR to run real Mulè PBMC test",
 )
 def test_real_mule_pbmc_bc_ratio_sparse_normalization_reduces_pc1_depth_confounding():
     """Real public PBMC arm: scran_logcounts cuts PC1 depth confounding on HDProVI bc_ratio with exact zeros."""
+    assert MULE_H5AD is not None and MULE_MODEL_DIR is not None
     meta = json.loads((MULE_MODEL_DIR / "hdprovi_meta.json").read_text())
     ref_samples = {str(s) for s in meta["sample_names"] if not str(s).startswith("unstained")}
     full = ad.read_h5ad(MULE_H5AD, backed="r")
@@ -209,10 +217,18 @@ def test_real_mule_pbmc_bc_ratio_sparse_normalization_reduces_pc1_depth_confound
         sub.obs["is_unstained"] = False
 
     model = HDProVI.load(MULE_MODEL_DIR, adata=sub, accelerator="cpu")
-    bc_cnt = model.get_batch_corrected_counts(sub, mode="ratio", normalization="counts", n_draws=2, random_state=0)["rna"]
-    bc_cp = model.get_batch_corrected_counts(sub, mode="ratio", normalization="log1p_cp10k", n_draws=2, random_state=0)["rna"]
-    bc_sc = model.get_batch_corrected_counts(sub, mode="ratio", normalization="scran_logcounts", n_draws=2, random_state=0)["rna"]
-    bc_pf = model.get_batch_corrected_counts(sub, mode="ratio", normalization="pf_log1p_pf", n_draws=2, random_state=0)["rna"]
+    bc_cnt = model.get_batch_corrected_counts(sub, mode="ratio", normalization="counts", n_draws=2, random_state=0)[
+        "rna"
+    ]
+    bc_cp = model.get_batch_corrected_counts(sub, mode="ratio", normalization="log1p_cp10k", n_draws=2, random_state=0)[
+        "rna"
+    ]
+    bc_sc = model.get_batch_corrected_counts(
+        sub, mode="ratio", normalization="scran_logcounts", n_draws=2, random_state=0
+    )["rna"]
+    bc_pf = model.get_batch_corrected_counts(sub, mode="ratio", normalization="pf_log1p_pf", n_draws=2, random_state=0)[
+        "rna"
+    ]
 
     # Exact zero preservation across all 3 methods on real Mulè PBMCs
     for mat in (bc_cp, bc_sc, bc_pf):

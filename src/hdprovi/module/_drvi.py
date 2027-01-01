@@ -44,9 +44,7 @@ class StackedLinearLayer(nn.Module):
         self.n_stacks = int(n_stacks)
         self.in_features = int(in_features)
         self.out_features = int(out_features)
-        self.weight = nn.Parameter(
-            torch.empty((self.n_stacks, self.out_features, self.in_features), **factory_kwargs)
-        )
+        self.weight = nn.Parameter(torch.empty((self.n_stacks, self.out_features, self.in_features), **factory_kwargs))
         if bias:
             self.bias: nn.Parameter | None = nn.Parameter(
                 torch.empty((self.n_stacks, self.out_features), **factory_kwargs)
@@ -338,8 +336,21 @@ class SplitAdditiveRNADecoder(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
         """Decode ``z`` into ``(px_scale_logit, px_dropout_logit, per_split_scale_logit)``.
 
-        ``per_split_scale_logit`` has shape ``(*, n_split, n_genes)`` when ``self.inspect_mode``
-        is ``True``, else ``None``.
+        Parameters
+        ----------
+        z
+            Latent tensor of shape ``(..., n_latent)``.
+        *cat_list
+            Optional categorical covariate index tensors matching ``n_cat_list``.
+        cont
+            Optional continuous covariate tensor of shape ``(..., n_continuous_cov)``.
+
+        Returns
+        -------
+        tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]
+            ``(px_scale_logit, px_dropout_logit, per_split_scale_logit)``, where
+            ``per_split_scale_logit`` has shape ``(..., n_split, n_genes)`` when
+            ``self.inspect_mode`` is ``True`` and ``None`` otherwise.
         """
         z_split = self._apply_split(z)
         cats = self._filter_cats(cat_list)

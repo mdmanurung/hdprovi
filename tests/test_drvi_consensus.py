@@ -176,7 +176,7 @@ def test_chunked_col_pearson_log1p_parity_and_stability():
 @pytest.fixture(scope="module")
 def three_seed_drvi_models():
     rng = np.random.default_rng(123)
-    ad = scvi.data.synthetic_iid(batch_size=48, n_genes=40, n_proteins=8, n_batches=2, n_labels=3)
+    ad = scvi.data.synthetic_iid(batch_size=96, n_genes=40, n_proteins=8, n_batches=2, n_labels=3)
     # Assign 4 donors balanced across 2 batches and inject strong gene-program signal
     n_obs = ad.n_obs
     donors = np.array([f"d{i % 4}" for i in range(n_obs)])
@@ -186,7 +186,7 @@ def three_seed_drvi_models():
     labels = ad.obs["labels"].astype("category").cat.codes.to_numpy()
     for lbl in range(3):
         mask = labels == lbl
-        X[mask, lbl * 10 : (lbl + 1) * 10] += rng.poisson(25.0, size=(int(mask.sum()), 10))
+        X[mask, lbl * 10 : (lbl + 1) * 10] += rng.poisson(60.0, size=(int(mask.sum()), 10))
     ad.X = X
 
     HDProVI.setup_anndata(
@@ -209,7 +209,14 @@ def three_seed_drvi_models():
             decoder_mode="drvi",
             drvi_kwargs={"n_split": 6, "reuse_weights": "everywhere", "n_hidden": 32},
         )
-        m.train(max_epochs=15, accelerator="cpu", batch_size=48, n_epochs_kl_warmup=5, enable_progress_bar=False)
+        m.train(
+            max_epochs=35,
+            accelerator="cpu",
+            batch_size=32,
+            n_epochs_kl_warmup=25,
+            lr=5e-3,
+            enable_progress_bar=False,
+        )
         models[seed] = m
     return {"adata": ad, "models": models}
 
