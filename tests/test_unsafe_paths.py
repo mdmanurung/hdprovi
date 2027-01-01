@@ -31,7 +31,7 @@ def _trained(tmp_path=None):
 def test_minify_adata_is_rejected():
     # Before the fix: KeyError 'X_latent_qzm' from scvi internals.
     model, _ = _trained()
-    with pytest.raises(NotImplementedError, match=r"docs/user_guide\.md"):
+    with pytest.raises(NotImplementedError, match=r"docs/guides/mudata_and_query\.md"):
         model.minify_adata()
 
 
