@@ -176,3 +176,74 @@ Single-seed setup and training times alongside peak allocated CUDA VRAM (`torch.
    - Under HDProVI's hierarchical `z = z_base(u) + eps` (`MoG` prior on `u`), inactive splits sit at non-zero offsets; empirical `z_off = argmin logsumexp_g l_k` + `[ko]_+` lifted Arm 1 recovery from `1/8` to `7/7` biological programs.
    - On sparse real 4,000-HVG scRNA-seq (`arm2_sln`, `median_lib = 1,102` UMIs), undamped raw log-rate knockout (`add_to_counts=0`) gave `+9 nat` swings to near-zero ghost genes (`0.4–2.0 CPM`), depressing `reproducible` count (`3`), `hallmark_enriched_frac` (`0.000` repro / `0.156` repro+partial), and `Ifit3` AUROC (`0.479` / `0.892`). Adding count-scale damping (`add_to_counts=0.5` at `reference_library_size=1e4`, i.e., `50 CPM`) jumped `arm2_sln` `reproducible` programs `3 → 12`, Hallmark enrichment `0.000 → 0.583` (`0.658` repro+partial vs. MOFA-FLEX informed `0.367`), `Ifit3` AUROC to `0.960`, and cell-type silhouette to `0.094` (30× MOFA-FLEX informed `0.003`), while also improving Arm 1 (`mean_bio_r 0.913 → 0.921`, `P7_d1 0.794 → 0.827`, `repro_partial precision 0.667 → 0.800`, `n_cond_sig 2.0 → 1.0`).
 3. **Comparison against MOFA-FLEX:** Without any prior gene sets, `consensus_drvi_programs()` outperforms prior-informed MOFA-FLEX on both Arm 1 (cell `r`, gene AUPRC, precision, condition specificity, single-donor `P7_d1`, ADT coherence) and Arm 2 (`median_ct_auroc 0.979 vs. 0.965`, `sil_celltype 0.094 vs. 0.003`, `max_batch_eta2 0.001 vs. 0.250`, `hallmark_enriched_frac 0.658 vs. 0.367`, `Ifit3 AUROC 0.960 vs. 0.901`, `median_prot_coherence 0.542 vs. 0.438`).
+
+---
+
+## Expanded 6-Dataset × 6-Method Gene-Program Benchmark & Rare-Cell Empirical Ablations
+
+*(Provenance: `experiments/2026-12-31-drvi-mofaflex-bench/results/{cross_dataset_summary.md, cross_dataset_arm1.tsv, cross_dataset_real_means.tsv, cross_dataset_real_per_arm.tsv, rare_ablation_1_2/, rare_ablation_3/}`; SLURM GPU jobs `26432155` [Tasks 1–6], `26432186` [`rare_abl3`], and `26432428` [`gp_backfill`].)*
+
+### Benchmark cohorts (6 datasets, `159,674` total evaluated cells)
+
+1. **`arm1_sim`** (`9,600 × 2,000` RNA + `26` ADT, `16` donors, `2` batches, `8` planted programs).
+2. **`arm2_sln`** (`30,474 × 4,000` RNA + `110` ADT, `4` samples, `27` cell types, `49` mouse Hallmarks, `Ifit3` state positive control).
+3. **`arm3_mule`** (`30,000` stratified stained human PBMCs × `4,000` RNA + `87` ADT, `20` donors, `18` cell types, `45` human Hallmarks, biological `sex` positive control).
+4. **`arm4_spa`** (`30,000` stratified GSE194315 human SpA/Psoriasis PBMCs × `4,000` RNA + `239` ADT, `51` donors, `30` cell types, `45` Hallmarks).
+5. **`arm5_bmmc`** (`30,000` stratified NeurIPS 2021 / OpenProblems `OP-CITE` GSE194122 BMMCs × `4,000` RNA + `134` ADT, `12` samples, `4` sites, `45` cell types, `47` Hallmarks — Mowgli's flagship CITE-seq benchmark).
+6. **`arm6_longit`** (`30,000` stratified GSE328561 longitudinal human PBMCs × `4,000` RNA + `137` ADT, `13` captures, `7` donors, `25` cell types, `47` Hallmarks).
+
+### Six method families compared
+
+- **HDProVI DRVI** (`decoder_mode="drvi"`, `5` seeds, `0` priors, `add_to_counts=0.5`, `n_latent=16` Arm 1 / `32` real arms, `kl_warmup=40`).
+- **Vanilla RNA-only DRVI** (`scvi.external.DRVI`, `5` seeds, `0` priors, same `z_off` + `add_to_counts=0.5` knockout consensus).
+- **TrynkaLab GPU cNMF** (`TrynkaLab/cNMF@main` `cnmf 1.7.1`, `20` GPU coordinate-descent iterations + `5` single replicates, `K=16` Arm 1 / `32` real arms, `60–106s` total per 30k arm).
+- **MOFA-FLEX `0.1.2`** (`informed` with all Hallmarks, `uninformed`, and `signed`, `3` seeds each).
+- **SPECTRA `0.2.1`** (`informed` global mode seeded with all Hallmarks + `10` de novo factors, `3` seeds, GPU-accelerated exact loss).
+- **Mowgli `0.1.0`** (OT-iNMF on paired RNA + shifted-CLR ADT, `3` seeds; audited and run with `optim="adam", lr=0.05, w_regularization=0.001` after verifying default `LBFGS` in `float32` with `w_reg=0.05` collapsed to `W = 1/K` at `N >= 9.6k`).
+
+### Table A — Arm 1 planted truth (`arm1_sim`, all 6 method families)
+
+| Family | `K` | Redund. | Recall6 | Prec | Bio `r` | AUPRC | `P5_ifn` | `P6_cond` | Cond sig | `P7_d1` | `A_lane` | Null FWER | Max batch $\eta^2$ | ADT coh. | Pair `r` / `gcos` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`drvi_consensus_repro`** | **7.0** | **0.0** | **1.000** | **1.000** | **0.921** | **1.000** | **0.919** | **0.936** | **1.0** | **0.827** | 0.030 | 0.02 | 0.019 | **0.737** | — |
+| `drvi_consensus_repro_partial` | 10.0 | **0.0** | **1.000** | 0.800 | **0.921** | **1.000** | **0.919** | **0.936** | **1.0** | **0.827** | 0.914 | 0.04 | 0.133 | 0.540 | — |
+| `vanilla_drvi_consensus_repro` | 9.0 | **0.0** | **1.000** | 0.889 | 0.911 | **1.000** | 0.869 | 0.890 | **1.0** | **0.879** | 0.966 | 0.06 | 0.019 | 0.564 | — |
+| `cnmf_consensus` (TrynkaLab GPU) | 16.0 | **0.0** | **1.000** | 0.438 | 0.824 | **1.000** | 0.893 | 0.848 | 3.0 | 0.268 | 0.909 | 0.04 | 0.818 | 0.065 | — |
+| `spectra_informed` (3-seed mean) | 16.0 | 4.0 | **1.000** | 0.688 | 0.730 | 0.746 | 0.818 | 0.750 | 4.3 | 0.146 | 0.808 | 0.02 | 0.603 | 0.410 | 0.920 / 0.929 |
+| `mofaflex_informed` (3-seed mean) | 15.0 | 2.0 | 0.889 | 0.489 | 0.659 | 0.631 | 0.546 | 0.699 | 5.3 | 0.020 | 0.017 | 0.04 | 0.023 | 0.593 | 0.554 / 0.785 |
+| `mofaflex_uninformed` (3-seed mean) | 16.0 | 1.3 | 0.667 | 0.333 | 0.538 | 0.617 | 0.454 | 0.247 | 4.0 | 0.033 | 0.021 | 0.04 | 0.028 | 0.475 | 0.487 / 0.698 |
+| `mowgli` (fixed Adam, 3-seed mean) | 16.0 | 2.7 | 0.722 | 0.417 | 0.494 | 0.070 | 0.087 | 0.428 | 2.3 | 0.034 | 0.079 | 0.06 | 0.006 | 0.374 | 0.494 / 0.165 |
+
+### Table B — Macro-average across 5 real CITE-seq cohorts (`arm2_sln`, `arm3_mule`, `arm4_spa`, `arm5_bmmc`, `arm6_longit`)
+
+| Family | `K` | Med CT AUROC | Min CT AUROC | CT Spec | Sil CT | KM ARI | KM NMI | Max batch $\eta^2$ | ADT coh. | Hallmark | Null FWER | Pair `r` / `gcos` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`drvi_consensus_repro_partial`** | 41.0 | 0.976 | 0.825 | 0.447 | **0.083** | 0.291 | 0.601 | 0.108 | 0.558 | 0.727 | 0.07 | — |
+| **`drvi_consensus_repro`** | 11.2 | 0.923 | 0.616 | 0.493 | -0.018 | 0.269 | 0.553 | 0.071 | **0.584** | 0.711 | 0.04 | — |
+| `drvi_single_ko` (5-seed mean) | 42.8 | 0.968 | 0.819 | 0.412 | 0.062 | 0.326 | 0.604 | 0.083 | 0.506 | 0.662 | 0.04 | 0.587 / 0.257 |
+| `drvi_single_z` (5-seed mean) | 55.7 | 0.940 | 0.743 | 0.191 | 0.066 | 0.312 | 0.621 | 0.043 | 0.607 | 0.253 | 0.04 | 0.688 / 0.019 |
+| `vanilla_drvi_consensus_repro` | 31.4 | 0.978 | 0.806 | **0.590** | 0.080 | 0.340 | 0.616 | 0.070 | 0.327 | 0.753 | 0.05 | — |
+| `vanilla_drvi_consensus_repro_partial` | 55.4 | **0.984** | **0.878** | 0.467 | 0.069 | 0.395 | 0.634 | 0.082 | 0.253 | 0.693 | 0.04 | — |
+| `cnmf_consensus` (TrynkaLab GPU) | 32.0 | 0.958 | 0.825 | 0.364 | 0.053 | **0.406** | **0.653** | 0.117 | 0.175 | 0.650 | 0.01 | — |
+| `cnmf_single` (5-rep mean) | 32.0 | 0.953 | 0.817 | 0.412 | 0.018 | 0.409 | 0.623 | 0.126 | 0.196 | 0.628 | 0.01 | **0.954 / 0.995** |
+| `mofaflex_informed` (3-seed mean) | 56.6 | 0.947 | 0.773 | 0.098 | 0.010 | 0.254 | 0.555 | 0.435 | 0.455 | 0.564 | 0.02 | 0.426 / 0.262 |
+| `mofaflex_uninformed` (3-seed mean) | 32.0 | 0.945 | 0.775 | 0.110 | 0.022 | 0.240 | 0.567 | 0.398 | 0.479 | 0.744 | 0.02 | 0.470 / 0.733 |
+| `mofaflex_signed` (3-seed mean) | 64.0 | 0.898 | 0.739 | 0.084 | 0.021 | 0.253 | 0.565 | **0.015** | 0.305 | 0.774 | 0.09 | 0.311 / 0.432 |
+| `spectra_informed` (3-seed mean) | 56.6 | 0.941 | 0.742 | 0.060 | 0.003 | 0.224 | 0.532 | 0.150 | 0.323 | **0.931** | 0.01 | 0.810 / 0.853 |
+| `mowgli` (fixed Adam, 3-seed mean) | 32.0 | 0.885 | 0.734 | 0.277 | -0.097 | 0.261 | 0.392 | 0.084 | 0.397 | 0.510 | 0.02 | 0.388 / 0.143 |
+
+### Key cross-dataset conclusions & honest tradeoffs
+
+1. **Multimodal coherence + cell-type geometry + batch control:** Across all 5 real CITE-seq cohorts, `HDProVI DRVI` achieves the highest surface-protein coherence (`0.584` `repro` / `0.558` `repro+partial`, `1.8–2.2×` Vanilla RNA-only DRVI `0.253–0.327` and `3.2×` cNMF `0.175`) and highest cell-type silhouette (`+0.083` `repro+partial`), while keeping batch leakage `4–6×` lower than non-negative MOFA-FLEX (`0.071–0.108` vs. `0.398–0.435`).
+2. **Cohort-level biological positive controls:** On `arm3_mule` (20 human donors), `HDProVI DRVI (repro)` was the only method to cleanly recover biological sex in strict consensus (`n_sex_sig=1`, `q=4.3e-14`), whereas MOFA-FLEX (`0/3` modes), cNMF (`q=0.79`), and Vanilla DRVI `repro` (`q=0.092`) missed it; on `arm2_sln`, `HDProVI DRVI (repro+partial)` achieved #1 `Ifit3` state AUROC (`0.960`); on Mowgli's flagship NeurIPS `OP-CITE` (`arm5_bmmc`, 45 cell types), `HDProVI DRVI (repro+partial)` outperformed Mowgli (`med_ct 0.975 vs. 0.873`, `sil_ct +0.101 vs. -0.108`, `Hallmark 0.783 vs. 0.542`, `ADT coh 0.476 vs. 0.422`) and had `3×` lower batch leakage than cNMF (`0.113 vs. 0.317`).
+3. **Honest tradeoff vs. Vanilla DRVI & TrynkaLab GPU cNMF:** Under the benchmark's tight `n_latent=32, kl_warmup=40` schedule, `Vanilla DRVI` (RNA-only, `kl_warmup=400`, no hierarchical donor `eps`) recovered more strict `repro` factors (`31.4 vs. 11.2`) and slightly higher RNA-only `med_ct` (`0.978 vs. 0.923` `repro` / `0.976` `repro+partial`), and `TrynkaLab GPU cNMF` led `kmeans_nmi` (`0.653`) and speed (`60–106s`), at the cost of losing surface-protein alignment (`0.175–0.327`), batch robustness (`cNMF` `0.818` Arm 1 / `0.317` BMMC), and hierarchical donor decomposition.
+
+### Rare-cell empirical ablations (Upgrades 1, 2, 3 — evidence-gated adopt/reject)
+
+*(Provenance: `experiments/2026-12-31-drvi-mofaflex-bench/results/{rare_ablation_1_2, rare_ablation_3}/`; SLURM job `26432186`.)*
+
+1. **Upgrade 1 (`usage_corr` subsampling on `0.08%` 25-cell lineages):** Uniform `10%` subsampling (mimicking `20k/200k` cells) dropped Neutrophil `3/3`-seed matching to `60%`. Naive unweighted activity-stratified subsampling inflated RMSE `3.6×` (`0.0736` vs. `0.0203`) and added `30.4` FN edges (**rejected**). **Exact chunked full-data BLAS `usage_corr`** achieved `0.0000` RMSE, `0` FP/FN edges, and `100%` `0.08%` matching in `0.13s` (`30k` cells), `0.23s` (`50k`), `0.78s` (`200k`), and `2.22s` (`500k`) (**adopt candidate**).
+2. **Upgrade 2 (rare rescue rules & `similarity_metric`):** A naive rarity rule (`active_fraction < 0.02 & mean_gene_cos >= 0.80`) admitted Arm 1's 24-cell false positive `P10` (`precision 1.000 → 0.875`, **rejected**); `similarity_metric="gene"` degraded Arm 2 `repro` `med_ct` (`0.964 → 0.925`, **rejected**). Quality-gated `partial` filtering (`soft_to_l1_ratio >= 0.25, u_r2 >= 0.50`) kept Arm 1 `precision=1.000` while raising Arm 2 `med_ct=0.979, Hallmark=0.677, sil_ct=+0.135`.
+3. **Upgrade 3 (headroom/KL warm-up vs. unsupervised PCA+Leiden `WeightedRandomSampler(alpha=0.5)` on `arm2_ultra_rare` 25–30 cell lineages + `arm1_sim` calibration, 3 seeds):**
+   - Pure **`n_latent=48 + n_epochs_kl_warmup=100` (uniform, zero sampler distortion)** lifted strict `repro` AUROC for `0.08%` `pDCs` (`0.469 → 0.967`), `0.08%` `Red-pulp macrophages` (`0.576 → 0.950`, `0.998` `repro+partial`), `0.10%` `Neutrophils` (`0.790 → 0.929`, `0.979` `repro+partial`), and `0.27%` `Erythrocytes` (`0.551 → 0.890`, pure `3/3` split `P14`), while **improving** unweighted held-out RNA/protein NLL (`1158.3/284.2 → 1155.2/283.2`) and achieving the best `repro+partial` `Ifit3` (`0.983`), `Hallmark` hits (`13`), and `sil_ct` (`0.110`).
+   - Both persistent (`C2`) and 70%-annealed (`C3`) `WeightedRandomSampler` **degraded** unweighted validation NLL (`+4.2–5.7` nats RNA, `+2.2–2.3` nats protein), shifted normalized expression (`0.072–0.077` log2 MAD), leaked Erythrocytes into `15.6k` cells (`ery_auroc 0.890 → 0.836`), dropped `Ifit3` (`0.983 → 0.930`), and ticked Arm 1 `null_fwer` up (`0.02 → 0.06` in `C3`) (**`WeightedRandomSampler` rejected**; document `n_latent=48–64` + default `n_epochs_kl_warmup=100`).

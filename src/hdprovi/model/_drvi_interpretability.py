@@ -1255,6 +1255,42 @@ def _col_pearson_matrix(mat: np.ndarray) -> np.ndarray:
     return np.clip(corr, -1.0, 1.0)
 
 
+def _chunked_col_pearson_log1p(mat: np.ndarray, *, chunk_size: int = 16_384) -> np.ndarray:
+    """Exact two-pass chunked column-wise Pearson correlation of ``log1p(mat)``.
+
+    Computes the exact full-dataset correlation matrix ``(M, M)`` with ``O(chunk_size * M)``
+    peak working memory so ultra-rare cell populations are never lost to cell subsampling,
+    while centering in float64 before accumulating ``xc.T @ xc`` to avoid catastrophic
+    cancellation on large-offset columns. Constant columns map to ``0.0`` (matching
+    ``_col_pearson_matrix``).
+    """
+    n_cells, n_cols = mat.shape
+    if n_cols == 0 or n_cells == 0:
+        return np.zeros((n_cols, n_cols), dtype=np.float64)
+    step = max(1, int(chunk_size))
+
+    col_sum = np.zeros(n_cols, dtype=np.float64)
+    for start in range(0, n_cells, step):
+        blk = np.log1p(np.asarray(mat[start : start + step], dtype=np.float64))
+        col_sum += blk.sum(axis=0)
+    mean = col_sum / float(n_cells)
+
+    gram = np.zeros((n_cols, n_cols), dtype=np.float64)
+    for start in range(0, n_cells, step):
+        blk = np.log1p(np.asarray(mat[start : start + step], dtype=np.float64))
+        xc = blk - mean[None, :]
+        gram += xc.T @ xc
+
+    norms = np.sqrt(np.clip(np.diag(gram), 0.0, None))
+    valid = norms > 1e-12
+    safe = np.where(valid, norms, 1.0)
+    corr = gram / np.outer(safe, safe)
+    corr[~valid, :] = 0.0
+    corr[:, ~valid] = 0.0
+    corr = 0.5 * (corr + corr.T)
+    return np.clip(corr, -1.0, 1.0)
+
+
 def _row_cosine_matrix(mat: np.ndarray) -> np.ndarray:
     """Row-wise cosine similarity matrix ``(M, M)`` with zero rows mapped to 0."""
     norms = np.linalg.norm(mat, axis=1)
@@ -1527,13 +1563,16 @@ def consensus_drvi_programs(
         ``"median"`` (default, suppresses single-seed spikes) or ``"mean"``.
     max_cells_similarity
         Maximum number of cells subsampled (deterministically via ``random_state``) when
-        computing pairwise usage correlations, ``u_r2``, and ``library_corr``.
+        computing the secondary ``u_r2`` and ``library_corr`` diagnostics. Cross-seed
+        pairwise usage correlations (``usage_corr``) are always computed exactly across
+        all cells via chunked BLAS so rare populations are never dropped by subsampling.
     top_n_genes
         Number of top driving genes listed in the ``top_genes`` summary column.
     batch_size
         Minibatch size for streaming knockout forward passes.
     random_state
-        Local RNG seed for subsampling cells when ``n_cells > max_cells_similarity``.
+        Local RNG seed for subsampling cells for ``u_r2`` and ``library_corr`` when
+        ``n_cells > max_cells_similarity``.
 
     Returns
     -------
@@ -1785,7 +1824,7 @@ def consensus_drvi_programs(
     g_all = np.concatenate(gene_parts, axis=0)  # (M, G)
     seed_ids = np.concatenate(seed_id_parts, axis=0)  # (M,)
 
-    usage_corr = _col_pearson_matrix(np.log1p(u_all[sim_idx]))
+    usage_corr = _chunked_col_pearson_log1p(u_all)
     gene_corr = _col_pearson_matrix(g_all.T)
     gene_cos = _row_cosine_matrix(g_all)
     if similarity_metric == "combined":

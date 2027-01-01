@@ -66,7 +66,7 @@ Unlike a flat VAE with a zero-centered standard normal prior on `z`, HDProVI cou
 {func}`~hdprovi.consensus_drvi_programs` resolves both issues in two steps:
 
 1. **Minimum-energy count-damped knockout usage:** For each split $k$ in each seed, HDProVI estimates the empirical off-state $z_{\text{off},k}$ that minimizes the split's decoder contribution across observed covariate combinations, then computes exact leave-one-split-out positive log-effects $[{\Delta \ell_k}]_+$ damped by a count-scale pseudocount (`add_to_counts=0.5` on `reference_library_size=1e4`, suppressing noisy log-rate swings on unexpressed genes while preserving true marker fold changes) and soft-thresholded cell usage (`usage_metric="soft_threshold"`, `ko_threshold=0.1` nats) alongside usage-weighted positive gene scores.
-2. **Disjoint-seed complete-linkage consensus:** Active directional splits (`+`/`-`, filtered by `min_z_range=0.5`, `min_active_cells=5`) are clustered across seeds so each cluster contains at most one split per seed and every member pair exceeds `match_threshold=0.5` on the geometric mean of non-negative $\log(1 + \text{usage})$ Pearson correlation and centered gene-score Pearson correlation. Member usages and gene scores are aggregated by median across seeds.
+2. **Disjoint-seed complete-linkage consensus:** Active directional splits (`+`/`-`, filtered by `min_z_range=0.5`, `min_active_cells=5`) are clustered across seeds so each cluster contains at most one split per seed and every member pair exceeds `match_threshold=0.5` on the geometric mean of non-negative exact full-dataset $\log(1 + \text{usage})$ Pearson correlation (computed via two-pass chunked BLAS so ultra-rare populations are never dropped by cell subsampling) and centered gene-score Pearson correlation. Member usages and gene scores are aggregated by median across seeds.
 
 ## Discovering reproducible programs across seeds
 
@@ -129,23 +129,58 @@ Before interpreting a reproducible program biologically, inspect its built-in at
 A genuine single-donor outlier program (for example, an infection or clonal expansion in one patient) can be highly reproducible across seeds while being driven entirely by one donor. Always check `max_sample_share`, `top_sample`, and `n_active_samples` before reporting a program as a cohort-level effect, and confirm formal gene-level differential expression on raw pseudobulk counts via {meth}`~hdprovi.HDProVI.export_pseudobulk`.
 ```
 
-## Choosing between single-seed DRVI, consensus DRVI, and MOFA-FLEX
+## Extracting programs from rare cells and scaling beyond HVGs
 
-HDProVI's DRVI consensus workflow and linear multimodal factor frameworks such as **MOFA-FLEX** {cite:p}`Qoku_2025` address overlapping but distinct goals:
+When analyzing heterogeneous cohorts with rare populations (for example, `0.05%–0.5%` of cells, or `25–100` cells in a large atlas), three empirical practices improve sensitivity without distorting generative calibration:
+
+- **Increase split headroom and keep the default KL warm-up:** Set `n_latent=48` to `64` (keeping `n_split == n_latent`) and retain the default `n_epochs_kl_warmup=100` rather than shortening warm-up. Extra splits prevent rare lineages from competing with major cell types for capacity while gradual KL warm-up lets minor splits form before regularization tightens. Avoid unweighted rare-cell oversampling (such as `WeightedRandomSampler`) during training: empirically it degrades held-out RNA and protein likelihoods, shifts denoised expression, and increases marker leakage into abundant lineages.
+- **Screen quality-filtered `partial` programs for lower-frequency states:** Because {func}`~hdprovi.consensus_drvi_programs` computes exact full-dataset `usage_corr`, rare cells are never dropped during cross-seed matching, and `reproducible` remains the high-precision primary set. To inspect rarer states that appear in only a subset of seeds without admitting noisy splits, filter `partial` programs by concentration and shared-manifold alignment (`soft_to_l1_ratio >= 0.25` and `u_r2 >= 0.50`) alongside `max_sample_share` and `batch_eta2`:
+
+```python
+# Higher split headroom with default 100-epoch KL warm-up for rare populations
+model = HDProVI(
+    adata,
+    sample_key="donor",
+    ambient_profile=ambient,
+    isotype_names=isotypes,
+    n_latent=48,
+    decoder_mode="drvi",
+)
+model.train(n_epochs_kl_warmup=100)
+
+# Primary reproducible programs plus quality-filtered partial candidates
+cons = consensus_drvi_programs(models, adata)
+repro = cons["programs"].query("tier == 'reproducible'")
+rare_candidates = cons["programs"].query(
+    "tier == 'partial' and soft_to_l1_ratio >= 0.25 and u_r2 >= 0.50"
+)
+```
+
+- **Extending beyond 4,000 HVGs:** `decoder_mode="drvi"` imposes no hard gene-count cap. Because `reuse_weights="everywhere"` shares hidden layers across all splits, parameter count stays small and peak GPU memory scales linearly with `batch_size × n_split × n_genes`. Global HVG selection can still miss genes expressed only in a 0.1% population; choose one of three options depending on your gene-discovery goal:
+  1. **Rare-marker-augmented HVG panel (~5,000–8,000 genes, recommended):** Take the union of standard HVGs with top markers from a quick high-resolution unsupervised clustering (or a curated panel of lineage/cytokine genes) before calling {meth}`~hdprovi.HDProVI.setup_anndata`.
+  2. **Larger expressed gene panels (10,000–20,000+ genes):** Pass all expressed genes directly to `HDProVI` and lower `batch_size` (for example, `64`–`128`) in both `model.train()` and {func}`~hdprovi.consensus_drvi_programs` to bound activation memory.
+  3. **Post-fit whole-transcriptome readouts:** Keep `HDProVI` on the compact feature panel for program discovery and fit {class}`~hdprovi.WholeTranscriptomeDecoder` via {meth}`~hdprovi.HDProVI.fit_whole_transcriptome_decoder` whenever you need denoised counts for non-HVG genes without retraining the DRVI splits.
+
+## Choosing a gene-program workflow
+
+HDProVI's DRVI consensus workflow complements RNA-only matrix/VAE factorizations (`Vanilla DRVI` {cite:p}`Moinfar_2024`, `cNMF`), prior-informed factor models (`MOFA-FLEX` {cite:p}`Qoku_2025`, `SPECTRA`), and optimal-transport multimodal NMF (`Mowgli`):
 
 | Workflow | Best suited for | Strengths | Trade-offs |
 | --- | --- | --- | --- |
-| `HDProVI(decoder_mode="mlp")` *(default)* | Routine CITE-seq denoising, batch correction, query mapping, counterfactual DE | Fastest training; strongest default integration and counterfactual fidelity | Latent coordinates are entangled (no per-dimension gene programs) |
+| `HDProVI(decoder_mode="mlp")` *(default)* | Routine CITE-seq denoising, batch correction, query mapping, counterfactual DE | Fastest HDProVI training; strongest default integration and counterfactual fidelity | Latent coordinates are entangled (no per-dimension gene programs) |
 | Single-seed `HDProVI(decoder_mode="drvi")` | Fast exploratory prototyping of split effects on one fit | 1× training cost; quick `get_split_effects()` / `test_split_effects()` screening | Seed-dependent recall, redundant splits, and inflated condition hits from raw `z` |
-| Multi-seed `consensus_drvi_programs()` | De novo, nonlinear count-space RNA gene-program discovery in multi-donor CITE-seq | Highest precision and gene-set recovery with zero prior gene sets; removes redundant splits; flags single-donor and batch artifacts; pairs directly with `ambient_isotype` ADT denoising | Requires fitting 3–5 seeds (~3–5× single-fit wall time) |
-| `MOFA-FLEX` {cite:p}`Qoku_2025` | Prior-informed pathway factor analysis or Gaussian-process smooth factors (spatial/temporal) | Explicit gene-set priors, structured GP covariates, and multi-view linear factor weights | Linear likelihood on normalized data; without strong priors, lower sensitivity to nonlinear, condition-specific, and rare single-donor programs |
+| Multi-seed `consensus_drvi_programs()` | De novo, nonlinear count-space RNA gene-program discovery in multi-donor CITE-seq | Highest precision and surface-protein coherence with zero prior gene sets; removes redundant splits; low batch leakage; flags single-donor and donor-shifted programs; pairs directly with `ambient_isotype` ADT denoising | Requires fitting 3–5 seeds (~3–5× single-fit wall time) |
+| `Vanilla DRVI` {cite:p}`Moinfar_2024` / `cNMF` | RNA-only program discovery or fastest GPU NMF screening | `cNMF` is fastest for pure RNA factorization and strong on RNA clustering NMI; `Vanilla DRVI` recovers many strict RNA splits under compact `n_latent` | RNA-only (much weaker surface-protein alignment); `cNMF` is sensitive to batch effects and lacks donor-level hierarchy |
+| `MOFA-FLEX` {cite:p}`Qoku_2025` / `SPECTRA` | Prior-informed pathway factor analysis or GP-smoothed spatial/temporal factors | Strong curated-pathway enrichment (`SPECTRA`) and explicit gene-set priors or spatial/temporal smoothers (`MOFA-FLEX`) | Linear/normalized likelihoods; lower cell-type specificity, weaker sensitivity to rare single-donor programs, and higher batch leakage without explicit priors |
+| `Mowgli` | Optimal-transport paired RNA + ADT NMF on moderate cohorts | Explicitly couples RNA and ADT via OT distances in a nonnegative NMF basis | Slower scaling and higher optimizer/regularization sensitivity on large multi-donor cohorts; weaker cell-type separation on heterogeneous atlases |
 
 ### What to expect in practice
 
-In multi-donor CITE-seq simulations with planted lineage, continuous pathway (interferon-like), condition-shifted, single-donor outlier, and lane-artifact programs:
+Across multi-donor CITE-seq simulations (with planted lineage, continuous pathway, condition-shifted, single-donor outlier, and lane-artifact programs) and five real multi-donor CITE-seq cohorts (mouse spleen/lymph node, human PBMCs, psoriatic/SpA PBMCs, NeurIPS bone marrow, and longitudinal PBMCs):
 
-- **Consensus vs. single-seed DRVI:** Switching from raw single-seed `z` coordinates to minimum-energy knockout removes bad-seed gene-ranking collapse and cuts spurious donor-condition hits sharply; adding 5-seed `consensus_drvi_programs()` eliminates redundant splits entirely, lifts precision on reproducible programs to `1.00`, and recovers every planted biological program (including continuous and single-donor programs) with perfect gene-set AUPRC.
-- **Consensus DRVI vs. MOFA-FLEX:** Without any prior gene sets, `consensus_drvi_programs()` achieves substantially higher cell-activity correlation, gene-set AUPRC, program precision, and cross-modality ADT coherence than both uninformed and prior-informed MOFA-FLEX, and recovers single-donor programs (`max_sample_share ≈ 1.0`) that linear population-level factors miss.
+- **Consensus vs. single-seed DRVI:** Switching from raw single-seed `z` coordinates to minimum-energy count-damped knockout eliminates bad-seed gene-ranking collapse and cuts spurious donor-condition hits; adding multi-seed {func}`~hdprovi.consensus_drvi_programs` removes redundant splits, lifts planted-truth precision on reproducible programs to `1.00`, and isolates single-donor (`max_sample_share ≈ 1.0`) and lane-artifact programs cleanly.
+- **Multimodal coherence, batch control, and donor sensitivity:** Without prior gene sets, `consensus_drvi_programs()` delivers the strongest cross-modality surface-protein coherence and cell-type silhouette across real CITE-seq cohorts, keeps batch leakage `4–6×` lower than non-negative `MOFA-FLEX`, and recovers subtle donor-level traits (such as biological sex and single-donor outlier programs) that population-level linear factors often miss.
+- **Honest trade-offs:** When you have RNA-only data and want maximum speed (`cNMF`) or dense RNA-only split counts under a tight `n_latent=32` budget (`Vanilla DRVI`), those tools remain strong alternatives; when your primary goal is testing predefined pathway gene sets or fitting smooth spatial/temporal covariates, prefer `SPECTRA` or `MOFA-FLEX`.
 
 ## Next steps
 

@@ -9,7 +9,9 @@ import torch
 
 from hdprovi import HDProVI, consensus_drvi_programs
 from hdprovi.model._drvi_interpretability import (
+    _chunked_col_pearson_log1p,
     _cluster_consensus_candidates,
+    _col_pearson_matrix,
     _collect_drvi_knockout_effects,
     _split_knockout_log_effect,
 )
@@ -111,6 +113,64 @@ def test_cluster_consensus_cannot_link_and_no_chaining():
     for cl in clusters:
         s_cl = seed_ids[cl]
         assert len(s_cl) == len(set(s_cl.tolist()))
+
+
+def test_chunked_col_pearson_log1p_parity_and_stability():
+    # Empty and single-cell edge cases match _col_pearson_matrix
+    assert _chunked_col_pearson_log1p(np.zeros((0, 4), dtype=np.float64)).shape == (4, 4)
+    assert _chunked_col_pearson_log1p(np.zeros((5, 0), dtype=np.float64)).shape == (0, 0)
+    one_row = np.array([[1.0, 2.0, 3.0]], dtype=np.float64)
+    np.testing.assert_allclose(
+        _chunked_col_pearson_log1p(one_row, chunk_size=2),
+        _col_pearson_matrix(np.log1p(one_row)),
+        rtol=1e-12,
+        atol=1e-12,
+    )
+
+    rng = np.random.default_rng(2026)
+    n_cells = 307
+    base = rng.exponential(scale=2.0, size=n_cells)
+    rare_a = np.zeros(n_cells, dtype=np.float64)
+    rare_b = np.zeros(n_cells, dtype=np.float64)
+    rare_idx = np.array([3, 149, 305])
+    rare_a[rare_idx] = [4.0, 5.5, 3.5]
+    rare_b[rare_idx] = [4.1, 5.3, 3.6]
+
+    # Large constant offset + tiny variation tests two-pass centering against cancellation
+    offset_signal = rng.uniform(0.0, 1.0, size=n_cells)
+    offset_a = 1e6 + offset_signal
+    offset_b = 1e6 + offset_signal + 0.05 * rng.uniform(0.0, 1.0, size=n_cells)
+
+    mat = np.column_stack(
+        [
+            base,
+            base + 0.1 * rng.exponential(scale=1.0, size=n_cells),
+            np.zeros(n_cells, dtype=np.float64),
+            np.full(n_cells, 5.0, dtype=np.float64),
+            rare_a,
+            rare_b,
+            offset_a,
+            offset_b,
+        ]
+    )
+    ref = _col_pearson_matrix(np.log1p(mat))
+
+    for chunk_size in (1, 17, 1000):
+        got = _chunked_col_pearson_log1p(mat, chunk_size=chunk_size)
+        np.testing.assert_allclose(got, ref, rtol=1e-12, atol=1e-12)
+        np.testing.assert_array_equal(got, got.T)
+        # Constant / zero columns map strictly to 0.0
+        np.testing.assert_array_equal(got[2, :], 0.0)
+        np.testing.assert_array_equal(got[:, 2], 0.0)
+        np.testing.assert_array_equal(got[3, :], 0.0)
+        np.testing.assert_array_equal(got[:, 3], 0.0)
+        assert got[4, 5] > 0.99
+        assert got[6, 7] > 0.99
+
+    # float32 inputs match float64 log1p reference cleanly
+    mat_f32 = mat[:, :6].astype(np.float32)
+    ref_f32 = _col_pearson_matrix(np.log1p(mat_f32.astype(np.float64)))
+    np.testing.assert_allclose(_chunked_col_pearson_log1p(mat_f32, chunk_size=29), ref_f32, rtol=1e-12, atol=1e-12)
 
 
 @pytest.fixture(scope="module")
@@ -279,3 +339,47 @@ def test_consensus_drvi_programs_validation_and_warnings(three_seed_drvi_models)
     m_mlp.train(max_epochs=1, accelerator="cpu", batch_size=48, enable_progress_bar=False)
     with pytest.raises(ValueError, match="decoder_mode='drvi'"):
         consensus_drvi_programs({0: models[11], 1: m_mlp}, ad)
+
+
+def test_consensus_drvi_programs_usage_corr_invariant_to_max_cells_similarity(three_seed_drvi_models):
+    ad = three_seed_drvi_models["adata"]
+    models = three_seed_drvi_models["models"]
+    assert ad.n_obs > 12
+
+    common = {
+        "ko_threshold": 0.05,
+        "min_active_cells": 3,
+        "min_z_range": 0.0,
+        "match_threshold": 0.4,
+        "reproducible_fraction": 0.66,
+    }
+    res_full = consensus_drvi_programs(models, ad, max_cells_similarity=20_000, random_state=0, **common)
+    res_sub_a = consensus_drvi_programs(models, ad, max_cells_similarity=12, random_state=0, **common)
+    res_sub_b = consensus_drvi_programs(models, ad, max_cells_similarity=12, random_state=7, **common)
+
+    assert len(res_full["programs"]) > 0
+    for res_sub in (res_sub_a, res_sub_b):
+        assert res_sub["summary"]["n_programs"] == res_full["summary"]["n_programs"]
+        assert res_sub["summary"]["n_reproducible"] == res_full["summary"]["n_reproducible"]
+        assert res_sub["summary"]["n_partial"] == res_full["summary"]["n_partial"]
+        assert res_sub["summary"]["n_singleton"] == res_full["summary"]["n_singleton"]
+        assert list(res_sub["programs"]["members"]) == list(res_full["programs"]["members"])
+        assert list(res_sub["programs"]["tier"]) == list(res_full["programs"]["tier"])
+        np.testing.assert_allclose(
+            res_sub["programs"]["mean_usage_corr"].to_numpy(dtype=np.float64),
+            res_full["programs"]["mean_usage_corr"].to_numpy(dtype=np.float64),
+            rtol=1e-12,
+            atol=1e-12,
+            equal_nan=True,
+        )
+        np.testing.assert_allclose(
+            res_sub["programs"]["mean_similarity"].to_numpy(dtype=np.float64),
+            res_full["programs"]["mean_similarity"].to_numpy(dtype=np.float64),
+            rtol=1e-12,
+            atol=1e-12,
+            equal_nan=True,
+        )
+        np.testing.assert_allclose(res_sub["usage"].to_numpy(), res_full["usage"].to_numpy(), rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(
+            res_sub["gene_scores"].to_numpy(), res_full["gene_scores"].to_numpy(), rtol=1e-6, atol=1e-6
+        )
