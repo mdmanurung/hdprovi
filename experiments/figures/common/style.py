@@ -33,6 +33,8 @@ CFG = load_config()
 STYLE = CFG["style"]
 PALETTE: dict[str, str] = {
     **STYLE["palette"],
+    "HDProVI (device_cache=True)": "#0072B2",
+    "HDProVI (device_cache=False)": "#332288",
     "totalVI (subtracted)": "#C97B00",
     "Seurat WNN": "#661100",
     "dsb + MrVI (Harmony)": "#009E73",
@@ -85,11 +87,11 @@ def apply_nature_style() -> None:
 
 
 def add_panel_label(ax: plt.Axes, letter: str, *, x: float = -0.14, y: float = 1.07) -> None:
-    """Add bold lowercase Nature panel label (a, b, c, ...) outside top-left corner."""
+    """Add bold uppercase Cell Genomics panel label (A, B, C, ...) outside top-left corner."""
     ax.text(
         x,
         y,
-        letter.lower(),
+        letter.upper(),
         transform=ax.transAxes,
         fontsize=float(STYLE.get("panel_label_fontsize_pt", 9)),
         fontweight="bold",

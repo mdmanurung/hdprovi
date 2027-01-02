@@ -1,0 +1,1074 @@
+suite	dataset	arm	metric	n_seeds	mean	sd_ddof1	paired_delta_vs_hdprovi	pair	role	subset
+Fig2_Denoising	malt	CLR	lineage_auroc	1	0.9397712992054675		0.02228606225191465			
+Fig2_Denoising	malt	CLR	pos_rank_rho	1	0.6923551857925592		-0.304993300487985			
+Fig2_Denoising	malt	HDProVI (ambient)	removal	5	0.2483227657041255	0.007835330280005343	0.006131386529228034			
+Fig2_Denoising	malt	HDProVI (ambient)	positive_score	5	0.9086953600661088	0.0004566507177857974	-0.00010737960357281029			
+Fig2_Denoising	malt	HDProVI (ambient)	lineage_auroc	5	0.9606157369474774	0.0023131085730429745	0.04313049999392458			
+Fig2_Denoising	malt	HDProVI (ambient)	pos_rank_rho	5	0.9952271053314453	0.001241259770752989	-0.002121380949099061			
+Fig2_Denoising	malt	HDProVI (ambient)	n_dead	5	0.0	0.0	0.0			
+Fig2_Denoising	malt	HDProVI (ambient)	n_flat	5	0.0	0.0	0.0			
+Fig2_Denoising	malt	HDProVI (ambient_isotype)	removal	5	0.24219137917489747	0.00596477468999624				
+Fig2_Denoising	malt	HDProVI (ambient_isotype)	positive_score	5	0.9088027396696816	0.001306522153691944				
+Fig2_Denoising	malt	HDProVI (ambient_isotype)	lineage_auroc	5	0.9174852369535529	0.0021857185041657253				
+Fig2_Denoising	malt	HDProVI (ambient_isotype)	pos_rank_rho	5	0.9973484862805442	0.0015491893452681059				
+Fig2_Denoising	malt	HDProVI (ambient_isotype)	n_dead	5	0.0	0.0				
+Fig2_Denoising	malt	HDProVI (ambient_isotype)	n_flat	5	0.0	0.0				
+Fig2_Denoising	malt	HDProVI (totalvi)	removal	5	0.17320804457941313	0.011430609874388863	-0.06898333459548435			
+Fig2_Denoising	malt	HDProVI (totalvi)	positive_score	5	0.912663154025684	0.0019071682160155905	0.0038604143560025507			
+Fig2_Denoising	malt	HDProVI (totalvi)	lineage_auroc	5	0.9557608503849467	0.002776753745561854	0.03827561343139389			
+Fig2_Denoising	malt	HDProVI (totalvi)	pos_rank_rho	5	0.9965768519836441	0.000592919830517748	-0.0007716342969001256			
+Fig2_Denoising	malt	HDProVI (totalvi)	n_dead	5	0.0	0.0	0.0			
+Fig2_Denoising	malt	HDProVI (totalvi)	n_flat	5	0.0	0.0	0.0			
+Fig2_Denoising	malt	Raw	removal	1	0.0		-0.24219137917489747			
+Fig2_Denoising	malt	Raw	positive_score	1	1.0		0.09119726033031839			
+Fig2_Denoising	malt	Raw	lineage_auroc	1	0.9478902262022424		0.030404989248689507			
+Fig2_Denoising	malt	Raw	pos_rank_rho	1	1.0		0.0026515137194558225			
+Fig2_Denoising	malt	Raw	n_dead	1	0.0		0.0			
+Fig2_Denoising	malt	Raw	n_flat	1	0.0		0.0			
+Fig2_Denoising	malt	dsb	lineage_auroc	1	0.9475747499515667		0.030089512998013768			
+Fig2_Denoising	malt	dsb	pos_rank_rho	1	0.7183671988502542		-0.27898128743028994			
+Fig2_Denoising	malt	scAR	removal	5	0.1638534115358638	0.011154972072692228	-0.07833796763903367			
+Fig2_Denoising	malt	scAR	positive_score	5	0.9723825594125408	0.004811838672116292	0.06357981974285927			
+Fig2_Denoising	malt	scAR	lineage_auroc	5	0.9452970042966321	0.0022834164032273312	0.027811767343079153			
+Fig2_Denoising	malt	scAR	pos_rank_rho	5	0.9903775739032256	0.0009367801962271047	-0.006970912377318772			
+Fig2_Denoising	malt	scAR	n_dead	5	0.0	0.0	0.0			
+Fig2_Denoising	malt	scAR	n_flat	5	3.0	0.0	3.0			
+Fig2_Denoising	malt	totalVI	removal	5	0.16555346251473152	0.08236164153617662	-0.07663791666016598			
+Fig2_Denoising	malt	totalVI	positive_score	5	0.9997655945854392	0.00024533754599349476	0.09096285491575769			
+Fig2_Denoising	malt	totalVI	lineage_auroc	5	0.9772121389801436	0.0021034734586378406	0.05972690202659068			
+Fig2_Denoising	malt	totalVI	pos_rank_rho	5	0.5402418144238796	0.013816384815319787	-0.45710667185666465			
+Fig2_Denoising	malt	totalVI	n_dead	5	0.0	0.0	0.0			
+Fig2_Denoising	malt	totalVI	n_flat	5	0.0	0.0	0.0			
+Fig2_Denoising	malt	totalVI (subtracted)	removal	5	0.17880509871846728	0.08255410511038817	-0.06338628045643019			
+Fig2_Denoising	malt	totalVI (subtracted)	positive_score	5	0.9997465505938186	0.0002622224846610592	0.09094381092413703			
+Fig2_Denoising	malt	totalVI (subtracted)	lineage_auroc	5	0.9772063894532634	0.002090475696448079	0.05972115249971042			
+Fig2_Denoising	malt	totalVI (subtracted)	pos_rank_rho	5	0.5406062022350261	0.013747496840308635	-0.45674228404551825			
+Fig2_Denoising	malt	totalVI (subtracted)	n_dead	5	0.0	0.0	0.0			
+Fig2_Denoising	malt	totalVI (subtracted)	n_flat	5	0.0	0.0	0.0			
+Fig2_Denoising	mule	CLR	lineage_auroc	1	0.9263811381583317		-0.026244750155295038			
+Fig2_Denoising	mule	CLR	pos_rank_rho	1	0.8545929742066689		-0.14256845309747535			
+Fig2_Denoising	mule	HDProVI (ambient)	removal	5	0.7763670284591606	0.033488467000275905	0.036328869780204574			
+Fig2_Denoising	mule	HDProVI (ambient)	positive_score	5	0.895323393355965	0.00765220534780565	-0.007016511197524866			
+Fig2_Denoising	mule	HDProVI (ambient)	lineage_auroc	5	0.958065341888048	0.0011605490710777766	0.005439453574421304			
+Fig2_Denoising	mule	HDProVI (ambient)	pos_rank_rho	5	0.9974466016568183	0.0002249746217834403	0.000285174352673967			
+Fig2_Denoising	mule	HDProVI (ambient)	n_dead	5	0.0	0.0	0.0			
+Fig2_Denoising	mule	HDProVI (ambient)	n_flat	5	5.8	1.3038404810405297	5.6			
+Fig2_Denoising	mule	HDProVI (ambient_isotype)	removal	5	0.7400381586789562	0.004431503827403649				
+Fig2_Denoising	mule	HDProVI (ambient_isotype)	positive_score	5	0.90233990455349	0.0028134693770177376				
+Fig2_Denoising	mule	HDProVI (ambient_isotype)	lineage_auroc	5	0.9526258883136267	0.002204166163419655				
+Fig2_Denoising	mule	HDProVI (ambient_isotype)	pos_rank_rho	5	0.9971614273041443	0.0003992963442914081				
+Fig2_Denoising	mule	HDProVI (ambient_isotype)	n_dead	5	0.0	0.0				
+Fig2_Denoising	mule	HDProVI (ambient_isotype)	n_flat	5	0.2	0.44721359549995804				
+Fig2_Denoising	mule	HDProVI (totalvi)	removal	5	0.7572486460676024	0.05523910603418402	0.0172104873886463			
+Fig2_Denoising	mule	HDProVI (totalvi)	positive_score	5	0.9087005787179502	0.009046162664127897	0.006360674164460245			
+Fig2_Denoising	mule	HDProVI (totalvi)	lineage_auroc	5	0.9381207168708101	0.0019210431170627318	-0.014505171442816467			
+Fig2_Denoising	mule	HDProVI (totalvi)	pos_rank_rho	5	0.9974839971450207	0.0008336873466887351	0.0003225698408763078			
+Fig2_Denoising	mule	HDProVI (totalvi)	n_dead	5	0.0	0.0	0.0			
+Fig2_Denoising	mule	HDProVI (totalvi)	n_flat	5	0.0	0.0	-0.2			
+Fig2_Denoising	mule	Raw	removal	1	0.0		-0.7400381586789562			
+Fig2_Denoising	mule	Raw	positive_score	1	0.982363003573389		0.08002309901989901			
+Fig2_Denoising	mule	Raw	lineage_auroc	1	0.9260956632777191		-0.02653022503590763			
+Fig2_Denoising	mule	Raw	pos_rank_rho	1	1.0		0.0028385726958557456			
+Fig2_Denoising	mule	Raw	n_dead	1	0.0		0.0			
+Fig2_Denoising	mule	Raw	n_flat	1	0.0		-0.2			
+Fig2_Denoising	mule	dsb	lineage_auroc	1	0.9228270626541786		-0.029798825659448136			
+Fig2_Denoising	mule	dsb	pos_rank_rho	1	0.8936676863345608		-0.10349374096958341			
+Fig2_Denoising	mule	scAR	removal	5	0.59011494818313	0.14381482988343006	-0.1499232104958262			
+Fig2_Denoising	mule	scAR	positive_score	5	0.9319439928350464	0.0023985471401789895	0.029604088281556563			
+Fig2_Denoising	mule	scAR	lineage_auroc	5	0.9407304265449323	0.0011419609228051234	-0.011895461768694337			
+Fig2_Denoising	mule	scAR	pos_rank_rho	5	0.9358593670458617	0.020831880591719	-0.061302060258282685			
+Fig2_Denoising	mule	scAR	n_dead	5	6.6	5.224940191045253	6.6			
+Fig2_Denoising	mule	scAR	n_flat	5	14.0	1.5811388300841898	13.8			
+Fig2_Denoising	mule	totalVI	removal	5	-3.6082418178011024	0.3211475538912713	-4.348279976480059			
+Fig2_Denoising	mule	totalVI	positive_score	5	0.9819779725109369	0.0036483158058578345	0.07963806795744692			
+Fig2_Denoising	mule	totalVI	lineage_auroc	5	0.9694559125784661	0.0011564213076217808	0.016830024264839462			
+Fig2_Denoising	mule	totalVI	pos_rank_rho	5	0.7445686472939258	0.003134544626378269	-0.25259278001021856			
+Fig2_Denoising	mule	totalVI	n_dead	5	0.0	0.0	0.0			
+Fig2_Denoising	mule	totalVI	n_flat	5	0.0	0.0	-0.2			
+Fig2_Denoising	mule	totalVI (subtracted)	removal	5	-3.2580630588767683	0.3054156368226399	-3.9981012175557247			
+Fig2_Denoising	mule	totalVI (subtracted)	positive_score	5	0.9791817747577829	0.004150095979886956	0.07684187020429308			
+Fig2_Denoising	mule	totalVI (subtracted)	lineage_auroc	5	0.971353546227113	0.0007822526627603587	0.018727657913486295			
+Fig2_Denoising	mule	totalVI (subtracted)	pos_rank_rho	5	0.7458898475063844	0.002827024995901768	-0.25127157979776005			
+Fig2_Denoising	mule	totalVI (subtracted)	n_dead	5	0.2	0.447213595499958	0.2			
+Fig2_Denoising	mule	totalVI (subtracted)	n_flat	5	0.2	0.447213595499958	0.0			
+Fig2_Denoising	pdc101	CLR	lineage_auroc	1	0.9852377464477684		-0.012314799714469471			
+Fig2_Denoising	pdc101	CLR	pos_rank_rho	1	0.8655871232669776		-0.12359861637075187			
+Fig2_Denoising	pdc101	HDProVI (ambient)	removal	5	0.9277503165588165	0.01568356990003545	0.10593664884196881			
+Fig2_Denoising	pdc101	HDProVI (ambient)	positive_score	5	0.9948708396884962	0.00047899129893383554	-0.0009055345266620884			
+Fig2_Denoising	pdc101	HDProVI (ambient)	lineage_auroc	5	0.9976881378421085	8.861420257513543e-05	0.00013559167987076126			
+Fig2_Denoising	pdc101	HDProVI (ambient)	pos_rank_rho	5	0.9896231506990688	0.000797998478960884	0.0004374110613392324			
+Fig2_Denoising	pdc101	HDProVI (ambient)	n_dead	5	8.4	0.8944271909999159	8.4			
+Fig2_Denoising	pdc101	HDProVI (ambient)	n_flat	5	2.0	0.7071067811865476	1.4			
+Fig2_Denoising	pdc101	HDProVI (ambient_isotype)	removal	5	0.8218136677168475	0.02224038040982725				
+Fig2_Denoising	pdc101	HDProVI (ambient_isotype)	positive_score	5	0.9957763742151583	0.0008078611710589004				
+Fig2_Denoising	pdc101	HDProVI (ambient_isotype)	lineage_auroc	5	0.9975525461622379	9.231679788415048e-05				
+Fig2_Denoising	pdc101	HDProVI (ambient_isotype)	pos_rank_rho	5	0.9891857396377295	0.0009315525709026488				
+Fig2_Denoising	pdc101	HDProVI (ambient_isotype)	n_dead	5	0.0	0.0				
+Fig2_Denoising	pdc101	HDProVI (ambient_isotype)	n_flat	5	0.6	0.8944271909999159				
+Fig2_Denoising	pdc101	HDProVI (totalvi)	removal	5	0.8924702615758742	0.032160633679230104	0.07065659385902652			
+Fig2_Denoising	pdc101	HDProVI (totalvi)	positive_score	5	0.9829644379082867	0.026780335497655326	-0.012811936306871562			
+Fig2_Denoising	pdc101	HDProVI (totalvi)	lineage_auroc	5	0.996806938998932	0.0012127294921204072	-0.0007456071633057837			
+Fig2_Denoising	pdc101	HDProVI (totalvi)	pos_rank_rho	5	0.9820245622029962	0.011249146811559524	-0.00716117743473339			
+Fig2_Denoising	pdc101	HDProVI (totalvi)	n_dead	5	6.0	1.224744871391589	6.0			
+Fig2_Denoising	pdc101	HDProVI (totalvi)	n_flat	5	0.6	0.5477225575051662	0.0			
+Fig2_Denoising	pdc101	Raw	removal	1	0.0		-0.8218136677168475			
+Fig2_Denoising	pdc101	Raw	positive_score	1	0.9926043983285842		-0.003171975886574141			
+Fig2_Denoising	pdc101	Raw	lineage_auroc	1	0.9875094949010066		-0.010043051261231284			
+Fig2_Denoising	pdc101	Raw	pos_rank_rho	1	1.0		0.010814260362270511			
+Fig2_Denoising	pdc101	Raw	n_dead	1	0.0		0.0			
+Fig2_Denoising	pdc101	Raw	n_flat	1	0.0		-0.6			
+Fig2_Denoising	pdc101	dsb	lineage_auroc	1	0.9842054911647693		-0.013347054997468577			
+Fig2_Denoising	pdc101	dsb	pos_rank_rho	1	0.9629105658829846		-0.026275173754744863			
+Fig2_Denoising	pdc101	scAR	removal	5	0.703433816471669	0.09625390060430762	-0.11837985124517858			
+Fig2_Denoising	pdc101	scAR	positive_score	5	0.997822292160323	0.0006082379831177316	0.0020459179451647325			
+Fig2_Denoising	pdc101	scAR	lineage_auroc	5	0.9963860248082114	0.00041705791925869784	-0.0011665213540264841			
+Fig2_Denoising	pdc101	scAR	pos_rank_rho	5	0.766042122843084	0.004295767354503448	-0.22314361679464545			
+Fig2_Denoising	pdc101	scAR	n_dead	5	1.0	0.7071067811865476	1.0			
+Fig2_Denoising	pdc101	scAR	n_flat	5	4.0	0.7071067811865476	3.4			
+Fig2_Denoising	pdc101	totalVI	removal	5	0.08534996033682404	0.13659414562436276	-0.7364637073800236			
+Fig2_Denoising	pdc101	totalVI	positive_score	5	0.996892178405503	0.00045800469486915877	0.0011158041903448935			
+Fig2_Denoising	pdc101	totalVI	lineage_auroc	5	0.9966938960415359	0.00016200641623829458	-0.000858650120701987			
+Fig2_Denoising	pdc101	totalVI	pos_rank_rho	5	0.7140512684455038	0.006570181532054349	-0.27513447119222567			
+Fig2_Denoising	pdc101	totalVI	n_dead	5	0.0	0.0	0.0			
+Fig2_Denoising	pdc101	totalVI	n_flat	5	7.6	2.3021728866442674	7.0			
+Fig2_Denoising	pdc101	totalVI (subtracted)	removal	5	0.14297561713376697	0.1347895593733624	-0.6788380505830807			
+Fig2_Denoising	pdc101	totalVI (subtracted)	positive_score	5	0.9966013932429932	0.0005756856609894004	0.0008250190278350722			
+Fig2_Denoising	pdc101	totalVI (subtracted)	lineage_auroc	5	0.9966808523624229	0.00017449312955729237	-0.0008716937998149099			
+Fig2_Denoising	pdc101	totalVI (subtracted)	pos_rank_rho	5	0.7141557935143862	0.00659258467178114	-0.2750299461233434			
+Fig2_Denoising	pdc101	totalVI (subtracted)	n_dead	5	6.8	2.280350850198276	6.8			
+Fig2_Denoising	pdc101	totalVI (subtracted)	n_flat	5	7.6	2.3021728866442674	7.0			
+Fig2_Denoising	sim_realistic	CLR	lineage_auroc	1	0.9992418141251308		-0.0007510024639929558			
+Fig2_Denoising	sim_realistic	CLR	pos_rank_rho	1	0.7095253531137022		-0.07372336205195307			
+Fig2_Denoising	sim_realistic	HDProVI (ambient)	removal	5	0.9999999999713409	1.3006996532176733e-11	0.0715440579541355			
+Fig2_Denoising	sim_realistic	HDProVI (ambient)	positive_score	5	0.9997555012224939	0.00046830542027414456	-0.00021628738010155414			
+Fig2_Denoising	sim_realistic	HDProVI (ambient)	lineage_auroc	5	0.9999997574082631	4.7074250518568945e-07	6.940819139300558e-06			
+Fig2_Denoising	sim_realistic	HDProVI (ambient)	pos_rank_rho	5	0.7827100621587058	0.00028254448408656247	-0.0005386530069495076			
+Fig2_Denoising	sim_realistic	HDProVI (ambient)	n_dead	5	0.0	0.0	0.0			
+Fig2_Denoising	sim_realistic	HDProVI (ambient)	n_flat	5	0.0	0.0	0.0			
+Fig2_Denoising	sim_realistic	HDProVI (ambient_isotype)	removal	5	0.9284559420172055	0.02901622139803842				
+Fig2_Denoising	sim_realistic	HDProVI (ambient_isotype)	positive_score	5	0.9999717886025955	2.5753364562038264e-05				
+Fig2_Denoising	sim_realistic	HDProVI (ambient_isotype)	lineage_auroc	5	0.9999928165891238	6.578072596868395e-06				
+Fig2_Denoising	sim_realistic	HDProVI (ambient_isotype)	pos_rank_rho	5	0.7832487151656553	0.0003465399666839622				
+Fig2_Denoising	sim_realistic	HDProVI (ambient_isotype)	n_dead	5	0.0	0.0				
+Fig2_Denoising	sim_realistic	HDProVI (ambient_isotype)	n_flat	5	0.0	0.0				
+Fig2_Denoising	sim_realistic	HDProVI (totalvi)	removal	5	0.9999999989894072	4.701085326769891e-10	0.0715440569722017			
+Fig2_Denoising	sim_realistic	HDProVI (totalvi)	positive_score	5	0.9999905962008651	2.1027534112289506e-05	1.8807598269710012e-05			
+Fig2_Denoising	sim_realistic	HDProVI (totalvi)	lineage_auroc	5	0.9999999208207525	1.4450359351056572e-07	7.104231628707325e-06			
+Fig2_Denoising	sim_realistic	HDProVI (totalvi)	pos_rank_rho	5	0.7820177985601621	0.0009413098816012642	-0.0012309166054933264			
+Fig2_Denoising	sim_realistic	HDProVI (totalvi)	n_dead	5	0.0	0.0	0.0			
+Fig2_Denoising	sim_realistic	HDProVI (totalvi)	n_flat	5	0.0	0.0	0.0			
+Fig2_Denoising	sim_realistic	Raw	removal	1	0.0		-0.9284559420172055			
+Fig2_Denoising	sim_realistic	Raw	positive_score	1	1.0		2.8211397404498406e-05			
+Fig2_Denoising	sim_realistic	Raw	lineage_auroc	1	0.9996003405553958		-0.0003924760337279398			
+Fig2_Denoising	sim_realistic	Raw	pos_rank_rho	1	0.7818949681648834		-0.0013537470007719543			
+Fig2_Denoising	sim_realistic	Raw	n_dead	1	0.0		0.0			
+Fig2_Denoising	sim_realistic	Raw	n_flat	1	0.0		0.0			
+Fig2_Denoising	sim_realistic	dsb	lineage_auroc	1	0.9996956954024809		-0.0002971211866428236			
+Fig2_Denoising	sim_realistic	dsb	pos_rank_rho	1	0.6845526268726078		-0.09869608829304755			
+Fig2_Denoising	sim_realistic	scAR	removal	5	0.9968941114963707	0.002184133726673666	0.06843816947916515			
+Fig2_Denoising	sim_realistic	scAR	positive_score	5	0.999492194846718	0.0005122697460960949	-0.0004795937558773611			
+Fig2_Denoising	sim_realistic	scAR	lineage_auroc	5	0.9953101359518015	0.0007547350244343234	-0.004682680637322157			
+Fig2_Denoising	sim_realistic	scAR	pos_rank_rho	5	0.5543485171465865	0.021853808729094346	-0.22890019801906886			
+Fig2_Denoising	sim_realistic	scAR	n_dead	5	0.0	0.0	0.0			
+Fig2_Denoising	sim_realistic	scAR	n_flat	5	0.0	0.0	0.0			
+Fig2_Denoising	sim_realistic	totalVI	removal	5	0.6163964412205089	0.036382260681544126	-0.31205950079669664			
+Fig2_Denoising	sim_realistic	totalVI	positive_score	5	0.9983416514244329	0.0036812624728308793	-0.0016301371781626494			
+Fig2_Denoising	sim_realistic	totalVI	lineage_auroc	5	0.9998748193821548	0.0002437462988032829	-0.00011799720696883397			
+Fig2_Denoising	sim_realistic	totalVI	pos_rank_rho	5	0.34400175172016967	0.014771356192381324	-0.4392469634454857			
+Fig2_Denoising	sim_realistic	totalVI	n_dead	5	0.0	0.0	0.0			
+Fig2_Denoising	sim_realistic	totalVI	n_flat	5	0.0	0.0	0.0			
+Fig2_Denoising	sim_realistic	totalVI (subtracted)	removal	5	0.8564650657163375	0.022178423917706958	-0.07199087630086794			
+Fig2_Denoising	sim_realistic	totalVI (subtracted)	positive_score	5	0.9846153846153847	0.021066252211737146	-0.015356403987210809			
+Fig2_Denoising	sim_realistic	totalVI (subtracted)	lineage_auroc	5	0.9923076889383626	0.01053312303010773	-0.00768512765076117			
+Fig2_Denoising	sim_realistic	totalVI (subtracted)	pos_rank_rho	5	0.3596545228282779	0.03218054111193765	-0.42359419233737744			
+Fig2_Denoising	sim_realistic	totalVI (subtracted)	n_dead	5	0.4	0.5477225575051662	0.4			
+Fig2_Denoising	sim_realistic	totalVI (subtracted)	n_flat	5	0.4	0.5477225575051662	0.4			
+Fig2_Denoising	sim_stress	CLR	lineage_auroc	1	0.9980903905855045		-0.0019096094144954723			
+Fig2_Denoising	sim_stress	CLR	pos_rank_rho	1	0.7856281873210302		-0.08647301806549279			
+Fig2_Denoising	sim_stress	HDProVI (ambient)	removal	5	0.9999999998357524	2.5164956410241296e-10	0.09430335210401293			
+Fig2_Denoising	sim_stress	HDProVI (ambient)	positive_score	5	0.9999529810043256	0.00010513767056139789	-4.701899567425283e-05			
+Fig2_Denoising	sim_stress	HDProVI (ambient)	lineage_auroc	5	1.0	0.0	0.0			
+Fig2_Denoising	sim_stress	HDProVI (ambient)	pos_rank_rho	5	0.8716219860617465	0.000274705413971405	-0.0004792193247765253			
+Fig2_Denoising	sim_stress	HDProVI (ambient)	n_dead	5	0.0	0.0	0.0			
+Fig2_Denoising	sim_stress	HDProVI (ambient)	n_flat	5	0.0	0.0	0.0			
+Fig2_Denoising	sim_stress	HDProVI (ambient_isotype)	removal	5	0.9056966477317392	0.03705258033250561				
+Fig2_Denoising	sim_stress	HDProVI (ambient_isotype)	positive_score	5	1.0	0.0				
+Fig2_Denoising	sim_stress	HDProVI (ambient_isotype)	lineage_auroc	5	1.0	0.0				
+Fig2_Denoising	sim_stress	HDProVI (ambient_isotype)	pos_rank_rho	5	0.872101205386523	0.00037289494170170454				
+Fig2_Denoising	sim_stress	HDProVI (ambient_isotype)	n_dead	5	0.0	0.0				
+Fig2_Denoising	sim_stress	HDProVI (ambient_isotype)	n_flat	5	0.0	0.0				
+Fig2_Denoising	sim_stress	HDProVI (totalvi)	removal	5	0.9888202630973881	0.02499864955676444	0.08312361536564875			
+Fig2_Denoising	sim_stress	HDProVI (totalvi)	positive_score	5	1.0	0.0	0.0			
+Fig2_Denoising	sim_stress	HDProVI (totalvi)	lineage_auroc	5	1.0	0.0	0.0			
+Fig2_Denoising	sim_stress	HDProVI (totalvi)	pos_rank_rho	5	0.8711529930956354	0.0002919021710060823	-0.0009482122908875956			
+Fig2_Denoising	sim_stress	HDProVI (totalvi)	n_dead	5	0.0	0.0	0.0			
+Fig2_Denoising	sim_stress	HDProVI (totalvi)	n_flat	5	0.0	0.0	0.0			
+Fig2_Denoising	sim_stress	Raw	removal	1	0.0		-0.9056966477317392			
+Fig2_Denoising	sim_stress	Raw	positive_score	1	1.0		0.0			
+Fig2_Denoising	sim_stress	Raw	lineage_auroc	1	0.9990064704650844		-0.0009935295349156048			
+Fig2_Denoising	sim_stress	Raw	pos_rank_rho	1	0.8630972500296237		-0.009003955356899351			
+Fig2_Denoising	sim_stress	Raw	n_dead	1	0.0		0.0			
+Fig2_Denoising	sim_stress	Raw	n_flat	1	0.0		0.0			
+Fig2_Denoising	sim_stress	dsb	lineage_auroc	1	0.9997404708375928		-0.0002595291624072349			
+Fig2_Denoising	sim_stress	dsb	pos_rank_rho	1	0.5404351390603193		-0.33166606632620377			
+Fig2_Denoising	sim_stress	scAR	removal	5	0.9972089998971055	0.0015938076364350737	0.09151235216536624			
+Fig2_Denoising	sim_stress	scAR	positive_score	5	0.9998119240173031	0.00042055068224554186	-0.0001880759826969891			
+Fig2_Denoising	sim_stress	scAR	lineage_auroc	5	0.9946087403295742	0.00021420600717470808	-0.0053912596704257295			
+Fig2_Denoising	sim_stress	scAR	pos_rank_rho	5	0.7169729631277966	0.02189616745752553	-0.15512824225872646			
+Fig2_Denoising	sim_stress	scAR	n_dead	5	0.0	0.0	0.0			
+Fig2_Denoising	sim_stress	scAR	n_flat	5	0.0	0.0	0.0			
+Fig2_Denoising	sim_stress	totalVI	removal	5	0.3660722145776429	0.22697485408169385	-0.5396244331540965			
+Fig2_Denoising	sim_stress	totalVI	positive_score	5	0.9997924910722904	0.0003190134906097468	-0.00020750892770966535			
+Fig2_Denoising	sim_stress	totalVI	lineage_auroc	5	0.999531025500821	0.0007543150530728018	-0.00046897449917906455			
+Fig2_Denoising	sim_stress	totalVI	pos_rank_rho	5	0.528775470461679	0.02001099430629437	-0.34332573492484403			
+Fig2_Denoising	sim_stress	totalVI	n_dead	5	0.0	0.0	0.0			
+Fig2_Denoising	sim_stress	totalVI	n_flat	5	0.0	0.0	0.0			
+Fig2_Denoising	sim_stress	totalVI (subtracted)	removal	5	0.6810042925552351	0.20304607934709248	-0.22469235517650424			
+Fig2_Denoising	sim_stress	totalVI (subtracted)	positive_score	5	0.9846153846153847	0.021066252211737146	-0.015384615384615375			
+Fig2_Denoising	sim_stress	totalVI (subtracted)	lineage_auroc	5	0.9923046228483544	0.010532116189961176	-0.0076953771516455214			
+Fig2_Denoising	sim_stress	totalVI (subtracted)	pos_rank_rho	5	0.5270708371903666	0.022466303529054484	-0.34503036819615635			
+Fig2_Denoising	sim_stress	totalVI (subtracted)	n_dead	5	0.4	0.5477225575051662	0.4			
+Fig2_Denoising	sim_stress	totalVI (subtracted)	n_flat	5	0.4	0.5477225575051662	0.4			
+Fig2_Coexpression	mule	CLR	fdp_tpr95	1	0.0005075092573447867		0.0003533768162252589	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	CLR	off_lineage_coexp_rho	1	-0.05305814203280948		0.5107576207768229	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient)	fdp_tpr95	5	0.0001315764741264262	1.3291231014201753e-05	-2.2555966993101634e-05	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient)	dp_ge1	5	0.0004962312738482359	0.00011167798182374727	-0.001687938196650439	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient)	dp_ge3	5	0.0003834514388827278	6.318579092111656e-05	-0.0007368282551079867	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient)	off_lineage_coexp_rho	5	-0.29838389380035746	0.280554030154221	0.2654318690092749	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	fdp_tpr95	5	0.00015413244111952784	1.572639661912512e-05		CD19/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	dp_ge1	5	0.002184169470498675	0.0005153502362507323		CD19/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	dp_ge3	5	0.0011202796939907144	0.0002569026832318173		CD19/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	-0.5638157628096323	0.09082105556964719		CD19/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (totalvi)	fdp_tpr95	5	0.000161651096783895	2.850651470480461e-05	7.518655664367211e-06	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (totalvi)	dp_ge1	5	0.07667525046521682	0.04341796697268601	0.07449108099471816	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (totalvi)	dp_ge3	5	0.0013383207082573636	0.000636232223044003	0.00021804101426664912	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (totalvi)	off_lineage_coexp_rho	5	0.2948439485571185	0.07713719432783028	0.8586597113667509	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	Raw	fdp_tpr95	1	0.0021616135035055733		0.0020074810623860453	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	Raw	dp_ge1	1	0.9401327042724761		0.9379485348019774	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	Raw	dp_ge3	1	0.5976955320388715		0.5965752523448807	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	Raw	off_lineage_coexp_rho	1	0.13182354473896246		0.6956393075485947	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	dsb	fdp_tpr95	1	0.0020488336685400652		0.0018947012274205374	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	dsb	off_lineage_coexp_rho	1	0.10111573880742908		0.6649315016170614	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	scAR	fdp_tpr95	5	0.00010150185146895737	1.0295343273719782e-05	-5.263058965057048e-05	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	scAR	dp_ge1	5	0.0017029755079791737	0.0005416237793912876	-0.0004811939625195015	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	scAR	dp_ge3	5	0.0008834420405631474	0.0002671504370886242	-0.00023683765342756715	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	scAR	off_lineage_coexp_rho	5	-0.02907514950927591	0.009900049396400998	0.5347406133003564	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	totalVI	fdp_tpr95	5	3.0074622657468842e-05	1.6812225164938924e-05	-0.00012405781846205896	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	totalVI	dp_ge1	5	0.14214770399052648	0.012063508166563814	0.1399635345200278	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	totalVI	dp_ge3	5	0.11093776432773819	0.003980740330493698	0.10981748463374749	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	totalVI	off_lineage_coexp_rho	5	-0.031886815562005275	0.05166460389106215	0.531928947247627	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	totalVI (subtracted)	fdp_tpr95	5	3.383395048965245e-05	1.572639661912512e-05	-0.00012029849062987537	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	totalVI (subtracted)	dp_ge1	5	0.1314223416853067	0.009283650376889236	0.129238172214808	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	totalVI (subtracted)	dp_ge3	5	0.05979586849871242	0.007169031769146181	0.058675588804721714	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	totalVI (subtracted)	off_lineage_coexp_rho	5	-0.03530816708607355	0.05358307895548858	0.5285075957235588	CD19/CD14	exclusive	
+Fig2_Coexpression	mule	CLR	fdp_tpr95	1	0.907826982492276		-0.007415036045314016	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	CLR	off_lineage_coexp_rho	1	0.15215263914036622		-0.12103116740240757	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient)	fdp_tpr95	5	0.915001716443529	7.676168820805098e-05	-0.0002403020940610956	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient)	dp_ge1	5	0.9999656711294198	7.676168820800134e-05	0.0	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient)	dp_ge3	5	0.9999656711294198	7.676168820800134e-05	0.0	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient)	off_lineage_coexp_rho	5	0.05461852918966507	0.1184623424252124	-0.21856527735310874	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	fdp_tpr95	5	0.91524201853759	0.0003301645050063642		CD19/CD20	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	dp_ge1	5	0.9999656711294198	7.676168820800134e-05		CD19/CD20	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	dp_ge3	5	0.9999656711294198	7.676168820800134e-05		CD19/CD20	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	0.2731838065427738	0.08057526183074087		CD19/CD20	positive_control	
+Fig2_Coexpression	mule	HDProVI (totalvi)	fdp_tpr95	5	0.9151047030552695	0.0006259726237147344	-0.0001373154823206324	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	HDProVI (totalvi)	dp_ge1	5	1.0	0.0	3.4328870580146995e-05	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	HDProVI (totalvi)	dp_ge3	5	1.0	0.0	3.4328870580146995e-05	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	HDProVI (totalvi)	off_lineage_coexp_rho	5	0.6535204000682866	0.11900383825893975	0.38033659352551286	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	Raw	fdp_tpr95	1	0.9170957775489187		0.0018537590113286706	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	Raw	dp_ge1	1	1.0		3.4328870580191406e-05	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	Raw	dp_ge3	1	1.0		3.4328870580191406e-05	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	Raw	off_lineage_coexp_rho	1	0.24526724678189196		-0.027916559760881837	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	dsb	fdp_tpr95	1	0.9100583590799862		-0.005183659457603795	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	dsb	off_lineage_coexp_rho	1	0.3040468366110506		0.030863030068276787	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	scAR	fdp_tpr95	5	0.9224510813594232	0.0016878846232666782	0.007209062821833134	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	scAR	dp_ge1	5	0.9998970133882595	9.401348395210984e-05	-6.865774116029399e-05	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	scAR	dp_ge3	5	0.9997940267765191	0.0001880269679042653	-0.00017164435290075719	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	scAR	off_lineage_coexp_rho	5	0.5106691701280426	0.0590486196930619	0.2374853635852689	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	totalVI	fdp_tpr95	5	0.9383110195674563	0.0010198043788199496	0.02306900102986611	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	totalVI	dp_ge1	5	1.0	0.0	3.4328870580146995e-05	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	totalVI	dp_ge3	5	1.0	0.0	3.4328870580146995e-05	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	totalVI	off_lineage_coexp_rho	5	0.7356594653946606	0.02116865494380229	0.4624756588518868	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	totalVI (subtracted)	fdp_tpr95	5	0.9381737040851357	0.0008869214337633576	0.022931685547545478	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	totalVI (subtracted)	dp_ge1	5	1.0	0.0	3.4328870580146995e-05	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	totalVI (subtracted)	dp_ge3	5	1.0	0.0	3.4328870580146995e-05	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	totalVI (subtracted)	off_lineage_coexp_rho	5	0.6328186462975196	0.057814795510274866	0.35963483975474575	CD19/CD20	positive_control	
+Fig2_Coexpression	mule	CLR	fdp_tpr95	1	0.2594876036164734		0.21953722674385823	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	CLR	off_lineage_coexp_rho	1	0.12461221155567155		-0.29419744001388487	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient)	fdp_tpr95	5	0.033995601586436344	0.007031257180344738	-0.005954775286178831	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient)	dp_ge1	5	0.387120542846939	0.005159230624967537	-0.12299768801338322	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient)	dp_ge3	5	0.37245540497359075	0.00354853466420982	-0.06235973008026167	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient)	off_lineage_coexp_rho	5	0.3867394321326775	0.11985911730256238	-0.03207021943687889	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	fdp_tpr95	5	0.03995037687261517	0.008482456968901925		CD3/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	dp_ge1	5	0.5101182308603222	0.004949862145428279		CD3/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	dp_ge3	5	0.4348151350538524	0.006879834416040644		CD3/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	0.4188096515695564	0.10742145071050768		CD3/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (totalvi)	fdp_tpr95	5	0.0685175090693784	0.032080867289491416	0.02856713219676322	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (totalvi)	dp_ge1	5	0.50405443506701	0.0764358685718142	-0.006063795793312199	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (totalvi)	dp_ge3	5	0.3848461495084679	0.12210254943351766	-0.0499689855453845	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	HDProVI (totalvi)	off_lineage_coexp_rho	5	0.3674920151818669	0.08802460911508053	-0.051317636387689505	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	Raw	fdp_tpr95	1	0.1842446570553185		0.14429428018270335	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	Raw	dp_ge1	1	0.9803387154376797		0.47022048457735754	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	Raw	dp_ge3	1	0.8402285671321967		0.40541343207834435	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	Raw	off_lineage_coexp_rho	1	0.22097917012054502		-0.19783048144901139	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	dsb	fdp_tpr95	1	0.2613672675325652		0.22141689065995002	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	dsb	off_lineage_coexp_rho	1	-0.061717490366699886		-0.4805271419362563	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	scAR	fdp_tpr95	5	0.04960809007349486	0.015168843548007684	0.009657713200879683	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	scAR	dp_ge1	5	0.5123174376421495	0.025052046861229648	0.002199206781827401	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	scAR	dp_ge3	5	0.45526963778876334	0.011163956811522996	0.020454502734910996	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	scAR	off_lineage_coexp_rho	5	0.2398740799043427	0.05944040421285305	-0.17893557166521373	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	totalVI	fdp_tpr95	5	0.021492077216593675	0.007962862911998528	-0.018458299656021502	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	totalVI	dp_ge1	5	0.8210898291385501	0.009631195044014478	0.31097159827822785	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	totalVI	dp_ge3	5	0.7749967105881468	0.010172278480986204	0.34018157553429446	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	totalVI	off_lineage_coexp_rho	5	0.4078724818103504	0.02893836299507041	-0.010937169759205967	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	totalVI (subtracted)	fdp_tpr95	5	0.01814251611811808	0.007409088213021149	-0.021807860754497095	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	totalVI (subtracted)	dp_ge1	5	0.8017443281141331	0.011084939256921372	0.291626097253811	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	totalVI (subtracted)	dp_ge3	5	0.6707242345068701	0.021595630435298212	0.2359090994530178	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	totalVI (subtracted)	off_lineage_coexp_rho	5	0.41898497998558815	0.039617863360660956	0.00017532841603175032	CD3/CD14	exclusive	
+Fig2_Coexpression	mule	CLR	fdp_tpr95	1	9.398319580459014e-05		-8.646454014022293e-05	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	CLR	off_lineage_coexp_rho	1	0.07784746361538276		0.37018036919234787	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient)	fdp_tpr95	5	0.00018796639160918027	1.3291231014201753e-05	7.518655664367211e-06	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient)	dp_ge1	5	0.00110524238266198	0.00027089341779746836	-0.005894626040863894	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient)	dp_ge3	5	0.0007932181725907407	0.0001464450005133922	-0.002334542583786019	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient)	off_lineage_coexp_rho	5	-0.14506119432105583	0.15272243079964515	0.14727171125590932	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	fdp_tpr95	5	0.00018044773594481307	2.850651470480461e-05		CD3/CD19	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	dp_ge1	5	0.0069998684235258735	0.0019012779605454765		CD3/CD19	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	dp_ge3	5	0.00312776075637676	0.0008111571973099442		CD3/CD19	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	-0.2923329055769651	0.07634807301317564		CD3/CD19	exclusive	
+Fig2_Coexpression	mule	HDProVI (totalvi)	fdp_tpr95	5	0.00022555966993101636	2.3021087411732666e-05	4.5111933986203274e-05	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	HDProVI (totalvi)	dp_ge1	5	0.06770925358545893	0.034792958368677775	0.06070938516193304	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	HDProVI (totalvi)	dp_ge3	5	0.004014962124772091	0.0012562568940640874	0.0008872013683953308	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	HDProVI (totalvi)	off_lineage_coexp_rho	5	0.15077498695314032	0.0497578319500695	0.44310789253010546	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	Raw	fdp_tpr95	1	0.00030074622657468844		0.00012029849062987537	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	Raw	dp_ge1	1	0.9452453901242458		0.93824552170072	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	Raw	dp_ge3	1	0.6314167026935584		0.6282889419371817	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	Raw	off_lineage_coexp_rho	1	0.10937611796014411		0.40170902353710924	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	dsb	fdp_tpr95	1	0.0009210353188849834		0.0007405875829401703	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	dsb	off_lineage_coexp_rho	1	-0.14727727922128164		0.14505562635568348	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	scAR	fdp_tpr95	5	0.0001541324411195278	3.0886029821159345e-05	-2.631529482528524e-05	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	scAR	dp_ge1	5	0.006676566229958084	0.0019360264596346858	-0.0003233021935677901	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	scAR	dp_ge3	5	0.004063833386590478	0.0012020594032022807	0.0009360726302137178	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	scAR	off_lineage_coexp_rho	5	-0.02998798238666775	0.007814245831652954	0.2623449231902974	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	totalVI	fdp_tpr95	5	4.135260615401966e-05	8.406112582469464e-06	-0.0001390951297907934	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	totalVI	dp_ge1	5	0.04837127121670645	0.014615094675315137	0.04137140279318058	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	totalVI	dp_ge3	5	0.011214074923403695	0.004468198749074914	0.008086314167026935	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	totalVI	off_lineage_coexp_rho	5	0.1808419836831622	0.038957708765557916	0.4731748892601274	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	totalVI (subtracted)	fdp_tpr95	5	4.135260615401966e-05	8.406112582469464e-06	-0.0001390951297907934	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	totalVI (subtracted)	dp_ge1	5	0.03302569500573298	0.011414544481395946	0.0260258265822071	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	totalVI (subtracted)	dp_ge3	5	0.006770549425762673	0.00268835970479586	0.0036427886693859136	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	totalVI (subtracted)	off_lineage_coexp_rho	5	0.06059205739203697	0.05380188617832416	0.35292496296900205	CD3/CD19	exclusive	
+Fig2_Coexpression	mule	CLR	fdp_tpr95	1	0.916382334566774		0.0011341246575999886	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	CLR	off_lineage_coexp_rho	1	0.14502703988328844		-0.19109317081561275	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient)	fdp_tpr95	5	0.915728771204767	0.0008640754020757638	0.00048056129559321815	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient)	dp_ge1	5	0.8924696044980538	0.0001650782261263782	-0.003815656687010427	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient)	dp_ge3	5	0.8921908789466096	0.00018172589169290545	-0.002816089192176463	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient)	off_lineage_coexp_rho	5	0.15359345410279504	0.10173935084490322	-0.18252675659610612	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	fdp_tpr95	5	0.915248209909174	0.0011092537303092735		CD3/CD4	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	dp_ge1	5	0.8962852611850641	0.003365713537802938		CD3/CD4	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	dp_ge3	5	0.8950069681387861	0.002467390950958645		CD3/CD4	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	0.3361202106989012	0.0381811990216812		CD3/CD4	positive_control	
+Fig2_Coexpression	mule	HDProVI (totalvi)	fdp_tpr95	5	0.9145465904176078	0.0005202506070536562	-0.0007016194915661966	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	HDProVI (totalvi)	dp_ge1	5	0.8926041616608199	0.00025519569508100084	-0.0036810995242443135	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	HDProVI (totalvi)	dp_ge3	5	0.8921716564947859	0.00022642546954466995	-0.0028353116440001935	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	HDProVI (totalvi)	off_lineage_coexp_rho	5	0.34562617641221544	0.02316451938029355	0.009505965713314279	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	Raw	fdp_tpr95	1	0.9195059829881301		0.00425777307895614	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	Raw	dp_ge1	1	0.999711663222644		0.10342640203757991	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	Raw	dp_ge3	1	0.9950021625258302		0.09999519438704407	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	Raw	off_lineage_coexp_rho	1	0.34650275613587456		0.010382545436973367	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	dsb	fdp_tpr95	1	0.9186890287856216		0.003440818876447649	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	dsb	off_lineage_coexp_rho	1	0.37359725544272526		0.03747704474382407	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	scAR	dp_ge1	5	0.9131625738862992	0.003932829790636947	0.016877312701235048	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	scAR	dp_ge3	5	0.9090105242923736	0.0028311545921060628	0.014003556153587438	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	scAR	off_lineage_coexp_rho	5	0.352925510222418	0.05159937506499696	0.016805299523516858	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	totalVI	fdp_tpr95	5	0.9251093276947474	0.0030634793187190434	0.009861117785573525	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	totalVI	dp_ge1	5	0.9955500024028066	0.001866348127364318	0.09926474121774231	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	totalVI	dp_ge3	5	0.985756163198616	0.005577265290377279	0.0907491950598299	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	totalVI	off_lineage_coexp_rho	5	0.6729385017993029	0.019162817464614366	0.3368182911004018	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	totalVI (subtracted)	fdp_tpr95	5	0.9251958287279543	0.003029747462226404	0.009947618818780302	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	totalVI (subtracted)	dp_ge1	5	0.9952904993031861	0.001868326894737228	0.09900523811812197	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	totalVI (subtracted)	dp_ge3	5	0.9851410447402567	0.005670256746352295	0.09013407660147052	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	totalVI (subtracted)	off_lineage_coexp_rho	5	0.6552451221956856	0.02338945457848025	0.3191249114967845	CD3/CD4	positive_control	
+Fig2_Coexpression	mule	CLR	fdp_tpr95	1	0.8901085498231491		0.0031711184290766914	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	CLR	off_lineage_coexp_rho	1	0.34988100694371943		0.16462734020596145	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient)	fdp_tpr95	5	0.8875472618612026	0.0002860358433847696	0.0006098304671301458	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient)	dp_ge1	5	0.835248201000122	0.0004431248231390254	-0.005000609830467129	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient)	dp_ge3	5	0.8331259909745091	0.0005274240348930208	-0.005025003049152321	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient)	off_lineage_coexp_rho	5	-0.07756099104663126	0.06325551035722408	-0.2628146577843893	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	fdp_tpr95	5	0.8869374313940724	0.000464433047070613		CD3/CD8	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	dp_ge1	5	0.8402488108305892	0.0012178300686782903		CD3/CD8	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	dp_ge3	5	0.8381509940236616	0.0008316978715078665		CD3/CD8	positive_control	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	0.18525366673775798	0.23517643801075447		CD3/CD8	positive_control	
+Fig2_Coexpression	mule	HDProVI (totalvi)	fdp_tpr95	5	0.8860104890840347	0.00044480015925870336	-0.0009269423100377816	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	HDProVI (totalvi)	dp_ge1	5	0.8389071838029029	0.0003036931235025721	-0.001341627027686343	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	HDProVI (totalvi)	dp_ge3	5	0.8361263568727892	0.0006372655434864318	-0.0020246371508720663	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	HDProVI (totalvi)	off_lineage_coexp_rho	5	0.30924155833007383	0.007947033185394763	0.12398789159231582	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	Raw	fdp_tpr95	1	0.8943773630930602		0.007439931698987712	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	Raw	dp_ge1	1	0.9998780339065739		0.1596292230759847	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	Raw	dp_ge3	1	0.9974387120380535		0.1592877180143919	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	Raw	off_lineage_coexp_rho	1	0.4006389771718432		0.21538531043408524	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	dsb	fdp_tpr95	1	0.8868154653006464		-0.00012196609342607356	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	dsb	off_lineage_coexp_rho	1	0.407949715881305		0.22269604914354704	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	scAR	dp_ge1	5	0.9186486156848396	0.010880647078878609	0.07839980485425053	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	scAR	dp_ge3	5	0.9079887791194048	0.009603077644859398	0.06983778509574337	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	scAR	off_lineage_coexp_rho	5	0.3860285976036633	0.03647522092937677	0.2007749308659053	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	totalVI	fdp_tpr95	5	0.8706427613123552	0.00557759893257366	-0.016294670081717276	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	totalVI	dp_ge1	5	0.9934870106110502	0.0020401540822155353	0.153238199780461	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	totalVI	dp_ge3	5	0.9879741431881935	0.0034460547904782055	0.14982314916453227	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	totalVI	off_lineage_coexp_rho	5	0.44443793503940504	0.0355199203847721	0.2591842683016471	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	totalVI (subtracted)	fdp_tpr95	5	0.8700085376265398	0.00598591395716493	-0.016928893767532614	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	totalVI (subtracted)	dp_ge1	5	0.9931698987681423	0.0020390600679717936	0.15292108793755338	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	totalVI (subtracted)	dp_ge3	5	0.9877058177826564	0.0035584012740696187	0.149554823758995	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	totalVI (subtracted)	off_lineage_coexp_rho	5	0.46418621452957964	0.04302691251006592	0.2789325477918217	CD3/CD8	positive_control	
+Fig2_Coexpression	mule	CLR	fdp_tpr95	1	0.5929835854522048		0.2790022529771484	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	CLR	off_lineage_coexp_rho	1	-0.19183938975895504		-0.14622494944410258	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient)	fdp_tpr95	5	0.3018731895719343	0.019521749769042345	-0.012108142903121955	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient)	dp_ge1	5	0.01350498873511426	0.00022826679403279226	-0.013047956227872545	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient)	dp_ge3	5	0.012481493401995492	0.0003221755714513598	-0.010350820727389767	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient)	off_lineage_coexp_rho	5	-0.5455062340544851	0.05612648527374055	-0.49989179373963266	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	fdp_tpr95	5	0.31398133247505633	0.016743651100093047		CD4/CD8	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	dp_ge1	5	0.026552944962986803	0.010106647400712734		CD4/CD8	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	dp_ge3	5	0.02283231412938526	0.007551387520369452		CD4/CD8	exclusive	
+Fig2_Coexpression	mule	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	-0.04561444031485244	0.26315987064084706		CD4/CD8	exclusive	
+Fig2_Coexpression	mule	HDProVI (totalvi)	fdp_tpr95	5	0.3205857740585774	0.01877554123668197	0.0066044415835210925	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	HDProVI (totalvi)	dp_ge1	5	0.016028323141293856	0.0003313688490822979	-0.01052462182169295	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	HDProVI (totalvi)	dp_ge3	5	0.014534921145799806	0.00038123045046246635	-0.008297392983585453	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	HDProVI (totalvi)	off_lineage_coexp_rho	5	0.006511410891640373	0.026703851560254798	0.05212585120649281	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	Raw	fdp_tpr95	1	0.6114258126810428		0.29744448020598646	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	Raw	dp_ge1	1	0.9992275506919859		0.9726746057289991	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	Raw	dp_ge3	1	0.9865143224975861		0.9636820083682008	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	Raw	off_lineage_coexp_rho	1	0.018124907150395737		0.06373934746524818	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	dsb	fdp_tpr95	1	0.56890891535243		0.2549275828773737	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	dsb	off_lineage_coexp_rho	1	0.018024245159807956		0.0636386854746604	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	scAR	dp_ge1	5	0.2323591889282266	0.11966917085370521	0.20580624396523978	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	scAR	dp_ge3	5	0.19199871258448664	0.10199167925941578	0.16916639845510137	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	scAR	off_lineage_coexp_rho	5	-0.13762560006059946	0.042273256204398806	-0.092011159745747	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	totalVI	fdp_tpr95	5	0.1669842291599614	0.010491138077914847	-0.14699710331509494	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	totalVI	dp_ge1	5	0.7658834888960413	0.06089927436811933	0.7393305439330545	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	totalVI	dp_ge3	5	0.5837141937560347	0.07033279427674034	0.5608818796266495	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	totalVI	off_lineage_coexp_rho	5	0.06678830333613515	0.041918981039485825	0.1124027436509876	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	totalVI (subtracted)	fdp_tpr95	5	0.16784679755391052	0.010979227893885569	-0.14613453492114575	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	totalVI (subtracted)	dp_ge1	5	0.7592468619246862	0.06156084331453239	0.7326939169616994	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	totalVI (subtracted)	dp_ge3	5	0.5752429996781461	0.07007472754271975	0.5524106855487608	CD4/CD8	exclusive	
+Fig2_Coexpression	mule	totalVI (subtracted)	off_lineage_coexp_rho	5	0.054101547498749084	0.04140049146109072	0.09971598781360154	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	CLR	fdp_tpr95	1	0.20720892533613045		0.20646514732525983	CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	HDProVI (ambient)	fdp_tpr95	5	0.0018308381806045582	0.0007787743678495439	0.0010870601697339564	CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	HDProVI (ambient)	dp_ge1	5	0.006160007628492418	0.001929166022619629	-0.0009535615523982074	CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	HDProVI (ambient)	dp_ge3	5	0.00038142462095928296	0.00024311144815451438	9.535615523982071e-05	CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	HDProVI (ambient_isotype)	fdp_tpr95	5	0.0007437780108706017	0.0005535587021531417		CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	HDProVI (ambient_isotype)	dp_ge1	5	0.007113569180890626	0.001535500599645575		CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	HDProVI (ambient_isotype)	dp_ge3	5	0.0002860684657194622	0.00017839503131371895		CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	HDProVI (totalvi)	fdp_tpr95	5	0.002250405263659769	0.001637240471542653	0.0015066272527891674	CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	HDProVI (totalvi)	dp_ge1	5	0.016172403928673595	0.0049857684101941415	0.00905883474778297	CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	HDProVI (totalvi)	dp_ge3	5	0.0004577095451511395	0.00018342122686823063	0.00017164107943167732	CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	Raw	fdp_tpr95	1	0.27500715171164297		0.27426337370077236	CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	Raw	dp_ge1	1	0.3807571278726042		0.37364355869171356	CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	Raw	dp_ge3	1	0.05044340612186517		0.050157337656145703	CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	dsb	fdp_tpr95	1	0.2738628778487651		0.2731190998378945	CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	scAR	fdp_tpr95	5	0.0059502240869648134	0.001211060712757244	0.0052064460760942125	CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	scAR	dp_ge1	5	0.3861161437970821	0.04599570151533542	0.37900257461619147	CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	scAR	dp_ge3	5	0.005854867931724993	0.00568613798929582	0.005568799466005531	CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	totalVI	fdp_tpr95	5	0.0002479260036235339	5.2228717221814256e-05	-0.0004958520072470678	CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	totalVI	dp_ge1	5	0.07746734051683035	0.020312942678294053	0.07035377133593974	CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	totalVI	dp_ge3	5	0.0016019834080289882	0.0008213924084049979	0.0013159149423095263	CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	totalVI (subtracted)	fdp_tpr95	5	0.000266997234671498	4.264456903785238e-05	-0.0004767807761991037	CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	totalVI (subtracted)	dp_ge1	5	0.04937541718317917	0.01682832178906885	0.04226184800228855	CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	totalVI (subtracted)	dp_ge3	5	0.0012396300181176695	0.0006289170381554743	0.0009535615523982072	CD3/CD14	exclusive	
+Fig2_Coexpression	pdc101	CLR	fdp_tpr95	1	0.9036772777167947		-0.01619099890230513	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	CLR	off_lineage_coexp_rho	1	0.07074191025815424		0.2562926601843075	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (ambient)	fdp_tpr95	5	0.9171240395170143	0.00033609903166621275	-0.0027442371020856226	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (ambient)	dp_ge1	5	0.9974753018660814	0.00030061611279094165	0.0	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (ambient)	dp_ge3	5	0.9930845225027444	0.000562401249503818	-0.0008781558726673744	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (ambient)	off_lineage_coexp_rho	5	-0.19159329446403003	0.19192861651126714	-0.006042544537876759	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (ambient_isotype)	fdp_tpr95	5	0.9198682766190999	0.0008458306809781524		CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (ambient_isotype)	dp_ge1	5	0.9974753018660811	0.0003578047423272337		CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (ambient_isotype)	dp_ge3	5	0.9939626783754116	0.0008232711306256728		CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	-0.18555074992615328	0.03655914053359415		CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (totalvi)	fdp_tpr95	5	0.9190450054884742	0.0015279265540148127	-0.0008232711306257023	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (totalvi)	dp_ge1	5	0.9441822173435785	0.11683564888048602	-0.05329308452250272	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (totalvi)	dp_ge3	5	0.9125686059275522	0.17694282444687334	-0.0813940724478595	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (totalvi)	off_lineage_coexp_rho	5	0.1378844772790596	0.19647592369839542	0.3234352272052129	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	Raw	fdp_tpr95	1	0.9201427003293084		0.00027442371020858225	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	Raw	dp_ge1	1	0.9983534577387486		0.0008781558726674854	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	Raw	dp_ge3	1	0.9887486278814489		-0.00521405049396273	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	Raw	off_lineage_coexp_rho	1	0.15505468711843054		0.3406054370445838	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	dsb	fdp_tpr95	1	0.9069703622392975		-0.012897914379802367	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	dsb	off_lineage_coexp_rho	1	0.11484801332339709		0.3003987632495504	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	scAR	fdp_tpr95	5	0.9321075740944018	0.005337523527042174	0.012239297475301902	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	scAR	dp_ge1	5	0.99807903402854	0.0010082970949985778	0.0006037321624588587	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	scAR	dp_ge3	5	0.9928100987925358	0.0024499137344308965	-0.0011525795828759787	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	scAR	off_lineage_coexp_rho	5	0.05626280956593928	0.05904426433622197	0.24181355949209257	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	totalVI	fdp_tpr95	5	0.9187156970362238	0.0019636162261249656	-0.0011525795828759566	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	totalVI	dp_ge1	5	0.9992316136114161	0.00035780474232722945	0.0017563117453348153	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	totalVI	dp_ge3	5	0.9977497255762897	0.00030061611279095683	0.003787047200878124	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	totalVI	off_lineage_coexp_rho	5	0.4943035264562797	0.04919066821765912	0.6798542763824329	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	totalVI (subtracted)	fdp_tpr95	5	0.9189352360043909	0.001955930810231098	-0.000933040614709113	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	totalVI (subtracted)	dp_ge1	5	0.9991767288693744	0.00033609903166616743	0.0017014270032931211	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	totalVI (subtracted)	dp_ge3	5	0.9968715697036223	0.0003128911704443529	0.0029088913282107496	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	totalVI (subtracted)	off_lineage_coexp_rho	5	0.4947608911759839	0.045862912564773296	0.6803116411021372	CD3/CD4	positive_control	
+Fig2_Coexpression	pdc101	CLR	fdp_tpr95	1	0.9080193236714976		-0.01754589371980675	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	CLR	off_lineage_coexp_rho	1	0.13028445343083492		0.05276271797121021	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (ambient)	fdp_tpr95	5	0.9259516908212561	0.0009206669951359854	0.00038647342995168366	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (ambient)	dp_ge1	5	0.9976038647342996	0.0004007041807406249	-0.000425120772946852	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (ambient)	dp_ge3	5	0.9947053140096618	0.0003510319251127462	-0.0013526570048308928	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (ambient)	off_lineage_coexp_rho	5	0.39499664567433507	0.09463002992824165	0.31747491021471036	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (ambient_isotype)	fdp_tpr95	5	0.9255652173913044	0.001595812392043501		CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (ambient_isotype)	dp_ge1	5	0.9980289855072464	0.00016167343507904542		CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (ambient_isotype)	dp_ge3	5	0.9960579710144927	0.0005038997028175867		CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	0.07752173545962471	0.29275068672982535		CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (totalvi)	fdp_tpr95	5	0.9270338164251207	0.0007307312232343455	0.00146859903381642	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (totalvi)	dp_ge1	5	0.9521159420289855	0.10145547715113111	-0.04591304347826086	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (totalvi)	dp_ge3	5	0.9203864734299516	0.16376483829533256	-0.07567149758454102	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	HDProVI (totalvi)	off_lineage_coexp_rho	5	0.03943822914318473	0.14596902532851372	-0.03808350631643996	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	Raw	fdp_tpr95	1	0.9312077294685991		0.005642512077294715	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	Raw	dp_ge1	1	0.9978743961352657		-0.00015458937198065126	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	Raw	dp_ge3	1	0.991304347826087		-0.0047536231884056646	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	Raw	off_lineage_coexp_rho	1	0.17229216170535447		0.09477042624572976	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	dsb	fdp_tpr95	1	0.9196135265700484		-0.005951690821256017	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	dsb	off_lineage_coexp_rho	1	0.09501622139805564		0.017494485938430934	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	scAR	fdp_tpr95	5	0.9332946859903382	0.0018250386787428173	0.007729468599033784	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	scAR	dp_ge1	5	0.9976425120772948	0.001291943161387219	-0.00038647342995172805	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	scAR	dp_ge3	5	0.9923478260869565	0.0014880481784099618	-0.0037101449275362074	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	scAR	off_lineage_coexp_rho	5	0.2584049257308245	0.21001273676200302	0.18088319027119976	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	totalVI	fdp_tpr95	5	0.9358454106280194	0.0014589052048832685	0.010280193236714964	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	totalVI	dp_ge1	5	0.9998067632850243	1.2412670766236366e-16	0.001777777777777745	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	totalVI	dp_ge3	5	0.9988019323671498	0.00041892721524016226	0.002743961352657065	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	totalVI	off_lineage_coexp_rho	5	0.7139622136997397	0.1513503788922658	0.6364404782401151	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	totalVI (subtracted)	fdp_tpr95	5	0.9358067632850242	0.0015116991084528184	0.010241545893719794	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	totalVI (subtracted)	dp_ge1	5	0.9997294685990339	0.00010584010773046492	0.001700483091787408	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	totalVI (subtracted)	dp_ge3	5	0.9978743961352656	0.0005633769946710331	0.0018164251207730242	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	totalVI (subtracted)	off_lineage_coexp_rho	5	0.7168179603440892	0.14682273833665044	0.6392962248844645	CD3/CD8	positive_control	
+Fig2_Coexpression	pdc101	CLR	fdp_tpr95	1	0.00022678308198208414		6.803492459462522e-05	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	CLR	off_lineage_coexp_rho	1	0.04741919830749076		-0.0797680788072826	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	HDProVI (ambient)	fdp_tpr95	5	0.0003174963147749178	5.071023874588479e-05	0.0001587481573874589	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	HDProVI (ambient)	dp_ge1	5	0.003583172695316929	0.0003363736698988847	-0.016464451751899308	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	HDProVI (ambient)	dp_ge3	5	0.002948180065767094	0.00024053978269187462	-0.0038099557772990136	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	HDProVI (ambient)	off_lineage_coexp_rho	5	-0.1561352002782455	0.20126760791261677	-0.2833224773930188	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	HDProVI (ambient_isotype)	fdp_tpr95	5	0.00015874815738745892	6.210710483106544e-05		CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	HDProVI (ambient_isotype)	dp_ge1	5	0.02004762444721624	0.008278126132567202		CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	HDProVI (ambient_isotype)	dp_ge3	5	0.006758135843066107	0.0017723210304968313		CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	0.12718727711477334	0.2764130821392138		CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	HDProVI (totalvi)	fdp_tpr95	5	0.00043088785576595985	5.071023874588479e-05	0.00027213969837850094	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	HDProVI (totalvi)	dp_ge1	5	0.003174963147749178	0.0004088390152470788	-0.01687266129946706	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	HDProVI (totalvi)	dp_ge3	5	0.0026080054427939673	0.0004464229433048991	-0.004150130400272139	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	HDProVI (totalvi)	off_lineage_coexp_rho	5	-0.17786082847053747	0.10734184591598614	-0.3050481055853108	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	Raw	fdp_tpr95	1	0.0009071323279283366		0.0007483841705408776	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	Raw	dp_ge1	1	0.37759383150017006		0.3575462070529538	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	Raw	dp_ge3	1	0.05057262728200476		0.04381449143893865	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	Raw	off_lineage_coexp_rho	1	0.1261576895139383		-0.0010295876008350469	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	dsb	fdp_tpr95	1	0.0007937407869372944		0.0006349926295498355	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	dsb	off_lineage_coexp_rho	1	-0.029364671612664203		-0.15655194872743755	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	scAR	fdp_tpr95	5	0.0	0.0	-0.00015874815738745892	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	scAR	dp_ge1	5	0.02796235400839097	0.005175550664353278	0.007914729561174736	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	scAR	dp_ge3	5	0.009910420682617077	0.0020670254698851175	0.0031522848395509695	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	scAR	off_lineage_coexp_rho	5	-0.20307295328307218	0.06586883090595254	-0.3302602303978455	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	totalVI	fdp_tpr95	5	0.0023812223608118835	0.0004743508484715248	0.0022224742034244243	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	totalVI	dp_ge1	5	0.1846241070416147	0.01994086243546843	0.16457648259439844	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	totalVI	dp_ge3	5	0.07676607325093548	0.01049132215908131	0.07000793740786937	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	totalVI	off_lineage_coexp_rho	5	0.2709717968213281	0.1260179935901022	0.14378451970655476	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	totalVI (subtracted)	fdp_tpr95	5	0.0024946139018029254	0.00045356616396416833	0.0023358657444154667	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	totalVI (subtracted)	dp_ge1	5	0.18260573761197413	0.0193814306930895	0.1625581131647579	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	totalVI (subtracted)	dp_ge3	5	0.07579090599841252	0.010497938043947889	0.06903277015534641	CD4/CD8	exclusive	
+Fig2_Coexpression	pdc101	totalVI (subtracted)	off_lineage_coexp_rho	5	0.2831813619210652	0.12519473695564526	0.15599408480629182	CD4/CD8	exclusive	
+Fig2_Coexpression	sim_realistic	CLR	fdp_tpr95	1	0.9023328149300156		0.002177293934681246	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	CLR	off_lineage_coexp_rho	1	0.28929075765497586		-0.22283174883012696	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	fdp_tpr95	5	0.9003421461897357	0.00017036471462060282	0.00018662519440126868	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	dp_ge1	5	1.0	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	dp_ge3	5	1.0	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	off_lineage_coexp_rho	5	0.3609372337710356	0.1381815144252694	-0.15118527271406715	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	fdp_tpr95	5	0.9001555209953344	0.0		P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	dp_ge1	5	1.0	0.0		P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	dp_ge3	5	1.0	0.0		P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	0.5121225064851028	0.24144351112670878		P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	fdp_tpr95	5	0.9002799377916018	0.00017036471462060282	0.00012441679626751245	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	dp_ge1	5	1.0	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	dp_ge3	5	1.0	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	off_lineage_coexp_rho	5	0.6261879075680457	0.07029187102603573	0.1140654010829428	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	Raw	fdp_tpr95	1	0.9010886469673406		0.0009331259720062324	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	Raw	dp_ge1	1	1.0		0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	Raw	dp_ge3	1	1.0		0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	Raw	off_lineage_coexp_rho	1	0.07053634772721827		-0.44158615875788454	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	dsb	fdp_tpr95	1	0.9085536547433903		0.00839813374805598	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	dsb	off_lineage_coexp_rho	1	0.7872103171371914		0.27508781065208854	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	scAR	fdp_tpr95	5	0.9020217729393467	0.00043987980167123743	0.0018662519440124647	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	scAR	dp_ge1	5	1.0	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	scAR	dp_ge3	5	1.0	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	scAR	off_lineage_coexp_rho	2	0.4322963561784656	0.6134495655258071	-0.3294051197943236	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	totalVI	fdp_tpr95	5	0.8998444790046655	1.2412670766236366e-16	-0.00031104199066878113	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	totalVI	dp_ge1	5	1.0	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	totalVI	dp_ge3	5	1.0	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	totalVI	off_lineage_coexp_rho	5	0.9779416914014236	0.004417280536900199	0.4658191849163208	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	fdp_tpr95	5	0.8998444790046655	1.2412670766236366e-16	-0.00031104199066878113	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	dp_ge1	5	1.0	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	dp_ge3	5	1.0	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	off_lineage_coexp_rho	5	0.9777117348591549	0.004494094865956445	0.46558922837405214	P00/P01	positive_control	
+Fig2_Coexpression	sim_realistic	CLR	fdp_tpr95	1	0.0		0.0	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	CLR	off_lineage_coexp_rho	1	0.020957848312039187		0.15245290706464498	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	fdp_tpr95	5	0.0	0.0	0.0	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	dp_ge1	5	0.0	0.0	-0.035812500000000004	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	dp_ge3	5	0.0	0.0	0.0	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	off_lineage_coexp_rho	5	0.20686150453612812	0.1847163595795216	0.3383565632887339	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	fdp_tpr95	5	0.0	0.0		P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	dp_ge1	5	0.035812500000000004	0.015493745587938057		P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	dp_ge3	5	0.0	0.0		P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	-0.1314950587526058	0.2218149543290172		P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	fdp_tpr95	5	0.0	0.0	0.0	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	dp_ge1	5	0.00478125	0.006052141601842277	-0.03103125	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	dp_ge3	5	0.0003125	0.0002923169833417142	0.0003125	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	off_lineage_coexp_rho	5	0.455070577165828	0.19790526959621288	0.5865656359184338	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	Raw	fdp_tpr95	1	0.0		0.0	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	Raw	dp_ge1	1	0.7975		0.7616875	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	Raw	dp_ge3	1	0.318125		0.318125	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	Raw	off_lineage_coexp_rho	1	0.14530848679509697		0.2768035455477028	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	dsb	fdp_tpr95	1	0.0		0.0	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	dsb	off_lineage_coexp_rho	1	-0.35527589026092954		-0.22378083150832373	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	scAR	fdp_tpr95	5	0.0	0.0	0.0	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	scAR	dp_ge1	5	0.029875000000000002	0.019787814866414632	-0.005937499999999998	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	scAR	dp_ge3	5	0.00196875	0.0012674562369170779	0.00196875	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	scAR	off_lineage_coexp_rho	1	-0.0006289308176100628		0.13086612793499575	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI	fdp_tpr95	5	0.0	0.0	0.0	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI	dp_ge1	5	0.32809374999999996	0.09184133896546123	0.29228125	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI	dp_ge3	5	0.10521875	0.10643559158594458	0.10521875	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI	off_lineage_coexp_rho	5	0.10253148263431136	0.3070922651560992	0.23402654138691714	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	fdp_tpr95	5	0.0	0.0	0.0	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	dp_ge1	5	0.21140625000000002	0.10525029459207584	0.17559375	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	dp_ge3	5	0.0	0.0	0.0	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	off_lineage_coexp_rho	5	0.10611981051787962	0.322658134598083	0.23761486927048545	P00/P02	exclusive	
+Fig2_Coexpression	sim_realistic	CLR	fdp_tpr95	1	0.0		0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	CLR	off_lineage_coexp_rho	1	-0.011521870030875526		0.050570164005130175	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	fdp_tpr95	5	0.0	0.0	0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	dp_ge1	5	0.0	0.0	-0.013218750000000001	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	dp_ge3	5	0.0	0.0	0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	off_lineage_coexp_rho	5	0.3594329425176692	0.23891692251883356	0.4215249765536749	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	fdp_tpr95	5	0.0	0.0		P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	dp_ge1	5	0.013218750000000001	0.008315524590712843		P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	dp_ge3	5	0.0	0.0		P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	-0.0620920340360057	0.25043312819108976		P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	fdp_tpr95	5	0.0	0.0	0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	dp_ge1	5	0.0	0.0	-0.013218750000000001	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	dp_ge3	5	0.0	0.0	0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	off_lineage_coexp_rho	5	0.2549073939694377	0.1367077377487965	0.3169994280054434	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	Raw	fdp_tpr95	1	0.0		0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	Raw	dp_ge1	1	0.793125		0.77990625	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	Raw	dp_ge3	1	0.3084375		0.3084375	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	Raw	off_lineage_coexp_rho	1	0.11188212598664875		0.17397416002265445	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	dsb	fdp_tpr95	1	0.0		0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	dsb	off_lineage_coexp_rho	1	-0.6209401162120558		-0.5588480821760501	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	scAR	fdp_tpr95	5	0.0	0.0	0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	scAR	dp_ge1	5	0.0018750000000000004	0.0013350005852058645	-0.01134375	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	scAR	dp_ge3	5	0.00043750000000000006	0.0005568290525376707	0.00043750000000000006	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI	fdp_tpr95	5	0.0	0.0	0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI	dp_ge1	5	0.25984375000000004	0.003432169161951385	0.246625	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI	dp_ge3	5	0.00215625	0.0036164365446181967	0.00215625	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI	off_lineage_coexp_rho	5	0.2896938752479731	0.23194973236102676	0.3517859092839788	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	fdp_tpr95	5	0.0	0.0	0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	dp_ge1	5	0.05621875	0.04121823469162344	0.043	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	dp_ge3	5	9.375e-05	8.558164961018221e-05	9.375e-05	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	off_lineage_coexp_rho	5	0.28268218033294107	0.23097097562624563	0.34477421436894684	P00/P03	exclusive	
+Fig2_Coexpression	sim_realistic	CLR	fdp_tpr95	1	0.9073094867807154		0.002177293934681357	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	CLR	off_lineage_coexp_rho	1	0.2841153764666608		-0.18309383596687162	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	fdp_tpr95	5	0.9052566096423018	0.00017036471462060282	0.00012441679626751245	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	dp_ge1	5	1.0	0.0	0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	dp_ge3	5	1.0	0.0	0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	off_lineage_coexp_rho	5	0.3149210386866855	0.16616291515628867	-0.15228817374684697	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	fdp_tpr95	5	0.9051321928460341	1.2412670766236366e-16		P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	dp_ge1	5	1.0	0.0		P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	dp_ge3	5	1.0	0.0		P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	0.4672092124335324	0.2655045738693431		P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	fdp_tpr95	5	0.9053188180404355	0.0003546424339343866	0.00018662519440126868	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	dp_ge1	5	1.0	0.0	0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	dp_ge3	5	1.0	0.0	0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	off_lineage_coexp_rho	5	0.5665735487917141	0.11031398986522346	0.09936433635818169	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	Raw	fdp_tpr95	1	0.9073094867807154		0.002177293934681357	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	Raw	dp_ge1	1	1.0		0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	Raw	dp_ge3	1	1.0		0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	Raw	off_lineage_coexp_rho	1	0.07723157590852035		-0.38997763652501205	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	dsb	fdp_tpr95	1	0.9091757387247278		0.004043545878693711	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	dsb	off_lineage_coexp_rho	1	0.6113790566772791		0.14416984424374668	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	scAR	fdp_tpr95	5	0.9076205287713842	0.0014589162549995375	0.0024883359253499602	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	scAR	dp_ge1	5	1.0	0.0	0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	scAR	dp_ge3	5	1.0	0.0	0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	scAR	off_lineage_coexp_rho	3	0.2928243048017764	0.25441378854021485	-0.2979313726862038	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	totalVI	fdp_tpr95	5	0.911104199066874	0.002258002042038152	0.005972006220839821	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	totalVI	dp_ge1	5	1.0	0.0	0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	totalVI	dp_ge3	5	1.0	0.0	0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	totalVI	off_lineage_coexp_rho	5	0.9906700133890028	0.002688055617957438	0.5234608009554703	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	fdp_tpr95	5	0.9111664074650078	0.002513481038984377	0.006034214618973621	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	dp_ge1	5	1.0	0.0	0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	dp_ge3	5	1.0	0.0	0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	off_lineage_coexp_rho	5	0.9906283062778618	0.0027066584730011632	0.5234190938443294	P00/P04	positive_control	
+Fig2_Coexpression	sim_realistic	CLR	fdp_tpr95	1	0.0		0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	CLR	off_lineage_coexp_rho	1	-0.018965282061477833		-0.09121725850411079	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	fdp_tpr95	5	0.0	0.0	0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	dp_ge1	5	0.0	0.0	-0.10325	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	dp_ge3	5	0.0	0.0	0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	off_lineage_coexp_rho	5	0.37377286449557034	0.22875349681905782	0.3015208880529373	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	fdp_tpr95	5	0.0	0.0		P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	dp_ge1	5	0.10325	0.1461670688346686		P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	dp_ge3	5	0.0	0.0		P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	0.07225197644263295	0.14829759941037035		P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	fdp_tpr95	5	0.0	0.0	0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	dp_ge1	5	0.0	0.0	-0.10325	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	dp_ge3	5	0.0	0.0	0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	off_lineage_coexp_rho	5	0.33678322027031793	0.08541866751821449	0.26453124382768495	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	Raw	fdp_tpr95	1	0.0		0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	Raw	dp_ge1	1	0.793125		0.689875	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	Raw	dp_ge3	1	0.305		0.305	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	Raw	off_lineage_coexp_rho	1	0.08186175276326728		0.009609776320634325	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	dsb	fdp_tpr95	1	0.0		0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	dsb	off_lineage_coexp_rho	1	-0.7209237039881913		-0.7931756804308242	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	scAR	fdp_tpr95	5	0.0	0.0	0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	scAR	dp_ge1	5	0.02715625	0.054718004884989645	-0.07609375	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	scAR	dp_ge3	5	0.01840625	0.037543171763900686	0.01840625	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI	fdp_tpr95	5	0.0	0.0	0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI	dp_ge1	5	6.25e-05	0.00013975424859373684	-0.10318749999999999	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI	dp_ge3	5	0.0	0.0	0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI	off_lineage_coexp_rho	5	0.07747035698079464	0.14188896598524878	0.005218380538161704	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	fdp_tpr95	5	0.0	0.0	0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	dp_ge1	5	6.25e-05	0.00013975424859373684	-0.10318749999999999	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	dp_ge3	5	0.0	0.0	0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	off_lineage_coexp_rho	5	0.07631823149974576	0.14173680904396077	0.004066255057112805	P00/P05	exclusive	
+Fig2_Coexpression	sim_realistic	CLR	fdp_tpr95	1	0.0		0.0	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	CLR	off_lineage_coexp_rho	1	-0.06654213613111937		0.0885694780127998	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	fdp_tpr95	5	0.0	0.0	0.0	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	dp_ge1	5	0.0	0.0	-0.0019375000000000004	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	dp_ge3	5	0.0	0.0	0.0	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient)	off_lineage_coexp_rho	5	0.30340815380051495	0.24265048704347297	0.45851976794443416	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	fdp_tpr95	5	0.0	0.0		P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	dp_ge1	5	0.0019375000000000004	0.0023942476636722443		P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	dp_ge3	5	0.0	0.0		P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	-0.15511161414391916	0.261994692176032		P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	fdp_tpr95	5	0.0	0.0	0.0	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	dp_ge1	5	0.0	0.0	-0.0019375000000000004	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	dp_ge3	5	0.0	0.0	0.0	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	HDProVI (totalvi)	off_lineage_coexp_rho	5	0.23894071328012312	0.08313973205575305	0.3940523274240423	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	Raw	fdp_tpr95	1	0.0		0.0	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	Raw	dp_ge1	1	0.7590625		0.7571249999999999	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	Raw	dp_ge3	1	0.24375		0.24375	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	Raw	off_lineage_coexp_rho	1	0.022922377475419937		0.1780339916193391	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	dsb	fdp_tpr95	1	0.0		0.0	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	dsb	off_lineage_coexp_rho	1	-0.6404990782688564		-0.4853874641249373	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	scAR	fdp_tpr95	5	0.0	0.0	0.0	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	scAR	dp_ge1	5	0.24375	0.02207304324920444	0.24181249999999999	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	scAR	dp_ge3	5	0.04759375	0.01828078257949451	0.04759375	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI	fdp_tpr95	5	0.00871875	0.019495717678826296	0.00871875	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI	dp_ge1	5	0.20806250000000004	0.11080392486561566	0.20612499999999997	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI	dp_ge3	5	0.00034375000000000003	0.00043357615392223777	0.00034375000000000003	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI	off_lineage_coexp_rho	5	0.21080832077805572	0.17719813651629274	0.36591993492197494	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	fdp_tpr95	4	0.0	0.0	0.0	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	dp_ge1	5	0.03371875	0.04529989048689854	0.03178125	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	dp_ge3	5	0.0	0.0	0.0	P00/P06	exclusive	
+Fig2_Coexpression	sim_realistic	totalVI (subtracted)	off_lineage_coexp_rho	4	0.19505648143475415	0.20455894789247112	0.3520111729637956	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	CLR	fdp_tpr95	1	0.9007776049766718		0.0006220839813374512	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	CLR	off_lineage_coexp_rho	1	0.3076804582444161		0.03135599444102666	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	fdp_tpr95	5	0.9001555209953344	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	dp_ge1	5	1.0	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	dp_ge3	5	1.0	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	off_lineage_coexp_rho	5	0.4159016644685912	0.17497851784975427	0.13957720066520168	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	fdp_tpr95	5	0.9001555209953344	0.0		P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	dp_ge1	5	1.0	0.0		P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	dp_ge3	5	1.0	0.0		P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	0.27632446380338943	0.21805166314222216		P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	fdp_tpr95	5	0.9001555209953344	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	dp_ge1	5	1.0	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	dp_ge3	5	1.0	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	off_lineage_coexp_rho	5	0.3971794358506978	0.19276261395039748	0.1208549720473083	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	Raw	fdp_tpr95	1	0.901710730948678		0.0015552099533436836	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	Raw	dp_ge1	1	1.0		0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	Raw	dp_ge3	1	1.0		0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	Raw	off_lineage_coexp_rho	1	0.06932964252769282		-0.20699482127569663	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	dsb	fdp_tpr95	1	0.9082426127527217		0.00808709175738731	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	dsb	off_lineage_coexp_rho	1	0.783802264165643		0.5074778003622535	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	scAR	fdp_tpr95	5	0.9030171073094868	0.0012899807995849183	0.0028615863141524312	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	scAR	dp_ge1	5	1.0	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	scAR	dp_ge3	5	1.0	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	totalVI	fdp_tpr95	5	0.8998444790046655	1.2412670766236366e-16	-0.00031104199066878113	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	totalVI	dp_ge1	5	1.0	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	totalVI	dp_ge3	5	1.0	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	totalVI	off_lineage_coexp_rho	5	0.9518497253701709	0.010359804680552424	0.6755252615667814	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	fdp_tpr95	5	0.8998444790046655	1.2412670766236366e-16	-0.00031104199066878113	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	dp_ge1	5	1.0	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	dp_ge3	5	1.0	0.0	0.0	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	off_lineage_coexp_rho	5	0.9516683035781475	0.010410436420757181	0.6753438397747579	P00/P01	positive_control	
+Fig2_Coexpression	sim_stress	CLR	fdp_tpr95	1	0.0		0.0	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	CLR	off_lineage_coexp_rho	1	-0.015426029617985448		-0.3321953568534401	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	fdp_tpr95	5	0.0	0.0	0.0	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	dp_ge1	5	3.125e-05	6.987712429686843e-05	-0.06784375000000001	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	dp_ge3	5	0.0	0.0	0.0	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	off_lineage_coexp_rho	5	0.2574390637294009	0.12358806706282169	-0.05933026350605373	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	fdp_tpr95	5	0.0	0.0		P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	dp_ge1	5	0.06787499999999999	0.03602987448588671		P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	dp_ge3	5	0.0	0.0		P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	0.31676932723545465	0.0939429089258219		P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	fdp_tpr95	5	0.0	0.0	0.0	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	dp_ge1	5	0.00390625	0.0010881553341550094	-0.06396874999999999	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	dp_ge3	5	0.0	0.0	0.0	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	off_lineage_coexp_rho	5	0.4086296072466503	0.20658986658007072	0.09186028001119573	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	Raw	fdp_tpr95	1	0.0		0.0	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	Raw	dp_ge1	1	0.778125		0.7102499999999999	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	Raw	dp_ge3	1	0.28515625		0.28515625	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	Raw	off_lineage_coexp_rho	1	0.1286961400139118		-0.18807318722154284	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	dsb	fdp_tpr95	1	0.0		0.0	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	dsb	off_lineage_coexp_rho	1	-0.4144525742930227		-0.7312219015284773	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	scAR	fdp_tpr95	5	0.0	0.0	0.0	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	scAR	dp_ge1	5	0.0078125	0.004525858861862575	-0.060062500000000005	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	scAR	dp_ge3	5	0.00075	0.0009720206884372369	0.00075	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	scAR	off_lineage_coexp_rho	2	-0.0018088431146433472	0.0010165610578564232	-0.27442515928153377	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	totalVI	fdp_tpr95	5	0.0	0.0	0.0	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	totalVI	dp_ge1	5	0.47725	0.05646082453375305	0.409375	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	totalVI	dp_ge3	5	0.08003125	0.06497157957402414	0.08003125	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	totalVI	off_lineage_coexp_rho	5	0.1344449049289205	0.1648985345415947	-0.18232442230653417	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	fdp_tpr95	5	0.0	0.0	0.0	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	dp_ge1	5	0.43206249999999996	0.10712184806112734	0.3641875	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	dp_ge3	5	6.25e-05	8.558164961018221e-05	6.25e-05	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	off_lineage_coexp_rho	5	0.05152437438560613	0.17040993411724106	-0.2652449528498485	P00/P02	exclusive	
+Fig2_Coexpression	sim_stress	CLR	fdp_tpr95	1	0.0		0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	CLR	off_lineage_coexp_rho	1	-0.0044237598721207985		-0.18990035046101517	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	fdp_tpr95	5	0.0	0.0	0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	dp_ge1	5	0.0	0.0	-0.0009062500000000002	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	dp_ge3	5	0.0	0.0	0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	off_lineage_coexp_rho	5	0.260551488202491	0.10732311378958766	0.07507489761359662	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	fdp_tpr95	5	0.0	0.0		P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	dp_ge1	5	0.0009062500000000002	0.0007194290270763336		P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	dp_ge3	5	0.0	0.0		P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	0.18547659058889437	0.16902345795082885		P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	fdp_tpr95	5	0.0	0.0	0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	dp_ge1	5	0.0	0.0	-0.0009062500000000002	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	dp_ge3	5	0.0	0.0	0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	off_lineage_coexp_rho	5	0.23288921842222612	0.15036623193338655	0.04741262783333172	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	Raw	fdp_tpr95	1	0.0		0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	Raw	dp_ge1	1	0.72671875		0.7258125	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	Raw	dp_ge3	1	0.205625		0.205625	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	Raw	off_lineage_coexp_rho	1	0.09811727112559568		-0.0873593194632987	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	dsb	fdp_tpr95	1	0.0		0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	dsb	off_lineage_coexp_rho	1	-0.5668055250284636		-0.752282115617358	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	scAR	fdp_tpr95	5	0.0	0.0	0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	scAR	dp_ge1	5	0.0016250000000000001	0.0005908647000371573	0.0007187500000000001	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	scAR	dp_ge3	5	0.000375	0.0002096313728906053	0.000375	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	totalVI	fdp_tpr95	5	0.0	0.0	0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	totalVI	dp_ge1	5	0.22728125000000002	0.03895149853704283	0.226375	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	totalVI	dp_ge3	5	0.0	0.0	0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	totalVI	off_lineage_coexp_rho	5	0.19514245105885877	0.1143652330868774	0.00966586046996441	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	fdp_tpr95	5	0.0	0.0	0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	dp_ge1	5	0.0015625	0.0024877630200141653	0.0006562499999999999	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	dp_ge3	5	0.0	0.0	0.0	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	off_lineage_coexp_rho	5	0.1679012490192728	0.10197705171840063	-0.017575341569621573	P00/P03	exclusive	
+Fig2_Coexpression	sim_stress	CLR	fdp_tpr95	1	0.9057542768273716		0.0003110419906686701	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	CLR	off_lineage_coexp_rho	1	0.3243166281076778		-0.047780365395554636	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	fdp_tpr95	5	0.9056298600311041	0.00017036471462054202	0.00018662519440120205	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	dp_ge1	5	1.0	0.0	0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	dp_ge3	5	1.0	0.0	0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	off_lineage_coexp_rho	5	0.4944231310374375	0.1761893006072259	0.12232613753420499	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	fdp_tpr95	5	0.905443234836703	0.0		P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	dp_ge1	5	1.0	0.0		P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	dp_ge3	5	1.0	0.0		P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	0.37209699350323244	0.16397412863852037		P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	fdp_tpr95	5	0.9055054432348367	0.000260236400166101	6.220839813371181e-05	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	dp_ge1	5	1.0	0.0	0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	dp_ge3	5	1.0	0.0	0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	off_lineage_coexp_rho	5	0.4751223946498139	0.12750199868690495	0.10302540114658136	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	Raw	fdp_tpr95	1	0.9091757387247278		0.0037325038880248185	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	Raw	dp_ge1	1	1.0		0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	Raw	dp_ge3	1	1.0		0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	Raw	off_lineage_coexp_rho	1	0.11085895292379251		-0.26123804057943995	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	dsb	fdp_tpr95	1	0.9076205287713841		0.002177293934681135	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	dsb	off_lineage_coexp_rho	1	0.6315456407350504		0.25944864723181793	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	scAR	fdp_tpr95	5	0.9144634525660964	0.0027382296829951774	0.009020217729393454	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	scAR	dp_ge1	5	1.0	0.0	0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	scAR	dp_ge3	5	1.0	0.0	0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	scAR	off_lineage_coexp_rho	2	0.2498956818096926	0.3540341017296985	-0.13639840770768655	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	totalVI	fdp_tpr95	5	0.9148367029548989	0.0037415649477313888	0.009393468118195946	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	totalVI	dp_ge1	5	1.0	0.0	0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	totalVI	dp_ge3	5	1.0	0.0	0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	totalVI	off_lineage_coexp_rho	5	0.9910632534958959	0.0018612048588306713	0.6189662599926633	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	fdp_tpr95	5	0.9149611197511665	0.003474772017112026	0.009517884914463459	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	dp_ge1	5	1.0	0.0	0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	dp_ge3	5	1.0	0.0	0.0	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	off_lineage_coexp_rho	5	0.9911036892539812	0.0018505892373428922	0.6190066957507487	P00/P04	positive_control	
+Fig2_Coexpression	sim_stress	CLR	fdp_tpr95	1	0.0		0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	CLR	off_lineage_coexp_rho	1	0.015547533661706695		-0.19003564401401263	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	fdp_tpr95	5	0.0	0.0	0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	dp_ge1	5	0.0	0.0	-0.0064687500000000005	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	dp_ge3	5	0.0	0.0	0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	off_lineage_coexp_rho	5	0.35099748877493736	0.07208218455222484	0.14541431109921804	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	fdp_tpr95	5	0.0	0.0		P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	dp_ge1	5	0.0064687500000000005	0.00362351801603083		P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	dp_ge3	5	0.0	0.0		P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	0.20558317767571932	0.13990249979456038		P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	fdp_tpr95	5	0.0	0.0	0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	dp_ge1	5	0.0	0.0	-0.0064687500000000005	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	dp_ge3	5	0.0	0.0	0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	off_lineage_coexp_rho	5	0.2693753557373781	0.13535169456991014	0.0637921780616588	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	Raw	fdp_tpr95	1	0.0		0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	Raw	dp_ge1	1	0.78546875		0.779	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	Raw	dp_ge3	1	0.29515625		0.29515625	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	Raw	off_lineage_coexp_rho	1	0.0978101418737963		-0.10777303580192302	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	dsb	fdp_tpr95	1	0.0		0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	dsb	off_lineage_coexp_rho	1	-0.6768578436308168		-0.8824410213065361	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	scAR	fdp_tpr95	5	0.0	0.0	0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	scAR	dp_ge1	5	0.0014375	0.00169515048188944	-0.005031249999999999	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	scAR	dp_ge3	5	0.0009687500000000002	0.000978279740156158	0.0009687500000000002	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	totalVI	fdp_tpr95	5	0.0	0.0	0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	totalVI	dp_ge1	5	0.0	0.0	-0.0064687500000000005	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	totalVI	dp_ge3	5	0.0	0.0	0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	totalVI	off_lineage_coexp_rho	5	-0.0035038916736796267	0.16843487562764506	-0.20908706934939897	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	fdp_tpr95	5	0.0	0.0	0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	dp_ge1	5	0.0	0.0	-0.0064687500000000005	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	dp_ge3	5	0.0	0.0	0.0	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	off_lineage_coexp_rho	5	-0.0039598147398658854	0.16836403292918234	-0.20954299241558522	P00/P05	exclusive	
+Fig2_Coexpression	sim_stress	CLR	fdp_tpr95	1	0.0		0.0	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	CLR	off_lineage_coexp_rho	1	-0.019017657181079773		-0.18889948583599603	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	fdp_tpr95	5	0.0	0.0	0.0	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	dp_ge1	5	0.0	0.0	-0.0275625	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	dp_ge3	5	0.0	0.0	0.0	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient)	off_lineage_coexp_rho	5	0.27121672888637993	0.1184255263741195	0.10133490023146367	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	fdp_tpr95	5	0.0	0.0		P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	dp_ge1	5	0.0275625	0.019628694417389306		P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	dp_ge3	5	0.0	0.0		P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (ambient_isotype)	off_lineage_coexp_rho	5	0.16988182865491624	0.17479388322710618		P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	fdp_tpr95	5	0.0	0.0	0.0	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	dp_ge1	5	0.0	0.0	-0.0275625	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	dp_ge3	5	0.0	0.0	0.0	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	HDProVI (totalvi)	off_lineage_coexp_rho	5	0.1339346374536637	0.0839143540562056	-0.035947191201252504	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	Raw	fdp_tpr95	1	0.0		0.0	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	Raw	dp_ge1	1	0.76234375		0.7347812499999999	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	Raw	dp_ge3	1	0.26359375		0.26359375	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	Raw	off_lineage_coexp_rho	1	0.03614356897751788		-0.13373825967739836	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	dsb	fdp_tpr95	1	0.0		0.0	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	dsb	off_lineage_coexp_rho	1	-0.5945657665335563		-0.7644475951884726	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	scAR	fdp_tpr95	5	0.0	0.0	0.0	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	scAR	dp_ge1	5	0.2299375	0.011151697250306788	0.20237499999999997	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	scAR	dp_ge3	5	0.0736875	0.018331794442988936	0.0736875	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	totalVI	fdp_tpr95	5	0.0	0.0	0.0	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	totalVI	dp_ge1	5	0.25378125	0.005483684963712806	0.22621875	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	totalVI	dp_ge3	5	0.03025	0.046896036946100256	0.03025	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	totalVI	off_lineage_coexp_rho	5	0.2128945932644343	0.2181912409157604	0.04301276460951807	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	fdp_tpr95	5	0.0	0.0	0.0	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	dp_ge1	5	0.0578125	0.04876226808775921	0.03025	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	dp_ge3	5	3.125e-05	6.987712429686842e-05	3.125e-05	P00/P06	exclusive	
+Fig2_Coexpression	sim_stress	totalVI (subtracted)	off_lineage_coexp_rho	5	0.1747804773009958	0.2409783573033888	0.004898648646079565	P00/P06	exclusive	
+Fig3_Latent	gse328561_holdout	HDProVI (ambient_isotype)	scib_bio	5	0.6208394973343142	0.005698887802583335				
+Fig3_Latent	gse328561_holdout	HDProVI (ambient_isotype)	scib_batch	5	0.6298117059282909	0.003603493529472293				
+Fig3_Latent	gse328561_holdout	HDProVI (ambient_isotype)	capture_mixing	5	0.7260064922735633	0.008609781025123596				
+Fig3_Latent	gse328561_holdout	HDProVI (totalvi)	scib_bio	5	0.6203689363573511	0.010642085258650385	-0.0004705609769631414			
+Fig3_Latent	gse328561_holdout	HDProVI (totalvi)	scib_batch	5	0.6347702805326112	0.005293584579223772	0.004958574604320298			
+Fig3_Latent	gse328561_holdout	HDProVI (totalvi)	capture_mixing	5	0.7351561440899905	0.011541587139489128	0.009149651816427174			
+Fig3_Latent	gse328561_holdout	MrVI	scib_bio	5	0.6169058967922881	0.010753958555722672	-0.00393360054202605			
+Fig3_Latent	gse328561_holdout	MrVI	scib_batch	5	0.6374241387933706	0.008153931124297083	0.007612432865079666			
+Fig3_Latent	gse328561_holdout	MrVI	capture_mixing	5	0.7451182463591423	0.0090855620713756	0.019111754085578924			
+Fig3_Latent	gse328561_holdout	dsb + MrVI	scib_bio	5	0.5815297960635843	0.0073208407652615645	-0.039309701270729816			
+Fig3_Latent	gse328561_holdout	dsb + MrVI	scib_batch	5	0.6541368010556021	0.003309116719966289	0.0243250951273112			
+Fig3_Latent	gse328561_holdout	dsb + MrVI	capture_mixing	5	0.638679662022372	0.006761016293447593	-0.08732683025119128			
+Fig3_Latent	gse328561_holdout	scAR + MrVI	scib_bio	5	0.5762840025589184	0.008513801819015931	-0.04455549477539582			
+Fig3_Latent	gse328561_holdout	scAR + MrVI	scib_batch	5	0.6240388652414067	0.005264222974290388	-0.005772840686884284			
+Fig3_Latent	gse328561_holdout	scAR + MrVI	capture_mixing	5	0.5512978535967898	0.008366937488309696	-0.1747086386767735			
+Fig3_Latent	gse328561_holdout	scVI	scib_bio	5	0.6011023071379451	0.007063157851075083	-0.019737190196369124			
+Fig3_Latent	gse328561_holdout	scVI	scib_batch	5	0.5893298901268723	0.00317928047249768	-0.04048181580141854			
+Fig3_Latent	gse328561_holdout	scVI	capture_mixing	5	0.5845096868842402	0.006790023877830768	-0.14149680538932305			
+Fig3_Latent	gse328561_holdout	totalVI	scib_bio	5	0.5858794531330932	0.005010984854139568	-0.03496004420122108			
+Fig3_Latent	gse328561_holdout	totalVI	scib_batch	5	0.6853042437509743	0.00516994078768333	0.055492537822683416			
+Fig3_Latent	gse328561_holdout	totalVI	capture_mixing	5	0.6323342442972499	0.005251608947786243	-0.09367224797631339			
+Fig3_Latent	mule	HDProVI (ambient_isotype)	scib_bio	5	0.6757466078859968	0.0028609398808381197				
+Fig3_Latent	mule	HDProVI (ambient_isotype)	scib_batch	5	0.8719421651069134	0.008897036904259132				
+Fig3_Latent	mule	HDProVI (totalvi)	scib_bio	5	0.6528163974740786	0.008074163540781474	-0.022930210411918207			
+Fig3_Latent	mule	HDProVI (totalvi)	scib_batch	5	0.8763203475454932	0.008738747196318312	0.004378182438580014			
+Fig3_Latent	mule	MrVI	scib_bio	5	0.6516575565909448	0.010479268481746382	-0.024089051295052122			
+Fig3_Latent	mule	MrVI	scib_batch	5	0.8819921913361621	0.004078484176223541	0.010050026229248998			
+Fig3_Latent	mule	dsb + MrVI	scib_bio	5	0.6330480762094155	0.0051658091581807015	-0.04269853167658144			
+Fig3_Latent	mule	dsb + MrVI	scib_batch	5	0.8832911351862481	0.007179066173124189	0.01134897007933484			
+Fig3_Latent	mule	scAR + MrVI	scib_bio	5	0.6442931705593973	0.008730397569986295	-0.031453437326599595			
+Fig3_Latent	mule	scAR + MrVI	scib_batch	5	0.8314781812653111	0.0246240745903728	-0.04046398384160212			
+Fig3_Latent	mule	scVI	scib_bio	5	0.6246345260786231	0.002895938365088126	-0.0511120818073737			
+Fig3_Latent	mule	scVI	scib_batch	5	0.8259718477254117	0.011107073899527376	-0.04597031738150163			
+Fig3_Latent	mule	totalVI	scib_bio	5	0.6220172121576458	0.00323695944266957	-0.053729395728351045			
+Fig3_Latent	mule	totalVI	scib_batch	5	0.8646199993837487	0.003510825662365072	-0.007322165723164509			
+Fig3_Latent	pdc101	HDProVI (ambient_isotype)	scib_bio	5	0.5716267383883465	0.028117198143321052				
+Fig3_Latent	pdc101	HDProVI (totalvi)	scib_bio	5	0.5251692271388411	0.08811648768323602	-0.04645751124950548			
+Fig3_Latent	pdc101	MrVI	scib_bio	5	0.5393988945772643	0.079748323938712	-0.032227843811082305			
+Fig3_Latent	pdc101	dsb + MrVI	scib_bio	5	0.6061754180741883	0.051392096443539585	0.03454867968584161			
+Fig3_Latent	pdc101	scAR + MrVI	scib_bio	5	0.5853978359176777	0.007482272880298263	0.013771097529331167			
+Fig3_Latent	pdc101	scVI	scib_bio	5	0.6115500409475723	0.056027287206639895	0.039923302559225646			
+Fig3_Latent	pdc101	totalVI	scib_bio	5	0.6139520256549049	0.05943570192599421	0.042325287266558306			
+Fig3_Latent	sim_realistic	HDProVI (ambient_isotype)	scib_bio	5	0.988818519115448	0.004758335666442105				
+Fig3_Latent	sim_realistic	HDProVI (ambient_isotype)	scib_batch	5	0.9459916188153246	0.011435660714078453				
+Fig3_Latent	sim_realistic	HDProVI (ambient_isotype)	capture_mixing	5	0.9872740539873298	0.008699991903020763				
+Fig3_Latent	sim_realistic	HDProVI (totalvi)	scib_bio	5	0.9900725412368775	0.006649960413432099	0.0012540221214294434			
+Fig3_Latent	sim_realistic	HDProVI (totalvi)	scib_batch	5	0.9485132532096674	0.010585660343563874	0.002521634394342764			
+Fig3_Latent	sim_realistic	HDProVI (totalvi)	capture_mixing	5	1.008237291739413	0.024438647447216674	0.02096323775208282			
+Fig3_Latent	sim_realistic	MrVI	scib_bio	5	0.9883458256721497	0.007841846427958796	-0.00047269344329834426			
+Fig3_Latent	sim_realistic	MrVI	scib_batch	5	0.9568238919970786	0.013474122333989851	0.010832273181754105			
+Fig3_Latent	sim_realistic	MrVI	capture_mixing	5	0.9907578333068064	0.022935314432542087	0.003483779319476565			
+Fig3_Latent	sim_realistic	dsb + MrVI	scib_bio	5	0.934108555316925	0.00531713349920994	-0.05470996379852298			
+Fig3_Latent	sim_realistic	dsb + MrVI	scib_batch	5	0.9599369185806402	0.013369830380111997	0.013945299765315689			
+Fig3_Latent	sim_realistic	dsb + MrVI	capture_mixing	5	0.9949378788155151	0.006088672797648742	0.007663824828185284			
+Fig3_Latent	sim_realistic	scAR + MrVI	scib_bio	5	0.9535630106925964	0.004939767206699364	-0.03525550842285154			
+Fig3_Latent	sim_realistic	scAR + MrVI	scib_batch	5	0.5042156063524855	0.04885187017864672	-0.44177601246283904			
+Fig3_Latent	sim_realistic	scAR + MrVI	capture_mixing	5	0.2210730629685856	0.08052962405647918	-0.7662009910187442			
+Fig3_Latent	sim_realistic	scVI	scib_bio	5	0.9005776453018189	0.004717202795641835	-0.08824087381362915			
+Fig3_Latent	sim_realistic	scVI	scib_batch	5	0.9570114164674542	0.004505248339684659	0.011019797652129636			
+Fig3_Latent	sim_realistic	scVI	capture_mixing	5	0.9905544357463416	0.01537002373448732	0.0032803817590117967			
+Fig3_Latent	sim_realistic	totalVI	scib_bio	5	0.8989097452163696	0.008659711347259326	-0.08990877389907836			
+Fig3_Latent	sim_realistic	totalVI	scib_batch	5	0.9621147717222573	0.010601724870117287	0.01612315290693267			
+Fig3_Latent	sim_realistic	totalVI	capture_mixing	5	1.002164922133147	0.013619985214471449	0.014890868145817259			
+Fig3_Latent	sim_stress	HDProVI (ambient_isotype)	scib_bio	5	0.9958860325813295	0.004178655573637817				
+Fig3_Latent	sim_stress	HDProVI (ambient_isotype)	scib_batch	5	0.9136563097007112	0.020370410256447573				
+Fig3_Latent	sim_stress	HDProVI (ambient_isotype)	capture_mixing	5	0.9504282870538351	0.02443991599579714				
+Fig3_Latent	sim_stress	HDProVI (totalvi)	scib_bio	5	0.9890734052658081	0.007882166097841653	-0.006812627315521236			
+Fig3_Latent	sim_stress	HDProVI (totalvi)	scib_batch	5	0.9228374503600529	0.021021863201235686	0.009181140659341747			
+Fig3_Latent	sim_stress	HDProVI (totalvi)	capture_mixing	5	0.9800760593906082	0.01775823180094266	0.02964777233677309			
+Fig3_Latent	sim_stress	MrVI	scib_bio	5	0.9833527684211731	0.010670030997126496	-0.012533264160156255			
+Fig3_Latent	sim_stress	MrVI	scib_batch	5	0.9339593627878434	0.01111668157206285	0.020303053087132206			
+Fig3_Latent	sim_stress	MrVI	capture_mixing	5	0.9800695403960313	0.012312563569668974	0.029641253342196184			
+Fig3_Latent	sim_stress	dsb + MrVI	scib_bio	5	0.9298811125755311	0.006349944595053231	-0.06600492000579834			
+Fig3_Latent	sim_stress	dsb + MrVI	scib_batch	5	0.949916118866005	0.01296686513193453	0.03625980916529388			
+Fig3_Latent	sim_stress	dsb + MrVI	capture_mixing	5	0.9695063305802929	0.014890729039657718	0.01907804352645768			
+Fig3_Latent	sim_stress	scAR + MrVI	scib_bio	5	0.950377254486084	0.00948358183279269	-0.04550877809524536			
+Fig3_Latent	sim_stress	scAR + MrVI	scib_batch	5	0.4324241903982463	0.04199953061076578	-0.48123211930246496			
+Fig3_Latent	sim_stress	scAR + MrVI	capture_mixing	5	0.07083356671660582	0.02865689994788153	-0.8795947203372293			
+Fig3_Latent	sim_stress	scVI	scib_bio	5	0.8979129266738891	0.0023369215973426376	-0.0979731059074402			
+Fig3_Latent	sim_stress	scVI	scib_batch	5	0.9467826327451402	0.008990194871307224	0.03312632304442904			
+Fig3_Latent	sim_stress	scVI	capture_mixing	5	0.9532025556126978	0.016945713870103286	0.002774268558862647			
+Fig3_Latent	sim_stress	totalVI	scib_bio	5	0.8994797563552857	0.0033346944903850004	-0.09640627622604372			
+Fig3_Latent	sim_stress	totalVI	scib_batch	5	0.9486925532586735	0.01067250628171588	0.03503624355796229			
+Fig3_Latent	sim_stress	totalVI	capture_mixing	5	0.9725501358820543	0.011199932502526957	0.022121848828219038			
+Fig3_ProteinSubsets	mule	HDProVI (ambient_isotype)	knn_purity	5	0.9304840115386976	0.0006476138461101055				CD45RA vs CD45RO (T)
+Fig3_ProteinSubsets	mule	HDProVI (ambient_isotype)	silhouette	5	0.3154132674963034	0.018955384022732155				CD45RA vs CD45RO (T)
+Fig3_ProteinSubsets	mule	HDProVI (totalvi)	knn_purity	5	0.9282455042042596	0.00413408618353186	-0.002238507334438089			CD45RA vs CD45RO (T)
+Fig3_ProteinSubsets	mule	HDProVI (totalvi)	silhouette	5	0.30587784635568904	0.017597278303444704	-0.009535421140614331			CD45RA vs CD45RO (T)
+Fig3_ProteinSubsets	mule	MrVI	knn_purity	5	0.877288651568158	0.0014380937641872882	-0.0531953599705395			CD45RA vs CD45RO (T)
+Fig3_ProteinSubsets	mule	MrVI	silhouette	5	0.2667414821927986	0.01714183166166255	-0.04867178530350474			CD45RA vs CD45RO (T)
+Fig3_ProteinSubsets	mule	dsb + MrVI	knn_purity	5	0.9331001043392868	0.0017157942653361423	0.002616092800589209			CD45RA vs CD45RO (T)
+Fig3_ProteinSubsets	mule	dsb + MrVI	silhouette	5	0.21222650945500426	0.006204716580042723	-0.10318675804129909			CD45RA vs CD45RO (T)
+Fig3_ProteinSubsets	mule	scAR + MrVI	knn_purity	5	0.9418508561959124	0.0016924034917811573	0.01136684465721476			CD45RA vs CD45RO (T)
+Fig3_ProteinSubsets	mule	scAR + MrVI	silhouette	5	0.2684443791876095	0.00714110375103484	-0.046968888308693876			CD45RA vs CD45RO (T)
+Fig3_ProteinSubsets	mule	scVI	knn_purity	5	0.8661378506106917	0.0010940078895194112	-0.0643461609280059			CD45RA vs CD45RO (T)
+Fig3_ProteinSubsets	mule	scVI	silhouette	5	0.12533621500414727	0.003302009994259985	-0.19007705249215606			CD45RA vs CD45RO (T)
+Fig3_ProteinSubsets	mule	totalVI	knn_purity	5	0.9179264714908243	0.0025987183039290185	-0.012557540047873305			CD45RA vs CD45RO (T)
+Fig3_ProteinSubsets	mule	totalVI	silhouette	5	0.12282999524501408	0.005976054241422105	-0.1925832722512893			CD45RA vs CD45RO (T)
+Fig3_ProteinSubsets	mule	HDProVI (ambient_isotype)	knn_purity	5	0.9726860346585117	0.0011554843635112107				CD56/CD16 NK
+Fig3_ProteinSubsets	mule	HDProVI (ambient_isotype)	silhouette	5	0.435586402331593	0.011443663845086723				CD56/CD16 NK
+Fig3_ProteinSubsets	mule	HDProVI (totalvi)	knn_purity	5	0.9691564729867483	0.0006443648548165533	-0.003529561671763504			CD56/CD16 NK
+Fig3_ProteinSubsets	mule	HDProVI (totalvi)	silhouette	5	0.4378391159133546	0.011518600160502834	0.0022527135817615672			CD56/CD16 NK
+Fig3_ProteinSubsets	mule	MrVI	knn_purity	5	0.9632951070336391	0.0007000969349319607	-0.009390927624872614			CD56/CD16 NK
+Fig3_ProteinSubsets	mule	MrVI	silhouette	5	0.4663782866979268	0.027644616617405072	0.03079188436633388			CD56/CD16 NK
+Fig3_ProteinSubsets	mule	dsb + MrVI	knn_purity	5	0.9695948012232416	0.0022669911074170803	-0.0030912334352701577			CD56/CD16 NK
+Fig3_ProteinSubsets	mule	dsb + MrVI	silhouette	5	0.35086479474341264	0.029672510712100093	-0.08472160758818036			CD56/CD16 NK
+Fig3_ProteinSubsets	mule	scAR + MrVI	knn_purity	5	0.9773853211009176	0.002137891225949262	0.004699286442405715			CD56/CD16 NK
+Fig3_ProteinSubsets	mule	scAR + MrVI	silhouette	5	0.41432302656233294	0.027401628204745444	-0.021263375769260063			CD56/CD16 NK
+Fig3_ProteinSubsets	mule	scVI	knn_purity	5	0.9450433231396534	0.0034256229730288737	-0.02764271151885833			CD56/CD16 NK
+Fig3_ProteinSubsets	mule	scVI	silhouette	5	0.15908807455516524	0.007610042329333534	-0.27649832777642774			CD56/CD16 NK
+Fig3_ProteinSubsets	mule	totalVI	knn_purity	5	0.9681243628950051	0.0017335485253800605	-0.004561671763506636			CD56/CD16 NK
+Fig3_ProteinSubsets	mule	totalVI	silhouette	5	0.159618095576275	0.0069151032832257455	-0.27596830675531797			CD56/CD16 NK
+Fig3_ProteinSubsets	mule	HDProVI (ambient_isotype)	knn_purity	5	0.7239051490514904	0.0015083741587797656				CD57+/- (CD8 T)
+Fig3_ProteinSubsets	mule	HDProVI (ambient_isotype)	silhouette	5	0.20106624719057056	0.005701104259595129				CD57+/- (CD8 T)
+Fig3_ProteinSubsets	mule	HDProVI (totalvi)	knn_purity	5	0.730449864498645	0.0008803104967021156	0.00654471544715447			CD57+/- (CD8 T)
+Fig3_ProteinSubsets	mule	HDProVI (totalvi)	silhouette	5	0.20017534167898385	0.010230310948321088	-0.000890905511586737			CD57+/- (CD8 T)
+Fig3_ProteinSubsets	mule	MrVI	knn_purity	5	0.703420054200542	0.002333351431585843	-0.020485094850948495			CD57+/- (CD8 T)
+Fig3_ProteinSubsets	mule	MrVI	silhouette	5	0.2008168781014633	0.005724592939956033	-0.00024936908910731527			CD57+/- (CD8 T)
+Fig3_ProteinSubsets	mule	dsb + MrVI	knn_purity	5	0.7354417344173443	0.001177638526782008	0.011536585365853669			CD57+/- (CD8 T)
+Fig3_ProteinSubsets	mule	dsb + MrVI	silhouette	5	0.12816196375971461	0.00650418781780975	-0.07290428343085596			CD57+/- (CD8 T)
+Fig3_ProteinSubsets	mule	scAR + MrVI	knn_purity	5	0.739579945799458	0.003224106610168046	0.0156747967479675			CD57+/- (CD8 T)
+Fig3_ProteinSubsets	mule	scAR + MrVI	silhouette	5	0.16054368454792814	0.00753601003677552	-0.04052256264264245			CD57+/- (CD8 T)
+Fig3_ProteinSubsets	mule	scVI	knn_purity	5	0.6938726287262873	0.002416285907114035	-0.03003252032520325			CD57+/- (CD8 T)
+Fig3_ProteinSubsets	mule	scVI	silhouette	5	0.09668412792591123	0.0026821203922420397	-0.10438211926465937			CD57+/- (CD8 T)
+Fig3_ProteinSubsets	mule	totalVI	knn_purity	5	0.7394065040650406	0.003921885359607958	0.015501355013550145			CD57+/- (CD8 T)
+Fig3_ProteinSubsets	mule	totalVI	silhouette	5	0.08797121391921685	0.004871315910787148	-0.11309503327135376			CD57+/- (CD8 T)

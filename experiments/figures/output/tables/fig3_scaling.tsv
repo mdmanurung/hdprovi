@@ -1,26 +1,31 @@
 n_cells	arm	elapsed_sec	peak_vram_mib	resampled	note
-5000	HDProVI (ambient_isotype)	11.698865836951882	190.802734375	False	
-5000	totalVI	26.329675556975417	152.7626953125	False	
-5000	MrVI	23.802653037011623	131.7587890625	False	
-5000	scAR + MrVI	73.05691816902254	131.7587890625	False	scAR timed in its own process, pooled ambient profile, 200 epochs
-5000	dsb + MrVI	34.41834040603135	131.7587890625	False	dsb timed on 20,000 simulated empty droplets (CPU); VRAM is MrVI only
-15000	HDProVI (ambient_isotype)	23.277216944959946	403.701171875	False	
-15000	totalVI	69.63561065192334	208.775390625	False	
-15000	MrVI	68.37014140503015	188.80908203125	False	
-15000	scAR + MrVI	100.65195443003904	188.80908203125	False	scAR timed in its own process, pooled ambient profile, 200 epochs
-15000	dsb + MrVI	93.34492876206059	188.80908203125	False	dsb timed on 20,000 simulated empty droplets (CPU); VRAM is MrVI only
-30000	HDProVI (ambient_isotype)	51.54689775593579	695.85302734375	False	
-30000	totalVI	134.52454589295667	265.82373046875	False	
-30000	MrVI	136.1481068119174	246.3896484375	False	
-30000	scAR + MrVI	256.250774874934	246.3896484375	False	scAR timed in its own process, pooled ambient profile, 200 epochs
-30000	dsb + MrVI	185.91367199691013	246.3896484375	False	dsb timed on 20,000 simulated empty droplets (CPU); VRAM is MrVI only
-53201	HDProVI (ambient_isotype)	101.49347931297962	1115.154296875	False	
-53201	totalVI	238.7894897410879	323.28759765625	False	
-53201	MrVI	243.68400547804777	302.93115234375	False	
-53201	scAR + MrVI	547.5058553889394	302.93115234375	False	scAR timed in its own process, pooled ambient profile, 200 epochs
-53201	dsb + MrVI	332.21465339208953	302.93115234375	False	dsb timed on 20,000 simulated empty droplets (CPU); VRAM is MrVI only
-100000	HDProVI (ambient_isotype)	192.53521400794853	1903.2265625	True	
-100000	totalVI	440.5350810120581	380.650390625	True	
-100000	MrVI	454.20963581698015	359.501953125	True	
-100000	scAR + MrVI	1118.228862561984	359.501953125	True	scAR timed in its own process, pooled ambient profile, 200 epochs
-100000	dsb + MrVI	627.6665310370736	359.501953125	True	dsb timed on 20,000 simulated empty droplets (CPU); VRAM is MrVI only
+5000	HDProVI (device_cache=True)	11.081022776663303	180.0556640625	False	matched 150 epochs, early_stopping=False
+5000	HDProVI (device_cache=False)	12.013552736490965	141.1435546875	False	matched 150 epochs, early_stopping=False, host-streamed
+5000	totalVI	22.190620232373476	194.1650390625	False	matched 150 epochs, early_stopping=False
+5000	MrVI	22.841283367946744	174.1650390625	False	matched 150 epochs, early_stopping=False
+5000	scAR + MrVI	36.90574453212321	174.1650390625	False	scAR timed in its own process, pooled ambient profile, 200 epochs
+5000	dsb + MrVI	31.79519772529602	174.1650390625	False	dsb timed on 20,000 simulated empty droplets (CPU); VRAM is MrVI only
+15000	HDProVI (device_cache=True)	28.503317734226584	437.8271484375	False	matched 150 epochs, early_stopping=False
+15000	HDProVI (device_cache=False)	30.976569147780538	242.24365234375	False	matched 150 epochs, early_stopping=False, host-streamed
+15000	totalVI	63.36612698622048	294.84130859375	False	matched 150 epochs, early_stopping=False
+15000	MrVI	66.08935409598053	273.91357421875	False	matched 150 epochs, early_stopping=False
+15000	scAR + MrVI	97.29654900729656	273.91357421875	False	scAR timed in its own process, pooled ambient profile, 200 epochs
+15000	dsb + MrVI	89.91968257911503	273.91357421875	False	dsb timed on 20,000 simulated empty droplets (CPU); VRAM is MrVI only
+30000	HDProVI (device_cache=True)	54.567647606134415	769.267578125	False	matched 150 epochs, early_stopping=False
+30000	HDProVI (device_cache=False)	60.24267945997417	339.5224609375	False	matched 150 epochs, early_stopping=False, host-streamed
+30000	totalVI	126.11871750093997	393.4560546875	False	matched 150 epochs, early_stopping=False
+30000	MrVI	131.45178963057697	95.8896484375	False	matched 150 epochs, early_stopping=False
+30000	scAR + MrVI	244.32431651093066	95.8896484375	False	scAR timed in its own process, pooled ambient profile, 200 epochs
+30000	dsb + MrVI	179.09623377211392	95.8896484375	False	dsb timed on 20,000 simulated empty droplets (CPU); VRAM is MrVI only
+53201	HDProVI (device_cache=True)	95.85517619550228	953.9072265625	False	matched 150 epochs, early_stopping=False
+53201	HDProVI (device_cache=False)	105.97123745083809	162.53173828125	False	matched 150 epochs, early_stopping=False, host-streamed
+53201	totalVI	222.72491134144366	216.46533203125	False	matched 150 epochs, early_stopping=False
+53201	MrVI	232.81136785633862	195.52392578125	False	matched 150 epochs, early_stopping=False
+53201	scAR + MrVI	513.0512706488371	195.52392578125	False	scAR timed in its own process, pooled ambient profile, 200 epochs
+53201	dsb + MrVI	316.56455667316914	195.52392578125	False	dsb timed on 20,000 simulated empty droplets (CPU); VRAM is MrVI only
+100000	HDProVI (device_cache=True)	179.29417023994029	1784.791015625	True	matched 150 epochs, early_stopping=False
+100000	HDProVI (device_cache=False)	196.5791198182851	142.07568359375	True	matched 150 epochs, early_stopping=False, host-streamed
+100000	totalVI	415.2078300919384	196.00927734375	True	matched 150 epochs, early_stopping=False
+100000	MrVI	433.19333751499653	174.94580078125	True	matched 150 epochs, early_stopping=False
+100000	scAR + MrVI	1051.1246529463679	174.94580078125	True	scAR timed in its own process, pooled ambient profile, 200 epochs
+100000	dsb + MrVI	595.8154348563403	174.94580078125	True	dsb timed on 20,000 simulated empty droplets (CPU); VRAM is MrVI only

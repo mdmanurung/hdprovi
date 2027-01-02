@@ -148,7 +148,7 @@ def main() -> None:
     draw_metrics(fig, halves[0], long, stars)
     lower = halves[1].subgridspec(1, 2, width_ratios=[1, 0.12], wspace=0)
     draw_maps(fig, lower[0])
-    for letter, y in (("a", 0.985), ("b", 0.452)):
+    for letter, y in (("A", 0.985), ("B", 0.452)):
         fig.text(0.005, y, letter, fontsize=9, fontweight="bold", va="top")
     long.to_csv(OUT_TABLES / "ed_fig8_metrics.tsv", sep="\t", index=False)
     stars.to_csv(OUT_TABLES / "ed_fig8_best.tsv", sep="\t", index=False)

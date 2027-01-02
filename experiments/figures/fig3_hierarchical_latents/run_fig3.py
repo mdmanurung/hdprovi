@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import os
 import sys
 import time
@@ -132,7 +133,9 @@ def cmd_scaling(gpu: int) -> None:
     rows: list[dict] = []
 
     def log_row(n_cells, arm, elapsed, peak_mib, resampled, note=""):
-        rows.append({"n_cells": n_cells, "arm": arm, "elapsed_sec": elapsed, "peak_vram_mib": peak_mib, "resampled": resampled, "note": note})
+        row = {"n_cells": n_cells, "arm": arm, "elapsed_sec": elapsed, "peak_vram_mib": peak_mib, "resampled": resampled, "note": note}
+        rows.append(row)
+        print(f"  [scaling] n={n_cells} {arm}: {elapsed:.1f}s, {peak_mib:.1f} MiB", flush=True)
 
     for n_cells in sizes:
         resampled = n_cells > adata_full.n_obs
@@ -146,31 +149,52 @@ def cmd_scaling(gpu: int) -> None:
 
         a_h = sub.copy()
         scvi.settings.seed = seed
+        gc.collect()
+        torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats()
         t0 = time.perf_counter()
         hdprovi.HDProVI.setup_anndata(a_h, protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch")
         m_h = hdprovi.HDProVI(a_h, sample_key="sample", protein_noise_model="ambient_isotype", ambient_profile=ambient, isotype_names=isotypes)
-        m_h.train(max_epochs=max_epochs, n_epochs_kl_warmup=100, accelerator="gpu", devices=1, batch_size=256, enable_progress_bar=False)
-        log_row(n_cells, "HDProVI (ambient_isotype)", time.perf_counter() - t0, torch.cuda.max_memory_allocated() / mib, resampled)
+        m_h.train(max_epochs=max_epochs, n_epochs_kl_warmup=100, accelerator="gpu", devices=1, batch_size=256, early_stopping=False, device_cache=True, enable_progress_bar=False)
+        log_row(n_cells, "HDProVI (device_cache=True)", time.perf_counter() - t0, torch.cuda.max_memory_allocated() / mib, resampled, "matched 150 epochs, early_stopping=False")
+        del m_h, a_h
+
+        a_h_nocache = sub.copy()
+        scvi.settings.seed = seed
+        gc.collect()
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        t0 = time.perf_counter()
+        hdprovi.HDProVI.setup_anndata(a_h_nocache, protein_expression_obsm_key="protein", sample_key="sample", batch_key="batch")
+        m_h_nc = hdprovi.HDProVI(a_h_nocache, sample_key="sample", protein_noise_model="ambient_isotype", ambient_profile=ambient, isotype_names=isotypes)
+        m_h_nc.train(max_epochs=max_epochs, n_epochs_kl_warmup=100, accelerator="gpu", devices=1, batch_size=256, early_stopping=False, device_cache=False, enable_progress_bar=False)
+        log_row(n_cells, "HDProVI (device_cache=False)", time.perf_counter() - t0, torch.cuda.max_memory_allocated() / mib, resampled, "matched 150 epochs, early_stopping=False, host-streamed")
+        del m_h_nc, a_h_nocache
 
         a_t = sub.copy()
         scvi.settings.seed = seed
+        gc.collect()
+        torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats()
         t0 = time.perf_counter()
         scvi.model.TOTALVI.setup_anndata(a_t, protein_expression_obsm_key="protein", batch_key="batch")
         m_t = scvi.model.TOTALVI(a_t)
-        m_t.train(max_epochs=max_epochs, n_epochs_kl_warmup=100, accelerator="gpu", devices=1, batch_size=256, enable_progress_bar=False)
-        log_row(n_cells, "totalVI", time.perf_counter() - t0, torch.cuda.max_memory_allocated() / mib, resampled)
+        m_t.train(max_epochs=max_epochs, n_epochs_kl_warmup=100, accelerator="gpu", devices=1, batch_size=256, early_stopping=False, enable_progress_bar=False)
+        log_row(n_cells, "totalVI", time.perf_counter() - t0, torch.cuda.max_memory_allocated() / mib, resampled, "matched 150 epochs, early_stopping=False")
+        del m_t, a_t
 
         a_m = sub.copy()
         scvi.settings.seed = seed
+        gc.collect()
+        torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats()
         t0 = time.perf_counter()
         scvi.external.MRVI.setup_anndata(a_m, sample_key="sample", batch_key="batch")
         m_m = scvi.external.MRVI(a_m)
-        m_m.train(max_epochs=max_epochs, plan_kwargs={"n_epochs_kl_warmup": 100}, accelerator="gpu", devices=1, batch_size=256, enable_progress_bar=False)
+        m_m.train(max_epochs=max_epochs, plan_kwargs={"n_epochs_kl_warmup": 100}, accelerator="gpu", devices=1, batch_size=256, early_stopping=False, enable_progress_bar=False)
         mrvi_t, mrvi_mib = time.perf_counter() - t0, torch.cuda.max_memory_allocated() / mib
-        log_row(n_cells, "MrVI", mrvi_t, mrvi_mib, resampled)
+        log_row(n_cells, "MrVI", mrvi_t, mrvi_mib, resampled, "matched 150 epochs, early_stopping=False")
+        del m_m, a_m
 
         # Stage 1 of the two-stage pipelines, run for real on the same cells
         prot_df = sub.obsm["protein"].astype(float)
@@ -179,7 +203,8 @@ def cmd_scaling(gpu: int) -> None:
         emp = rng.poisson(lam=pooled * 60.0, size=(20000, len(proteins))).astype(float)  # stand-in empties: only the timing is used
         dsb_t = time_dsb(prot_df, emp, isotypes, work)
         log_row(n_cells, "dsb + MrVI", mrvi_t + dsb_t, mrvi_mib, resampled, "dsb timed on 20,000 simulated empty droplets (CPU); VRAM is MrVI only")
-        print(f"  [scaling] n={n_cells} done", flush=True)
+        pd.DataFrame(rows).to_csv(OUT_TABLES / "fig3_scaling.tsv", sep="\t", index=False)
+        print(f"  [scaling] n={n_cells} done (flushed {len(rows)} rows)", flush=True)
 
     pd.DataFrame(rows).to_csv(OUT_TABLES / "fig3_scaling.tsv", sep="\t", index=False)
     postfit_tsv = Path(os.environ.get("HDPROVI_DATA_DIR", REPO_ROOT / "data")) / "postfit_timings.tsv"
@@ -497,7 +522,7 @@ def cmd_plot() -> None:
         ax_a.scatter(r["scib_batch"], r["scib_bio"], c=col, marker=mk, s=36, edgecolor="white", lw=0.4, label=lbl, zorder=3)
     ax_a.set_xlabel("scIB batch correction")
     ax_a.set_ylabel("scIB bio conservation")
-    ax_a.set_title("Bio vs. batch (sim_stress ○, holdout △)")
+    ax_a.set_title("Bio vs. batch (sim_stress ○, GSE328561 △)")
     ax_a.legend(fontsize=5.0, loc="center", ncol=2)
     ax_a.grid(True)
 
@@ -550,11 +575,12 @@ def cmd_plot() -> None:
         sc_df = pd.read_csv(sc_path, sep="\t")
         for arm_n in sc_df["arm"].unique():
             ss = sc_df[sc_df["arm"] == arm_n].sort_values("n_cells")
-            ax_d.plot(ss["n_cells"] / 1000.0, ss["elapsed_sec"], marker="o", ms=4, color=PALETTE.get(arm_n, "#777777"), label=arm_n)
+            ls = "--" if "device_cache=False" in str(arm_n) else "-"
+            ax_d.plot(ss["n_cells"] / 1000.0, ss["elapsed_sec"], marker="o", ms=3.5, ls=ls, color=PALETTE.get(arm_n, "#777777"), label=arm_n)
         ax_d.set_xlabel("Cells (thousands)")
         ax_d.set_ylabel("GPU training time (s)")
-        ax_d.set_title("Single-fit vs. two-stage scaling")
-        ax_d.legend(fontsize=4.8)
+        ax_d.set_title("Matched 150-epoch scaling (no early stop)")
+        ax_d.legend(fontsize=4.2)
         ax_d.grid(True)
 
     save_pub_figure(fig, "fig3")
@@ -583,11 +609,12 @@ def cmd_plot() -> None:
         sc_df = pd.read_csv(sc_path, sep="\t")
         for arm_n in sc_df["arm"].unique():
             ss = sc_df[sc_df["arm"] == arm_n].sort_values("n_cells")
-            ax6a.plot(ss["n_cells"] / 1000.0, ss["peak_vram_mib"] / 1024.0, marker="s", ms=4, color=PALETTE.get(arm_n, "#777777"), label=arm_n)
+            ls = "--" if "device_cache=False" in str(arm_n) else "-"
+            ax6a.plot(ss["n_cells"] / 1000.0, ss["peak_vram_mib"] / 1024.0, marker="s", ms=3.5, ls=ls, color=PALETTE.get(arm_n, "#777777"), label=arm_n)
         ax6a.set_xlabel("Cells (thousands)")
         ax6a.set_ylabel("Peak GPU memory (GiB)")
         ax6a.set_title("Memory scaling (5k–100k cells)")
-        ax6a.legend(fontsize=4.8)
+        ax6a.legend(fontsize=4.2)
         ax6a.grid(True)
     pf_path = OUT_TABLES / "ed6_postfit_speedup.tsv"
     if pf_path.exists():

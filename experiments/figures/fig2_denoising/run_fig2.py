@@ -587,8 +587,13 @@ def cmd_plot() -> None:
     )
     markers_ds = {"mule": "o", "pdc101": "^"}
     seen_arms = set()
-    dead_offsets = [(4, -9), (-26, -9), (-24, -9), (-24, 5), (4, -17), (-24, -17)]  # points, cycled over the labelled markers
-    n_dead_labels = 0
+    dead_offsets_map = {
+        ("mule", "scAR"): (6, -9),
+        ("pdc101", "HDProVI (ambient)"): (5, 7),
+        ("pdc101", "HDProVI (totalvi)"): (-28, -11),
+        ("pdc101", "scAR"): (-30, 8),
+        ("pdc101", "totalVI (subtracted)"): (-28, -11),
+    }
     for _, r in p_agg.iterrows():
         col = PALETTE.get(r["arm"], "#666666")
         lbl = r["arm"] if r["arm"] not in seen_arms else None
@@ -598,11 +603,10 @@ def cmd_plot() -> None:
             fmt=markers_ds[r["dataset"]], color=col, ms=4.5, lw=0.7, capsize=1.5, label=lbl, zorder=3,
         )
         if r["dead_m"] >= 1.0:
-            dx, dy = dead_offsets[n_dead_labels % len(dead_offsets)]
-            n_dead_labels += 1
+            dx, dy = dead_offsets_map.get((str(r["dataset"]), str(r["arm"])), (5, -9))
             ax_a.annotate(f"{r['dead_m']:.0f} dead", (r["rem_m"], r["pos_m"]), xytext=(dx, dy), textcoords="offset points", fontsize=4.4, color=col)
     ax_a.axvline(0.0, color="#999999", ls=":", lw=0.6)
-    ax_a.set_xlim(min(-0.1, float(p_agg["rem_m"].min()) - 0.25), 1.12)
+    ax_a.set_xlim(min(-0.1, float(p_agg["rem_m"].min()) - 0.25), 1.42)
     ax_a.set_ylim(0.70, 1.07)  # room for the legend below the data
     ax_a.set_xlabel("Background removal (1 = all removed)")
     ax_a.set_ylabel("Positive Score (TPR)")

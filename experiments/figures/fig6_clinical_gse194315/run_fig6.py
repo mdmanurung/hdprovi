@@ -237,7 +237,8 @@ def cmd_run(gpu: int) -> None:
         bio_prots = [c for c in adata.obsm["protein"].columns if c not in isotypes]
         nat = dec_all["native_posterior"][bio_prots]
         diag_summary = {
-            "status": "FAIL" if report.has_failures else ("WARN" if report.has_warnings else "OK"),
+            "status": report.model_status,
+            "model_status": report.model_status,
             "n_flags": int(len(report.flags)),
             "n_switched_off": int(len(report.switched_off_proteins)),
             "n_cells": int(adata.n_obs),
@@ -296,8 +297,9 @@ def cmd_run(gpu: int) -> None:
             "celltype",
             adata=adata,
             sample_subset=ph_samples,
-            strata_key="donor_pool",
-            random_state=0,
+            covariates=["donor_pool"],
+            method="qlf_nb",
+            normalization="tmm",
         )
         da.to_csv(OUT_TABLES / "fig6_pso_vs_healthy_da.tsv", sep="\t", index=True, index_label="celltype")
 
@@ -558,8 +560,8 @@ def cmd_plot() -> None:
         ax_d.axvline(0.0, color="#333333", lw=0.7)
         ax_d.set_yticks(y_da)
         ax_d.set_yticklabels(da_top["celltype"], fontsize=4.6)
-        ax_d.set_xlabel("DA statistic (positive = PSO-enriched)")
-        ax_d.set_title(f"Donor-level DA, top 8 of {len(da)} types; min padj {da['padj'].min():.2f}", fontsize=6)
+        ax_d.set_xlabel("DA log2FC (PSO / Healthy; QLF-NB + TMM)")
+        ax_d.set_title(f"Donor-level DA (adj. pool), top 8 of {len(da)}; min padj {da['padj'].min():.2f}", fontsize=5.8)
         ax_d.grid(True, axis="x")
 
     # 6e: Joint RNA + native surface-protein DE (PSO vs Healthy)

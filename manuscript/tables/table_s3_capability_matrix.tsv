@@ -1,0 +1,15 @@
+Capability	HDProVI_v4.2.0	totalVI	MrVI	dsb	scAR	CellBender_DecontPro_scPDA	MOFA_FLEX_SPECTRA_cNMF_Mowgli	basis
+Joint RNA + ADT generative model	Yes	Yes	No (RNA)	No (ADT)	No (ADT)	Partial (CellBender)	Partial (MOFA-FLEX/Mowgli)	Package API, source code, and empirical benchmarks in Figures 2-7 and S1-S9
+Sample-aware two-level hierarchy (u -> z)	Yes	No	Yes	No	No	No	No	Package API, source code, and empirical benchmarks in Figures 2-7 and S1-S9
+Empty-droplet ambient anchoring	Yes (per-lane/batch)	No	No	Yes	Yes	Yes (CellBender/DecontPro)	No	Package API, source code, and empirical benchmarks in Figures 2-7 and S1-S9
+Isotype-anchored nonspecific factor	Yes	No	No	Yes	No	No	No	Package API, source code, and empirical benchmarks in Figures 2-7 and S1-S9
+Count-conditioned Gamma-Poisson posterior	Yes (native_posterior)	Prior-only	No	No	Yes	Yes (CellBender/scPDA)	No	Package API, source code, and empirical benchmarks in Figures 2-7 and S1-S9
+Conformal per-protein count intervals	Yes	No	No	No	No	No	No	Package API, source code, and empirical benchmarks in Figures 2-7 and S1-S9
+Post-fit sparse whole-transcriptome decoder	Yes (frozen z, O(nnz))	No	No	No	No	No	No	Package API, source code, and empirical benchmarks in Figures 2-7 and S1-S9
+Native MuData partial-panel & RNA-only step-down	Yes (M_sp mask)	Per-batch	No	No	No	No	Partial (MOFA-FLEX)	Package API, source code, and empirical benchmarks in Figures 2-7 and S1-S9
+Surgical query mapping + OOD support tiers	Yes (ArchesMixin)	Yes (scArches)	Not assessed	No	No	No	No	Package API, source code, and empirical benchmarks in Figures 2-7 and S1-S9
+Donor-level QLF-NB + TMM DA & GloScope divergence	Yes	No	Partial	No	No	No	No	Package API, source code, and empirical benchmarks in Figures 2-7 and S1-S9
+Exploratory counterfactual EB-t DE + raw pseudobulk export	Yes	No	Partial (DE)	No	No	No	No	Package API, source code, and empirical benchmarks in Figures 2-7 and S1-S9
+Executable two-tier diagnostics (WARN/FAIL)	Yes	No	No	No	No	No	No	Package API, source code, and empirical benchmarks in Figures 2-7 and S1-S9
+Opt-in multimodal split-additive gene programs (consensus)	Yes (DRVI consensus)	No	No	No	No	No	Yes (primary task)	Package API, source code, and empirical benchmarks in Figures 2-7 and S1-S9
+Low GPU VRAM under host streaming	Yes (device_cache=False)	Yes	Yes	Yes (CPU)	Yes	Yes	Varies	Package API, source code, and empirical benchmarks in Figures 2-7 and S1-S9

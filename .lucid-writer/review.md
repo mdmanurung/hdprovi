@@ -1,0 +1,25 @@
+# Lucid Writer — Final Pre-Submission Audit Log
+
+> **Status:** **READY FOR AUTHOR METADATA & JOURNAL UPLOAD** (*Cell Genomics* Technology article, `HDProVI v4.2.0`, 2027-01-01).
+> **Audit History:** Two rounds of independent fresh-context Evidence Auditing (`47c617d0`, `0e294cbe`, `b6367044`) and *Cell Genomics* Referee review (`5e2611d9`, `555720b9`, `ec072686`) reconciled end-to-end.
+
+## 1. All Scientific, Statistical, and Packaging Items Resolved
+
+- [x] **Fig. 1 (`fig1.{png,pdf}`):** Updated from stale v2.0 to v4.2.0 architecture, corrected Gamma-Poisson `E[N|y]` formula, expanded Panel C to 5 crisp workflow cards with uppercase `A–C` labels; visually verified.
+- [x] **Fig. 2 (`fig2.{png,pdf}`) & `Figure S1–S4`:** Fixed non-colliding dead-protein labels in Panel A, uppercase `A–E` labels across all panels, separated Mulè 4-isotype (`74.0% ± 0.4%`) vs. blinded 3-isotype (`94.5% ± 0.4%` undeclared isotype; `69.9% ± 0.6%` unstained) runs, unbolded `0.00016` on `PDC101` FDP95 in Table 1 (`scAR` `0.000` bolded), and added 5-fold out-of-sample CV split-conformal calibration (`Table S4`: global `96.6%`, `6/84 <90%`; per-protein OOS `99.1%`, `0/84 <90%`, `83/84 >=95%`, min `95.0%`, with width deltas on all 8 adjusted markers).
+- [x] **Fig. 3 (`fig3.{png,pdf}`) & `Figure S5–S6`:** Completed matched 150-epoch (`early_stopping=False`) single-GPU scaling (`SLURM 26435825`, `res-hpc-gpu14`) across all 6 arms including both `HDProVI (device_cache=True)` (`11.1–179.3 s` / `180–1,785 MiB`) and host-streamed `HDProVI (device_cache=False)` (`12.0–196.6 s` / `141–163–142 MiB`), `2.1–2.4×` faster than `totalVI`/`MrVI` and `3.0–5.9×` faster than two-stage pipelines; added `gc.collect()` between arms in `run_fig3.py`, updated Fig. 3A `"GSE328561"` label, and cleaned `Table S5` (`n_seeds`).
+- [x] **Fig. 4 (`fig4.{png,pdf}`) & `Figure S7–S8` (`Tables S6–S7`):** Refreshed Mulè DA to v4.2.0 `qlf_nb + TMM` adjusted for `sex + batch` on 19 single-batch donors (`d209` excluded; continuous `age` MAIT `padj = 0.020`; binary `age_group` `padj = 0.161`; `sex` negative control `0/18`, min `padj = 0.151`), verified 19-donor batch-stratified PERMANOVA ($R^2 = 0.128, W_d^* = 2.57, P = 0.003$), exported 200-sim 10× imbalance calibration (`1.0%` vs. `70.0%` FWER; `Table S7`), and refreshed `Figure S7` diagnostics validation gallery under v4.2.0 (`Clean Mulè` -> `WARN`; `Isotype x25+50` -> `ISOTYPE_CALIBRATION_DRIFT`).
+- [x] **Fig. 5 (`fig5.{png,pdf}`):** Verified trainable-parameter freeze audit (`fig5_ref_freeze_audit.json`: `122` trainable params, `0.0` drift across all 4 external queries), updated `Figure 6F` cross-reference, and uppercase `A–D` labels.
+- [x] **Fig. 6 (`fig6.{png,pdf}`, `Table S8`):** Refreshed `GSE194315` `donor_pool`-adjusted `qlf_nb + TMM` DA (`0/30`, min `padj = 0.184`), v4.2.0 `run_diagnostics` (`0` dead, rare markers saved, `15/234` ultra-low/non-PBMC flagged, single `HC15::B intermediate:Podoplanin_ADT` PPC `FAIL` traced to cell `PBMC-03-2_TGTTTGTAGTCACGAG-1` carrying `5,069/6,694` UMIs [`75.7%`], saved in `fig6_hc15_podoplanin_audit.json`), and archived all 12 rows of non-circular internal RNA (`XIST -> chrY`, incl. `TTTY15` & rejected `THBS1`) and protein (`CD14 Mono -> CD4 TCM HLA-A2_ADT`, incl. runner-up `CD205-DEC-205_ADT`) positive controls.
+- [x] **Fig. 7 (`fig7.{png,pdf}`) & `Figure S9` (`Table 2`, `Table S9`):** Completed paired 5-seed `ambient_isotype` DRVI on `arm3_mule` & `arm4_spa`, integrated into Fig. 7C (with `Median (n = 5; AI n = 2)` legend), Table 2, STAR Methods, and standalone `Table S9`, with uppercase `A–C` labels.
+- [x] **Submission Packaging & Deterministic Checks:**
+  - `validate_ledger.py --strict`: `Claim ledger OK` (`18/18` claims `supported`, `18/18` evidence verdicts `supported`).
+  - *Cell Genomics* limits: Title `85/95` chars, Summary `144/150` words, Highlights `4× 72–79/85` chars, eTOC `44/50` words, Keywords `8/10`.
+  - Required sections added: eTOC blurb, Resource Availability, Acknowledgments, Author Contributions (CRediT), Declaration of Interests, expanded Key Resources Table (all installed versions + URLs/RRIDs), 33 verified references (incl. Dreamlet & CellTypist).
+  - Strictly sequential files: `manuscript/figures/fig1..fig7.{png,pdf}` + `fig_s1..fig_s9.{png,pdf}` (zero legacy `ed_fig` misnumbering) and `manuscript/tables/table_s1..table_s9.tsv` (+ `table_s2b`).
+
+## 2. Human-Only Items Remaining Before Journal Upload
+
+1. Fill the **9 human-only `[AUTHOR CHECK]` placeholders** in `manuscript/draft.md`: co-authors, ORCIDs, institutional affiliations, lead contact email, funding/acknowledgments, CRediT roles, competing interests statement, and archival Zenodo DOI (minted on GitHub release).
+2. Convert `(Author, Year)` + alphabetical References to *Cell Genomics* numbered order-of-appearance citation style (or import into reference manager / LaTeX / Word submission template) and prepare a Graphical Abstract for journal submission.
+3. *(Optional, ~4 min GPU)* Re-run only the 4 PyTorch scaling arms in `run_fig3.py` (with newly added `gc.collect()`) if you want a completely flat `15k–30k` allocator line in `Figure S6A`.

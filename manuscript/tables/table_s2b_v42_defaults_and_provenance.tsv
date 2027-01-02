@@ -1,0 +1,17 @@
+parameter	value	status	rationale_and_evidence
+protein_noise_model	ambient_isotype	Default	Additive empty-droplet ambient + isotype nonspecific + native signal (Figs. 1-2)
+n_latent_u / n_latent / n_latent_sample	10 / 30 / 16	Default	Two-level hierarchical cell-state (u) and sample-residual (z) dimensions (Fig. 3)
+u_prior	mog (20 components)	Default	20-component mixture of Gaussians prior on u (Fig. S5)
+use_layer_norm / use_batch_norm	both / none	Locked	Prevents minibatch donor leakage into shared cell-state u
+protein_dropout_rate	0.15	Locked	25.0% tighter RNA-only vs CITE-seq u alignment (Fig. 5B; Fig. S5)
+fore_scale_min_margin	0.3	Locked	Enforces f_cp >= 1.3 foreground separation above background (A+N)
+n_nuisance / nuisance_ortho_reg	1 / 1e-2 (if >1)	Default / Locked	Per-cell isotype-anchored nonspecific factor (Fig. S2)
+background_mixing_reg	1e-3	Default	Mild penalty nudging background mixing logits; skipped on unstained_key
+scale_global_priors_by_n_obs	True	Locked	Keeps batch efficiency and protein hyperpriors O(1) across cohort sizes
+outlier_bg_prob	0.01	Default	Symmetric 1% heavy-tailed NB outlier mixture preventing aggregate tail inversion
+max_epochs / n_epochs_kl_warmup / lr	150 / 100 / 2e-3	Default	Linear KL warmup; early stopping gated until warmup completion
+device_cache	True	Default	GPU-resident training tensor cache; set False for host streaming on small VRAM GPUs
+differential_abundance_test method / norm	qlf_nb / tmm	Default (v4.2.0)	Covariate-adjusted QLF-NB GLM with pooled TMM library sizes (Fig. 4B, Tables S6-S7)
+differential_expression test	is_de_eb (limma::treat)	Default (v4.2.0)	Composite-null EB moderated t-test (H0: |LFC| <= delta; Fig. 4D-E, Fig. S8)
+model_status diagnostics	Two-tier WARN / FAIL	Default (v4.2.0)	WARN for <25% isolated switched-off markers; FAIL for global/latent/ambient/isotype/PPC failures
+decoder_mode='drvi' consensus	min-energy count-damped KO	Opt-in (v4.2.0)	Exact chunked full-dataset matching + disjoint-seed complete-linkage consensus (Fig. 7, Fig. S9, Table S9)

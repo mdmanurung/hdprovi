@@ -1,4 +1,4 @@
-"""Render Publication Main Figure 1: HDProVI v2.0 Architecture & Unified Workflow."""
+"""Render Publication Main Figure 1: HDProVI v4.2 Architecture & Unified Workflow."""
 
 from __future__ import annotations
 
@@ -104,7 +104,7 @@ def main() -> None:
     ax_a.set_xlim(0, 1)
     ax_a.set_ylim(0, 1)
     ax_a.axis("off")
-    ax_a.text(-0.015, 1.05, "a", fontsize=9, fontweight="bold", va="bottom", ha="left")
+    ax_a.text(-0.015, 1.05, "A", fontsize=9, fontweight="bold", va="bottom", ha="left")
     ax_a.text(0.01, 1.05, "Limitations of existing multi-donor CITE-seq workflows", fontsize=7.0, fontweight="bold", va="bottom", ha="left")
 
     cards_a = [
@@ -134,14 +134,14 @@ def main() -> None:
         ax_a.text(cx + 0.014, 0.64, body, ha="left", va="top", fontsize=4.9, color="#1E293B", linespacing=1.42)
 
     # ------------------------------------------------------------------
-    # Panel b: Unified HDProVI v2.0 generative & inference architecture
+    # Panel b: Unified HDProVI v4.2 generative & inference architecture
     # ------------------------------------------------------------------
     ax_b = fig.add_subplot(gs[1])
     ax_b.set_xlim(0, 1)
     ax_b.set_ylim(0, 1)
     ax_b.axis("off")
-    ax_b.text(-0.015, 1.04, "b", fontsize=9, fontweight="bold", va="bottom", ha="left")
-    ax_b.text(0.01, 1.04, "HDProVI v2.0 hierarchical multimodal & ambient-isotype architecture", fontsize=7.0, fontweight="bold", va="bottom", ha="left")
+    ax_b.text(-0.015, 1.04, "B", fontsize=9, fontweight="bold", va="bottom", ha="left")
+    ax_b.text(0.01, 1.04, "HDProVI hierarchical multimodal & ambient-isotype architecture", fontsize=7.0, fontweight="bold", va="bottom", ha="left")
 
     # Inputs (x: 0.005 .. 0.145)
     _box(ax_b, 0.005, 0.68, 0.14, 0.24, "RNA x_i", "4,000 HVGs", fc="#E8EEF7", ec="#0072B2")
@@ -161,8 +161,8 @@ def main() -> None:
     _box(ax_b, 0.40, 0.06, 0.24, 0.23, "Background A + N", "A = c_i·a_bp (μ_emp)\nN = softplus(η + Λᵀh)", fc="#F3E8F5", ec="#882255")
 
     # Decoders & Bayes readout (x: 0.68 .. 0.995)
-    _box(ax_b, 0.68, 0.56, 0.145, 0.35, "NB Decoders", "RNA NB(μ_rna)\nADT NB-mix(π, S)", fc="#F3E8F5", ec="#0072B2")
-    _box(ax_b, 0.855, 0.56, 0.14, 0.35, "Bayes Readout", "native_posterior\n= e·P(fg|y)·S", fc="#E6F4FA", ec="#0072B2")
+    _box(ax_b, 0.68, 0.56, 0.145, 0.35, "NB Decoders", "RNA NB (MLP / DRVI)\nADT NB-mix(π, S)", fc="#F3E8F5", ec="#0072B2")
+    _box(ax_b, 0.855, 0.56, 0.14, 0.35, "Bayes Readout", "native_posterior\nGamma-Poisson E[N|y]", fc="#E6F4FA", ec="#0072B2")
     _box(ax_b, 0.68, 0.08, 0.315, 0.34, "Decontamination & Gating", "y ~ π·NB(e(A+N)) + (1−π)·NB(e(A+N+S))\ngate_proteins(min_native, min_fold)", fc="#E6F4FA", ec="#0072B2")
 
     _arrow(ax_b, (0.145, 0.80), (0.185, 0.77))
@@ -180,59 +180,69 @@ def main() -> None:
     _arrow(ax_b, (0.752, 0.56), (0.752, 0.42))
 
     # ------------------------------------------------------------------
-    # Panel c: Unified downstream v2.0 workflow map
+    # Panel c: Unified downstream v4.2 workflow map (5 pillars, zero overflow)
     # ------------------------------------------------------------------
     ax_c = fig.add_subplot(gs[2])
     ax_c.set_xlim(0, 1)
     ax_c.set_ylim(0, 1)
     ax_c.axis("off")
-    ax_c.text(-0.015, 1.05, "c", fontsize=9, fontweight="bold", va="bottom", ha="left")
-    ax_c.text(0.01, 1.05, "Unified downstream v2.0 workflow from a single joint fit", fontsize=7.0, fontweight="bold", va="bottom", ha="left")
+    ax_c.text(-0.015, 1.05, "C", fontsize=9, fontweight="bold", va="bottom", ha="left")
+    ax_c.text(0.01, 1.05, "Unified downstream workflow from a single joint fit", fontsize=7.0, fontweight="bold", va="bottom", ha="left")
 
     cards_c = [
         (
-            0.005, "1. Protein Decontamination",
-            "• get_protein_noise_decomposition()\n"
-            "  → native_posterior, ambient, nsp.\n"
-            "• gate_proteins(min_native_counts,\n"
-            "  min_fold_over_background)\n"
-            "• get_decontamination_diff()",
+            0.004, "1. Protein & WTD",
+            "• native_posterior, A, N\n"
+            "• gate_proteins() guard\n"
+            "• calibrate_protein_intervals\n"
+            "• WholeTranscriptomeDecoder\n"
+            "  (sparse CSR on frozen z)",
             "#E6F4FA", "#0072B2",
         ),
         (
-            0.255, "2. Automated Diagnostics",
-            "• run_diagnostics() → Report\n"
-            "• Rare-marker guard (p995_pos_prob)\n"
-            "• Ambient/isotype & RNA–ADT checks\n"
-            "• Donor PPC & cross-seed stability\n"
-            "• plot_diagnostic_report()",
+            0.204, "2. Diagnostics",
+            "• run_diagnostics()\n"
+            "• Two-tier WARN / FAIL\n"
+            "• Rare-tail marker guard\n"
+            "• Ambient & isotype QC\n"
+            "• Donor PPC & stability",
             "#E3F3E6", "#009E73",
         ),
         (
-            0.505, "3. Cohort Geometry & DE",
-            "• check_design(), audit_sample_effects()\n"
-            "• get_sample_divergence(density_estimator='knn')\n"
-            "• sample_group_test() & DA test\n"
-            "• Philox differential_expression()\n"
-            "• export_pseudobulk() → edgeR QLF",
+            0.404, "3. Cohort & DE",
+            "• check_design() & SNR\n"
+            "• GloScope kNN divergence\n"
+            "• qlf_nb + TMM DA\n"
+            "• Philox EB-t counterfact. DE\n"
+            "• export_pseudobulk()",
             "#FDF1DC", "#D55E00",
         ),
         (
-            0.755, "4. MuData & Query Surgery",
-            "• setup_mudata() + M_sp panel mask\n"
-            "• Auto ambient_isotype→ambient→rna\n"
-            "• prepare_query_{anndata,mudata}()\n"
-            "• load_query_data() (frozen ref)\n"
-            "• get_query_ood_diagnostics() tiers",
+            0.604, "4. MuData & Query",
+            "• setup_mudata() + M_sp\n"
+            "• Auto noise step-down\n"
+            "• prepare_query_*()\n"
+            "• load_query_data() freeze\n"
+            "• OOD support tiers",
             "#F3E8F5", "#882255",
         ),
+        (
+            0.804, "5. DRVI Programs",
+            "• decoder_mode='drvi'\n"
+            "• Min-energy damped KO\n"
+            "• consensus_drvi_programs()\n"
+            "• Exact chunked matching\n"
+            "• Donor & batch attribution",
+            "#FFF6E8", "#E69F00",
+        ),
     ]
-    for cx, title, body, fc, ec in cards_c:
+    for i, (cx, title, body, fc, ec) in enumerate(cards_c):
+        x0 = 0.006 + i * 0.199
         ax_c.add_patch(
-            FancyBboxPatch((cx, 0.04), 0.238, 0.90, boxstyle="round,pad=0.006,rounding_size=0.016", facecolor=fc, edgecolor=ec, linewidth=0.85)
+            FancyBboxPatch((x0, 0.04), 0.182, 0.90, boxstyle="round,pad=0.004,rounding_size=0.014", facecolor=fc, edgecolor=ec, linewidth=0.85)
         )
-        ax_c.text(cx + 0.009, 0.87, title, ha="left", va="top", fontsize=5.6, fontweight="bold", color="#0F172A")
-        ax_c.text(cx + 0.009, 0.69, body, ha="left", va="top", fontsize=4.5, color="#1E293B", linespacing=1.42)
+        ax_c.text(x0 + 0.006, 0.87, title, ha="left", va="top", fontsize=5.1, fontweight="bold", color="#0F172A")
+        ax_c.text(x0 + 0.006, 0.69, body, ha="left", va="top", fontsize=4.1, color="#1E293B", linespacing=1.42)
 
     save_pub_figure(fig, "fig1")
     print("Rendered fig1.{png,pdf}")

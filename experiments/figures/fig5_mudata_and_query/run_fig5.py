@@ -337,8 +337,10 @@ def cmd_run(gpu: int) -> None:
         qm = hdprovi.HDProVI.load_query_data(prep_q, ref_015, ambient_profile=padded_amb)
         qm.train(max_epochs=30, accelerator="gpu", devices=1, batch_size=256, enable_progress_bar=False)
 
-        # Reference freeze audit: every module tensor and buffer; sample-indexed ones compare their first n_ref rows
-        diffs = {}
+        # Reference freeze audit: separate trainable parameters from non-trainable buffers
+        ref_param_names = set(dict(ref_015.module.named_parameters()).keys())
+        param_diffs = {}
+        buf_diffs = {}
         for k, v in qm.module.state_dict().items():
             if k not in ref_sd:
                 continue
@@ -347,13 +349,26 @@ def cmd_run(gpu: int) -> None:
                 if v_c.ndim == 0 or v_c.shape[1:] != r_c.shape[1:] or v_c.shape[0] < r_c.shape[0]:
                     continue
                 v_c = v_c[: r_c.shape[0]]
-            diffs[k] = float(torch.max(torch.abs(v_c.float() - r_c.float())).item()) if v_c.numel() else 0.0
+            d_val = float(torch.max(torch.abs(v_c.float() - r_c.float())).item()) if v_c.numel() else 0.0
+            if k in ref_param_names:
+                param_diffs[k] = d_val
+            else:
+                buf_diffs[f"buffer:{k}"] = d_val
         n_ref_buffers = {name: buf.detach().cpu() for name, buf in ref_015.module.named_buffers()}
         for name, buf in qm.module.named_buffers():
-            if name in n_ref_buffers and name not in diffs and buf.ndim >= 1 and buf.shape[0] >= n_ref_buffers[name].shape[0] and buf.shape[1:] == n_ref_buffers[name].shape[1:]:
-                diffs[f"buffer:{name}"] = float(torch.max(torch.abs(buf.detach().cpu()[: n_ref_buffers[name].shape[0]].float() - n_ref_buffers[name].float())).item())
-        worst = max(diffs, key=diffs.get)
-        drift_audit[ds_key] = {"n_tensors_compared": len(diffs), "max_ref_diff_any": diffs[worst], "worst_tensor": worst, "n_shared_proteins": len(adt_feats)}
+            if name in n_ref_buffers and f"buffer:{name}" not in buf_diffs and buf.ndim >= 1 and buf.shape[0] >= n_ref_buffers[name].shape[0] and buf.shape[1:] == n_ref_buffers[name].shape[1:]:
+                buf_diffs[f"buffer:{name}"] = float(torch.max(torch.abs(buf.detach().cpu()[: n_ref_buffers[name].shape[0]].float() - n_ref_buffers[name].float())).item())
+        worst_param = max(param_diffs, key=param_diffs.get) if param_diffs else ""
+        worst_buf = max(buf_diffs, key=buf_diffs.get) if buf_diffs else ""
+        drift_audit[ds_key] = {
+            "n_trainable_params_compared": len(param_diffs),
+            "max_trainable_param_diff": param_diffs[worst_param] if worst_param else 0.0,
+            "worst_trainable_param": worst_param,
+            "n_buffers_compared": len(buf_diffs),
+            "max_buffer_diff": buf_diffs[worst_buf] if worst_buf else 0.0,
+            "worst_buffer": worst_buf,
+            "n_shared_proteins": len(adt_feats),
+        }
 
         ood = qm.get_query_ood_diagnostics()
         ad_prep, _, _, _ = load_dataset(ds_key)

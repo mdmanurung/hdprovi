@@ -193,7 +193,7 @@ def _design_row(case: str, check: str, call) -> dict:
         return {"case": case, "check": check, "status": "RAISED", "n_flags": 1, "flag_codes": type(exc).__name__, "detail": str(exc)[:400]}
     if hasattr(res, "flags_frame"):
         codes = sorted(res.flags_frame()["code"].unique().tolist())
-        status = "FAIL" if res.has_failures else "WARN" if res.has_warnings else "PASS"
+        status = getattr(res, "model_status", "FAIL" if res.has_failures else "WARN" if res.has_warnings else "PASS")
         tab = ", ".join(f"{k}: {len(v)} rows" for k, v in res.tables.items() if len(v)) or "no tables"
         return {"case": case, "check": check, "status": status, "n_flags": len(res.flags), "flag_codes": ";".join(codes), "detail": f"switched_off={len(res.switched_off_proteins)}; {tab}"[:400]}
     aliased = bool(res["batch_aliased"].any()) if "batch_aliased" in res.columns else False
@@ -231,10 +231,10 @@ def cmd_run(gpu: int) -> None:
             dec_rows.append({"donor": s, "method": "knn", "composition": float(d.composition[0, 1]), "cell_state": float(d.cell_state[0, 1]), "total_kl": float(d.composition[0, 1] + d.cell_state[0, 1])})
         pd.DataFrame(dec_rows).to_csv(OUT_TABLES / "fig4_decompose_null.tsv", sep="\t", index=False)
 
-    # 3. Aging DA: the cross-batch donor d209 is left out and permutations stay within capture batch
+    # 3. Aging DA: 19 single-batch donors (d209 excluded), v4.2.0 QLF-NB + TMM continuous age adjusted for sex + batch
     da_samples = [d for d in model.sample_order if d != "d209"]
     da_df = model.differential_abundance_test(
-        "age_group", "celltypist", adata=ad_s, sample_subset=da_samples, strata_key="batch", random_state=seed
+        "age", "celltypist", adata=ad_s, sample_subset=da_samples, covariates=["sex", "batch"], method="qlf_nb", normalization="tmm"
     )
     da_df.to_csv(OUT_TABLES / "fig4_aging_da.tsv", sep="\t")
     sex_by_age = pd.crosstab(donors_meta.loc[donors_meta.index != "d209", "age_group"], donors_meta.loc[donors_meta.index != "d209", "sex"])
@@ -357,18 +357,19 @@ def cmd_plot() -> None:
     ax_a.legend(fontsize=5.0)
     ax_a.grid(True)
 
-    # 4b: aging differential abundance, donor-blocked and batch-stratified (d209 left out)
+    # 4b: aging differential abundance, v4.2.0 QLF-NB + TMM adjusted for sex + batch (d209 left out)
     ax_b = axes[0, 1]
     p_col = next(c for c in ("padj", "fdr", "p_adj", "pvalue") if c in da.columns)
     top = da.sort_values(p_col).head(10).iloc[::-1]
-    stat_col = next(c for c in ("statistic", "effect", "log_enrichment") if c in da.columns)
+    stat_col = next(c for c in ("log2fc", "statistic", "effect", "log_enrichment") if c in da.columns)
+    is_cont = "design" in da.columns and str(da["design"].iloc[0]) == "continuous"
     ax_b.barh(np.arange(len(top)), top[stat_col], color=np.where(top[p_col] < 0.05, "#D55E00", "#BBBBBB"), height=0.65)
     ax_b.set_yticks(np.arange(len(top)))
     ax_b.set_yticklabels([textwrap.fill(str(i), 22) for i in top.index], fontsize=4.4)
     ax_b.axvline(0, color="#333333", lw=0.6)
     ax_b.xaxis.set_major_locator(plt.MaxNLocator(5))
-    ax_b.set_xlabel(f"DA statistic; orange = {p_col} < 0.05")
-    ax_b.set_title("Aging DA (19 donors, strata = batch)", fontsize=6)
+    ax_b.set_xlabel(f"{'log2FC / year' if is_cont else 'DA log2FC'}; orange = {p_col} < 0.05")
+    ax_b.set_title("Aging DA (19 donors, QLF-NB + TMM\nadj. sex + batch)", fontsize=5.8)
     ax_b.grid(True, axis="x")
 
     # 4c: same-donor half-split null divergence, one point per donor
@@ -460,7 +461,7 @@ def cmd_plot() -> None:
     for (r_i, _c_i), cell in tbl.get_celld().items():
         n_lines = 1 if r_i == 0 else max(t.count("\n") + 1 for t in cells[r_i - 1])
         cell.set_height(0.032 * n_lines + 0.02)
-    ax4e.set_title("ED Fig. 4: each row ran the named check", fontsize=7.0, fontweight="bold")
+    ax4e.set_title("Figure S7: Executable diagnostics validation gallery (v4.2.0)", fontsize=7.0, fontweight="bold")
     save_pub_figure(fig4e, "ed_fig4")
 
     # ED Fig. 5: DE power and empirical FDP against donors per group
